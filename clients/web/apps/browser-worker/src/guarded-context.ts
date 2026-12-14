@@ -99,6 +99,15 @@ interface SharedBrowserEntry {
   launching?: Promise<void>;
 }
 
+/**
+ * 解析 Chromium 可执行文件。未显式指定时 Playwright 会为 `headless: true` 改用精简的 chromium_headless_shell：
+ * 它的 `sec-ch-ua` 请求头带 HeadlessChrome 品牌，不发 Accept-Language，`navigator.plugins` 为空，
+ * 在 Cloudflare 验证中被拒绝的概率明显更高。始终回落到完整 Chromium（新 headless），与 playwrightFactory 一致。
+ */
+function resolveChromiumExecutable(executablePath?: string): string {
+  return executablePath || process.env.PLAYWRIGHT_EXECUTABLE_PATH || chromium.executablePath();
+}
+
 const sharedBrowsers = new Map<string, SharedBrowserEntry>();
 let sharedMutation: Promise<unknown> = Promise.resolve();
 
@@ -172,7 +181,7 @@ async function acquireSharedBrowser(executablePath?: string): Promise<{
       try {
         const browser = await chromium.launch({
           headless: true,
-          executablePath: executablePath ?? process.env.PLAYWRIGHT_EXECUTABLE_PATH,
+          executablePath: resolveChromiumExecutable(executablePath),
           proxy: { server: tunnel.server, bypass: '<-loopback>' },
           args: [...CHROMIUM_STEALTH_ARGS, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
         });
@@ -290,7 +299,7 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
     } else if (!options.userDataDirectory) {
       dedicatedBrowser = await chromium.launch({
         headless: true,
-        executablePath: options.executablePath ?? process.env.PLAYWRIGHT_EXECUTABLE_PATH,
+        executablePath: resolveChromiumExecutable(options.executablePath),
         args: CHROMIUM_STEALTH_ARGS,
       });
     }
@@ -341,7 +350,7 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
         : { args: CHROMIUM_STEALTH_ARGS };
       context = await chromium.launchPersistentContext(options.userDataDirectory, {
         headless: true,
-        executablePath: options.executablePath ?? process.env.PLAYWRIGHT_EXECUTABLE_PATH,
+        executablePath: resolveChromiumExecutable(options.executablePath),
         ...launchNetwork,
         serviceWorkers: 'block',
         acceptDownloads: false,
