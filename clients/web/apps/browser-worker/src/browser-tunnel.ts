@@ -1,6 +1,6 @@
 import http from 'node:http';
 import type net from 'node:net';
-import {connectPinnedTunnel,isPrivateAddress} from '@hentai-park/source-host';
+import {connectPinnedTunnel,hasHttpProxy,isPrivateAddress} from '@hentai-park/source-host';
 
 /** TLS-transparent browser egress. Only hosts/IPs approved at Fetch interception can connect. */
 export async function createBrowserTunnel(){
@@ -21,7 +21,11 @@ export async function createBrowserTunnel(){
   await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>{server.removeListener('error',reject);resolve();});});
   const address=server.address();if(!address||typeof address==='string')throw Error('browser tunnel unavailable');
   return {server:'http://127.0.0.1:'+address.port,
-    approve(target:URL,addresses:Array<{address:string;family:number}>){if(target.protocol!=='https:'||target.port||!addresses.length||addresses.some(value=>isPrivateAddress(value.address)))throw Error('invalid pinned destination');approved.set(target.host,{target,address:addresses[0]!});},
+    approve(target:URL,addresses:Array<{address:string;family:number}>){
+      // 配置实例 HTTP(S) 代理时，validateNetworkUrl 返回占位地址 proxy-remote，表示由代理远端解析域名；
+      // connectPinnedTunnel 已按此处理。占位不是 IP 字面量，必须在检查私网前放行，否则所有浏览器请求都会被拒绝。
+      const remote=(value:{address:string})=>value.address==='proxy-remote'&&hasHttpProxy();
+      if(target.protocol!=='https:'||target.port||!addresses.length||addresses.some(value=>!remote(value)&&isPrivateAddress(value.address)))throw Error('invalid pinned destination');approved.set(target.host,{target,address:addresses[0]!});},
     async close(){controller.abort();approved.clear();for(const socket of sockets)socket.destroy();await new Promise<void>(resolve=>server.close(()=>resolve()));}
   };
 }
