@@ -106,7 +106,7 @@ Park.register({
       "此视频需要在 Fansly 订阅或购买后才能观看": "اشترك أو اشترِ على Fansly لمشاهدة هذا الفيديو"
     }
   },
-  key: 'fansly', name: 'Fansly', version: '0.0.14', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
+  key: 'fansly', name: 'Fansly', version: '0.0.15', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
   color: '#00AFF0', description: '匿名可看公开短视频；敏感内容需登录', language: 'en',
   homepage: 'https://fansly.com/explore/foryou', domains: ['fansly.com'],
   network: {mode: 'native', vpnHint: true},
@@ -235,7 +235,7 @@ Park.register({
     const preview = variants.find(v => v.type === 3) || variants.find(v => v.type === 1) || variants.find(v => v.type === 4);
     const cover = this.cleanUrl(preview?.locations?.[0]?.location || '');
     const account = data?.accounts?.find(x => String(x.id) === String(media.accountId));
-    const title = String(post?.content || account?.displayName || account?.username || 'Fansly 视频').trim().slice(0, 160);
+    const title = String(post?.content || account?.displayName || account?.username || 'Fansly 视频').replace(/\s+/g, ' ').trim().slice(0, 160) || 'Fansly 视频';
     const tags = (suggestion.postTags || []).map(x => x?.tag).filter(x => typeof x === 'string' && x.length < 80);
     const entry = {id: offer, accountId: String(media.accountId || ''), access, paid, needsLogin, sensitive, fetchedAt: Date.now(),
       media: {id: String(raw.id || ''), type: Number(raw.type), mimetype: String(raw.mimetype || ''),

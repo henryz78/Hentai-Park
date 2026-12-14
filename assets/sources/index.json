@@ -526,7 +526,7 @@
     {
       "key": "fansly",
       "name": "Fansly",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "video",
       "category": "shortvideo",
       "file": "fansly.js",
