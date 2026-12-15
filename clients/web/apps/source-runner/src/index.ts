@@ -130,7 +130,7 @@ function installNativePrimitives() {
       ignoreBOM: Boolean(flags & 2),
     });
     const bytes = base64 ? Buffer.from(base64, 'base64') : Buffer.alloc(0);
-    return context.newString(decoder.decode(bytes));
+    return context.newString(escapeBinary(decoder.decode(bytes)));
   });
   context.setProp(context.global, '__hostTextDecode', decodeFn);
   decodeFn.dispose();
@@ -144,7 +144,7 @@ function installNativePrimitives() {
   verifyLabelFn.dispose();
 
   const encodeFn = context.newFunction('__hostTextEncode', (strHandle) => {
-    const str = context.getString(strHandle);
+    const str = unescapeBinary(context.getString(strHandle));
     return context.newString(Buffer.from(hostEncoder.encode(str)).toString('base64'));
   });
   context.setProp(context.global, '__hostTextEncode', encodeFn);
@@ -210,8 +210,11 @@ async function load() {
 
   installNativePrimitives();
   run(
-    `globalThis.btoa = s => __hostBtoa(String(s).replace(/[\\x00\\x01]/g, c => (c === '\\x00' ? '\\x01\\x30' : '\\x01\\x01')));
-    globalThis.atob = s => __hostAtob(String(s)).replace(/\\x01([\\x01\\x30])/g, (m, c) => (c === '\\x30' ? '\\x00' : '\\x01'));
+    `// 宿主接口把字符串当 C 字符串处理，遇到字节 0 会截断；传入前把 0x00/0x01 转义，取回后还原。
+    const __escBin = s => String(s).replace(/[\\x00\\x01]/g, c => (c === '\\x00' ? '\\x01\\x30' : '\\x01\\x01'));
+    const __unescBin = s => s.replace(/\\x01([\\x01\\x30])/g, (m, c) => (c === '\\x30' ? '\\x00' : '\\x01'));
+    globalThis.btoa = s => __hostBtoa(__escBin(s));
+    globalThis.atob = s => __unescBin(__hostAtob(String(s)));
     function __bytesToB64(input) {
       if (!input) return '';
       const u8 = ArrayBuffer.isView(input)
@@ -225,11 +228,11 @@ async function load() {
       for (let i = 0; i < u8.length; i += step) {
         bin += String.fromCharCode.apply(null, u8.subarray(i, i + step));
       }
-      return __hostBtoa(bin);
+      return __hostBtoa(__escBin(bin));
     }
     function __b64ToBytes(b64) {
       if (!b64) return new Uint8Array(0);
-      const bin = __hostAtob(b64);
+      const bin = __unescBin(__hostAtob(b64));
       const out = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
       return out;
@@ -243,13 +246,13 @@ async function load() {
       decode(input) {
         if (input === undefined) return '';
         const flags = (this.fatal ? 1 : 0) | (this.ignoreBOM ? 2 : 0);
-        return __hostTextDecode(this.encoding, __bytesToB64(input), flags);
+        return __unescBin(__hostTextDecode(this.encoding, __bytesToB64(input), flags));
       }
     };
     globalThis.TextEncoder = class TextEncoder {
       get encoding() { return 'utf-8'; }
       encode(input = '') {
-        return __b64ToBytes(__hostTextEncode(String(input)));
+        return __b64ToBytes(__hostTextEncode(__escBin(input)));
       }
     };
     if (!globalThis.crypto) {

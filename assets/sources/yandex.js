@@ -31,7 +31,7 @@ Park.register({
       "通用图片反搜；可查找网页出处与相似图片": "بحث عكسي عن صفحات المصدر والصور المشابهة"
     }
   },
-  key: 'yandex', name: 'Yandex', version: '0.0.3', minAppVersion: '0.9.2', apiVersion: 2,
+  key: 'yandex', name: 'Yandex', version: '0.0.4', minAppVersion: '0.9.2', apiVersion: 2,
   type: 'comic', category: 'other', reverseSearchCategory: 'general',
   homepage: 'https://yandex.com/images/',
   description: '通用图片反搜；可查找网页出处与相似图片',
@@ -63,7 +63,8 @@ Park.register({
       results.push({
         title, url,
         description: String(site.description || site.domain || '').trim() || undefined,
-        images: [...new Set([thumbnail, originalUrl].filter(Boolean))].map(url => ({url})),
+        // 接口只接受 https 图片；原图可能在 http 站点上，丢掉这类图片而不是让整批结果报错。
+        images: [...new Set([thumbnail, originalUrl].filter(url => /^https:\/\//i.test(url)))].map(url => ({url})),
         details: { title: site.title, domain: site.domain, description: site.description, originalImage: {width: original.width, height: original.height, url: originalUrl}, thumb: thumbnail },
       });
     }
