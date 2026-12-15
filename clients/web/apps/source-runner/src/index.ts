@@ -93,8 +93,13 @@ function callGlobalJson(fnHandle: QuickJSHandle, ...args: string[]): string | un
 }
 
 function installNativePrimitives() {
+  // quickjs-emscripten 的 newString/getString 按 C 字符串处理，遇到第一个 0 字节就截断，
+  // 二进制串（图片上传、签名等）会被截成几个字节。沙箱和宿主之间的二进制串用转义传递：
+  // 0x00 -> 0x01 0x30，0x01 -> 0x01 0x01，转义后的字符串不含 0 字节。
+  const unescapeBinary = (value: string) => value.replace(/\x01([\x01\x30])/g, (_m, c: string) => (c === '\x30' ? '\x00' : '\x01'));
+  const escapeBinary = (value: string) => value.replace(/[\x00\x01]/g, (c) => (c === '\x00' ? '\x01\x30' : '\x01\x01'));
   const btoaFn = context.newFunction('__hostBtoa', (inputHandle) => {
-    const str = context.getString(inputHandle);
+    const str = unescapeBinary(context.getString(inputHandle));
     for (let i = 0; i < str.length; i++) {
       if (str.charCodeAt(i) > 0xff) {
         throw new Error('InvalidCharacterError: The string to be encoded contains characters outside of the Latin1 range.');
@@ -110,7 +115,7 @@ function installNativePrimitives() {
     if (str.length % 4 === 1 || /[^+/0-9A-Za-z=]/.test(str)) {
       throw new Error('InvalidCharacterError: The string to be decoded is not correctly encoded.');
     }
-    return context.newString(Buffer.from(str, 'base64').toString('latin1'));
+    return context.newString(escapeBinary(Buffer.from(str, 'base64').toString('latin1')));
   });
   context.setProp(context.global, '__hostAtob', atobFn);
   atobFn.dispose();
@@ -205,8 +210,8 @@ async function load() {
 
   installNativePrimitives();
   run(
-    `globalThis.btoa = s => __hostBtoa(String(s));
-    globalThis.atob = s => __hostAtob(String(s));
+    `globalThis.btoa = s => __hostBtoa(String(s).replace(/[\\x00\\x01]/g, c => (c === '\\x00' ? '\\x01\\x30' : '\\x01\\x01')));
+    globalThis.atob = s => __hostAtob(String(s)).replace(/\\x01([\\x01\\x30])/g, (m, c) => (c === '\\x30' ? '\\x00' : '\\x01'));
     function __bytesToB64(input) {
       if (!input) return '';
       const u8 = ArrayBuffer.isView(input)
