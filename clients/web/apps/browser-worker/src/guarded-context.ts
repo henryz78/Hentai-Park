@@ -12,7 +12,7 @@ import {
 import { toPluginError, toAbortError, type PluginManifest, type PluginError } from '@hentai-park/source-contract';
 import { interceptRequests } from './interception.js';
 import type { BrowserCookie } from './index.js';
-import { createBrowserTunnel } from './browser-tunnel.js';
+import { createBrowserTunnel, type WebSocketPolicy } from './browser-tunnel.js';
 import { getSourceUserAgent } from './user-agent.js';
 
 export interface GuardedContextOptions {
@@ -162,13 +162,14 @@ export function closeIdleSharedBrowsers() {
   });
 }
 
-// 是否放行 WebSocket 决定浏览器的启动参数，两类上下文分别共享浏览器和隧道。
-async function acquireSharedBrowser(executablePath?: string, allowWebSockets = false): Promise<{
+// WebSocket 白名单绑定在浏览器进程的隧道上，只有白名单相同的上下文共享浏览器。
+async function acquireSharedBrowser(executablePath?: string, webSocket?: WebSocketPolicy): Promise<{
   browser: Browser;
   tunnel: Awaited<ReturnType<typeof createBrowserTunnel>>;
   release: () => Promise<void>;
 }> {
-  const key = (executablePath ?? process.env.PLAYWRIGHT_EXECUTABLE_PATH ?? 'default') + (allowWebSockets ? '\0ws' : '');
+  const key = (executablePath ?? process.env.PLAYWRIGHT_EXECUTABLE_PATH ?? 'default') +
+    (webSocket ? '\0' + [...webSocket.domains].sort().join(',') : '');
   return withSharedLock(async () => {
     let entry = sharedBrowsers.get(key);
     if (entry && !entry.browser.isConnected()) {
@@ -178,12 +179,12 @@ async function acquireSharedBrowser(executablePath?: string, allowWebSockets = f
       entry = undefined;
     }
     if (!entry) {
-      const tunnel = await createBrowserTunnel();
+      const tunnel = await createBrowserTunnel(webSocket);
       try {
         const browser = await chromium.launch({
           headless: true,
           executablePath: resolveChromiumExecutable(executablePath),
-          ...tunnel.launchOptions(CHROMIUM_STEALTH_ARGS, allowWebSockets),
+          ...tunnel.launchOptions(CHROMIUM_STEALTH_ARGS),
         });
         entry = { browser, tunnel, refs: 0 };
         browser.on('disconnected', () => {
@@ -289,11 +290,12 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
     let tunnel: Awaited<ReturnType<typeof createBrowserTunnel>> | undefined;
     if (options.browserNetwork) {
       if (options.transport) throw failure('CONFIG');
+      const webSocket = options.allowDeclaredWebSockets ? { domains: [...options.domains], lookup: options.lookup } : undefined;
       if (!options.userDataDirectory) {
-        sharedLease = await acquireSharedBrowser(options.executablePath, options.allowDeclaredWebSockets);
+        sharedLease = await acquireSharedBrowser(options.executablePath, webSocket);
         tunnel = sharedLease.tunnel;
       } else {
-        dedicatedTunnel = await createBrowserTunnel();
+        dedicatedTunnel = await createBrowserTunnel(webSocket);
         tunnel = dedicatedTunnel;
       }
     } else if (!options.userDataDirectory) {
@@ -343,7 +345,7 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
 
     if (options.userDataDirectory) {
       const launchNetwork = tunnel
-        ? tunnel.launchOptions(CHROMIUM_STEALTH_ARGS, options.allowDeclaredWebSockets)
+        ? tunnel.launchOptions(CHROMIUM_STEALTH_ARGS)
         : { args: CHROMIUM_STEALTH_ARGS };
       context = await chromium.launchPersistentContext(options.userDataDirectory, {
         headless: true,
@@ -374,8 +376,8 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
     await context.addInitScript(STEALTH_INIT_SCRIPT);
     if (options.cookies?.length) await context.addCookies(options.cookies);
 
-    // 经隧道且不放行 WebSocket 时由启动参数在网络层拒绝，不向页面注入替身（见 browser-tunnel.ts）。
-    if (!tunnel || options.allowDeclaredWebSockets) await context.routeWebSocket('**/*', (route) => {
+    // 经隧道时 WebSocket 由网络层按声明域名放行，不向页面注入替身（见 browser-tunnel.ts）。
+    if (!tunnel) await context.routeWebSocket('**/*', (route) => {
       if (options.allowDeclaredWebSockets) {
         try {
           const wsUrl = new URL(route.url());
@@ -388,8 +390,7 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
           ) {
             // Validate public DNS before permitting WebSocket handshake (e.g. wss://*.web.telegram.org/apiws)
             void validateNetworkUrl('https://' + wsUrl.hostname + '/', options.domains, options.lookup ?? dns.lookup)
-              .then((pinned) => {
-                if (tunnel) tunnel.approve(pinned.target, pinned.addresses);
+              .then(() => {
                 route.connectToServer();
               })
               .catch(() => route.close());
