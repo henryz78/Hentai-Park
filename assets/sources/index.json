@@ -206,7 +206,7 @@
     {
       "key": "gelbooru",
       "name": "Gelbooru",
-      "version": "0.0.13",
+      "version": "0.0.14",
       "type": "comic",
       "category": "illustration",
       "file": "gelbooru.js",
