@@ -1,5 +1,5 @@
 Park.register({
-  key: 'catalog-toranoana', name: '虎之穴', version: '0.0.6', minAppVersion: '0.10.8',
+  key: 'catalog-toranoana', name: '虎之穴', version: '0.0.7', minAppVersion: '0.10.8',
   type: 'comic', category: 'doujin', metadataOnly: true,
   description: '排行榜与作品资料', homepage: 'https://ec.toranoana.jp/',
   domains: ['toranoana.jp'], network: { vpnHint: true },
@@ -42,7 +42,9 @@ Park.register({
       if (!['searchDisplay', 'searchCategoryCode', 'searchChildrenCategoryCode'].includes(key)) throw Park.error('CONFIG', '筛选参数无效');
       url.searchParams.set(key, value);
     }
-    const response = await this.http.get(url.href), doc = Park.html.parse(response.body);
+    const response = await this.http.get(url.href);
+    // 分页占位 <div class="pageList"> 有数万个且没有内容，解析前去掉可大幅减少耗时。
+    const doc = Park.html.parse(String(response.body || '').replace(/<div class="pageList" data-pageNo="\d+"><\/div>\s*/g, ''));
     if (response.status === 404 && Park.html.text(doc.querySelector('.errorMessage')) === '条件に一致する商品は見つかりませんでした。') return {items: [], page, hasNext: false};
     this.http.ensureOk(response);
     const seen = new Set();
