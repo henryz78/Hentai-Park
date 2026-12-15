@@ -11,11 +11,17 @@
     } catch (_) { return ''; }
   }
 
+  // 页面里有约 100KB 的内联样式和脚本（每页总共约 160KB），插件从不读取它们；
+  // 解析前去掉，沙箱里的 DOM 解析耗时能减少一大半。
+  function pixiParse(body) {
+    return Park.html.parse(String(body || '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ''));
+  }
+
   async function pixiDocument(source, url) {
     const response = await source.http.get(url);
     if (response.status === 404 || response.status === 410) throw Park.error('NOT_FOUND', '图集不存在');
     source.http.ensureOk(response);
-    return {doc: Park.html.parse(response.body), url: response.url || url};
+    return {doc: pixiParse(response.body), url: response.url || url};
   }
 
   // Both a card slug and a saved numeric ID resolve to the same WordPress post.

@@ -183,16 +183,49 @@
     return pending;
   }
 
+  function pixiTagAttributes(tag) {
+    const out = {};
+    tag.replace(/([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g, (_m, key, a, b, c) => {
+      const name = key.toLowerCase();
+      if (!(name in out)) out[name] = Park.html.unescape(a ?? b ?? c ?? '');
+      return '';
+    });
+    return out;
+  }
+
+  function pixiTagHead(body) {
+    const text = String(body || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+    const bodyTag = /<body\b[^>]*>/i.exec(text);
+    if (!bodyTag) return null;
+    let canonical, alternate = '';
+    for (const link of text.match(/<link\b[^>]*>/gi) || []) {
+      const attrs = pixiTagAttributes(link);
+      if (canonical === undefined && attrs.rel === 'canonical' && attrs.href !== undefined) canonical = attrs.href;
+      if (!alternate && attrs.rel === 'alternate' && attrs.type === 'application/json' && attrs.href) alternate = attrs.href;
+    }
+    if (!canonical) return null;
+    return {classes: pixiTagAttributes(bodyTag[0]).class || '', canonical, alternate};
+  }
+
   async function pixiFetchTagId(source, slug) {
     const response = source.http.ensureOk(await source.http.get(SITE.home + '/tag/' + slug + '/'));
-    const doc = Park.html.parse(response.body);
-    const classes = (doc.querySelector('body')?.getAttribute('class') || '').split(/\s+/);
-    const canonical = doc.querySelector('link[rel="canonical"]')?.getAttribute('href');
+    // 标签页只需要 body 的 class 和 head 里的两个 link；先用轻量方式读取，读不全再完整解析 DOM。
+    // 完整解析一个标签页在插件解释器里约 90 毫秒，一次搜索要查几十个标签。
+    const head = pixiTagHead(response.body) || (() => {
+      const doc = pixiParse(response.body);
+      return {
+        classes: doc.querySelector('body')?.getAttribute('class') || '',
+        canonical: doc.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+        alternate: doc.querySelector('link[rel="alternate"][type="application/json"]')?.getAttribute('href') || '',
+      };
+    })();
+    const classes = head.classes.split(/\s+/);
+    const canonical = head.canonical;
     if (!canonical || decodeURI(new URL(canonical, SITE.home).href) !== decodeURI(SITE.home + '/tag/' + slug + '/')) {
       throw Park.error('PARSE', '标签数据格式无效');
     }
     // HTML 中公开的 alternate 标识可区分纯数字 slug 与 taxonomy ID。
-    const alternate = doc.querySelector('link[rel="alternate"][type="application/json"]')?.getAttribute('href') || '';
+    const alternate = head.alternate;
     const archiveId = /\/wp-json\/wp\/v2\/tags\/([1-9]\d{0,9})\/?$/.exec(alternate)?.[1];
     const id = archiveId ? 'tag-' + archiveId : classes.find(c => /^tag-[1-9]\d{0,9}$/.test(c) && c !== 'tag-' + slug);
     if (!id || !classes.includes(id) || !classes.includes('tag')) throw Park.error('PARSE', '标签数据格式无效');
@@ -252,11 +285,17 @@
     } catch (_) { return ''; }
   }
 
+  // 页面里有约 100KB 的内联样式和脚本（每页总共约 160KB），插件从不读取它们；
+  // 解析前去掉，沙箱里的 DOM 解析耗时能减少一大半。
+  function pixiParse(body) {
+    return Park.html.parse(String(body || '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ''));
+  }
+
   async function pixiDocument(source, url) {
     const response = await source.http.get(url);
     if (response.status === 404 || response.status === 410) throw Park.error('NOT_FOUND', '图集不存在');
     source.http.ensureOk(response);
-    return {doc: Park.html.parse(response.body), url: response.url || url};
+    return {doc: pixiParse(response.body), url: response.url || url};
   }
 
   // Both a card slug and a saved numeric ID resolve to the same WordPress post.
@@ -449,7 +488,7 @@
     "PixiBB": "PixiBB"
   }
 },
-    key: SITE.key, name: SITE.name, version: '0.0.11', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
+    key: SITE.key, name: SITE.name, version: '0.0.12', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
     color: SITE.color, description: SITE.description, homepage: SITE.home, domains: [SITE.domain], language: SITE.language,
     network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: SITE.home + '/'},
     linkPatterns: ['((?:sexy|cosplay)\\.pixibb\\.com/[^/?#]+)(?:/|[?#]|$)', 'hub\\.pixibb\\.com/([^/?#]+)(?:/|[?#]|$)'], idPattern: '^(?:cosplay-)?[1-9]\\d{0,14}$',
