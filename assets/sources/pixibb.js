@@ -157,6 +157,7 @@
     ['sexy-girls', 162], ['patreon', 455],
   ]);
   const pixiTagCache = new Map();
+  const pixiTagPending = new Map();
   function pixiSlug(value) {
     if (typeof value !== 'string' || value.length > 240 || !/^(?:[a-z0-9_-]|%[a-f0-9]{2})+$/i.test(value)) return false;
     try { return /^[\p{L}\p{N}_-]+$/u.test(decodeURIComponent(value)); } catch (_) { return false; }
@@ -167,10 +168,22 @@
       .map(term => ({value: String(term.id), label: term.name}))];
   }
 
-  async function pixiTagId(source, slug) {
-    if (!pixiSlug(slug)) throw Park.error('PARSE', '标签数据格式无效');
+  // 同一标签的并发查询共用一次请求；失败时不缓存，下次重新查询。
+  function pixiTagId(source, slug) {
+    if (!pixiSlug(slug)) return Promise.reject(Park.error('PARSE', '标签数据格式无效'));
     const known = pixiKnownTags.get(slug) || pixiTagCache.get(slug);
-    if (known) return known;
+    if (known) return Promise.resolve(known);
+    let pending = pixiTagPending.get(slug);
+    if (!pending) {
+      pending = pixiFetchTagId(source, slug);
+      pixiTagPending.set(slug, pending);
+      const clear = () => pixiTagPending.delete(slug);
+      pending.then(clear, clear);
+    }
+    return pending;
+  }
+
+  async function pixiFetchTagId(source, slug) {
     const response = source.http.ensureOk(await source.http.get(SITE.home + '/tag/' + slug + '/'));
     const doc = Park.html.parse(response.body);
     const classes = (doc.querySelector('body')?.getAttribute('class') || '').split(/\s+/);
@@ -208,9 +221,11 @@
     for (const field of classes) {
       if (field.startsWith('tag-') && !linkedClasses.has(field)) slugs.add(field.slice(4));
     }
-    for (const slug of slugs) {
-      tags.push({id: await pixiTagId(source, slug), slug, name: labels.get(slug) || slug, taxonomy: 'post_tag'});
-    }
+    // 一篇图集的标签并发查询，避免逐个串行等待网络往返。
+    const ids = await Promise.all([...slugs].map(slug => pixiTagId(source, slug)));
+    [...slugs].forEach((slug, index) => {
+      tags.push({id: ids[index], slug, name: labels.get(slug) || slug, taxonomy: 'post_tag'});
+    });
     return {categories: categories.map(t => t.id), tags: tags.map(t => t.id),
       _embedded: {'wp:term': [categories, tags]}};
   }
@@ -434,7 +449,7 @@
     "PixiBB": "PixiBB"
   }
 },
-    key: SITE.key, name: SITE.name, version: '0.0.10', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
+    key: SITE.key, name: SITE.name, version: '0.0.11', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
     color: SITE.color, description: SITE.description, homepage: SITE.home, domains: [SITE.domain], language: SITE.language,
     network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: SITE.home + '/'},
     linkPatterns: ['((?:sexy|cosplay)\\.pixibb\\.com/[^/?#]+)(?:/|[?#]|$)', 'hub\\.pixibb\\.com/([^/?#]+)(?:/|[?#]|$)'], idPattern: '^(?:cosplay-)?[1-9]\\d{0,14}$',

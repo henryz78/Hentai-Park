@@ -67,7 +67,7 @@
         "PixiBB": "PixiBB"
       }
     },
-    "version": "0.0.9"
+    "version": "0.0.11"
   },
   {
     "site": {
@@ -124,7 +124,7 @@
         "NudeCosplay": "NudeCosplay"
       }
     },
-    "version": "0.0.7"
+    "version": "0.0.8"
   },
   {
     "site": {
@@ -184,7 +184,7 @@
         "秀人网": "XiuRen"
       }
     },
-    "version": "0.0.9"
+    "version": "0.0.10"
   },
   {
     "site": {
@@ -241,6 +241,6 @@
         "CosplayTele": "CosplayTele"
       }
     },
-    "version": "0.0.7"
+    "version": "0.0.8"
   }
 ]
