@@ -9,7 +9,7 @@ Park.register({
     "ru": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "Сообщество видео для взрослых с рекомендациями, поиском и оригинальным качеством"},
     "ar": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "مجتمع فيديوهات للبالغين مع توصيات وبحث وتشغيل بالجودة الأصلية"},
   },
-  key: 'porn91', name: '91视频', version: '0.0.16', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#D81B60',
+  key: 'porn91', name: '91视频', version: '0.0.17', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#D81B60',
   description: '成人视频社区，支持推荐、搜索和原画播放', homepage: 'https://91porn.com', domains: ['91porn.com'], language: 'zh',
   network: {mode: 'auto', vpnHint: true}, imageHeaders: {Referer: 'https://91porn.com/'},
   media: {mode: 'native', scope: 'session', origin: 'https://91porn.com'},
@@ -46,6 +46,8 @@ Park.register({
       return u.protocol === 'https:' && Park.url.parse(u.href, u.href, [u.hostname]) && /\.mp4$/i.test(u.pathname) ? u.href : null;
     } catch (_) { return null; }
   },
+  // 新上传的视频仅登录会员可看（访客只能看 10 天前的）；页面仍是 200，标题在，但没有播放器和封面。
+  membersOnly(doc) { return /New videos are for logged-in members only/i.test(Park.html.text(doc.querySelector('#videodetails')) || ''); },
   async getPage(url) {
     const r = await this.http.get(url, {timeout: 30000});
     if (r.status === 404) throw Park.error('NOT_FOUND', '影片不存在');
@@ -154,6 +156,7 @@ Park.register({
     }
     const cover = doc.querySelector('video[poster]')?.getAttribute('poster') ||
       (doc.querySelector('#videodetails') && meta('image')) || thumbnail;
+    if (!cover && this.membersOnly(doc)) throw Park.error('LOGIN_REQUIRED', '新上传的视频仅登录会员可看');
     if (!title || !cover) throw Park.error('PARSE', '成人视频详情解析失败');
     return {id, title, cover, coverAspect: 16/9, url, description: Park.html.text(doc.querySelector('#v_desc')),
       authors: [Park.html.text(doc.querySelector('#videodetails-content a[href*="UID="] .title'))].filter(Boolean),
@@ -162,6 +165,7 @@ Park.register({
   async videos(id) {
     const referer = this.BASE + '/view_video.php?viewkey=' + this.validId(id), {html} = await this.getPage(referer);
     const block = /document\.write\(\s*strencode2\(\s*["']((?:%[0-9a-f]{2})+)["']\s*\)\s*\)/i.exec(html);
+    if (!block && this.membersOnly(Park.html.parse(html))) throw Park.error('LOGIN_REQUIRED', '新上传的视频仅登录会员可看');
     if (!block || block[1].length > 16384) throw Park.error('UNSUPPORTED', '此影片没有可用的 MP4 清晰度');
     const doc = Park.html.parse(block[1].replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))));
     const url = this.mediaUrl(doc.querySelector('source[src]')?.getAttribute('src'));
