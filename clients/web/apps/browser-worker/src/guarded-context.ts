@@ -162,12 +162,13 @@ export function closeIdleSharedBrowsers() {
   });
 }
 
-async function acquireSharedBrowser(executablePath?: string): Promise<{
+// 是否放行 WebSocket 决定浏览器的启动参数，两类上下文分别共享浏览器和隧道。
+async function acquireSharedBrowser(executablePath?: string, allowWebSockets = false): Promise<{
   browser: Browser;
   tunnel: Awaited<ReturnType<typeof createBrowserTunnel>>;
   release: () => Promise<void>;
 }> {
-  const key = executablePath ?? process.env.PLAYWRIGHT_EXECUTABLE_PATH ?? 'default';
+  const key = (executablePath ?? process.env.PLAYWRIGHT_EXECUTABLE_PATH ?? 'default') + (allowWebSockets ? '\0ws' : '');
   return withSharedLock(async () => {
     let entry = sharedBrowsers.get(key);
     if (entry && !entry.browser.isConnected()) {
@@ -182,8 +183,7 @@ async function acquireSharedBrowser(executablePath?: string): Promise<{
         const browser = await chromium.launch({
           headless: true,
           executablePath: resolveChromiumExecutable(executablePath),
-          proxy: { server: tunnel.server, bypass: '<-loopback>' },
-          args: [...CHROMIUM_STEALTH_ARGS, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+          ...tunnel.launchOptions(CHROMIUM_STEALTH_ARGS, allowWebSockets),
         });
         entry = { browser, tunnel, refs: 0 };
         browser.on('disconnected', () => {
@@ -290,7 +290,7 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
     if (options.browserNetwork) {
       if (options.transport) throw failure('CONFIG');
       if (!options.userDataDirectory) {
-        sharedLease = await acquireSharedBrowser(options.executablePath);
+        sharedLease = await acquireSharedBrowser(options.executablePath, options.allowDeclaredWebSockets);
         tunnel = sharedLease.tunnel;
       } else {
         dedicatedTunnel = await createBrowserTunnel();
@@ -343,10 +343,7 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
 
     if (options.userDataDirectory) {
       const launchNetwork = tunnel
-        ? {
-            proxy: { server: tunnel.server, bypass: '<-loopback>' },
-            args: [...CHROMIUM_STEALTH_ARGS, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
-          }
+        ? tunnel.launchOptions(CHROMIUM_STEALTH_ARGS, options.allowDeclaredWebSockets)
         : { args: CHROMIUM_STEALTH_ARGS };
       context = await chromium.launchPersistentContext(options.userDataDirectory, {
         headless: true,
@@ -377,7 +374,8 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
     await context.addInitScript(STEALTH_INIT_SCRIPT);
     if (options.cookies?.length) await context.addCookies(options.cookies);
 
-    await context.routeWebSocket('**/*', (route) => {
+    // 经隧道且不放行 WebSocket 时由启动参数在网络层拒绝，不向页面注入替身（见 browser-tunnel.ts）。
+    if (!tunnel || options.allowDeclaredWebSockets) await context.routeWebSocket('**/*', (route) => {
       if (options.allowDeclaredWebSockets) {
         try {
           const wsUrl = new URL(route.url());

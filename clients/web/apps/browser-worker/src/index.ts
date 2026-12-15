@@ -872,7 +872,6 @@ interface PlaywrightContext {
   addCookies(cookies: BrowserCookie[]): Promise<void>;
   addInitScript(script: string): Promise<void>;
   route(pattern: string, handler: (route: BrowserRoute) => Promise<void>): Promise<void>;
-  routeWebSocket(pattern: string, handler: (socket: { close(): void }) => void): Promise<void>;
   on(event: 'page', handler: (page: PlaywrightPage) => void): void;
 }
 interface PlaywrightBrowser {
@@ -917,14 +916,12 @@ export async function playwrightFactory(options: PlaywrightOptions = {}): Promis
     browser = await playwright.chromium.launch({
       headless: options.headless ?? true,
       executablePath: environment.executablePath,
-      proxy: { server: tunnel.server, bypass: '<-loopback>' },
-      args: [
+      ...tunnel.launchOptions([
         '--autoplay-policy=no-user-gesture-required',
         '--disable-blink-features=AutomationControlled',
         '--disable-quic',
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-      ],
+      ]),
     });
     let disconnected = false;
     browser.on('disconnected', () => {
@@ -943,7 +940,6 @@ export async function playwrightFactory(options: PlaywrightOptions = {}): Promis
         if (!window.chrome) Object.defineProperty(window, 'chrome', { value: { runtime: {} }, configurable: true });
       } catch {}
     })();`);
-    await context.routeWebSocket('**/*', (socket) => socket.close());
     const pages = new Set<PlaywrightPage>();
     let creatingPage = false;
     context.on('page', (page) => {
