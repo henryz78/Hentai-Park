@@ -102,7 +102,7 @@ Park.register({
   "key": "soop_shortvideo",
   "name": "SOOP 短视频",
   "description": "韩国性感舞蹈与比基尼短视频，按原站标签筛选",
-  version: '0.0.8', minAppVersion: '0.13.6',
+  version: '0.0.9', minAppVersion: '0.13.6',
   "type": "video",
   "category": "shortvideo",
   "FILE_TYPE": "CATCH"
@@ -165,17 +165,21 @@ Park.register({
       tags: this.tags(row.hash_tags), views: Number(row.view_cnt) || 0, uploaded: row.reg_date || undefined, duration: this.duration(row), chapters: null};
   },
   async feed(key, req = {}) {
-    const queries = {sexyDance: '섹시댄스', bikini: '비키니', lingerie: '란제리'};
+    // [关键词, 是否按话题标签搜索]。原站无对应主题推荐页，使用真实搜索按观看人数排序。
+    // “섹시댄스”“비키니”是站内话题标签，按标签搜索时符合要求的视频占大半；
+    // 按普通关键词搜索时 30 条里往往只有 3 条符合，要翻十几页才凑够一页。
+    // “란제리”按标签搜索没有任何结果，仍用普通关键词搜索。
+    const queries = {sexyDance: ['섹시댄스', true], bikini: ['비키니', true], lingerie: ['란제리', false]};
     if (!Object.prototype.hasOwnProperty.call(queries, key)) throw Park.error('CONFIG', '未知视频列表');
-    // 原站无对应主题推荐页，使用真实视频搜索按观看人数排序。
-    return this.search({...req, keyword: queries[key]});
+    return this.query(queries[key][0], req, queries[key][1]);
   },
-  async search(req = {}) {
-    const page = Math.max(1, Math.floor(Number(req.page) || 1)), keyword = String(req.keyword || '').trim();
+  async search(req = {}) { return this.query(req.keyword, req, false); },
+  async query(rawKeyword, req = {}, hashTag = false) {
+    const page = Math.max(1, Math.floor(Number(req.page) || 1)), keyword = String(rawKeyword || '').trim();
     if (!keyword) return {items: [], page, hasNext: false};
     const data = await this.json('https://sch.sooplive.co.kr/api.php', {params: {
       l: 'DF', m: 'vodSearch', w: 'webk', isMobile: 0, szType: 'json', c: 'UTF-8', v: '5.0',
-      tab: 'vod', isHashSearch: 0, szKeyword: keyword, szFileType: this.FILE_TYPE,
+      tab: 'vod', isHashSearch: hashTag ? 1 : 0, szKeyword: keyword, szFileType: this.FILE_TYPE,
       szTerm: '1year', nPageNo: page, nListCnt: 30, location: 'total_search', szOrder: 'view_cnt',
     }});
     if (Number(data?.RESULT) !== 1 || !Array.isArray(data.DATA) || typeof data.HAS_MORE_LIST !== 'boolean' ||
