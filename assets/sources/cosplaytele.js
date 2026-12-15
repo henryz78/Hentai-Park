@@ -80,12 +80,30 @@
     if (filters.tag && !tags.includes(Number(filters.tag))) return false;
     return true;
   }
+  // 一个图集有上百张图时，对每张图都构造 URL 对象在解释器里很慢（曾导致推荐超时）。
+  // 常见的 https://域名/路径 形式只用字符串判断，域名检查按域名缓存；其余形式仍走完整校验。
+  const imageHosts = new Map();
+  function imageHostAllowed(host) {
+    host = host.toLowerCase();
+    if (!imageHosts.has(host)) {
+      if (imageHosts.size >= 200) imageHosts.clear();
+      imageHosts.set(host, imageAllowed('https://' + host + '/'));
+    }
+    return imageHosts.get(host);
+  }
+  function imagePath(url) {
+    const simple = /^https:\/\/([^\/?#@:]+)(?=[\/?#]|$)(\/[^?#]*)?/i.exec(url);
+    if (simple) return imageHostAllowed(simple[1]) ? (simple[2] || '/') : null;
+    if (!imageAllowed(url)) return null;
+    return new URL(url).pathname;
+  }
   function images(post) {
     const doc = Park.html.parse(post.content && post.content.rendered || ''), out = [], seen = new Set();
     for (const img of doc.querySelectorAll('img')) {
       const url = Park.html.unescape(img.getAttribute('data-src') || img.getAttribute('src') || '').trim();
-      if (!imageAllowed(url) || !/\.(?:jpe?g|png|webp|gif)$/i.test(new URL(url).pathname)) continue;
-      if (SITE.domain !== 'pixibb.com' && !new URL(url).pathname.includes('/wp-content/uploads/')) continue;
+      const path = imagePath(url);
+      if (path === null || !/\.(?:jpe?g|png|webp|gif)$/i.test(path)) continue;
+      if (SITE.domain !== 'pixibb.com' && !path.includes('/wp-content/uploads/')) continue;
       const width = Number(img.getAttribute('width')) || 0, height = Number(img.getAttribute('height')) || 0;
       if (width && height && Math.max(width, height) < 500 || seen.has(url)) continue;
       seen.add(url);
@@ -260,7 +278,7 @@
     "CosplayTele": "CosplayTele"
   }
 },
-    key: SITE.key, name: SITE.name, version: '0.0.7', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
+    key: SITE.key, name: SITE.name, version: '0.0.8', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
     color: SITE.color, description: SITE.description, homepage: SITE.home, domains: [SITE.domain], language: SITE.language,
     network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: SITE.home + '/'},
     linkPatterns: [SITE.domain.replace(/\./g, '\\.') + '/([^/?#]+)(?:/|[?#]|$)'], idPattern: '^[1-9]\\d{0,14}$',

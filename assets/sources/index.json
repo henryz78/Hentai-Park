@@ -136,7 +136,7 @@
     {
       "key": "pixibb",
       "name": "PixiBB",
-      "version": "0.0.9",
+      "version": "0.0.10",
       "type": "comic",
       "category": "gallery",
       "file": "pixibb.js",
@@ -146,7 +146,7 @@
     {
       "key": "xiuren",
       "name": "秀人网",
-      "version": "0.0.9",
+      "version": "0.0.10",
       "type": "comic",
       "category": "gallery",
       "file": "xiuren.js",
@@ -166,7 +166,7 @@
     {
       "key": "cosplaytele",
       "name": "CosplayTele",
-      "version": "0.0.7",
+      "version": "0.0.8",
       "type": "comic",
       "category": "gallery",
       "file": "cosplaytele.js",
@@ -176,7 +176,7 @@
     {
       "key": "nudecosplay",
       "name": "NudeCosplay",
-      "version": "0.0.7",
+      "version": "0.0.8",
       "type": "comic",
       "category": "gallery",
       "file": "nudecosplay.js",
