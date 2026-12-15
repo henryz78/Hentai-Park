@@ -616,7 +616,7 @@
     {
       "key": "stripchat_asia",
       "name": "Stripchat 亚洲直播",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "type": "video",
       "category": "live",
       "file": "stripchat_asia.js",
