@@ -9,7 +9,9 @@ export function cookieDomainAllowed(domain:string,domains:string[]){
   if(hostAllowed(domain.replace(/^\./,''),domains))return true;
   if(!domain.startsWith('.'))return false;
   const d=domain.slice(1).toLowerCase().replace(/\.$/,'');
-  if(!d.includes('.')||!getPublicSuffix(d))return false;
+  // getPublicSuffix 对 .test/.local/.localhost 等特殊用途后缀会抛异常，一律按不允许处理。
+  let registrable:string|null|undefined;try{registrable=getPublicSuffix(d);}catch{return false;}
+  if(!d.includes('.')||!registrable)return false;
   return domains.some(entry=>{if(entry.startsWith('*.'))return false;const h=entry.toLowerCase().replace(/\.$/,'');return h===d||h.endsWith('.'+d);});
 }
 export const REDIRECT_STATUSES:ReadonlySet<number>=new Set([301,302,303,307,308]);

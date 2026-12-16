@@ -323,7 +323,8 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
         throw failure('CONFIG');
       }
       for (const cookie of storage.cookies) {
-        if (!cookieDomainAllowed(cookie.domain, storageDomains)) throw failure('BLOCKED');
+        // 父域放宽只对来源自己的域名生效；导航域（登录、OAuth 跳转）保持原来的严格匹配。
+        if (!cookieDomainAllowed(cookie.domain, options.domains) && !hostAllowed(cookie.domain.replace(/^\./, ''), storageDomains)) throw failure('BLOCKED');
       }
       for (const item of storage.origins) {
         const url = new URL(item.origin);

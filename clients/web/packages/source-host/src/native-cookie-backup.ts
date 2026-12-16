@@ -1,5 +1,5 @@
 import {Cookie, CookieJar} from 'tough-cookie';
-import {hostAllowed} from './transport-policy.js';
+import {cookieDomainAllowed, hostAllowed} from './transport-policy.js';
 
 // Native v1 parkbak stores host-only and domain cookies in separate files.
 // Parse all entries before use; an orphan host index is benign, a malformed host file is not.
@@ -20,7 +20,8 @@ export function nativeCookieJar(files: unknown, domains: string[]) {
         const cookie=Cookie.parse(parts[1]), created=Number(parts[2]);
         if (!cookie || !Number.isSafeInteger(created) || name !== cookie.key || (cookie.path ?? '/') !== path ||
             (shared ? cookie.domain !== host : cookie.domain != null)) return fail();
-        if (!hostAllowed(host,domains)) continue;
+        // 带 Domain 属性的 Cookie（shared）可能落在已声明主机的父域上，按浏览器语义判断。
+        if (!(shared ? cookieDomainAllowed('.'+host, domains) : hostAllowed(host,domains))) continue;
         if (typeof cookie.maxAge === 'number') {
           const expires = new Date((created + cookie.maxAge)*1000);
           if (!Number.isFinite(expires.getTime())) fail();
