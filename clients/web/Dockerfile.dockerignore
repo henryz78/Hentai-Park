@@ -9,6 +9,7 @@
 !native/*/src/**/*.rs
 !native/park-runtime/src/host.js
 !native/park-ffi/src/confirmation.js
+!native/park-runner/src/js/*.js
 !clients/linux/Cargo.toml
 !clients/linux/src/main.rs
 !native/*/src/**/*.sql
