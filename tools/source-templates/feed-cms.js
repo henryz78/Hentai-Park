@@ -173,7 +173,7 @@
     return {root, blocks, videos};
   }
   Park.register({
-    key: SITE.key, name: SITE.name, version: '0.0.12', minAppVersion: '0.13.6',
+    key: SITE.key, name: SITE.name, version: '0.0.13', minAppVersion: '0.13.6',
     type: 'article', category: 'feed', color: '#488A7B', language: 'zh',
     description: '吃瓜图文，支持分类、标签、搜索与视频',
     i18n: {
@@ -249,7 +249,7 @@
           items.push({id, title, cover: image(card.querySelector('img'), base), mediaKind: 'article'});
         }
         if (!items.length && !doc.querySelector('.pagination, .tag-main-list, .video-list') &&
-            !(search && doc.querySelector('a.category-nav__link, .search-empty, .empty-result'))) throw Park.error('PARSE', '加载失败');
+            !(search && doc.querySelector('a.category-nav__link, .search-empty, .empty-result, .result-nodata'))) throw Park.error('PARSE', '加载失败');
         return {items, page, hasNext: !!doc.querySelector('link[rel="next"], .pagination a.next, a[rel="next"]')};
       }
       for (const card of doc.querySelectorAll('article .post-card')) {
