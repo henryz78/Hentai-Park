@@ -1473,7 +1473,7 @@ export class SourceHost {
       this.registry.bindPluginDirectory(options.pluginDirectory);
       this.journal.bindPluginDirectory(options.pluginDirectory);
     }
-    this.idleMs = options.idleMs ?? 300000;
+    this.idleMs = options.idleMs ?? 90000;
     this.maxSources = options.maxSources ?? 8;
     this.idleTimer = setInterval(() => {
       void this.reapIdle().catch((error) => {
