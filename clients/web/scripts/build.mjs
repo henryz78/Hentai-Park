@@ -1,4 +1,5 @@
 import {buildPolyfills} from './build-polyfills.mjs';
+import {buildGlue} from './build-glue.mjs';
 import { spawnSync } from 'node:child_process';
 import { assertSupportedNode } from './node-version.mjs';
 import { createRequire } from 'node:module';
@@ -65,7 +66,17 @@ if (typesOnly) {
   process.exit(0);
 }
 
+await buildGlue(join(root, 'assets/runtime/runner_glue.js'));
+
 if (!externalDaemon) {
+  // 实验性 Rust 运行器：构建失败不影响主流程（运行时找不到会自动退回 Node 运行器）。
+  const runner = spawnSync('cargo', ['build','--locked','--release','-p','park-runner','--message-format=json-render-diagnostics'], {
+    cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore','pipe','inherit'], maxBuffer: 16 * 1024 * 1024,
+  });
+  const runnerArtifact = runner.status === 0 ? runner.stdout.trim().split('\n').map(line => JSON.parse(line))
+    .find(item => item.target?.name === 'park-runner' && item.executable) : undefined;
+  if (runnerArtifact) await copyFile(runnerArtifact.executable, join(root, 'apps/source-runner/dist', process.platform === 'win32' ? 'park-runner.exe' : 'park-runner'));
+  else console.warn('park-runner 构建失败，已跳过（仍可使用 Node 运行器）。');
   const compiled = spawnSync('cargo', ['build','--locked','--release','-p','park-daemon','--message-format=json-render-diagnostics'], {
     cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore','pipe','inherit'], maxBuffer: 16 * 1024 * 1024,
   });

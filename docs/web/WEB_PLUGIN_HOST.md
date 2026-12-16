@@ -40,3 +40,11 @@ network.confirmation仅执行声明的gate/ready、checkbox、成年日期与确
 浏览器网络请求区分origin会话预热与目标内容：符合条件的同源HTML GET在目标文档完成确认并消费已加载页面，目标异步gate/ready仍有界等待。首页不必具有目标的业务就绪标记；确认已导航到目标时直接复用，并在首次目标传输保留允许的请求头。POST、HEAD、API敏感头、base64和资源请求保持fetch语义，不为通过门控重放副作用；资源凭据隔离不随文档导航分支扩大。
 
 原生请求统一补缺省User-Agent，按大小写无关检查保留插件显式值。整合浏览器工作器从已锁定Playwright的Chromium元数据生成桌面UA，原生、普通与持久化受控浏览器使用同一身份，不硬编码浏览器版本或额外启动探测浏览器。独立SourceHost未整合浏览器时使用公开软件标识。媒体、图片、直播与模型流共用缺省头规则，但不因此导入来源账号、Cookie或跨源授权；公开UA与敏感凭据的重定向策略仍分开处理。
+
+## 实验性 Rust 插件运行器
+
+默认仍用 Node 运行器（每个插件一个 Node 进程，内嵌 QuickJS-WASM）。设置环境变量 `PARK_RUNNER=rust` 后，宿主改为启动 `native/park-runner`（rquickjs，原生 QuickJS），协议与 Node 运行器完全相同，单个插件进程内存约为原来的 1/4。
+
+- 可执行文件由 `scripts/build.mjs` 构建并复制到 `apps/source-runner/dist/park-runner`（Docker 镜像同理）；也可用 `PARK_RUNNER_BIN` 指定路径。找不到可执行文件或 `assets/runtime/runner_glue.js` 时自动退回 Node 运行器。
+- 清单规范化、调用映射、错误规范等逻辑仍是同一份 TypeScript（`apps/source-runner/src/glue.ts`），由 `scripts/build-glue.mjs` 打包为 `runner_glue.js`，在独立的受信 QuickJS 上下文中执行，与插件上下文只交换 JSON 字符串。
+- Linux 上插件加载完成后进入沙箱（Landlock 禁止读写文件与联网，seccomp 禁止联网/启动程序/ptrace 等），`PARK_RUNNER_SANDBOX=off` 可关闭，仅用于排错。Windows/macOS 目前没有沙箱，所以这些平台不要启用。

@@ -1,0 +1,28 @@
+[package]
+name = "park-runner"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Web 端插件运行器的 Rust 实现：每个插件一个进程，协议与 apps/source-runner 相同"
+
+[dependencies]
+rquickjs = "0.14"
+serde_json = { version = "1", features = ["preserve_order"] }
+base64 = "0.22"
+encoding_rs = "0.8"
+sha1 = "0.10"
+sha2 = "0.10"
+md-5 = "0.10"
+hmac = "0.12"
+aes = "0.8"
+aes-gcm = "0.10"
+hex = "0.4"
+getrandom = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4"
+seccompiler = "0.5"
+libc = "0.2"
+
+[target.'cfg(any(target_os = "android", target_vendor = "apple"))'.dependencies]
+rquickjs = { version = "0.14", features = ["bindgen"] }

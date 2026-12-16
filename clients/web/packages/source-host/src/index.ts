@@ -2,6 +2,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import dns from 'node:dns/promises';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import https from 'node:https';
 import { createRequire } from 'node:module';
@@ -726,7 +727,14 @@ export class SourceRunnerClient {
         directory = parent;
       }
     }
-    const child = spawn(
+    // 实验：PARK_RUNNER=rust 时用 Rust 运行器（native/park-runner）执行插件，协议与 Node 运行器相同；找不到可执行文件或胶水脚本时自动退回 Node 运行器。
+    const rustRunner = process.env.PARK_RUNNER === 'rust'
+      ? [process.env.PARK_RUNNER_BIN, join(dirname(this.runnerPath), 'park-runner' + (process.platform === 'win32' ? '.exe' : ''))]
+        .find((candidate): candidate is string => !!candidate && existsSync(candidate) && existsSync(join(dirname(runtime), 'runner_glue.js')))
+      : undefined;
+    const child = rustRunner
+      ? spawn(rustRunner, ['--plugin', this.sourcePath, '--runtime', runtime], { stdio: ['pipe', 'pipe', 'pipe'], env: {}, windowsHide: true })
+      : spawn(
       process.execPath,
       [
         '--permission',
