@@ -22,6 +22,7 @@ import {
   type PluginError,
   type PluginManifest,
 } from '@hentai-park/source-contract';
+import { backgroundRead } from './background-read.js';
 import { chatRequest, connectChat, validateChatUrl, type ChatConnection, type ChatEvent } from './chat-network.js';
 import { challengePage, firewallPage, responseChallenge } from './challenge.js';
 import { unwrapHlsResource } from './hls-envelope.js';
@@ -33,6 +34,7 @@ import { requestPinnedStream } from './stream.js';
 import { cookieDomainAllowed, hostAllowed, mediaRequestHeaders, redirectRequest, REDIRECT_STATUSES } from './transport-policy.js';
 import { configureSourceUserAgent, getSourceUserAgent, withDefaultUserAgent } from './user-agent.js';
 
+export { backgroundRead } from './background-read.js';
 export { nativeCookieJar } from './native-cookie-backup.js';
 export {
   challengePage,
@@ -667,6 +669,7 @@ export const verificationPage = Symbol('verificationPage');
 export interface VerificationPage { source: string; url: string; artifact: string }
 
 interface Pending {
+  background?: boolean;
   searchDeadlineAt?: number;
   challengeDeadlineAt?: number;
   challengeUrl?: string;
@@ -834,13 +837,14 @@ export class SourceRunnerClient {
             request.body == null && request.bodyBase64 == null && !request.connectAddress;
           if (pending && !read) pending.unsafe = true;
           this.network.set(msg.id, { controller, invocationId });
-          void this.broker
-            .request({
-              ...msg.request,
-              signal: controller.signal,
-              searchDeadlineAt: pending?.searchDeadlineAt,
-              challengeDeadlineAt: pending?.challengeDeadlineAt,
-            })
+          // 后台标记只跟随发起这次调用的请求；运行进程的输出回调可能继承了别的请求的上下文，所以每次都重新设定。
+          const send = () => this.broker!.request({
+            ...msg.request!,
+            signal: controller.signal,
+            searchDeadlineAt: pending?.searchDeadlineAt,
+            challengeDeadlineAt: pending?.challengeDeadlineAt,
+          });
+          void (pending?.background ? backgroundRead.run(true, send) : backgroundRead.exit(send))
             .then(
               (result) => {
                 if (pending && read) pending.lastDocument = result.url;
@@ -913,7 +917,7 @@ export class SourceRunnerClient {
       const budgetMs = Math.min(Math.max(Number.isFinite(timeoutMs) ? timeoutMs : 45000, 1), 300000);
       const deadlineAt = Date.now() + Math.ceil(budgetMs);
       const timer = setTimeout(() => stop('TIMEOUT'), budgetMs);
-      this.pending.set(id, { resolve: done, reject, timer, signal, cancel, searchDeadlineAt, challengeDeadlineAt: searchDeadlineAt ?? deadlineAt });
+      this.pending.set(id, { resolve: done, reject, timer, signal, cancel, searchDeadlineAt, challengeDeadlineAt: searchDeadlineAt ?? deadlineAt, background: backgroundRead.getStore() === true });
       signal?.addEventListener('abort', cancel, { once: true });
       this.write(child, JSON.stringify({ id, method, params, deadlineAt }) + '\n');
     });

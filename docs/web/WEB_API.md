@@ -54,7 +54,7 @@
 
 `filter-options` body 为 `{scope:'feed'|'search',feed?,filter,keyword?,values?}`；`values` 只含该动态项声明的直接父条件。缺失父条件、未声明项、越界字段或非法输入不能调用任意插件方法。返回 `{items:[{value:string|number,label,color?}],requestId}`，最多 500 个不重名候选；失败保留稳定错误，不静默截断。缓存按源版本、scope、feed/关键词、筛选项及父条件区分，最多保留两分钟；只读查询不发送业务变更事件。控件取消过时请求，上级变化清除下级，支持加载失败重试，数字值保持数字。
 
-`GET /works` 在提供 source 时通过真实 feed 分页，接受 `feed` 与 JSON 编码的 `filters={...options,common?}`；搜索同样在 filters 中承载 common。宿主调用前将 common 提升到插件请求的 `common`，其维度、范围与排序必须由当前 feed 或 `searchCommonFilters` 声明，不能向未声明来源传递。游标绑定源版本、目录、完整条件及分页大小，条件变化须重新开始。
+`GET /works` 在提供 source 时通过真实 feed 分页，接受 `feed` 与 JSON 编码的 `filters={...options,common?}`；搜索同样在 filters 中承载 common。宿主调用前将 common 提升到插件请求的 `common`，其维度、范围与排序必须由当前 feed 或 `searchCommonFilters` 声明，不能向未声明来源传递。游标绑定源版本、目录、完整条件及分页大小，条件变化须重新开始。首页自动加载附带 `background=true`：这类读取不为站点启动浏览器，已有共享浏览器时照常复用，没有时返回 `VERIFICATION_REQUIRED`，用户手动重试（不带该参数）才启动浏览器。
 
 榜单查询参数为 `{source,board,options?,cursor?,limit?}`，options 是 JSON 编码选择。返回条目包含 `{source,rank,title,kind,workId?,url?,keyword?}`；只有作品持久化为 works，人物、卖家、分类不能伪造作品身份。页面保留原名次和指标；作品打开详情，人物/分类按真实 keyword 或名称搜索并保留原站入口，卖家仅保留原站。动态选项经真实 runner 的 `rankingOptions` 加载，分页与选项/版本绑定，非法值或源失败不能伪装为空榜单。
 

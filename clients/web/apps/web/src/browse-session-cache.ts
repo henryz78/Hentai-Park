@@ -177,7 +177,7 @@ export class BrowseSession {
       this.hydrated = true;
       this.update({...this.snapshot,loading:!more,loadingMore:more,error:undefined,paused:false});
       const page = await scheduled(request.signal, () => api.works(
-        {source:this.source,feed:this.feed,filters:this.filters,limit:20,cursor:cursor ?? undefined},
+        {source:this.source,feed:this.feed,filters:this.filters,limit:20,cursor:cursor ?? undefined,background:!manual && !more},
         AbortSignal.any([request.signal,AbortSignal.timeout(50000)])));
       if (!current()) return;
       if (!more) {

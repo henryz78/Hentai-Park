@@ -25,7 +25,7 @@ import {registerSourceManagementRoutes} from './source-management.js';
 import {registerDataRoutes,markContentRead,subscriptionUnread} from './data-service.js';
 import {dirname,join} from 'node:path';
 import {validatePrivateState} from '@hentai-park/source-host';
-import {HostError} from '@hentai-park/source-host';
+import {HostError,backgroundRead} from '@hentai-park/source-host';
 import {isSourceKey,toPluginError} from '@hentai-park/source-contract';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
@@ -445,7 +445,7 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
             if(query.category!==undefined||query.order!==undefined)throw bad('Use feed filters for source browsing');
             const limit=query.limit===undefined?24:integer(query.limit,'limit',1,200);let filters:Record<string,unknown>|undefined;
             if(query.filters!==undefined){try{const parsed=JSON.parse(stringValue(query.filters,'filters',16384));if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error();filters=parsed;}catch{throw bad('filters must be a JSON object');}}
-            const result=await catalog.browse({source,limit,link:query.link===undefined?undefined:stringValue(query.link,'link',8192),feed:query.feed===undefined?undefined:stringValue(query.feed,'feed',128),filters,cursor:query.cursor===undefined?undefined:stringValue(query.cursor,'cursor',256)},signal(request));
+            const browse=()=>catalog.browse({source,limit,link:query.link===undefined?undefined:stringValue(query.link,'link',8192),feed:query.feed===undefined?undefined:stringValue(query.feed,'feed',128),filters,cursor:query.cursor===undefined?undefined:stringValue(query.cursor,'cursor',256)},signal(request));const result=await(query.background==='true'?backgroundRead.run(true,browse):browse());
             return {...result,items:presentWorks(request,visible(result.items)),...(result.sections?{sections:result.sections.map(section=>({...section,items:presentWorks(request,visible(section.items))}))}:{}),requestId:request.id};
           }
           if(query.feed!==undefined||query.filters!==undefined)throw bad('Source is required for feed filters');

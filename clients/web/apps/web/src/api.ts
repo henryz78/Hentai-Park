@@ -714,11 +714,12 @@ export const api = {
       filters?: string;
       cursor?: string;
       limit?: number;
+      background?: boolean;
     } = {},
     signal?: AbortSignal,
   ) =>
     request<ApiEnvelope<ApiWork> & { sections?: Array<{ key: string; title: string; items: ApiWork[] }> }>(
-      '/api/v1/works' + query(params),
+      '/api/v1/works' + query({ ...params, background: params.background ? 'true' : undefined }),
       { signal },
     ),
   rankings: (

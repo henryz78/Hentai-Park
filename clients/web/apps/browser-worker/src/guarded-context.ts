@@ -7,6 +7,7 @@ import {
   redirectRequest,
   hostAllowed,
   cookieDomainAllowed,
+  backgroundRead,
   type NetworkRequest,
   type NetworkResponse,
 } from '@hentai-park/source-host';
@@ -180,6 +181,8 @@ async function acquireSharedBrowser(executablePath?: string, webSocket?: WebSock
       entry = undefined;
     }
     if (!entry) {
+      // 首页后台读取不负责启动浏览器，交给用户手动重试。
+      if (backgroundRead.getStore()) throw failure('VERIFICATION_REQUIRED');
       const tunnel = await createBrowserTunnel(webSocket);
       try {
         const browser = await chromium.launch({
