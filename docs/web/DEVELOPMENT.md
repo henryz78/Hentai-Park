@@ -53,7 +53,7 @@ docker compose -f clients/web/compose.yaml -f clients/web/compose.build.yaml up 
 
 ## Fork 自用镜像（GHCR）
 
-`web-image-ghcr.yml` 面向没有 Docker Hub 密钥的 fork：往 `claude/**` 分支推送并改动 `clients/web`、`assets`、`native` 或根 `Cargo.*` 时自动构建，也可在 Actions 页面手动运行（可勾选 `latest`，或把 `platforms` 改为只构建 `amd64`）。推送 `web-v*` 标签同样会构建并更新 `latest`。
+`web-image-ghcr.yml` 面向没有 Docker Hub 密钥的 fork：往 `web` 或 `claude/**` 分支推送并改动 `clients/web`、`assets`、`native` 或根 `Cargo.*` 时自动构建，也可在 Actions 页面手动运行（可勾选 `latest`，或把 `platforms` 改为只构建 `amd64`）。推送 `web-v*` 标签同样会构建并更新 `latest`。
 
 - amd64 与 arm64 各在原生机器上构建（不走模拟），带构建缓存，之后合并成一个多架构镜像，推送到 `ghcr.io/<账号>/hentai-park-web`，标签为 `sha-<提交前 7 位>` 和分支名。仓库变量 `WEB_IMAGE_PLATFORMS` 可设默认架构，例如只填 `amd64`。
 - 只需要 `GITHUB_TOKEN` 的 `packages: write`，不读取任何仓库密钥。首次推送后，如果包已存在而被拒绝（`permission_denied: write_package`），在包设置的 “Manage Actions access” 里给本仓库 Write 权限。

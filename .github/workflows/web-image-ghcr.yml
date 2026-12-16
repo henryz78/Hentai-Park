@@ -4,7 +4,7 @@ name: Web 镜像（GHCR）
 # 仓库变量 WEB_IMAGE_PLATFORMS 或手动运行时的 platforms 可改为只构建 amd64。
 on:
   push:
-    branches: ['claude/**']
+    branches: ['web', 'claude/**']
     tags: ['web-v*']
     paths:
       - 'clients/web/**'
