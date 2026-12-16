@@ -43,7 +43,7 @@ network.confirmation仅执行声明的gate/ready、checkbox、成年日期与确
 
 ## 实验性 Rust 插件运行器
 
-默认仍用 Node 运行器（每个插件一个 Node 进程，内嵌 QuickJS-WASM）。设置环境变量 `PARK_RUNNER=rust` 后，宿主改为启动 `native/park-runner`（rquickjs，原生 QuickJS），协议与 Node 运行器完全相同，单个插件进程内存约为原来的 1/4。
+源码直接运行时默认仍用 Node 运行器（每个插件一个 Node 进程，内嵌 QuickJS-WASM）；Linux Docker 镜像默认设置了 `PARK_RUNNER=rust`，需要退回时设 `PARK_RUNNER=node`。设置 `PARK_RUNNER=rust` 后，宿主改为启动 `native/park-runner`（rquickjs，原生 QuickJS），协议与 Node 运行器完全相同，单个插件进程内存约为原来的 1/4。
 
 - 可执行文件由 `scripts/build.mjs` 构建并复制到 `apps/source-runner/dist/park-runner`（Docker 镜像同理）；也可用 `PARK_RUNNER_BIN` 指定路径。找不到可执行文件或 `assets/runtime/runner_glue.js` 时自动退回 Node 运行器。
 - 清单规范化、调用映射、错误规范等逻辑仍是同一份 TypeScript（`apps/source-runner/src/glue.ts`），由 `scripts/build-glue.mjs` 打包为 `runner_glue.js`，在独立的受信 QuickJS 上下文中执行，与插件上下文只交换 JSON 字符串。

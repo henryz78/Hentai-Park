@@ -25,7 +25,7 @@ RUN CI=true pnpm install --prod --frozen-lockfile --offline
 FROM ${BASE_IMAGE} AS runtime
 ARG TARGETARCH
 ARG APT_MIRROR=""
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=8787 DATA_DIR=/data DOWNLOAD_DIR=/data/downloads WEB_SESSION_MODE=server PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
+ENV PARK_RUNNER=rust NODE_ENV=production HOST=0.0.0.0 PORT=8787 DATA_DIR=/data DOWNLOAD_DIR=/data/downloads WEB_SESSION_MODE=server PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
 WORKDIR /app/clients/web
 COPY --from=build /app/pubspec.yaml /app/pubspec.yaml
 COPY --from=build /app/clients/web/.nvmrc ./.nvmrc
