@@ -270,19 +270,16 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
     var dataSavingMode by mutableStateOf(data.optString("dataSavingMode", "off"))
         private set
     val dataSaver get() = dataSavingMode != "off"
-    var expandedDomains by mutableStateOf(data.optJSONArray("homeExpandedDomains").strings().toSet())
-        private set
-    var hiddenHomeSources by mutableStateOf(data.optJSONArray("homeHiddenSources").strings().toSet())
-        private set
-    private val homeEdits = kotlinx.coroutines.sync.Mutex()
+    private fun sectionSelection(name: String) =
+        HomeSectionSelection(data.optJSONArray(name).strings().toSet()) { id, enabled ->
+            withContext(Dispatchers.IO) { store.setHomeMembership(name, id, enabled) }
+        }
+    private val expanded = sectionSelection("homeExpandedDomains")
+    private val hidden = sectionSelection("homeHiddenSources")
+    val expandedDomains get() = expanded.selected
+    val hiddenHomeSources get() = hidden.selected
     suspend fun toggleHomeSection(id: String, domain: Boolean) {
-        homeEdits.lock()
-        try {
-            val current = if (domain) expandedDomains else hiddenHomeSources
-            val next = if (id in current) current - id else current + id
-            save(if (domain) "homeExpandedDomains" else "homeHiddenSources", org.json.JSONArray(next.toList()))
-            if (domain) expandedDomains = next else hiddenHomeSources = next
-        } finally { homeEdits.unlock() }
+        (if (domain) expanded else hidden).toggle(id)
     }
     var homeDimension by mutableStateOf(data.optString("homeDimension").takeIf { it in dimensionLabels } ?: "all")
         private set
@@ -817,8 +814,8 @@ class MainActivity : ComponentActivity() {
                             val actions = rememberCoroutineScope()
                             OnboardingFrame(prefs,if (prefs.fullOnboarding) 0 else null, "HentaiPark",
                                 prefs.tr("这里的内容来自第三方站点，可能包含成人内容。继续前请确认：你已年满 18 周岁（或所在地区的法定成年年龄），并且在你所在的地区浏览此类内容是合法的。"),
+                                secondary = { OnboardingSecondary(prefs.tr("退出"), !saving) { finish() } },
                                 actions = {
-                                    OnboardingSecondary(prefs.tr("退出")) { finish() }
                                     OnboardingPrimary(prefs.tr("我已成年，继续"), !saving) {
                                         saving = true
                                         actions.launch {

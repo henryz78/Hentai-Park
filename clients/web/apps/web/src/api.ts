@@ -214,7 +214,31 @@ export type MediaChoiceItem = {
   mediaAuthorization: MediaTokenRequest;
   mirrorAuthorizations?: MediaTokenRequest[];
 };
+export type LocalPage = { index: number; url: string; transform?: ImageTransform };
+export type OfflineContent = {
+  source: string;
+  workId: string;
+  chapterId: string;
+  mediaKind: MediaKind;
+  textOffset?: number;
+  pageProgress?: number;
+  videoPosition?: number;
+  version?: number;
+  totalCount?: number;
+  incomplete?: boolean;
+  previewOnly?: boolean;
+  blocks?: Array<{ type: 'text'; text: string } | { type: 'image'; url: string } | { type: 'video'; url: string }>;
+  pages: LocalPage[];
+  mediaUrl?: string;
+  volumes?: Array<{ volume: number; url: string }>;
+  paragraphs?: string[];
+  files: Array<{ id: number; url: string; kind: string }>;
+};
+
 export type ReaderPayload = ApiChapter & {
+  offlineCandidate?: boolean;
+  offlineContent?: OfflineContent;
+  offlineFallback?: boolean;
   workTitle: string;
   category: string;
   format?: string;
@@ -607,6 +631,37 @@ function bytesToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+async function loadReader(
+  source: string, workId: string, chapterId: string, signal: AbortSignal | undefined, showBlocked: boolean, preferOffline: boolean,
+): Promise<ReaderPayload> {
+  const path = '/api/v1/reader/' + [source, workId, chapterId].map(enc).join('/');
+  const load = (prefer: boolean) => request<ReaderPayload>(
+    path + query({ showBlocked: showBlocked ? 'true' : undefined, preferOffline: prefer ? 'true' : undefined }), { signal },
+  );
+  const candidate = await load(preferOffline);
+  if (!candidate.offlineCandidate || !candidate.offlineTaskId) return candidate;
+  try {
+    const local = await request<OfflineContent>('/api/v1/offline/' + enc(candidate.offlineTaskId), { signal });
+    signal?.throwIfAborted();
+    if (local.incomplete || local.previewOnly) return load(false);
+    const valid = local.mediaKind === 'novel' ? local.paragraphs?.length
+      : local.mediaKind === 'article' ? local.blocks?.length
+      : local.mediaKind === 'comic' ? local.pages?.length : local.mediaUrl;
+    if (valid && local.source === source && local.workId === workId && local.chapterId === chapterId) {
+      return {
+        ...candidate, offlineContent: local, mediaKind: local.mediaKind,
+        version: local.version ?? candidate.version, paragraphs: local.paragraphs,
+        pageProgress: local.pageProgress ?? candidate.pageProgress,
+        textLength: local.paragraphs?.join('\n').length, textOffset: local.textOffset ?? candidate.textOffset,
+      };
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof ApiError && [401, 403, 423].includes(error.status)) throw error;
+  }
+  return { ...await load(false), offlineFallback: true };
+}
+
 export const api = {
   activity: () => request('/api/v1/session/activity', { method: 'POST' }),
   session: {
@@ -760,17 +815,8 @@ export const api = {
       '/api/v1/articles/' + [source, workId, 'media', mediaId].map(enc).join('/') + (showBlocked ? '?showBlocked=true' : ''),
       { signal },
     ),
-  reader: (source: string, workId: string, chapterId: string, signal?: AbortSignal, showBlocked = false) =>
-    request<ReaderPayload>(
-      '/api/v1/reader/' +
-        enc(source) +
-        '/' +
-        enc(workId) +
-        '/' +
-        enc(chapterId) +
-        query({ showBlocked: showBlocked ? 'true' : undefined }),
-      { signal },
-    ),
+  reader: (source: string, workId: string, chapterId: string, signal?: AbortSignal, showBlocked = false, preferOffline = true) =>
+    loadReader(source, workId, chapterId, signal, showBlocked, preferOffline),
   library: (params: { cursor?: string; limit?: number } = {}) =>
     request<ApiEnvelope<LibraryEntry>>('/api/v1/library' + query(params)),
   similarFavorite: (source: string, workId: string, signal?: AbortSignal) =>
@@ -1032,11 +1078,15 @@ export const api = {
     }),
 };
 
-export async function allPages<T>(load: (params: { cursor?: string; limit: number }) => Promise<ApiEnvelope<T>>) {
+export async function allPages<T>(
+  load: (params: { cursor?: string; limit: number }) => Promise<ApiEnvelope<T>>,
+  signal?: AbortSignal,
+) {
   const items: T[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
   do {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const page = await load({ cursor, limit: 200 });
     items.push(...page.items);
     const next = page.page?.nextCursor;
@@ -1077,10 +1127,15 @@ export function subscribeEvents(onEvent: (event: DomainEvent) => void, signal?: 
         signal: active.signal,
       });
       if (response.status === 423) {
+        if (current === generation) active = undefined;
         if (typeof window !== 'undefined') window.dispatchEvent(new Event('hp:app-locked'));
         return;
       }
-      if (response.status === 401) window.dispatchEvent(new Event('hp:unauthorized'));
+      if (response.status === 401) {
+        if (current === generation) active = undefined;
+        if (typeof window !== 'undefined') window.dispatchEvent(new Event('hp:unauthorized'));
+        return;
+      }
       if (!response.ok || !response.body) throw new Error(t('事件连接失败（') + response.status + '）');
       retry = 500;
       const reader = response.body.getReader();
@@ -1171,6 +1226,7 @@ export function subscribeEvents(onEvent: (event: DomainEvent) => void, signal?: 
     signal?.removeEventListener('abort', stop);
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', reconnect);
+      window.removeEventListener('hp:resume-read', reconnect);
       window.removeEventListener('pageshow', reconnect);
       window.removeEventListener('pagehide', suspend);
       document.removeEventListener('visibilitychange', reconnect);
@@ -1179,6 +1235,7 @@ export function subscribeEvents(onEvent: (event: DomainEvent) => void, signal?: 
   signal?.addEventListener('abort', stop, { once: true });
   if (typeof window !== 'undefined') {
     window.addEventListener('online', reconnect);
+    window.addEventListener('hp:resume-read', reconnect);
     window.addEventListener('pageshow', reconnect);
     window.addEventListener('pagehide', suspend);
     document.addEventListener('visibilitychange', reconnect);

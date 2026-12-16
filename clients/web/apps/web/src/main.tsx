@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -30,6 +31,7 @@ import {
   currentRoute,
   navigateClick,
   routes,
+  settingsSectionTitles,
   type Route,
 } from './app/app-context.js';
 import { AppLockGate } from './app-lock.js';
@@ -52,14 +54,14 @@ import {
 } from './native.js';
 import { PageHeader, errorMessage, useAsync, useServerVersion } from './page-ui.js';
 import { DiscoverPage } from './pages/discover-page.js';
-import { OfflinePage } from './data-controls.js';
-import { DownloadsPage } from './pages/downloads-page.js';
-import { LibraryPage } from './pages/library-page.js';
 import { CommentLinkDestination } from './content-controls.js';
 import { PreferenceSettingsContext as PreferenceContext, PreferencesProvider, usePreferences } from './preferences.js';
-import { SettingsPage, settingsSectionTitles } from './settings-page.js';
 
 /* Route-level React.lazy code splitting for secondary/heavy views */
+const OfflinePage = lazy(() => import('./data-controls.js').then((m) => ({ default: m.OfflinePage })));
+const DownloadsPage = lazy(() => import('./pages/downloads-page.js').then((m) => ({ default: m.DownloadsPage })));
+const LibraryPage = lazy(() => import('./pages/library-page.js').then((m) => ({ default: m.LibraryPage })));
+const SettingsPage = lazy(() => import('./settings-page.js').then((m) => ({ default: m.SettingsPage })));
 const SearchPage = lazy(() => import('./pages/search-page.js').then((m) => ({ default: m.SearchPage })));
 const ReverseSearch = lazy(() => import('./pages/search-page.js').then((m) => ({ default: m.ReverseSearch })));
 const SourcePage = lazy(() => import('./pages/source-page.js').then((m) => ({ default: m.SourcePage })));
@@ -261,6 +263,10 @@ function SessionGate() {
 
 function WebOnboarding({ initial, session, onComplete }: { initial: Record<string, unknown>; session: Session; onComplete: () => void }) {
   const [step, setStep] = useState<'privacy' | 'interests'>('privacy');
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+  }, [step]);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ message: string; categories: string[] } | null>(null);
   const [blur, setBlur] = useState(initial.coverBlur === true);
@@ -314,92 +320,109 @@ function WebOnboarding({ initial, session, onComplete }: { initial: Record<strin
 
   return (
     <main className="session-gate">
-      <section className="session-panel">
-        <div className="session-brand">
-          <img src={appIcon} alt="" />
-          <strong>HentaiPark</strong>
-        </div>
-        <nav className="onboarding-steps" aria-label={t('设置分组')}>
-          <span aria-current={step === 'privacy' ? 'step' : undefined}>{t('隐私与安全')}</span>
-          <span aria-current={step === 'interests' ? 'step' : undefined}>{t('首页内容')}</span>
-        </nav>
-        {step === 'privacy' ? (
-          <>
-            <h1>{t('隐私与安全')}</h1>
-            <p>{t('先确认封面和应用锁偏好，之后可在“我的”中随时修改。')}</p>
-            <label className="settings-toggle">
-              <span>{t('模糊封面')}</span>
-              <input type="checkbox" role="switch" checked={blur} onChange={(event) => setBlur(event.target.checked)} />
-            </label>
-            <label className="settings-toggle">
-              <span>{t('启用应用锁')}</span>
-              <input type="checkbox" role="switch" checked={lock} disabled={busy} onChange={(event) => {
-                setLock(event.target.checked);
-                setPinError('');
-                setPin('');
-              }} />
-            </label>
-            {showPin && (
-              <label>
-                {t('设置应用锁 PIN（推荐）')}
-                <input type="password" autoComplete="new-password" minLength={4} maxLength={64}
-                  placeholder={t('至少 4 位字符')} value={pin} disabled={busy}
-                  onChange={(event) => setPin(event.target.value)} />
+      <section className="session-panel onboarding-panel">
+        <div className="onboarding-body" key={step}>
+          <div className="session-brand">
+            <img src={appIcon} alt="" />
+            <strong>HentaiPark</strong>
+          </div>
+          <nav className="onboarding-steps" aria-label={t('设置分组')}>
+            <span aria-current={step === 'privacy' ? 'step' : undefined}>{t('隐私与安全')}</span>
+            <span aria-current={step === 'interests' ? 'step' : undefined}>{t('首页内容')}</span>
+          </nav>
+          <h1 ref={heading} tabIndex={-1}>{step === 'privacy' ? t('隐私与安全') : t('首页内容')}</h1>
+          {step === 'privacy' ? (
+            <>
+              <p>{t('先确认封面和应用锁偏好，之后可在“我的”中随时修改。')}</p>
+              <label className="settings-toggle">
+                <span>{t('模糊封面')}</span>
+                <input type="checkbox" role="switch" checked={blur} disabled={busy} onChange={(event) => setBlur(event.target.checked)} />
               </label>
+              <label className="settings-toggle">
+                <span>{t('启用应用锁')}</span>
+                <input type="checkbox" role="switch" checked={lock} disabled={busy} onChange={(event) => {
+                  setLock(event.target.checked);
+                  setPinError('');
+                  setPin('');
+                }} />
+              </label>
+              {showPin && (
+                <label>
+                  {t('设置应用锁 PIN（推荐）')}
+                  <input type="password" autoComplete="new-password" minLength={4} maxLength={64}
+                    placeholder={t('至少 4 位字符')} value={pin} disabled={busy}
+                    onChange={(event) => setPin(event.target.value)} />
+                </label>
+              )}
+            </>
+          ) : (
+            <>
+              <p>{t('选择后会用于发现页的默认内容分类；也可以跳过。')}</p>
+              <div className="onboarding-selection">
+                <button type="button" className="chip" disabled={busy} onClick={() => {
+                  setFailure(null);
+                  setCategories(categories.length === domainOrder.length ? [] : [...domainOrder]);
+                }}>
+                  {categories.length === domainOrder.length ? t('取消全选') : t('全选')}
+                </button>
+                <span role="status">{t('已选 {count}', { count: categories.length })}</span>
+              </div>
+              <div className="multi-pill-group">
+                {domainOrder.map((category) => {
+                  const checked = categories.includes(category);
+                  return (
+                    <button
+                      key={category}
+                      type="button"
+                      className={`chip ${checked ? 'active' : ''}`}
+                      aria-pressed={checked}
+                      disabled={busy}
+                      onClick={() => {
+                        setFailure(null);
+                        setCategories((current) =>
+                          current.includes(category) ? current.filter((item) => item !== category) : [...current, category]
+                        );
+                      }}
+                    >
+                      {t(categoryLabels[category] ?? category)}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+        <footer className="onboarding-footer">
+          {pinError && <StatusMessage tone="danger" title={t('操作未完成，请重试。')}>{pinError}</StatusMessage>}
+          {failure ? (
+            <StatusMessage tone="danger" title={t('操作未完成，请重试。')}>
+              {failure.message}
+              <button className="chip" disabled={busy} onClick={() => void finish(failure.categories)}>
+                {t('重试')}
+              </button>
+            </StatusMessage>
+          ) : null}
+          <div className="action-row">
+            {step === 'privacy' ? (
+              <button className="primary-link" disabled={busy || (needsPin && pin.trim().length < 4)} onClick={() => void continuePrivacy()}>
+                {t('继续')}
+              </button>
+            ) : (
+              <>
+                <button className="chip" disabled={busy} onClick={() => { setFailure(null); setStep('privacy'); }}>
+                  {t('上一步')}
+                </button>
+                <button className="chip" disabled={busy} onClick={() => void finish([])}>
+                  {t('跳过')}
+                </button>
+                <button className="primary-link" disabled={busy || categories.length === 0}
+                  onClick={() => void finish(categories.length === domainOrder.length ? [] : categories)}>
+                  {busy ? t('正在保存') : t('完成')}
+                </button>
+              </>
             )}
-            {pinError && <StatusMessage tone="danger" title={t('操作未完成，请重试。')}>{pinError}</StatusMessage>}
-            <button className="primary-link" disabled={busy || (needsPin && pin.trim().length < 4)} onClick={() => void continuePrivacy()}>
-              {t('继续')}
-            </button>
-          </>
-        ) : (
-          <>
-            <h1>{t('首页内容')}</h1>
-            <p>{t('选择后会用于发现页的默认内容分类；也可以跳过。')}</p>
-            <div className="multi-pill-group" style={{ marginBottom: 20 }}>
-              {domainOrder.map((category) => {
-                const checked = categories.includes(category);
-                return (
-                  <button
-                    key={category}
-                    type="button"
-                    className={`chip ${checked ? 'active' : ''}`}
-                    aria-pressed={checked}
-                    disabled={busy}
-                    onClick={() => {
-                      setFailure(null);
-                      setCategories((current) =>
-                        current.includes(category) ? current.filter((item) => item !== category) : [...current, category]
-                      );
-                    }}
-                  >
-                    {t(categoryLabels[category] ?? category)}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="action-row">
-              <button className="chip" disabled={busy} onClick={() => { setFailure(null); setStep('privacy'); }}>
-                {t('上一步')}
-              </button>
-              <button className="chip" disabled={busy} onClick={() => void finish([])}>
-                {t('跳过')}
-              </button>
-              <button className="primary-link" disabled={busy || categories.length === 0}
-                onClick={() => void finish(categories.length === domainOrder.length ? [] : categories)}>
-                {busy ? t('正在保存') : t('完成')}
-              </button>
-            </div>
-          </>
-        )}
-        {failure ? (
-          <StatusMessage tone="danger" title={t('操作未完成，请重试。')}>
-            {failure.message}
-            <button className="chip" disabled={busy} onClick={() => void finish(failure.categories)}>
-              {t('重试')}
-            </button>
-          </StatusMessage>
-        ) : null}
+          </div>
+        </footer>
       </section>
     </main>
   );
@@ -410,11 +433,15 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
   const preferences = usePreferences();
   const sourceNameVersion = useServerVersion(['plugin.installed','account.updated','sync.required']);
   const sourceNameState = useAsync(() => allPages(api.sources), [], undefined, { refreshKey: sourceNameVersion });
-  const sourceNames = Object.fromEntries(
-    (sourceNameState.data ?? []).map((item) => [
-      item.source,
-      pluginText(item.manifest ?? {}, String(item.manifest?.name ?? item.source)),
-    ]),
+  const sourceNames = useMemo(
+    () =>
+      Object.fromEntries(
+        (sourceNameState.data ?? []).map((item) => [
+          item.source,
+          pluginText(item.manifest ?? {}, String(item.manifest?.name ?? item.source)),
+        ]),
+      ),
+    [sourceNameState.data, language],
   );
   const [categoryAttempt, setCategoryAttempt] = useState(0);
   const categoryVersion = useServerVersion(['collection.changed', 'backup.restored', 'sync.required']);
@@ -422,11 +449,17 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
     (signal) => request<{ items: LibraryCategory[] }>('/api/v1/categories', { signal }),
     [], undefined, { refreshKey: categoryVersion + categoryAttempt },
   );
-  const items = categories.data?.items ?? [];
-  const categoryCatalog = {
-    items, names: Object.fromEntries(items.map(({ id, name }) => [id, name])),
-    loading: categories.loading, error: categories.error, retry: () => setCategoryAttempt(value => value + 1),
-  };
+  const retryCategories = useCallback(() => setCategoryAttempt((value) => value + 1), []);
+  const categoryCatalog = useMemo(() => {
+    const items = categories.data?.items ?? [];
+    return {
+      items,
+      names: Object.fromEntries(items.map(({ id, name }) => [id, name])),
+      loading: categories.loading,
+      error: categories.error,
+      retry: retryCategories,
+    };
+  }, [categories.data, categories.loading, categories.error, retryCategories]);
 
   const [location, setLocation] = useState(currentRoute());
   const shared = useSharedState();
@@ -656,7 +689,6 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
       ) {
         return;
       }
-      sharedStateStore.setState((value) => value);
       schedule();
     };
 
@@ -1145,21 +1177,27 @@ function RouterSwitch({
       ) : null}
       {mountedRoots.library ? (
         <KeepAliveView active={isLibraryRoot} storageKey="/library" incognito={incognito}>
-          <LibraryPage
-            navigate={navigate}
-            view={params.get('view') === 'recent' ? 'recent' : 'favorites'}
-            category={params.get('category') ?? ''}
-          />
+          <Suspense fallback={<StatusMessage title={t('正在加载')} />}>
+            <LibraryPage
+              navigate={navigate}
+              view={params.get('view') === 'recent' ? 'recent' : 'favorites'}
+              category={params.get('category') ?? ''}
+            />
+          </Suspense>
         </KeepAliveView>
       ) : null}
       {mountedRoots.downloads ? (
         <KeepAliveView active={isDownloadsRoot} storageKey="/downloads" incognito={incognito}>
-          <DownloadsPage active={isDownloadsRoot} navigate={navigate} />
+          <Suspense fallback={<StatusMessage title={t('正在加载')} />}>
+            <DownloadsPage active={isDownloadsRoot} navigate={navigate} />
+          </Suspense>
         </KeepAliveView>
       ) : null}
       {mountedRoots.settings ? (
         <KeepAliveView active={isSettingsRoot} storageKey="/settings" incognito={incognito}>
-          <SettingsPage navigate={navigate} />
+          <Suspense fallback={<StatusMessage title={t('正在加载')} />}>
+            <SettingsPage navigate={navigate} />
+          </Suspense>
         </KeepAliveView>
       ) : null}
 
