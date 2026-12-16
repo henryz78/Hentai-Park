@@ -1,0 +1,155 @@
+name: Web 镜像（GHCR）
+# 通用的 Web 镜像构建：不需要任何额外密钥，镜像推送到当前仓库所属账号的 GHCR。
+# 默认同时构建 amd64 和 arm64（各自在原生机器上构建，不走模拟）。
+# 仓库变量 WEB_IMAGE_PLATFORMS 或手动运行时的 platforms 可改为只构建 amd64。
+on:
+  push:
+    branches: ['claude/**']
+    tags: ['web-v*']
+    paths:
+      - 'clients/web/**'
+      - 'assets/**'
+      - 'native/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/web-image-ghcr.yml'
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: '构建的架构，逗号分隔。留空使用仓库变量 WEB_IMAGE_PLATFORMS，再留空则 amd64,arm64'
+        type: string
+        default: ''
+      latest:
+        description: '同时更新 latest 标签'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: web-image-ghcr-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tags: ${{ steps.meta.outputs.tags }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+      revision: ${{ steps.meta.outputs.revision }}
+    steps:
+      - id: meta
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHA: ${{ github.sha }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          VAR_PLATFORMS: ${{ vars.WEB_IMAGE_PLATFORMS }}
+          WANT_LATEST: ${{ inputs.latest }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${OWNER,,}/hentai-park-web"
+          slug=$(printf '%s' "$REF_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^[-.]+//; s/-+$//' | cut -c1-100)
+          tags="$image:sha-${SHA::7}"
+          [[ -n "$slug" ]] && tags="$tags,$image:$slug"
+          if [[ "$REF_TYPE" == tag ]] || [[ "$WANT_LATEST" == "true" ]]; then tags="$tags,$image:latest"; fi
+          platforms="${INPUT_PLATFORMS:-${VAR_PLATFORMS:-amd64,arm64}}"
+          include=()
+          IFS=, read -ra list <<< "$platforms"
+          for arch in "${list[@]}"; do
+            arch="${arch// /}"
+            case "$arch" in
+              amd64) include+=('{"arch":"amd64","runner":"ubuntu-24.04"}') ;;
+              arm64) include+=('{"arch":"arm64","runner":"ubuntu-24.04-arm"}') ;;
+              *) echo "不支持的架构：$arch" >&2; exit 1 ;;
+            esac
+          done
+          [[ ${#include[@]} -gt 0 ]]
+          matrix="{\"include\":[$(IFS=,; echo "${include[*]}")]}"
+          {
+            printf 'image=%s\n' "$image"
+            printf 'tags=%s\n' "$tags"
+            printf 'matrix=%s\n' "$matrix"
+            printf 'revision=%s\n' "$SHA"
+          } >> "$GITHUB_OUTPUT"
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: clients/web/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.title=HentaiPark Web
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.revision }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          cache-from: type=gha,scope=web-ghcr-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=web-ghcr-${{ matrix.arch }}
+      - env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          mkdir -p web-digests
+          printf '%s\n' "$DIGEST" > "web-digests/$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-ghcr-digest-${{ matrix.arch }}
+          path: web-digests/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      TAGS: ${{ needs.prepare.outputs.tags }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'web-ghcr-digest-*', merge-multiple: true, path: web-digests}
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 合并各架构并打标签
+        run: |
+          set -euo pipefail
+          sources=()
+          for file in web-digests/*; do
+            digest=$(cat "$file")
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            sources+=("$IMAGE@$digest")
+          done
+          IFS=, read -ra tags <<< "$TAGS"
+          targets=()
+          for tag in "${tags[@]}"; do targets+=(--tag "$tag"); done
+          docker buildx imagetools create "${targets[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "${tags[0]}"
