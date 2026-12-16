@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import type { Browser, BrowserContext, BrowserType, Page } from 'playwright';
 import dns from 'node:dns/promises';
 import { isAbsolute } from 'node:path';
 import {
@@ -106,8 +106,15 @@ interface SharedBrowserEntry {
  * 它的 `sec-ch-ua` 请求头带 HeadlessChrome 品牌，不发 Accept-Language，`navigator.plugins` 为空，
  * 在 Cloudflare 验证中被拒绝的概率明显更高。始终回落到完整 Chromium（新 headless），与 playwrightFactory 一致。
  */
-function resolveChromiumExecutable(executablePath?: string): string {
-  return executablePath || process.env.PLAYWRIGHT_EXECUTABLE_PATH || chromium.executablePath();
+async function resolveChromiumExecutable(executablePath?: string): Promise<string> {
+  return executablePath || process.env.PLAYWRIGHT_EXECUTABLE_PATH || (await loadChromium()).executablePath();
+}
+
+/** Playwright 加载后常驻约 70 MB，所以到第一次真要启动 Chromium 时才加载。 */
+let chromiumLoading: Promise<BrowserType> | undefined;
+function loadChromium(): Promise<BrowserType> {
+  chromiumLoading ??= import('playwright').then((module) => module.chromium, (error) => { chromiumLoading = undefined; throw error; });
+  return chromiumLoading;
 }
 
 const sharedBrowsers = new Map<string, SharedBrowserEntry>();
@@ -185,9 +192,9 @@ async function acquireSharedBrowser(executablePath?: string, webSocket?: WebSock
       if (backgroundRead.getStore()) throw failure('VERIFICATION_REQUIRED');
       const tunnel = await createBrowserTunnel(webSocket);
       try {
-        const browser = await chromium.launch({
+        const browser = await (await loadChromium()).launch({
           headless: true,
-          executablePath: resolveChromiumExecutable(executablePath),
+          executablePath: await resolveChromiumExecutable(executablePath),
           ...tunnel.launchOptions(CHROMIUM_STEALTH_ARGS),
         });
         entry = { browser, tunnel, refs: 0 };
@@ -303,9 +310,9 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
         tunnel = dedicatedTunnel;
       }
     } else if (!options.userDataDirectory) {
-      dedicatedBrowser = await chromium.launch({
+      dedicatedBrowser = await (await loadChromium()).launch({
         headless: true,
-        executablePath: resolveChromiumExecutable(options.executablePath),
+        executablePath: await resolveChromiumExecutable(options.executablePath),
         args: CHROMIUM_STEALTH_ARGS,
       });
     }
@@ -352,9 +359,9 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
       const launchNetwork = tunnel
         ? tunnel.launchOptions(CHROMIUM_STEALTH_ARGS)
         : { args: CHROMIUM_STEALTH_ARGS };
-      context = await chromium.launchPersistentContext(options.userDataDirectory, {
+      context = await (await loadChromium()).launchPersistentContext(options.userDataDirectory, {
         headless: true,
-        executablePath: resolveChromiumExecutable(options.executablePath),
+        executablePath: await resolveChromiumExecutable(options.executablePath),
         ...launchNetwork,
         serviceWorkers: 'block',
         acceptDownloads: false,

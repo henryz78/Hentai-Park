@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { serverOrigin, SessionConfigError, validateCredential } from '../apps/api/dist/session.js';
 import { prepareWebVolume } from '../apps/api/dist/web-volume.js';
@@ -23,7 +24,6 @@ import {
   BrowserWorker,
   BrowserNetworkExecutor,
   playwrightFactory,
-  checkPlaywrightEnvironment,
 } from '../apps/browser-worker/dist/index.js';
 import {
   WorkerScheduler,
@@ -32,6 +32,18 @@ import {
 } from '../apps/task-worker/dist/index.js';
 
 export { SessionConfigError };
+
+// 启动时的浏览器环境检查放到一次性子进程里做：加载 Playwright 会让主进程常驻多占约 70 MB，而多数时候根本不会用到浏览器。
+function checkBrowserEnvironment() {
+  const module = new URL('../apps/browser-worker/dist/index.js', import.meta.url).href;
+  const script = `import(${JSON.stringify(module)}).then(m=>m.checkPlaywrightEnvironment({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH})).then(()=>process.exit(0),()=>process.exit(1))`;
+  return new Promise((resolveCheck) => {
+    const child = spawn(process.execPath, ['-e', script], { stdio: 'ignore', env: process.env, windowsHide: true });
+    const timer = setTimeout(() => { child.kill(); resolveCheck(false); }, 30000);
+    child.once('error', () => { clearTimeout(timer); resolveCheck(false); });
+    child.once('exit', (code) => { clearTimeout(timer); resolveCheck(code === 0); });
+  });
+}
 export const root = fileURLToPath(new URL('../', import.meta.url));
 
 export async function createRuntime(config = {}) {
@@ -135,12 +147,7 @@ export async function createRuntime(config = {}) {
     browser = new BrowserWorker(() =>
       playwrightFactory({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH, headless: true }),
     );
-    let browserState = 'ready';
-    try {
-      await checkPlaywrightEnvironment({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH });
-    } catch {
-      browserState = 'unavailable';
-    }
+    const browserState = (await checkBrowserEnvironment()) ? 'ready' : 'unavailable';
 
     db = new AppDatabase(database);
     volumeKey.bind(db.db);
