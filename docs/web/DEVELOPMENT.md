@@ -51,6 +51,15 @@ docker compose -f clients/web/compose.yaml -f clients/web/compose.build.yaml up 
 
 构建任务仅需仓库读取权限。发布任务在 `release` 环境中读取 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`，目标镜像由仓库变量 `DOCKERHUB_IMAGE` 指定。稳定版发布版本号和 `latest` 标签，每个构建附源码提交标签；固定部署产物使用镜像 digest。
 
+## Fork 自用镜像（GHCR）
+
+`web-image-ghcr.yml` 面向没有 Docker Hub 密钥的 fork：往 `claude/**` 分支推送并改动 `clients/web`、`assets`、`native` 或根 `Cargo.*` 时自动构建，也可在 Actions 页面手动运行（可勾选 `latest`，或把 `platforms` 改为只构建 `amd64`）。推送 `web-v*` 标签同样会构建并更新 `latest`。
+
+- amd64 与 arm64 各在原生机器上构建（不走模拟），带构建缓存，之后合并成一个多架构镜像，推送到 `ghcr.io/<账号>/hentai-park-web`，标签为 `sha-<提交前 7 位>` 和分支名。仓库变量 `WEB_IMAGE_PLATFORMS` 可设默认架构，例如只填 `amd64`。
+- 只需要 `GITHUB_TOKEN` 的 `packages: write`，不读取任何仓库密钥。首次推送后，如果包已存在而被拒绝（`permission_denied: write_package`），在包设置的 “Manage Actions access” 里给本仓库 Write 权限。
+- 包默认私有；部署机拉取私有包需用只勾选 `read:packages` 的令牌登录，公开包不需要。镜像只含代码，不含数据卷和密钥。
+- 它与官方的 `web-release.yml`（Docker Hub，默认分支手动发布）互不影响。
+
 ## 工程文档
 
 [架构](WEB_ARCHITECTURE.md) · [API](WEB_API.md) · [数据](WEB_DATA.md) · [插件宿主](WEB_PLUGIN_HOST.md) · [浏览器行为](WEB_NATIVE_BEHAVIOR.md) · [功能](WEB_FEATURES.md) · [验证方法](ACCEPTANCE.md)
