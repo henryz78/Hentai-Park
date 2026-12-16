@@ -979,6 +979,12 @@ interface RunnerEntry {
   active: number;
 }
 
+/** 读取资源相关的环境变量：非数字或越界时回到默认值，避免配置错误让服务起不来。 */
+function envNumber(name: string, fallback: number, min: number, max: number): number {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value >= min && value <= max ? Math.floor(value) : fallback;
+}
+
 export class SourceHost {
   private idleTimer?: ReturnType<typeof setInterval>;
   private mutation: Promise<unknown> = Promise.resolve();
@@ -1473,8 +1479,8 @@ export class SourceHost {
       this.registry.bindPluginDirectory(options.pluginDirectory);
       this.journal.bindPluginDirectory(options.pluginDirectory);
     }
-    this.idleMs = options.idleMs ?? 90000;
-    this.maxSources = options.maxSources ?? 8;
+    this.idleMs = options.idleMs ?? envNumber('PARK_SOURCE_IDLE_SECONDS', 90, 10, 3600) * 1000;
+    this.maxSources = options.maxSources ?? envNumber('PARK_SOURCE_POOL_SIZE', 8, 2, 24);
     this.idleTimer = setInterval(() => {
       void this.reapIdle().catch((error) => {
         if (this.options.onError) this.options.onError(error);

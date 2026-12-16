@@ -56,7 +56,14 @@ const failure = (code: string) =>
     retryable: ['NETWORK', 'TIMEOUT', 'RATE_LIMITED'].includes(code),
   });
 
-const MAX_ACTIVE_CONTEXTS = 16;
+/** 读取资源相关的环境变量：非数字或越界时回到默认值。 */
+function envNumber(name: string, fallback: number, min: number, max: number): number {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value >= min && value <= max ? Math.floor(value) : fallback;
+}
+
+const MAX_ACTIVE_CONTEXTS = envNumber('PARK_BROWSER_MAX_PAGES', 16, 1, 64);
+const BROWSER_IDLE_MS = envNumber('PARK_BROWSER_IDLE_SECONDS', 120, 10, 3600) * 1000;
 let activeContexts = 0;
 const contextWaiters: Array<{ wake: () => void; cancel: () => void }> = [];
 
@@ -228,7 +235,7 @@ async function acquireSharedBrowser(executablePath?: string, webSocket?: WebSock
           if (current.refs === 0) {
             current.idleTimer = setTimeout(() => {
               void withSharedLock(() => closeIdleBrowser(key, current)).catch(() => {});
-            }, 2 * 60 * 1000);
+            }, BROWSER_IDLE_MS);
             current.idleTimer.unref();
           }
         });
