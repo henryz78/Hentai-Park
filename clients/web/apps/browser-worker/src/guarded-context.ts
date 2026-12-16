@@ -6,6 +6,7 @@ import {
   validateNetworkUrl,
   redirectRequest,
   hostAllowed,
+  cookieDomainAllowed,
   type NetworkRequest,
   type NetworkResponse,
 } from '@hentai-park/source-host';
@@ -322,7 +323,7 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
         throw failure('CONFIG');
       }
       for (const cookie of storage.cookies) {
-        if (!hostAllowed(cookie.domain.replace(/^\./, ''), storageDomains)) throw failure('BLOCKED');
+        if (!cookieDomainAllowed(cookie.domain, storageDomains)) throw failure('BLOCKED');
       }
       for (const item of storage.origins) {
         const url = new URL(item.origin);
@@ -339,7 +340,7 @@ export async function createGuardedContext(options: GuardedContextOptions): Prom
         }
       }
     }
-    if (options.cookies?.some((cookie) => !hostAllowed(cookie.domain.replace(/^\./, ''), options.domains))) {
+    if (options.cookies?.some((cookie) => !cookieDomainAllowed(cookie.domain, options.domains))) {
       throw failure('BLOCKED');
     }
 

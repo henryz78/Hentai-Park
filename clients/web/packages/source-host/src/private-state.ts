@@ -1,6 +1,6 @@
 import { CookieJar } from 'tough-cookie';
 import type { PluginManifest } from '@hentai-park/source-contract';
-import { hostAllowed } from './transport-policy.js';
+import { cookieDomainAllowed, hostAllowed } from './transport-policy.js';
 
 export interface PrivateStateOptions { includeAccounts?: boolean; includeCookies?: boolean; }
 const invalid = (message: string, code = 'CONFIG') => Object.assign(new Error(message), { code, retryable: false });
@@ -77,7 +77,7 @@ export function validatePrivateState(manifest: PluginManifest, payload: unknown,
     const cookies = jar.serializeSync()!.cookies;
     if (cookies.length > 1000) throw invalid('too many private cookies');
     for (const cookie of cookies) {
-      if (typeof cookie.domain !== 'string' || !hostAllowed(cookie.domain.replace(/^\./, ''), manifest.domains)) throw invalid('private backup contains out of source cookies', 'BLOCKED');
+      if (typeof cookie.domain !== 'string' || !cookieDomainAllowed((cookie.hostOnly ? '' : '.') + cookie.domain.replace(/^\./, ''), manifest.domains)) throw invalid('private backup contains out of source cookies', 'BLOCKED');
     }
   }
 }

@@ -3,6 +3,7 @@ import dns from 'node:dns/promises';
 import {
   validateNetworkUrl,
   hostAllowed,
+  cookieDomainAllowed,
   responseChallenge,
   type SourceBrowserExecutor,
   type SourceBrowserInput,
@@ -356,7 +357,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
       await validateNetworkUrl(response.url, allowedResourceDomains, lookup);
       const cookies = imageSession
         ? (await resSession.guarded.context.cookies([origin.href])).filter((cookie) =>
-            hostAllowed(cookie.domain.replace(/^\./, ''), manifest.domains),
+            cookieDomainAllowed(cookie.domain, manifest.domains),
           )
         : undefined;
       return {
@@ -693,7 +694,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
       if (remaining) throw challengeFailure(remaining, 'completed-document');
       await validateNetworkUrl(response.url, manifest.domains, lookup);
       const cookies = (await guarded.context.cookies()).filter((cookie) =>
-        hostAllowed(cookie.domain.replace(/^\./, ''), manifest.domains),
+        cookieDomainAllowed(cookie.domain, manifest.domains),
       );
       if (session) session.cookies = cookieKey(cookies);
       succeeded = true;

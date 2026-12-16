@@ -1,8 +1,17 @@
 import type {PluginManifest} from '@hentai-park/source-contract';
+import {getPublicSuffix} from 'tough-cookie';
 import type {NetworkRequest} from './index.js';
 const blocked=(message:string)=>Object.assign(new Error(message),{code:'BLOCKED',statusCode:400,publicError:true,causeCategory:'source',retryable:false});
 const config=(message:string)=>Object.assign(new Error(message),{code:'CONFIG',statusCode:400,publicError:true,causeCategory:'source',retryable:false});
 export function hostAllowed(host:string,domains:string[]){const h=host.toLowerCase().replace(/\.$/,'');return domains.some(entry=>{const d=entry.replace(/^\*\./,'').toLowerCase().replace(/\.$/,'');return entry.startsWith('*.')?h.endsWith('.'+d)&&h.split('.').length===d.split('.').length+1:h===d||h.endsWith('.'+d);});}
+/** Cookie 的作用域是否落在插件声明的站点内。带点的域 Cookie 若覆盖已声明主机的父域（如声明 www.example.org、Cookie 域 .example.org），浏览器本来就会发给该主机，所以允许；公共后缀和通配声明不放宽。 */
+export function cookieDomainAllowed(domain:string,domains:string[]){
+  if(hostAllowed(domain.replace(/^\./,''),domains))return true;
+  if(!domain.startsWith('.'))return false;
+  const d=domain.slice(1).toLowerCase().replace(/\.$/,'');
+  if(!d.includes('.')||!getPublicSuffix(d))return false;
+  return domains.some(entry=>{if(entry.startsWith('*.'))return false;const h=entry.toLowerCase().replace(/\.$/,'');return h===d||h.endsWith('.'+d);});
+}
 export const REDIRECT_STATUSES:ReadonlySet<number>=new Set([301,302,303,307,308]);
 const REDIRECT_HEADERS=new Set(['user-agent','accept','accept-language','accept-encoding','range','cache-control','pragma']);
 /** Applies before every redirected transfer; destination authorization still runs per hop. */

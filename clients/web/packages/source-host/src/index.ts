@@ -30,7 +30,7 @@ import { validatePrivateState, validateSourceSettings, type PrivateStateOptions 
 import { siteRequestHeaders, importCookieHeader } from './private-state.js';
 import { configureHttpProxy, connectPinnedTunnel, hasHttpProxy, pinnedProxyAgent } from './proxy.js';
 import { requestPinnedStream } from './stream.js';
-import { hostAllowed, mediaRequestHeaders, redirectRequest, REDIRECT_STATUSES } from './transport-policy.js';
+import { cookieDomainAllowed, hostAllowed, mediaRequestHeaders, redirectRequest, REDIRECT_STATUSES } from './transport-policy.js';
 import { configureSourceUserAgent, getSourceUserAgent, withDefaultUserAgent } from './user-agent.js';
 
 export { nativeCookieJar } from './native-cookie-backup.js';
@@ -46,6 +46,7 @@ export {
   getSourceUserAgent,
   hasHttpProxy,
   hostAllowed,
+  cookieDomainAllowed,
   mediaRequestHeaders,
   redirectRequest,
   REDIRECT_STATUSES,
@@ -1002,7 +1003,7 @@ export class SourceHost {
     }
     for (const [id, c] of final) {
       const domain = c.domain.replace(/^\./, '');
-      if (!hostAllowed(domain, manifest.domains)) continue;
+      if (!cookieDomainAllowed(c.domain, manifest.domains)) continue;
       if (current && (!isDeepStrictEqual(current.get(id), before.get(id)) || isDeepStrictEqual(before.get(id), c))) continue;
       jar.setCookieSync(
         new Cookie({
@@ -1943,7 +1944,7 @@ export class SourceHost {
     const state = await this.privateState(source);
     for (const c of cookies) {
       const domain = c.domain.replace(/^\./, '');
-      if (!hostAllowed(domain, r.manifest.domains)) continue;
+      if (!cookieDomainAllowed(c.domain, r.manifest.domains)) continue;
       const cookie = new Cookie({
         key: c.name,
         value: c.value,
@@ -1999,7 +2000,7 @@ export class SourceHost {
     }> = [];
     for (const value of state.jar.serializeSync()!.cookies) {
       const cookie = Cookie.fromJSON(value);
-      if (!cookie?.domain || !hostAllowed(cookie.domain, manifest.domains)) continue;
+      if (!cookie?.domain || !cookieDomainAllowed((cookie.hostOnly ? '' : '.') + cookie.domain, manifest.domains)) continue;
       const expires = cookie.expiryTime() ?? Infinity;
       if (expires <= Date.now()) continue;
       cookies.push({
@@ -2469,7 +2470,7 @@ export class SourceHost {
     if (options.includeCookies && value.cookies !== undefined) {
       next.jar = CookieJar.deserializeSync(value.cookies as Parameters<typeof CookieJar.deserializeSync>[0]);
       for (const cookie of next.jar.serializeSync()!.cookies) {
-        if (typeof cookie.domain !== 'string' || !hostAllowed(cookie.domain.replace(/^\./, ''), record.manifest.domains)) {
+        if (typeof cookie.domain !== 'string' || !cookieDomainAllowed((cookie.hostOnly ? '' : '.') + cookie.domain.replace(/^\./, ''), record.manifest.domains)) {
           throw new HostError('BLOCKED', 'private backup contains out of source cookies');
         }
       }

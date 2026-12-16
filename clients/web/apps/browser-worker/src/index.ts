@@ -8,7 +8,7 @@ export { fetchBrowserResource } from './resource-fetch.js';
 import { randomUUID } from 'node:crypto';
 import dns from 'node:dns/promises';
 import { access } from 'node:fs/promises';
-import { NetworkBroker, hostAllowed, isPrivateAddress, redirectRequest, validateNetworkUrl } from '@hentai-park/source-host';
+import { NetworkBroker, cookieDomainAllowed, isPrivateAddress, redirectRequest, validateNetworkUrl } from '@hentai-park/source-host';
 import { toAbortError } from '@hentai-park/source-contract';
 import type { PluginManifest, NetworkConfirmation } from '@hentai-park/source-contract';
 import type { NetworkRequest, NetworkResponse } from '@hentai-park/source-host';
@@ -612,7 +612,7 @@ export class BrowserSession {
     if (this.webVideoActive) throw new BrowserWorkerError('BLOCKED', 'web player Cookie export is forbidden');
     if (!this.context?.cookies) throw new BrowserWorkerError('ENVIRONMENT', 'browser cookie extraction is unavailable');
     return (await this.context.cookies()).filter((cookie) =>
-      hostAllowed(cookie.domain.replace(/^\./, ''), this.manifest.domains),
+      cookieDomainAllowed(cookie.domain, this.manifest.domains),
     );
   }
 
@@ -623,7 +623,7 @@ export class BrowserSession {
     if (
       !Array.isArray(cookies) ||
       cookies.length > 1000 ||
-      cookies.some((cookie) => !cookie || typeof cookie.domain !== 'string' || !hostAllowed(cookie.domain.replace(/^\./, ''), this.manifest.domains))
+      cookies.some((cookie) => !cookie || typeof cookie.domain !== 'string' || !cookieDomainAllowed(cookie.domain, this.manifest.domains))
     ) {
       throw new BrowserWorkerError('BLOCKED', 'Cookie is outside source domains');
     }

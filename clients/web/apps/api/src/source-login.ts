@@ -4,6 +4,7 @@ import { createGuardedContext, type GuardedPageContext, type GuardedContextOptio
 import {
   // 限制目标及导入的 Cookie 归属。
   hostAllowed,
+  cookieDomainAllowed,
   // 判断当前主文档是否仍显示挑战或拒绝访问。
   responseChallenge,
   // 读取插件宿主附带、不会被 JSON 序列化的验证上下文。
@@ -214,7 +215,7 @@ export class SourceLogins {
         const account = session.manifest.account;
         const url = new URL(account.cookieUrl ?? account.loginUrl!);
         const cookies = (await session.context.context.cookies([url.href])).filter((c) =>
-          hostAllowed(c.domain.replace(/^\./, ''), session.manifest.domains) && Boolean(c.value),
+          cookieDomainAllowed(c.domain, session.manifest.domains) && Boolean(c.value),
         );
         const hasRequiredCookies =
           (account.requiredCookies ?? []).length > 0 &&
@@ -339,7 +340,7 @@ export class SourceLogins {
           throw fail('CONFIRM_REQUIRED', 409);
         }
         const cookies = (await session.context.context.cookies()).filter((c) =>
-          hostAllowed(c.domain.replace(/^\./, ''), session.manifest.domains),
+          cookieDomainAllowed(c.domain, session.manifest.domains),
         );
         // 其他子域或路径的同名 Cookie 无法证明当前文档已通过原站确认。
         if (declaration?.requiredCookies?.length) {
@@ -381,12 +382,12 @@ export class SourceLogins {
       }
       // Filter strictly to declared source domains (ignore third-party OAuth cookies left in the browser context)
       const cookies = (await session.context.context.cookies([...cookieUrls])).filter((cookie) =>
-        hostAllowed(cookie.domain.replace(/^\./, ''), session.manifest.domains),
+        cookieDomainAllowed(cookie.domain, session.manifest.domains),
       );
       if (cookies.length > 1000) throw fail('CONFIG');
       const values: Record<string, string> = {};
       for (const cookie of await session.context.context.cookies([url.href])) {
-        if (hostAllowed(cookie.domain.replace(/^\./, ''), session.manifest.domains) && cookie.value) {
+        if (cookieDomainAllowed(cookie.domain, session.manifest.domains) && cookie.value) {
           values[cookie.name] = cookie.value;
         }
       }
