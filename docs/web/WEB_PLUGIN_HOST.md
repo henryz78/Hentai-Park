@@ -58,8 +58,8 @@ network.confirmation仅执行声明的gate/ready、checkbox、成年日期与确
 | `PARK_RUNNER` | 源码运行为 Node，Linux Docker 镜像为 `rust` | `rust` / `node` | 选择插件运行器；找不到 `park-runner` 时自动退回 Node |
 | `PARK_SOURCE_IDLE_SECONDS` | 90 | 10–3600 | 插件进程空闲多久后退出（每 30 秒检查一次） |
 | `PARK_SOURCE_POOL_SIZE` | 8 | 2–24 | 常驻插件进程的软上限（硬上限为它的 3 倍，且不低于 16） |
-| `PARK_BROWSER_MAX_PAGES` | 16 | 1–64 | 同时打开的浏览器页面数，超过的排队（队列超过 64 个会返回 `RATE_LIMITED`） |
-| `PARK_BROWSER_IDLE_SECONDS` | 120 | 10–3600 | 共享 Chromium 没有页面使用后多久关闭 |
+| `PARK_BROWSER_MAX_PAGES` | 16 | 4–64 | 同时打开的浏览器页面数，超过的排队（队列超过 64 个会返回 `RATE_LIMITED`）。每个站用完后页面还会保留 60 秒用于复用验证状态，占着名额，所以不要设得太小（VPS 实测设为 2 时第 3 个浏览器站点会超时） |
+| `PARK_BROWSER_IDLE_SECONDS` | 120 | 10–3600 | 共享 Chromium 没有页面使用后多久关闭。从页面保留的 60 秒结束后才开始计时，所以实际关闭时间约为“这个值 + 60 秒”（默认约 3 分钟） |
 
 场景建议：
 

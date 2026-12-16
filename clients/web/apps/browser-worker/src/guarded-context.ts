@@ -62,7 +62,7 @@ function envNumber(name: string, fallback: number, min: number, max: number): nu
   return Number.isFinite(value) && value >= min && value <= max ? Math.floor(value) : fallback;
 }
 
-const MAX_ACTIVE_CONTEXTS = envNumber('PARK_BROWSER_MAX_PAGES', 16, 1, 64);
+const MAX_ACTIVE_CONTEXTS = envNumber('PARK_BROWSER_MAX_PAGES', 16, 4, 64);
 const BROWSER_IDLE_MS = envNumber('PARK_BROWSER_IDLE_SECONDS', 120, 10, 3600) * 1000;
 let activeContexts = 0;
 const contextWaiters: Array<{ wake: () => void; cancel: () => void }> = [];
