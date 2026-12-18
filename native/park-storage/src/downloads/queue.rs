@@ -284,6 +284,7 @@ pub fn record_failure(
     source: &str,
     work: &str,
     selection: Option<&Value>,
+    error: &str,
 ) -> Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let uid = format!("{source}:{work}");
@@ -291,7 +292,7 @@ pub fn record_failure(
     let current = queued(&t) && selection.is_none_or(|choice| t["videoSelection"] == *choice);
     if current {
         t["status"] = Value::from(4);
-        t["error"] = Value::Null;
+        t["error"] = Value::from(error);
         tx.execute(
             "UPDATE download_tasks SET json=? WHERE uid=?",
             params![t.to_string(), uid],
@@ -299,6 +300,42 @@ pub fn record_failure(
     }
     tx.commit()?;
     Ok(current)
+}
+
+/// 传输中的计数独立于已落盘的章节，重试时按实际复用的文件重新计算。
+pub fn record_progress(
+    db: &mut Connection,
+    source: &str,
+    work: &str,
+    chapter: &str,
+    selection: Option<&Value>,
+    done: u64,
+    total: u64,
+    bytes: u64,
+) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let uid = format!("{source}:{work}");
+    let (_, mut row) = task(&tx, &uid, source, work)?;
+    if !queued(&row)
+        || selection.is_some_and(|choice| row["videoSelection"] != *choice)
+        || !row["chapters"]
+            .as_array()
+            .is_some_and(|cs| cs.iter().any(|c| c["id"] == chapter))
+        || row["completed"]
+            .as_array()
+            .is_some_and(|cs| cs.iter().any(|c| c == chapter))
+    {
+        return Err(Error::Unavailable);
+    }
+    row["transfer"] = serde_json::json!({
+        "chapter": chapter, "done": done, "total": total, "bytes": bytes
+    });
+    tx.execute(
+        "UPDATE download_tasks SET json=? WHERE uid=?",
+        params![row.to_string(), uid],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 /// 文件已完整同步后才添加到 completed。重启可重用已写文件，部分章节不会标成完成。
 pub fn finish_chapter(
@@ -348,6 +385,7 @@ pub fn finish_chapter(
     if finished {
         t["status"] = Value::from(3);
     }
+    t.as_object_mut().ok_or(Error::Invalid)?.remove("transfer");
     t["total"] = Value::from(total);
     t["done"] = Value::from(count);
     t["error"] = Value::Null;

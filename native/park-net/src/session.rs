@@ -150,8 +150,18 @@ impl SiteWindow {
         }
         Ok(seed_entries(&snapshot, &self.domains))
     }
+    pub fn login_cookies(
+        &self,
+        url: &Url,
+    ) -> Result<std::collections::BTreeMap<String, String>, Error> {
+        if !self.login || !self.allowed(url) {
+            return Err(Error::Blocked);
+        }
+        self.session.cookies(url, &self.domains)
+    }
+
     pub fn finish_login(&self, url: &Url, cookies: &[String]) -> Result<(), Error> {
-        self.finish(url, cookies, None)
+        self.finish(url, cookies, None, &[])
     }
 
     pub fn finish_verification(
@@ -160,6 +170,16 @@ impl SiteWindow {
         cookies: &[String],
         user_agent: &str,
     ) -> Result<(), Error> {
+        self.finish_checked_verification(url, cookies, user_agent, &[])
+    }
+
+    pub fn finish_checked_verification(
+        &self,
+        url: &Url,
+        cookies: &[String],
+        user_agent: &str,
+        required: &[String],
+    ) -> Result<(), Error> {
         if user_agent.is_empty()
             || user_agent.len() > 1024
             || !user_agent.bytes().all(|b| (32..127).contains(&b))
@@ -167,7 +187,44 @@ impl SiteWindow {
             return Err(Error::Blocked);
         }
         let ua = http::HeaderValue::from_str(user_agent).map_err(|_| Error::Blocked)?;
-        self.finish(url, cookies, Some(ua))
+        self.finish(url, cookies, Some(ua), required)
+    }
+
+    pub fn verification_cookies_ready(
+        &self,
+        url: &Url,
+        cookies: &[String],
+        required: &[String],
+    ) -> bool {
+        self.verification_snapshot(url, cookies, required)
+            .is_ok_and(|snapshot| snapshot.is_some())
+    }
+
+    fn verification_snapshot(
+        &self,
+        url: &Url,
+        cookies: &[String],
+        required: &[String],
+    ) -> Result<Option<CookieStore>, Error> {
+        if !self.login || !self.allowed(url) || !self.active() || cookies.len() > 1024 {
+            return Err(Error::Blocked);
+        }
+        let mut incoming = CookieStore::default();
+        for line in cookies {
+            let raw = parse_webview_cookie(url, &self.domains, line.as_str())?;
+            incoming.insert_raw(&raw, url).map_err(|_| Error::Blocked)?;
+        }
+        if !required.is_empty() {
+            let active = incoming.matches(url);
+            if required.iter().any(|name| {
+                !active
+                    .iter()
+                    .any(|cookie| cookie.name() == name && !cookie.value().is_empty())
+            }) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(incoming))
     }
 
     fn finish(
@@ -175,6 +232,7 @@ impl SiteWindow {
         url: &Url,
         cookies: &[String],
         agent: Option<http::HeaderValue>,
+        required: &[String],
     ) -> Result<(), Error> {
         if !self.login || !self.allowed(url) || cookies.len() > 1024 {
             return Err(Error::Blocked);
@@ -184,11 +242,9 @@ impl SiteWindow {
         if !self.active() {
             return Err(Error::Cancelled);
         }
-        let mut incoming = CookieStore::default();
-        for line in cookies {
-            let raw = parse_webview_cookie(url, &self.domains, line.as_str())?;
-            incoming.insert_raw(&raw, url).map_err(|_| Error::Blocked)?;
-        }
+        let incoming = self
+            .verification_snapshot(url, cookies, required)?
+            .ok_or(Error::Blocked)?;
         let mut next = state.jar.clone();
         let mut seen = snapshot.clone();
         // 当前地址可见的旧条目才可删除；另一网络请求已改动的条目不能被旧窗口覆盖。

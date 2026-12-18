@@ -114,6 +114,8 @@ Park.register({
 
 初次最多顯示 20 筆。`reverseSearchMore(continuation)` 依需要解析其餘候選，續載資料僅留在本次查詢的記憶體。瀏覽器上傳由 `reverseSearchResult(page)` 解析同一站點工作階段的結果；只允許已宣告網域、HTTPS 和 443 埠。插件不得保存上傳圖片、回應或憑證，也不得寫入日誌。
 
+Android 和 Windows 可在第二個參數傳入 `{batchSize: 20}`。每批回傳累計的 `{matches, continuation}`，保留既有順序，最後一批回傳完整陣列。沒有第二個參數時仍回傳完整陣列。服務提供的間接連結以 `indirect: true` 標示，不代表已確認出處。
+
 ```js
 return { browser: {
   url: 'https://example.org/',
@@ -216,12 +218,10 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 
   自動回退不適用於 `followRedirects: false`、`connectAddress` 或未分類的網路錯誤。瀏覽器對無請求體的 GET / HEAD 一般請求最多嘗試三次，驗證通過後最多額外重發一次；僅恢復連線故障或 HTTP 408、500、502、503、504；429 與逾時不重複請求。一次邏輯請求最多主動導航驗證一次，外層重試不重設次數。瀏覽器啟動、請求、文件讀取與釋放均有等待上限。含自訂 API 請求標頭的讀取使用真正的 `fetch()`，不以一般導航結果取代；重用 HTML 文件時保留錯誤狀態，`responseType: 'base64'` 傳回原始位元組的 base64。
 
+  同源公開 HTML 頁面可標註 `document: true`。Windows 在 `auto` 或 `browser` 模式下可用隔離的無指令碼文件讀取 HTTPS 443 文字 GET。請求不能包含自訂標頭、本文或指定連線位址，且須允許重新導向。其他宿主沿用原策略。此選項不授予額外網域或驗證後重讀權限。
+
 - `network.vpnHint: true`：在中國大陸可能需要 VPN 或代理的站點宣告它，等待超過 8 秒和失敗時提示「可能需要 VPN 或代理」。不要把所有錯誤都歸因於 VPN。
-- `network.confirmation: { selector, readySelector, requiredCookies, auto: { clickSelector, checkSelector?, birthDate? }, message }`: 網站年齡門宣告。`selector` 比對年齡彈窗，`auto.clickSelector` 比對彈窗內唯一的確認按鈕，`readySelector` 比對可存取內容，`requiredCookies` 列出確認後必須存在的 Cookie 名稱。使用者在應用程式入口確認成年後，隱藏瀏覽器才會模擬點擊，並檢查彈窗消失、內容出現、Cookie 寫入及導覽穩定。規則不完整、不符合或無法自動完成時可重試；錯誤提供站內驗證位址時，可選擇「去確認」，手動處理後按完成。確認頁仍受來源網域與 Cookie 分區限制，操作提示不會自動重播原操作。僅限年齡確認，不可用於登入、付款或回覆。
-
-`auto.birthDate` 可宣告 `{dateSelector}` 或 `{yearSelector, monthSelector, daySelector}`。只有本機已確認成年、日期欄位與按鈕唯一且位於同一個同源年齡表單、沒有其他可提交輸入時，框架才填入固定日期 1999-12-31 並提交；不符時不操作，不讀取真實生日。
-
-可選 `auto.checkSelector` 僅勾選年齡門內唯一的核取方塊。問答年齡門可宣告 `auto.questionnaire: {rowSelector, submitSelector, answers: [{question, answer}]}`；僅在應用已確認成年、每題及完整答案精確匹配、全部屬於同一表單且提交按鈕唯一時自動提交。未知或歧義題目不猜測、不提交；不填寫登入或其他表單。
+- `network.confirmation` · `selector`, `readySelector`, `requiredCookies`, `message` — Android 和 Windows 依據確認視窗、內容和必要 Cookie 判斷就緒。使用者確認成年後，隔離頁面可執行宣告的同源確認動作，仍可在原站手動操作。文件和網址穩定至少 500 毫秒後，僅允許重試一次原始唯讀請求。跨來源重新導向、工作階段失效或取消均禁止重試。
 - 網路異常附帶安全的 `diagnostics` 欄位 `host`、`transport`、`reason`，區分 TLS 證書、握手、DNS、連線和超時；自動日誌只記錄這幾個白名單欄位。`reason: 'TLS_HANDSHAKE_TERMINATED'` 僅表示原生 `HandshakeException.message` 恰好是 `Connection terminated during handshake`（握手完成前連線中斷，不是證書校驗失敗）；只有 HTTPS、無請求體的 GET / HEAD 遇到它時自動重試一次，其他錯誤都不重試。
 
 ### 圖片

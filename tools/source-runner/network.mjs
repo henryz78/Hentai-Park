@@ -9,7 +9,7 @@ function blocked() {
   return Object.assign(new Error('访问受限'), {code: 'BLOCKED'});
 }
 
-// 对应原生 public_media_address.dart。Fake-IP 只用于普通域名的 DNS 结果。
+// 对齐原生网络层。Fake-IP 仅用于 HTTPS 域名的系统解析结果。
 export function publicAddress(address, allowFakeIp = true) {
   const family = isIP(address);
   if (family === 4) {
@@ -17,7 +17,7 @@ export function publicAddress(address, allowFakeIp = true) {
     if (a === 198 && (b === 18 || b === 19)) return allowFakeIp;
     return a > 0 && a < 224 && a !== 10 && a !== 127 &&
       !(a === 100 && b >= 64 && b <= 127) && !(a === 169 && b === 254) &&
-      !(a === 172 && b >= 16 && b <= 31) && !(a === 192 && [0, 2, 168].includes(b)) &&
+      !(a === 172 && b >= 16 && b <= 31) && !(a === 192 && (b === 168 || (b === 0 && [0, 2].includes(c)))) &&
       !(a === 192 && b === 88 && c === 99) && !(a === 198 && b === 51 && c === 100) &&
       !(a === 203 && b === 0 && c === 113);
   }
@@ -27,10 +27,12 @@ export function publicAddress(address, allowFakeIp = true) {
   const left = words(parts[0]), right = words(parts[1]);
   const h = parts.length === 1 ? left : [...left, ...Array(8-left.length-right.length).fill(0), ...right];
   const mapped = h.slice(0, 5).every(word => word === 0) && h[5] === 0xffff;
-  const nat64 = h[0] === 0x64 && h[1] === 0xff9b && (h[2] === 1 || h.slice(2, 6).every(word => word === 0));
+  const nat64 = h[0] === 0x64 && h[1] === 0xff9b && h.slice(2, 6).every(word => word === 0);
   if (mapped || nat64) {
-    return publicAddress([h[6] >> 8, h[6] & 255, h[7] >> 8, h[7] & 255].join('.'), allowFakeIp);
+    return publicAddress([h[6] >> 8, h[6] & 255, h[7] >> 8, h[7] & 255].join('.'), mapped && allowFakeIp);
   }
+  if (h[0] === 0xfdfe && h[1] === 0xdcba && h[2] === 0x9876) return allowFakeIp;
+  if (h[0] === 0x3fff && h[1] < 0x1000) return false;
   if (h[0] === 0x2001 && h[1] === 2 && h[2] === 0) return allowFakeIp;
   return (h[0] & 0xe000) === 0x2000 && h[0] !== 0x2002 &&
     !(h[0] === 0x2001 && (h[1] < 0x200 || h[1] === 0xdb8));
@@ -81,6 +83,7 @@ const redirectStatus = new Set([301, 302, 303, 307, 308]);
 async function requestHop(url, method, headers, body, signal, pinned) {
   const host = url.hostname.replace(/^\[|\]$/g, '');
   const literal = isIP(host);
+  if (!literal && (!host.replace(/\.+$/, '').includes('.') || /\.(localhost|local|internal|home\.arpa|onion)\.*$/i.test(host))) throw blocked();
   let addresses;
   if (pinned != null) {
     if (literal || url.protocol !== 'https:' || url.port || isIP(pinned) !== 4 || !publicAddress(pinned, false)) throw blocked();
@@ -90,7 +93,9 @@ async function requestHop(url, method, headers, body, signal, pinned) {
   } else {
     addresses = await lookup(host, {all: true});
   }
-  if (!addresses.length || addresses.some(r => !publicAddress(r.address, pinned == null && !literal))) throw blocked();
+  const allowFake = pinned == null && !literal && url.protocol === 'https:';
+  addresses = addresses.filter(r => publicAddress(r.address, allowFake));
+  if (!addresses.length) throw blocked();
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const transport = url.protocol === 'https:' ? https : http;
@@ -139,6 +144,7 @@ export async function networkRequest(raw, options = {}) {
     else if (options.domains && !inDomains(url.hostname, options.domains)) throw blocked();
     const external = options.credentialDomains && !inDomains(url.hostname, options.credentialDomains);
     if (external) {
+      if (options.connectAddress != null && url.origin === original) throw blocked();
       validateResource(url);
       if (!read()) throw blocked();
     }

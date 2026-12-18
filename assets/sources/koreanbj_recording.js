@@ -36,7 +36,7 @@ Park.register({
       '录播请求失败': 'فشل طلب التسجيل', '录播数据无效': 'بيانات التسجيل غير صالحة', '录播不存在': 'التسجيل غير موجود',
     },
   },
-  key: 'koreanbj_recording', name: 'KoreanBJ.club 录播', version: '0.0.9', minAppVersion: '0.13.6', type: 'video', category: 'recording',
+  key: 'koreanbj_recording', name: 'KoreanBJ.club 录播', version: '0.0.10', minAppVersion: '0.13.6', type: 'video', category: 'recording',
   color: '#8d2738', description: '韩国主播录播，支持热门、分页、搜索与原生播放', language: 'ko',
   homepage: 'https://ww1.koreanbj.club/', domains: ['koreanbj.club'],
   network: {mode: 'auto', vpnHint: true},
@@ -64,9 +64,7 @@ Park.register({
     } catch (_) { return null; }
   },
   async text(path) {
-    const response = await this.http.get(this.BASE + path, {timeout: 20000, headers: {
-      'User-Agent': 'Mozilla/5.0', Referer: this.BASE + '/',
-    }});
+    const response = await this.http.get(this.BASE + path, {timeout: 20000, document: true});
     if (!response.ok) throw Park.error('HTTP', '录播请求失败', {status: response.status});
     if (!response.body || response.body.length > 4 * 1024 * 1024) throw Park.error('PARSE', '录播数据无效');
     return response.body;

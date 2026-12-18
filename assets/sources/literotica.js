@@ -22,7 +22,7 @@
   }
   async function doc(source, url) {
     safe(url);
-    const r = source.http.ensureOk(await source.http.get(url));
+    const r = source.http.ensureOk(await source.http.get(url, {document: true}));
     safe(r.url || url);
     return Park.html.parse(r.body);
   }
@@ -165,7 +165,7 @@
     },
     key: 'literotica',
     name: 'Literotica',
-    version: '0.0.12', minAppVersion: '0.9.2',
+    version: '0.0.13', minAppVersion: '0.9.2',
     type: 'novel',
     category: 'novel',
     language: 'en',

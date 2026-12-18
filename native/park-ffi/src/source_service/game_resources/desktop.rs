@@ -34,6 +34,7 @@ pub fn open_host_game_offers(
     cache_directory: String,
     proxy: String,
     system_roots: Vec<Vec<u8>>,
+    site_dns_fallback: bool,
 ) -> Result<Arc<HostGameOffers>> {
     let manifest = payload(&manifest)?;
     if manifest["key"] != source
@@ -46,6 +47,7 @@ pub fn open_host_game_offers(
     let rows = offers(payload(&entries)?)?;
     let sessions = Arc::new(Sessions::new(std::path::Path::new(&cache_directory)));
     let host = RouteHost::open(cache_directory, sessions, proxy, system_roots)?;
+    host.transport.set_site_dns_fallback(site_dns_fallback);
     Ok(Arc::new(HostGameOffers {
         source,
         work,

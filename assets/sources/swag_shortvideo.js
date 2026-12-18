@@ -43,7 +43,7 @@ Park.register({
       '视频编号无效': 'معرّف الفيديو غير صالح', '播放器地址暂不可用': 'المشغل غير متاح', '搜索关键词过长': 'كلمة البحث طويلة جداً'
     }
   },
-  key: 'swag_shortvideo', name: 'SWAG 短视频', version: '0.0.7', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
+  key: 'swag_shortvideo', name: 'SWAG 短视频', version: '0.0.8', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
   color: '#e83e8c', description: '台湾与日本成人短视频，支持原生播放', language: 'zh-Hant',
   homepage: 'https://swag.live/', domains: ['swag.live'],
   network: {mode: 'native', origin: 'https://swag.live', vpnHint: true},
@@ -83,7 +83,7 @@ Park.register({
       throw Park.error('UNSUPPORTED', '视频暂不可用');
     }
     const rawTitle = typeof data.caption === 'object' ? data.caption?.text : data.caption;
-    const title = String(rawTitle || data.text || preview?.title || value).replace(/\s+/g, ' ').trim().slice(0, 160) || value;
+    const title = String(rawTitle || data.text || preview?.title || value).replace(/\s+/g, ' ').trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/, '') || value;
     const cover = this.cover(data);
     if (!cover) throw Park.error('PARSE', '短视频数据无效');
     return {id: value, title, cover, coverAspect: 16 / 9, url: this.BASE + '/post/' + value, description: title,

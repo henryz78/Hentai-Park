@@ -48,6 +48,7 @@ enum HostScope {
 }
 
 pub struct Transport {
+    site_dns_fallback: std::sync::atomic::AtomicBool,
     pub(crate) tls: Arc<ClientConfig>,
     pub(crate) proxy: Option<Url>,
     pool: Arc<Mutex<ConnectionPool>>,
@@ -78,6 +79,7 @@ struct PoolKey {
     host: String,
     port: u16,
     pinned: Option<IpAddr>,
+    fallback: bool,
 }
 
 struct H1Entry {
@@ -287,6 +289,11 @@ impl WireResponse {
 }
 
 impl Transport {
+    pub fn set_site_dns_fallback(&self, enabled: bool) {
+        self.site_dns_fallback
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
     pub fn new(proxy: Option<Url>, roots: RootCertStore) -> Result<Self, Error> {
         let tls = Self::tls_builder()?
             .with_root_certificates(roots)
@@ -327,6 +334,7 @@ impl Transport {
         }
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         Ok(Self {
+            site_dns_fallback: false.into(),
             proxy,
             tls: Arc::new(tls),
             pool: Arc::new(Mutex::new(ConnectionPool::default())),
@@ -432,9 +440,11 @@ impl Transport {
         let idempotent = (matches!(request.method, Method::GET | Method::HEAD)
             && request.body.is_none())
             || (read_only_text && request.method == Method::POST && request.body.is_some());
-        let resume_query =
-            request.method == Method::POST && read.is_some_and(|scope| scope.is_replay());
-        let max_attempts = if idempotent && !resume_query { 3 } else { 1 };
+        let max_attempts = if idempotent && !read.is_some_and(|scope| scope.is_replay()) {
+            3
+        } else {
+            1
+        };
         let overall_deadline = tokio::time::Instant::now() + timeout;
         let mut last_err = Error::Network;
 
@@ -600,12 +610,11 @@ impl Transport {
         {
             return Err(Error::Blocked);
         }
-        if request.connect_address.is_some_and(|ip| {
-            !ip.is_ipv4()
-                || !public_address(ip)
-                || matches!(ip,IpAddr::V4(v) if matches!(v.octets(),[198,18|19,_,_]))
-        }) || request.connect_address.is_some()
-            && (!public_https(&request.url) || authorize(&request.url, domains).is_err())
+        if request
+            .connect_address
+            .is_some_and(|ip| !ip.is_ipv4() || !public_address(ip))
+            || request.connect_address.is_some()
+                && (!public_https(&request.url) || authorize(&request.url, domains).is_err())
         {
             return Err(Error::Blocked);
         }
@@ -679,7 +688,17 @@ impl Transport {
             } else {
                 None
             };
-            let addresses = AddressPolicy::AllPublic;
+            let fallback = matches!(
+                session.purpose(),
+                Purpose::Source | Purpose::Media | Purpose::ExternalImage
+            ) && self
+                .site_dns_fallback
+                .load(std::sync::atomic::Ordering::Acquire);
+            let addresses = if fallback {
+                AddressPolicy::SiteDnsFallback
+            } else {
+                AddressPolicy::AllPublic
+            };
             let mut outbound_headers = request.headers.clone();
             if original_chain && declared && public_https(url) {
                 if scope == HostScope::PluginHttp {
@@ -733,6 +752,7 @@ impl Transport {
                 host: host_str,
                 port,
                 pinned,
+                fallback,
             };
 
             let build_req = |is_h2: bool| -> Result<http::Request<Full<Bytes>>, Error> {
@@ -1010,6 +1030,7 @@ mod tests {
             host: "example.com".to_owned(),
             port: 443,
             pinned: None,
+            fallback: false,
         };
         let key2 = PoolKey {
             partition: 2,

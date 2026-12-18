@@ -95,7 +95,11 @@
       next = [...d.querySelectorAll('a[href]')].find((a) =>
         /下一页/.test(Park.html.text(a)),
       );
-    return { items: entries(d, params.act === 'threadsearch'), page, hasNext: !!next };
+    const search = params.act === 'threadsearch';
+    // 搜索结果耗尽后仍有“下一页”。按原始列表判断，保留只有短帖或回复的中间页。
+    if (search && !d.querySelector('.thread-list')) throw Park.error('PARSE', '站点返回了无效结果');
+    const hasRows = !search || !!d.querySelector('.thread-list a[href*="threadview"]');
+    return { items: entries(d, search), page, hasNext: hasRows && !!next };
   }
   Park.register({
     i18n: {
@@ -109,7 +113,7 @@
     },
     key: 'cool18',
     name: '禁忌书屋',
-    version: '0.0.11', minAppVersion: '0.9.2',
+    version: '0.0.12', minAppVersion: '0.9.2',
     type: 'novel',
     category: 'novel',
     language: 'zh',

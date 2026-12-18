@@ -198,9 +198,11 @@ private suspend fun prepareClip(context:Context,source:String,clip:MovieClip,pre
                 }
                 override fun onPlayerError(error:PlaybackException){slot.problem=streamFailure(route);slot.failed=true}
             })
+            slot.player=p
+            // 当前页先绑定真实画面再启动解码。离屏预加载没有 PlayerView，不能占着预加载许可等待。
+            if (preparing == null) p.awaitVideoSurface()
             p.setMediaItem(MediaItem.fromUri(address),resume)
             p.prepare()
-            slot.player=p
             snapshotFlow {slot.ready || slot.failed}.first { it }
         }
         if(preparing==null)open() else preparing.withPermit {open()}

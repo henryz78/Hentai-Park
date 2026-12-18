@@ -19,6 +19,7 @@ pub fn host_live_lines(
     cache_directory: String,
     proxy: String,
     system_roots: Vec<Vec<u8>>,
+    site_dns_fallback: bool,
     request: Arc<Request>,
 ) -> Result<Arc<HostLiveGrant>> {
     if key.work_id.is_empty() || key.chapter_id != "_" {
@@ -31,6 +32,7 @@ pub fn host_live_lines(
         cache_directory,
         proxy,
         system_roots,
+        site_dns_fallback,
         None,
         true,
         &request,

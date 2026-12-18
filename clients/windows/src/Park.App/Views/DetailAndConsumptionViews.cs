@@ -57,7 +57,7 @@ public static class WorkDetailAndReadersViews
             {
                 var srcRec = AppHost.Instance.Sources.GetSource(initialWork.Source);
                 var detail = openedDetail ?? await AppHost.Instance.Sources.FetchDetailAsync(initialWork.Source, initialWork.Id, initialWork, request.Token,
-                    review: (page, replay, token) => SiteReview.ShowAsync(stageHost, hostWindow, page, replay, token),
+                    review: (page, token) => SiteReview.ShowAsync(stageHost, hostWindow, page, token),
                     resume: resume, manualVerification: true);
                 request.Token.ThrowIfCancellationRequested();
                 var isFav = await AppHost.Instance.Library.IsFavoriteAsync(detail.Item.Source, detail.Item.Id);
@@ -143,7 +143,18 @@ public static class WorkDetailAndReadersViews
                         _ => L.Tr("阅读"),
                     };
 
-                    if (detail.EffectiveChapters.Count > 0)
+                    FrameworkElement? voiceDirectory = null;
+                    if (detail.Item.MediaKind == "voice" && detail.Item.RawJson["voiceRoot"] is System.Text.Json.Nodes.JsonObject root &&
+                        root["type"]?.ToString() == "directory" && root["id"]?.ToString() is { Length: > 0 } rootId && srcRec != null)
+                    {
+                        voiceDirectory = VoiceDirectoryView.Create(detail, rootId, srcRec.ScriptSha256, ReviewSection, (album, track) =>
+                        {
+                            chProgress.TryGetValue(track.Id, out var progress);
+                            OpenConsumptionView(album, track.Id, track.Title, 0, progress?.Position ?? 0, hostWindow);
+                        });
+                        actionRow.Children.Add(ParkKit.PrimaryButton(L.Tr("目录"), "\uE8FD", () => voiceDirectory.StartBringIntoView()));
+                    }
+                    else if (detail.EffectiveChapters.Count > 0)
                     {
                         var target = PlaybackResolver.Resolve(detail, recentHist, chProgress);
                         var label = recentHist?.ChapterId == target.ChapterId && detail.Item.MediaKind is "comic" or "novel"
@@ -198,8 +209,11 @@ public static class WorkDetailAndReadersViews
                             using var request=new CancellationTokenSource();saving=request;subscribe.IsEnabled=false;
                             try {
                                 var app=AppHost.Instance;
+                                var normalize = (string source, string dimension, string input, CancellationToken token) =>
+                                    app.Sources.NormalizeSubscriptionAsync(source, dimension, input, token,
+                                        (page, reviewToken) => SiteReview.ShowAsync(stageHost, hostWindow, page, reviewToken));
                                 var result=await DetailSubscriptions.SaveAsync(app.Database,detail.Item.Source,"work",detail.Item.Id,
-                                    detail.Item.Title,app.Sources.NormalizeSubscriptionAsync,request.Token);
+                                    detail.Item.Title,normalize,request.Token);
                                 if(!request.IsCancellationRequested){
                                     favoriteStatus.Text=result.Added?L.Tr("已添加更新订阅"):L.Tr("该订阅目标已存在");
                                     favoriteStatus.Visibility=Visibility.Visible;
@@ -252,7 +266,7 @@ public static class WorkDetailAndReadersViews
                             var status = new TextBlock { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
                             DetailTagMenu.Attach(authorButton,status,detail.Item.Source,new TagEntry(author,
                                 authorSearch?["keyword"]?.ToString() ?? author, Filters:authorSearch?["filters"] as System.Text.Json.Nodes.JsonObject),
-                                "",null,detail.CanSubscribe);
+                                "",null,detail.CanSubscribe,ReviewSection);
                             if (authorSearch?["url"]?.ToString() is { Length: > 0 } address)
                                 rightCol.Children.Add(ContentLink(address, author, authorButton, status));
                             else
@@ -286,12 +300,12 @@ public static class WorkDetailAndReadersViews
                         {
                             var label = tagLabels.GetValueOrDefault((group.Namespace,tag.Name));
                             var chip = ParkKit.TonalButton(label ?? tag.Name, onClick: () => callbacks.SearchTagInSource?.Invoke(detail.Item.Source, tag.Keyword, tag.Filters));
-                            DetailTagMenu.Attach(chip,tagStatus,detail.Item.Source,tag,group.Namespace,label,detail.CanSubscribe);
+                            DetailTagMenu.Attach(chip,tagStatus,detail.Item.Source,tag,group.Namespace,label,detail.CanSubscribe,ReviewSection);
                             tagUpdates.Add(labels =>
                             {
                                 var translated = labels.GetValueOrDefault((group.Namespace,tag.Name));
                                 ParkKit.SetTonalButtonLabel(chip, translated ?? tag.Name);
-                                DetailTagMenu.Attach(chip,tagStatus,detail.Item.Source,tag,group.Namespace,translated,detail.CanSubscribe);
+                                DetailTagMenu.Attach(chip,tagStatus,detail.Item.Source,tag,group.Namespace,translated,detail.CanSubscribe,ReviewSection);
                             });
                             chip.MinHeight = 28;
                             chip.Padding = new Thickness(10, 3, 10, 3);
@@ -377,7 +391,8 @@ public static class WorkDetailAndReadersViews
                     }
 
                     // Chapters / Episodes List
-                    if (detail.EffectiveChapters.Count > 0 && detail.Blocks.Count == 0)
+                    if (voiceDirectory != null) outer.Children.Add(voiceDirectory);
+                    else if (detail.EffectiveChapters.Count > 0 && detail.Blocks.Count == 0)
                     {
                         var directory = new StackPanel { Spacing = 8 };
                         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -511,8 +526,8 @@ public static class WorkDetailAndReadersViews
                         return panel;
                     }
 
-                    Task<bool> ReviewSection(Uri page, bool replay, CancellationToken token) =>
-                        SiteReview.ShowAsync(stageHost, hostWindow, page, replay, token);
+                    Task<bool> ReviewSection(SiteVerification page, CancellationToken token) =>
+                        SiteReview.ShowAsync(stageHost, hostWindow, page, token);
                     if (detail.HasComments) outer.Children.Add(WorkDetailSection.Create(detail, srcRec?.Manifest, true, callbacks, ReviewSection, (address, label) => ContentLink(address, label)));
                     if (detail.HasRelated) outer.Children.Add(WorkDetailSection.Create(detail, srcRec?.Manifest, false, callbacks, ReviewSection, (address, label) => ContentLink(address, label)));
                     scroll.Content = outer;
@@ -613,6 +628,7 @@ public static class WorkDetailAndReadersViews
         ScrollViewer? pagedViewport = null;
         int? recorded = null;
         var pages = new List<ChapterPage>();
+        string[]? offlineExtensions = null;
         var widePages = new HashSet<int>();
         bool secondHalf = false;
         var currentIndex = Math.Max(0, initialPage);
@@ -945,7 +961,8 @@ public static class WorkDetailAndReadersViews
         {
             if (offline is not null)
             {
-                var path = Path.Combine(offline.DirectoryPath,$"{page.Index:D4}.img");
+                var path = Park.Engine.Images.DownloadImage.PagePath(offline.DirectoryPath, page.Index,
+                    offlineExtensions?[page.Index] ?? ".img");
                 return await Task.Run(() =>
                 {
                     if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) throw new IOException();
@@ -953,11 +970,12 @@ public static class WorkDetailAndReadersViews
                 }, lifetime.Token);
             }
             var bytes = await AppHost.Instance.Images.FetchComicPageAsync(srcManifest, page, lifetime.Token,
-                (retry, token) => AppHost.Instance.Sources.ResolveComicPageAsync(item.Source, item.Id, chapterId, page, retry, token));
+                (retry, token) => AppHost.Instance.Sources.ResolveComicPageAsync(item.Source, item.Id, chapterId, page, retry, token,
+                    (verification, ct) => SiteReview.ShowAsync(root, hostWindow, verification, ct)));
             return new MemoryStream(bytes, writable: false).AsRandomAccessStream();
         }
 
-        MenuFlyout PageMenu(ChapterPage page) => ComicPageMenu.Create(page, hostWindow, OpenPageStreamAsync, lifetime.Token, message =>
+        MenuFlyout PageMenu(ChapterPage page) => ComicPageMenu.Create(page, pages, root, hostWindow, OpenPageStreamAsync, lifetime.Token, message =>
         {
             chapterError.Text = message;
             chapterError.Visibility = chromeBar.Visibility = Visibility.Visible;
@@ -1090,7 +1108,7 @@ public static class WorkDetailAndReadersViews
             {
                 int start = SpreadStart(currentIndex);
                 int stride = prefs.ReaderCoverSingle && start == 0 ? 1 : 2;
-                target = delta > 0 ? start + stride : SpreadStart(Math.Max(0, start - 1));
+                target = delta > 0 ? start + stride : start == 0 ? -1 : SpreadStart(start - 1);
             }
             if (target >= pages.Count) { _ = OpenChapter(next); return; }
             if (target < 0) { _ = OpenChapter(previous); return; }
@@ -1155,6 +1173,26 @@ public static class WorkDetailAndReadersViews
                 if (element is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase or Microsoft.UI.Xaml.Controls.Primitives.ScrollBar) return false;
             return true;
         }
+        int wheelDelta = 0;
+        canvasHost.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, e) =>
+        {
+            var wheel = e.GetCurrentPoint(canvasHost).Properties;
+            if (pagedViewport is null || pagedViewport.ZoomFactor > 1.01f ||
+                e.KeyModifiers != VirtualKeyModifiers.None || wheel.IsHorizontalMouseWheel ||
+                !IsCanvasGesture(e.OriginalSource))
+            {
+                wheelDelta = 0;
+                return;
+            }
+            e.Handled = true;
+            singleTap.Stop();
+            if (Math.Sign(wheelDelta) != Math.Sign(wheel.MouseWheelDelta)) wheelDelta = 0;
+            wheelDelta += wheel.MouseWheelDelta;
+            if (Math.Abs(wheelDelta) < 120) return;
+            var direction = -Math.Sign(wheelDelta);
+            wheelDelta %= 120;
+            StepPages(direction);
+        }), true);
         canvasHost.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, e) =>
         {
             if (!IsCanvasGesture(e.OriginalSource)) return;
@@ -1175,7 +1213,8 @@ public static class WorkDetailAndReadersViews
             e.Handled = true;
         }), true);
 
-        _ = Task.Run(async () =>
+        _ = LoadComicAsync(null);
+        Task LoadComicAsync(SiteVerification? resume) => Task.Run(async () =>
         {
             try
             {
@@ -1189,9 +1228,16 @@ public static class WorkDetailAndReadersViews
                     using var doc=await System.Text.Json.JsonDocument.ParseAsync(pagesFile,cancellationToken:lifetime.Token);
                     var count=doc.RootElement.GetProperty("count").GetInt32();
                     if(!doc.RootElement.GetProperty("completed").GetBoolean() || count<=0 || count>100000)throw new InvalidDataException();
+                    if (doc.RootElement.TryGetProperty("extensions", out var extensions))
+                    {
+                        if (extensions.GetArrayLength() != count) throw new InvalidDataException();
+                        offlineExtensions = extensions.EnumerateArray()
+                            .Select(x => x.GetString() ?? throw new InvalidDataException()).ToArray();
+                    }
                     loaded=Enumerable.Range(0,count).Select(i=>new ChapterPage(i,null,null,null,[],null,null,null)).ToList();
                 }
-                else loaded=await AppHost.Instance.Sources.FetchChapterPagesAsync(item.Source,item.Id,chapterId,lifetime.Token);
+                else loaded=await AppHost.Instance.Sources.FetchChapterPagesAsync(item.Source, item.Id, chapterId, lifetime.Token,
+                    resume, manualVerification: true);
                 root.DispatcherQueue.TryEnqueue(() =>
                 {
                     if(lifetime.IsCancellationRequested)return;
@@ -1205,11 +1251,19 @@ public static class WorkDetailAndReadersViews
                     root.Focus(FocusState.Programmatic);
                 });
             }
-            catch (Exception)
+            catch (Exception error)
             {
                 root.DispatcherQueue.TryEnqueue(() =>
                 {
-                    if(!lifetime.IsCancellationRequested) canvasHost.Children.Add(ParkKit.EmptyState("\uE783",L.Tr(offline==null?"加载失败":"离线文件不可用，请检查存储位置后重试"),item.Title));
+                    if (lifetime.IsCancellationRequested) return;
+                    var failure = new StackPanel { Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                    failure.Children.Add(ParkKit.EmptyState("\uE783", L.Tr(offline == null ? "加载失败" : "离线文件不可用，请检查存储位置后重试"), item.Title));
+                    if (VerificationView.Action(error, verified =>
+                    {
+                        canvasHost.Children.Remove(failure);
+                        return LoadComicAsync(verified);
+                    }) is { } verify) failure.Children.Add(verify);
+                    canvasHost.Children.Add(failure);
                 });
             }
         });
@@ -1599,12 +1653,13 @@ public static class WorkDetailAndReadersViews
         };
 
         _ = LoadNovel();
-        async Task LoadNovel()
+        async Task LoadNovel(SiteVerification? resume = null)
         {
             try
             {
                 var host = AppHost.Instance;
-                var data = await host.Sources.FetchNovelChapterAsync(detail.Item.Source, detail.Item.Id, chapterId, token);
+                var data = await host.Sources.FetchNovelChapterAsync(detail.Item.Source, detail.Item.Id, chapterId, token,
+                    resume, manualVerification: true);
                 var positions = await host.Library.GetChapterProgressAsync(detail.Item.Source, detail.Item.Id, token);
                 token.ThrowIfCancellationRequested();
                 if (positions.TryGetValue(chapterId, out var existing) && (existing.ProgressUpdatedAt != null || existing.PageCount > 0))
@@ -1618,13 +1673,17 @@ public static class WorkDetailAndReadersViews
                 SyncNovelDisplayRequest();
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-            catch (Exception)
+            catch (Exception error)
             {
                 if (token.IsCancellationRequested) return;
                 var failure = new StackPanel { Spacing = 8 };
                 failure.Children.Add(ParkKit.EmptyState("\uE783", L.Tr("加载失败"), chapterTitle));
-                var retry = ParkKit.TonalButton(L.Tr("重试"));
-                retry.Click += async (_, _) => { retry.IsEnabled = false; await LoadNovel(); };
+                var retry = VerificationView.Action(error, LoadNovel);
+                if (retry == null)
+                {
+                    retry = ParkKit.TonalButton(L.Tr("重试"));
+                    retry.Click += async (_, _) => { retry.IsEnabled = false; await LoadNovel(); };
+                }
                 failure.Children.Add(retry);
                 bodyHost.Child = failure;
             }
@@ -1725,6 +1784,7 @@ public static class WorkDetailAndReadersViews
         // Desktop video shortcuts: Space/K play/pause, Left/Right 10s seek, Up/Down 5% volume, M mute, F fullscreen, Hold Right/Pointer 2x speed
         rootGrid.KeyDown += (_, e) =>
         {
+            if (videoFrame.Child != playerElement) return;
             var mp = playerElement.MediaPlayer;
             if (mp is null) return;
             switch (e.Key)
@@ -1855,14 +1915,41 @@ public static class WorkDetailAndReadersViews
             playback?.Dispose();
         };
 
-        _ = Task.Run(async () =>
+        Task StartPlayer(SiteVerification? resume = null) => Task.Run(async () =>
         {
             try
             {
-                var session = offline
-                    ? await Park.Native.VideoPlayback.OpenOfflineAsync(AppPaths.DatabaseFile,
-                        new Park.Native.Bindings.ChapterKey(detail.Item.Source, detail.Item.Id, episodeId), token)
-                    : await AppHost.Instance.Sources.OpenVideoAsync(detail.Item.Source, detail.Item.Id, episodeId, token);
+                Park.Native.VideoPlayback session;
+                if (offline)
+                    session = await Park.Native.VideoPlayback.OpenOfflineAsync(AppPaths.DatabaseFile,
+                        new Park.Native.Bindings.ChapterKey(detail.Item.Source, detail.Item.Id, episodeId), token);
+                else
+                {
+                    var sources = AppHost.Instance.Sources;
+                    var key = detail.Item.Source;
+                    var script = sources.GetSource(key)?.ScriptSha256 ?? throw new InvalidOperationException();
+                    var result = await sources.OpenPlayerAsync(key, detail.Item.Id, episodeId, token, resume);
+                    if (result.Web is { } web)
+                    {
+                        if (!rootGrid.DispatcherQueue.TryEnqueue(async () =>
+                        {
+                            await WebVideoView.ShowAsync(hostWindow, videoFrame, web, key, script, token);
+                            if (token.IsCancellationRequested) return;
+                            var retry = ParkKit.PrimaryButton(L.Tr("重试"));
+                            retry.HorizontalAlignment = HorizontalAlignment.Center;
+                            retry.VerticalAlignment = VerticalAlignment.Center;
+                            retry.Click += (_, _) =>
+                            {
+                                if (token.IsCancellationRequested || hostWindow.IsGated) return;
+                                videoFrame.Child = playerElement;
+                                _ = StartPlayer();
+                            };
+                            videoFrame.Child = retry;
+                        })) web.Dispose();
+                        return;
+                    }
+                    session = result.Native!;
+                }
                 if (!rootGrid.DispatcherQueue.TryEnqueue(() =>
                 {
                     if (token.IsCancellationRequested) { session.Dispose(); return; }
@@ -1877,12 +1964,24 @@ public static class WorkDetailAndReadersViews
                 Park.Core.Diagnostics.AppLog.Instance.Error(ex, site: detail.Item.Source, action: "videos");
                 rootGrid.DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (!token.IsCancellationRequested)
+                    if (token.IsCancellationRequested) return;
+                    if (VerificationView.Action(ex, verified =>
+                    {
+                        videoFrame.Child = playerElement;
+                        return StartPlayer(verified);
+                    }) is { } verify)
+                    {
+                        verify.HorizontalAlignment = HorizontalAlignment.Center;
+                        verify.VerticalAlignment = VerticalAlignment.Center;
+                        videoFrame.Child = verify;
+                    }
+                    else
                         videoFrame.Child = new TextBlock { Text = L.Tr("加载失败"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 });
             }
         });
 
+        _ = StartPlayer();
         return rootGrid;
     }
 }

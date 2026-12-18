@@ -93,8 +93,9 @@ export interface BrowserPage {
   readHtml?(): Promise<string>;
   confirmation?(
     declaration: NetworkConfirmation,
-    act: boolean,
-  ): Promise<{ gate: boolean; ready: boolean; acted: boolean; navigated?: boolean }>;
+    expectedUrl?: string,
+    act?: boolean,
+  ): Promise<{ valid: boolean; gate: boolean; ready: boolean; acted: boolean; navigated: boolean; documentId?: number }>;
   webPlayback?(command: WebVideoCommand): Promise<WebVideoState>;
   webFrame?(): Promise<Buffer>;
   webAudio?(action: 'start' | 'read' | 'stop'): Promise<{ chunks: string[]; active: boolean }>;
@@ -139,7 +140,7 @@ export interface BrowserContext {
   newPage(): Promise<BrowserPage>;
   close(): Promise<void>;
   route?(pattern: string, handler: (route: BrowserRoute) => Promise<void>): Promise<void>;
-  cookies?(): Promise<BrowserCookie[]>;
+  cookies?(urls?: string[]): Promise<BrowserCookie[]>;
   addCookies?(cookies: BrowserCookie[]): Promise<void>;
   approveTunnel?(target: URL, addresses: Array<{ address: string; family: number }>): void;
 }
@@ -550,26 +551,31 @@ export class BrowserSession {
         async () => {
           const result = await this.navigate(rawUrl, signal);
           if (!this.page?.confirmation) throw new BrowserWorkerError('ENVIRONMENT', 'browser confirmation is unavailable');
+          let stableUrl = '';
+          let stableDocument: number | undefined;
+          let stableSince = 0;
           let attempted = false;
           let submissions = 0;
           const maxSubmissions = 4;
-          let stableUrl = '';
-          let stableSince = 0;
           const deadline = Date.now() + budgetMs;
           while (Date.now() < deadline) {
             this.signal(signal);
-            const state = await this.page.confirmation(declaration, !attempted && submissions < maxSubmissions);
-            if (!state || typeof state.gate !== 'boolean' || typeof state.ready !== 'boolean' || typeof state.acted !== 'boolean') {
+            const state = await this.page.confirmation(declaration, rawUrl,
+              !attempted && submissions < maxSubmissions && !declaration.auto?.birthDate);
+            if (!state || state.valid !== true || typeof state.gate !== 'boolean' || typeof state.ready !== 'boolean' ||
+                typeof state.acted !== 'boolean' || typeof state.navigated !== 'boolean') {
               throw new BrowserWorkerError('BROWSER_ERROR', 'invalid confirmation result');
             }
             if (!state.gate && state.ready) {
               const currentUrl = (await checkUrl(this.page.url(), this.manifest.navigationDomains ?? this.manifest.domains, this.lookup)).href;
-              const cookiesReady = requiredCookies.length === 0 || (await this.cookies().then(
+              // 交给浏览器按当前文档的主机、路径和有效期筛选，不能用分区内其他页面的同名 Cookie。
+              const cookiesReady = requiredCookies.length === 0 || (await this.cookies([currentUrl]).then(
                 (jar) => requiredCookies.every((name) => jar.some((c) => c.name === name && c.value.length > 0)),
                 () => false,
               ));
-              if (cookiesReady) {
-                if (stableUrl !== currentUrl) {
+              if (cookiesReady && this.page.url() === currentUrl && state.documentId !== undefined) {
+                if (stableUrl !== currentUrl || stableDocument !== state.documentId) {
+                  stableDocument = state.documentId;
                   stableUrl = currentUrl;
                   stableSince = Date.now();
                 }
@@ -608,10 +614,10 @@ export class BrowserSession {
     }
   }
 
-  async cookies(): Promise<BrowserCookie[]> {
+  async cookies(urls?: string[]): Promise<BrowserCookie[]> {
     if (this.webVideoActive) throw new BrowserWorkerError('BLOCKED', 'web player Cookie export is forbidden');
     if (!this.context?.cookies) throw new BrowserWorkerError('ENVIRONMENT', 'browser cookie extraction is unavailable');
-    return (await this.context.cookies()).filter((cookie) =>
+    return (await this.context.cookies(urls)).filter((cookie) =>
       cookieDomainAllowed(cookie.domain, this.manifest.domains),
     );
   }
@@ -980,7 +986,7 @@ export async function playwrightFactory(options: PlaywrightOptions = {}): Promis
       route: async (_pattern, handler) => {
         routeHandler = handler;
       },
-      cookies: () => context.cookies(),
+      cookies: (urls) => context.cookies(urls),
       addCookies: (cookies) => context.addCookies(cookies),
       async newPage() {
         if (closed) throw new BrowserWorkerError('BROWSER_ERROR', 'browser context is closed');
@@ -1113,8 +1119,8 @@ export async function playwrightFactory(options: PlaywrightOptions = {}): Promis
               return html;
             }, undefined);
           },
-          async confirmation(declaration, act) {
-            return confirmPage(page, declaration, act);
+          async confirmation(declaration, expectedUrl, act) {
+            return confirmPage(page, declaration, expectedUrl, act);
           },
           webFrame: () => {
             alive();

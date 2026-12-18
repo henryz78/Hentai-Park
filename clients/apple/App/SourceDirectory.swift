@@ -62,9 +62,9 @@ extension Notification.Name {
 
 enum InstalledSources {
   static let library: SourceLibrary? = {
-    guard let resources = Bundle.main.url(forResource: "ParkSources", withExtension: nil),
-      let cache = try? FileManager.default.url(
-        for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    // SourceLibrary 在每次打开服务时创建缓存目录并读取资源，临时失败后仍可重试。
+    guard let resources = Bundle.main.resourceURL?.appendingPathComponent("ParkSources", isDirectory: true),
+      let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
     else { return nil }
     return SourceLibrary(resources: resources, cache: cache)
   }()

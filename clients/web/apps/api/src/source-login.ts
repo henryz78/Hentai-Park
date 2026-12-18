@@ -28,7 +28,8 @@ interface Login {
   verification: boolean;
   verificationId?: string;
   initial: SourceBrowserCookie[];
-  document?: { url: string; status: number; headers: Record<string, string> };
+  document?: { url: string; status: number; headers: Record<string, string>; navigation: number };
+  navigation: number;
   id: string;
   source: string;
   owner: string;
@@ -140,19 +141,26 @@ export class SourceLogins {
         expires: Date.now() + verificationDurationMs,
         timer,
         busy: false,
+        navigation: 0,
       };
       this.sessions.set(id, session);
-      let navigation = 0;
+      context.page.on('request', (request) => {
+        if (request.isNavigationRequest() && request.frame() === context.page.mainFrame()) {
+          session.navigation++;
+          session.document = undefined;
+        }
+      });
       context.page.on('response', (response) => {
         if (response.request().isNavigationRequest() && response.frame() === context.page.mainFrame()) {
-          // 重定向时旧文档的异步响应头可能迟到，开始下一次导航即撤销前一个判据。
-          const current = ++navigation;
-          session.document = undefined;
+          // 每次导航由 request 事件编号。旧响应的异步头不能覆盖更新的文档。
+          const current = session.navigation;
+          const document = { url: response.url(), status: response.status(), headers: {} as Record<string, string>, navigation: current };
+          session.document = document;
           void response
             .allHeaders()
             .then((headers) => {
-              if (!controller.signal.aborted && current === navigation) {
-                session.document = { url: response.url(), status: response.status(), headers };
+              if (!controller.signal.aborted && current === session.navigation && session.document === document) {
+                document.headers = headers;
               }
             })
             .catch(() => {});
@@ -317,42 +325,54 @@ export class SourceLogins {
         if (session.manifest.network?.confirmation && !this.contextOptions.adultConfirmed?.()) {
           throw fail('CONFIRM_REQUIRED', 409);
         }
-        const page = await session.context.page.evaluate(() => ({
-          url: location.href,
-          html: document.documentElement.outerHTML,
-          ready: document.readyState,
-        }));
         const doc = session.document;
-        if (
-          !doc ||
-          doc.url !== page.url ||
-          page.ready !== 'complete' ||
-          !hostAllowed(new URL(page.url).hostname, session.manifest.domains)
-        ) {
-          throw fail('VERIFICATION_REQUIRED', 409);
-        }
-        const code = responseChallenge({ ...doc, body: page.html });
-        if (code) throw fail(code, 409);
-        if (doc.status < 200 || doc.status >= 400 || page.html.length < 200) throw fail('VERIFICATION_REQUIRED', 409);
+        if (!doc || doc.status < 200 || doc.status >= 300) throw fail('VERIFICATION_REQUIRED', 409);
         const declaration = session.manifest.network?.confirmation;
-        if (declaration && (await session.context.page.locator(declaration.selector).filter({ visible: true }).count() ||
-            (declaration.readySelector && !await session.context.page.locator(declaration.readySelector).count()))) {
-          throw fail('CONFIRM_REQUIRED', 409);
-        }
+        const checkCurrent = () => {
+          this.get(id, owner);
+          if (session.controller.signal.aborted) throw fail('CANCELLED', 499);
+          if (doc !== session.document || doc.navigation !== session.navigation) throw fail('VERIFICATION_REQUIRED', 409);
+          if (declaration && !this.contextOptions.adultConfirmed?.()) throw fail('CONFIRM_REQUIRED', 409);
+        };
+        const inspect = async () => {
+          checkCurrent();
+          const page = await session.context.page.evaluate(() => ({
+            url: location.href,
+            html: document.documentElement.outerHTML,
+            ready: document.readyState,
+            documentId: performance.timeOrigin,
+          }));
+          const currentUrl = new URL(page.url);
+          if (page.ready !== 'complete' || currentUrl.protocol !== 'https:' ||
+              !hostAllowed(currentUrl.hostname, session.manifest.domains)) {
+            throw fail('VERIFICATION_REQUIRED', 409);
+          }
+          const code = responseChallenge({ ...doc, body: page.html });
+          if (code) throw fail(code, 409);
+          if (page.html.length < 200) throw fail('VERIFICATION_REQUIRED', 409);
+          if (declaration && (await session.context.page.locator(declaration.selector).filter({ visible: true }).count() ||
+              (declaration.readySelector && !await session.context.page.locator(declaration.readySelector).count()))) {
+            throw fail('CONFIRM_REQUIRED', 409);
+          }
+          // 其他子域或路径的同名 Cookie 无法证明当前文档已通过原站确认。
+          if (declaration?.requiredCookies?.length) {
+            const active = await session.context.context.cookies(page.url);
+            if (declaration.requiredCookies.some(name => !active.some(c => c.name === name && c.value))) {
+              throw fail('CONFIRM_REQUIRED', 409);
+            }
+          }
+          checkCurrent();
+          return page.documentId;
+        };
+        const first = await inspect();
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (first !== await inspect()) throw fail('VERIFICATION_REQUIRED', 409);
         const cookies = (await session.context.context.cookies()).filter((c) =>
           cookieDomainAllowed(c.domain, session.manifest.domains),
         );
-        // 其他子域或路径的同名 Cookie 无法证明当前文档已通过原站确认。
-        if (declaration?.requiredCookies?.length) {
-          const active = await session.context.context.cookies(page.url);
-          if (declaration.requiredCookies.some(name => !active.some(c => c.name === name && c.value))) {
-            throw fail('CONFIRM_REQUIRED', 409);
-          }
-        }
-        this.get(id, owner);
-        if (doc !== session.document || page.url !== session.context.page.url()) throw fail('VERIFICATION_REQUIRED', 409);
+        checkCurrent();
         await this.contextOptions.onChanged?.(session.source, 'before', true);
-        if (session.controller.signal.aborted) throw fail('CANCELLED', 499);
+        checkCurrent();
         await this.host.completeVerification(session.source, cookies, session.initial, session.controller.signal);
         if (session.verificationId) this.targets.delete(session.verificationId);
         await this.close(id);

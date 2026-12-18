@@ -1,4 +1,8 @@
 {
+  "备用 DNS": "DNS alternativo",
+  "原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。": "Si una solicitud nativa no puede resolver un dominio de un sitio o de contenido multimedia, envía el dominio a Google por HTTPS.",
+  "替换并重置": "Reemplazar y restablecer",
+  "无法核实文件来源。替换后将清除该站点的设置、登录信息、Cookie 和私有数据，需重新登录。书库、阅读进度和下载会保留。": "No se puede verificar el origen del archivo. El reemplazo borrará los ajustes, los datos de acceso, las cookies y los datos privados del sitio. Tendrás que volver a iniciar sesión. Se conservarán la biblioteca, el progreso de lectura y las descargas.",
   "失去焦点时隐藏内容": "Ocultar el contenido cuando la ventana pierda el foco",
   "只在隔离环境中运行内置插件的注册代码；不会安装插件或访问备份中的网址。": "Solo se ejecuta el código de registro de los complementos integrados en un entorno aislado. No se instalan complementos ni se abren enlaces de la copia de seguridad.",
   "检查内置插件": "Comprobar complementos integrados",
@@ -2166,6 +2170,7 @@
   "章节不可用": "Capítulo no disponible",
   "相册列数": "Columnas del álbum",
   "浏览器离线。已载入的页面可以查看，读取实例文件和保存更改需要重新连接。": "El navegador está sin conexión. Puedes ver las páginas cargadas. Vuelve a conectarte para abrir archivos de la instancia o guardar cambios.",
+  "筛选结果加载超时，当前显示原始匹配结果": "Se agotó el tiempo de espera del filtro. Se muestran las coincidencias originales.",
   "反搜页面加载失败，请重试": "La búsqueda inversa no se pudo cargar. Reintentar.",
   "图片反搜上传": "Subir para búsqueda inversa",
   "画质": "Calidad",

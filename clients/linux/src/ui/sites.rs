@@ -319,9 +319,18 @@ fn review(shell: Rc<Shell>, page: Page, offer: UiResult<Arc<PluginOffer>>) {
         .modal(true)
         .build();
     dialog.add_button(&shell.tr("取消"), gtk::ResponseType::Cancel);
-    dialog.add_button(&shell.tr("确定"), gtk::ResponseType::Accept);
+    let reset = data["resetPrivateState"] == true;
+    let accept = dialog.add_button(
+        &shell.tr(if reset { "替换并重置" } else { "确定" }),
+        gtk::ResponseType::Accept,
+    );
     let area = dialog.content_area();
     margins(&area, 16);
+    if reset {
+        accept.add_css_class("destructive-action");
+        area.append(&label(&string(m, "key")));
+        area.append(&label(&shell.tr("无法核实文件来源。替换后将清除该站点的设置、登录信息、Cookie 和私有数据，需重新登录。书库、阅读进度和下载会保留。")));
+    }
     if data["withdrawn"] == true {
         area.append(&label(&shell.tr("卸载此站点")));
         area.append(&label(&shell.tr(

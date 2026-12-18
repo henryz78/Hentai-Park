@@ -38,20 +38,117 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import uniffi.park_ffi.ProgressStore
 import uniffi.park_ffi.ReverseQuery
 
 private data class MatchPage(val rows:List<JSONObject> = emptyList(),val busy:Boolean=true,
-    val problem:String?=null,val more:Boolean=false,val cancelled:Boolean=false)
+    val problem:String?=null,val more:Boolean=false,val cancelled:Boolean=false,val initialResults:Boolean=false)
 
 internal data class BrowserReversePending(val key:String,val query:ReverseQuery,val picture:SearchPicture)
+
+internal data class ReverseDocument(val url: String, val html: String)
+
+internal fun parseReverseDocuments(
+    query: ReverseQuery, result: ReverseDocument, initial: ReverseDocument?, request: uniffi.park_ffi.Request,
+): Pair<ReverseQuery, Boolean> {
+    try {
+        return query.browserResult(result.url, result.html, request) to false
+    } catch (e: uniffi.park_ffi.SourceFailure.Timeout) {
+        // 参数调整超时时，只复用同一次上传已经收到的初始结果，不再次提交图片。
+        if (initial == null) throw e
+        val fallback = query.browserResult(initial.url, initial.html, request)
+        try {
+            if (JSONArray(fallback.preview()).length() == 0) throw e
+            return fallback to true
+        } catch (failure: Exception) {
+            fallback.close()
+            throw failure
+        }
+    }
+}
+
+// 只替换声明的参数，原始会话参数和其他重复参数保持原编码及顺序。
+internal fun reverseResultUri(current: Uri, session: String, conditions: JSONObject): Uri {
+    val params = conditions.optJSONObject("resultParams") ?: return current
+    require(params.length() <= 8 && !params.has(session))
+    val keys = params.keys().asSequence().toList()
+    for (key in keys) {
+        require(key.length in 1..128 && params.get(key) is String && params.getString(key).length <= 256)
+    }
+    if (keys.all { current.getQueryParameters(it) == listOf(params.getString(it)) }) return current
+    val retained = current.encodedQuery.orEmpty().split('&').filterNot {
+        params.has(Uri.decode(it.substringBefore('=')))
+    }
+    val builder = current.buildUpon().encodedQuery(retained.joinToString("&"))
+    for (key in keys) builder.appendQueryParameter(key, params.getString(key))
+    return builder.build().also { require(it.toString().length <= 4096) }
+}
+
+// Keep the original DOM for normal pages. For oversized pages remove only
+// non-rendered resources from a detached copy before crossing the WebView bridge.
+private const val reverseDocumentScript = """
+    (() => {
+      const root = document.documentElement;
+      const html = root.outerHTML;
+      if (new TextEncoder().encode(html).length <= 4194304) return html;
+      const copy = root.cloneNode(true);
+      copy.querySelectorAll('script,style,noscript,template').forEach(node => node.remove());
+      const compact = copy.outerHTML;
+      return new TextEncoder().encode(compact).length <= 4194304 ? compact : null;
+    })()
+"""
+
+private fun waitForReverseResults(
+    view: WebView, conditions: JSONObject, active: () -> Boolean, finish: (String?) -> Unit,
+) {
+    val result = conditions.optString("resultSelector", "")
+    val empty = conditions.optString("emptySelector", "")
+    val text = conditions.optString("emptyText", "")
+    if (result.length > 1024 || empty.length > 1024 || text.length > 256) {
+        finish(null)
+        return
+    }
+    val check = """
+        (() => {
+          const result = ${JSONObject.quote(result)}, empty = ${JSONObject.quote(empty)}, text = ${JSONObject.quote(text)};
+          if (!result && !empty) return 1;
+          const count = result ? document.querySelectorAll(result).length : 0;
+          if (count) return count;
+          return empty && text && document.querySelector(empty)?.innerText?.includes(text) ? 0 : null;
+        })()
+    """.trimIndent()
+    var previous: String? = null
+    fun poll(remaining: Int) {
+        if (!active()) return
+        view.evaluateJavascript(check) { value ->
+            if (!active()) return@evaluateJavascript
+            // An empty result may use localized wording. After the wait let the
+            // plugin validate the document, without treating a timeout as success.
+            if ((value?.toIntOrNull() != null && value == previous) || (remaining == 0 && value == "null")) {
+                view.evaluateJavascript(reverseDocumentScript) { encoded ->
+                    if (active()) finish(runCatching {
+                        val html = org.json.JSONTokener(encoded).nextValue() as String
+                        require(html.toByteArray(Charsets.UTF_8).size <= 4 * 1024 * 1024)
+                        html
+                    }.getOrNull())
+                }
+            } else if (remaining > 0) {
+                previous = value
+                view.postDelayed({ poll(remaining - 1) }, 400)
+            } else finish(null)
+        }
+    }
+    poll(50)
+}
 
 @Composable
 internal fun BrowserReversePage(
     pending:BrowserReversePending,
     prefs:ReaderPreferences,
     cancel:()->Unit,
-    complete:(String,String)->Unit,
+    onFailure:()->Unit,
+    complete:(ReverseDocument, ReverseDocument?)->Unit,
 ){
     val context=LocalContext.current
     var posted by remember(pending){mutableStateOf(false)}
@@ -69,6 +166,17 @@ internal fun BrowserReversePage(
     val field=pending.query.browserFileField() ?: return
     val resultPath=pending.query.browserResultPath() ?: return
     val resultQuery=pending.query.browserResultQuery() ?: return
+    val conditions=remember(pending){JSONObject(pending.query.browserConditionsJson() ?: "{}")}
+    var adjusted by remember(pending){mutableStateOf(false)}
+    var initial by remember(pending){mutableStateOf<ReverseDocument?>(null)}
+    // 加载入口、等待上传响应、调整结果参数分别计时。超时只报告失败，不重放上传。
+    LaunchedEffect(pending, posted, adjusted, sent, failed) {
+        if (sent) return@LaunchedEffect
+        if (failed) onFailure() else {
+            delay(120_000)
+            if (!sent) failed = true
+        }
+    }
     // The upload host is validated separately against the plugin domains in ReverseQuery.
     // Permit only the declared upload endpoint in addition to the original document scope.
     fun allowed(raw:String):Boolean=try{
@@ -80,14 +188,13 @@ internal fun BrowserReversePage(
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().systemBarsPadding()){
                 Text(prefs.tr("图片反搜上传"),Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium)
-                if(failed) Text(prefs.tr("反搜页面加载失败，请重试"),Modifier.padding(16.dp))
-                else if (proxyReady) AndroidView(factory={ctx->
+                if (!failed && proxyReady) AndroidView(factory={ctx->
                     WebView(ctx).apply{
                         try{
                             profile=PlayerProfiles.open(this)
-                            installChallengeInput(this)
                             settings.javaScriptEnabled=true
                             settings.domStorageEnabled=true
+                            settings.cacheMode=WebSettings.LOAD_NO_CACHE
                             settings.allowFileAccess=false
                             settings.allowContentAccess=false
                             settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -106,20 +213,37 @@ internal fun BrowserReversePage(
                                 }
                                 private fun processDocument(view:WebView,url:String){
                                     val document = generation
-                                    val currentDocument = { !failed && view.isAttachedToWindow && generation == document && allowed(view.url.orEmpty()) }
-                                    observeChallengeInput(view,url,currentDocument)
+                                    val currentDocument = { !failed && !sent && view.isAttachedToWindow && generation == document && allowed(view.url.orEmpty()) }
                                     waitForChallengeDocument(view,url,currentDocument) {
                                     val finalUrl = view.url ?: return@waitForChallengeDocument
                                     val current=Uri.parse(finalUrl)
                                     val isResult=current.path==resultPath && !current.getQueryParameter(resultQuery).isNullOrBlank()
                                     if(isResult && posted && !sent){
-                                        sent=true
-                                        view.evaluateJavascript("document.documentElement.outerHTML"){encoded->
-                                            try{
-                                                val html=org.json.JSONTokener(encoded).nextValue() as? String ?: throw IllegalStateException()
-                                                if(html.toByteArray(Charsets.UTF_8).size>4*1024*1024) throw IllegalStateException()
-                                                complete(finalUrl,html)
-                                            }catch(_:Exception){failed=true}
+                                        val next=runCatching { reverseResultUri(current,resultQuery,conditions) }.getOrNull()
+                                        if(next==null || !allowed(next.toString())) { failed=true;return@waitForChallengeDocument }
+                                        if(next!=current){
+                                            if(adjusted)failed=true else {
+                                                adjusted=true
+                                                view.evaluateJavascript(reverseDocumentScript) { encoded ->
+                                                    if(currentDocument() && view.url==finalUrl) {
+                                                        val html=runCatching { JSONTokener(encoded).nextValue() as? String }.getOrNull()
+                                                        if(html!=null && html.toByteArray().size<=4*1024*1024)
+                                                            initial=ReverseDocument(finalUrl,html)
+                                                        view.loadUrl(next.toString())
+                                                    }
+                                                }
+                                            }
+                                            return@waitForChallengeDocument
+                                        }
+                                        waitForReverseResults(view,conditions,{currentDocument() && view.url==finalUrl && !sent}) { html ->
+                                            if(html==null)failed=true else {
+                                                sent=true
+                                                val previous=initial?.takeIf {
+                                                    val original=Uri.parse(it.url)
+                                                    original.host==current.host && original.getQueryParameter(resultQuery)==current.getQueryParameter(resultQuery)
+                                                }
+                                                complete(ReverseDocument(finalUrl,html),previous)
+                                            }
                                         }
                                     }else if(!posted && current.host==Uri.parse(pageUrl).host){
                                         posted=true
@@ -377,7 +501,14 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
             try{
                 val (json,hasMore)=permits.withPermit{
                     sourceCall(context,prefs.proxy){service,request->
-                        if(more)requireNotNull(continuation).all(request) to false
+                        if(more){
+                            val previous=requireNotNull(continuation)
+                            if(previous.hasContinuation()){
+                                val next=previous.nextBatch(request)
+                                fresh=next
+                                next.batchRows() to next.hasContinuation()
+                            }else previous.all(request) to false
+                        }
                         else {
                             val result=service.reverseImage(key,image.png,request)
                             fresh=result
@@ -393,7 +524,7 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
                     }
                     val rows=JSONArray(json).objects()
                     fresh?.let{handles.put(key,it)?.close();fresh=null}
-                    pages[key]=MatchPage(rows,busy=false,more=hasMore)
+                    pages[key]=MatchPage(rows,busy=false,more=hasMore,initialResults=more && old.initialResults)
                 }
             }catch(e:CancellationException){throw e}catch(e:Exception){
                 val problem=if(e is uniffi.park_ffi.SourceFailure.Unsupported)"反搜服务返回无效数据" else sourceMessage(e)
@@ -406,17 +537,25 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
             BrowserReversePage(active,prefs,cancel={
                 browsers.remove(active);active.query.close()
                 pages[active.key]=MatchPage(busy=false,cancelled=true)
-            }) { url,html ->
+            },onFailure={
+                browsers.remove(active);active.query.close()
+                pages[active.key]=MatchPage(busy=false,problem="反搜页面加载失败，请重试")
+            }) { document,initial ->
                 browsers.remove(active)
                 val epoch=revision
                 jobs[active.key]=scope.launch(start=CoroutineStart.UNDISPATCHED) {
                     var parsed:ReverseQuery?=null
                     try {
-                        sourceCall(context,prefs.proxy){_,request->parsed=active.query.browserResult(url,html,request)}
+                        var fallback=false
+                        sourceCall(context,prefs.proxy){_,request->
+                            val (query,usedInitial)=parseReverseDocuments(active.query,document,initial,request)
+                            parsed=query
+                            fallback=usedInitial
+                        }
                         val result=requireNotNull(parsed)
                         if(epoch==revision) {
                             val rows=JSONArray(result.preview()).objects()
-                            pages[active.key]=MatchPage(rows,busy=false,more=result.hasMore())
+                            pages[active.key]=MatchPage(rows,busy=false,more=result.hasMore(),initialResults=fallback)
                             handles.put(active.key,result)?.close();parsed=null
                         }
                     } catch(e:CancellationException){throw e}
@@ -542,6 +681,7 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
             val key=site.getString("key");val page=pages[key] ?: continue
             if(key!=active && (page.rows.isNotEmpty() || page.problem!=null)) continue
             item{Text(site.optString("name",key),style=MaterialTheme.typography.titleMedium)}
+            if(page.initialResults)item{Text(tr("筛选结果加载超时，当前显示原始匹配结果"))}
             items(page.rows){row->
                 Column{
                     Text(row.getString("title"),style=MaterialTheme.typography.titleSmall)
@@ -567,7 +707,7 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
                         if(row.optString("keyword").isNotBlank())TextButton(onClick={keyword=row.getString("keyword")}){Text(tr("搜索资源"))}
                         reverseWebUri(row.optString("url"))?.let { uri ->
                             TextButton(onClick={openReverseWebLink(context,uri,tr("无法打开原站"))}) {
-                                Text(tr("打开原站"))
+                                Text(tr(if(row.optBoolean("indirect"))"打开链接" else "打开原站"))
                             }
                         }
                     }
@@ -576,7 +716,9 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
             item{when{
                 page.busy->LinearProgressIndicator(Modifier.fillMaxWidth())
                 page.problem!=null->Failure(page.problem,tr){fetch(key,page.more)}
-                page.more->TextButton(onClick={fetch(key,true)}){Text(tr("查看全部结果"))}
+                page.more->TextButton(onClick={fetch(key,true)}){
+                    Text(tr(if(handles[key]?.hasContinuation()==true)"加载更多" else "查看全部结果"))
+                }
                 page.cancelled->Text(tr("已取消"))
                 page.rows.isEmpty()->Text(tr("服务未返回候选结果"))
             }}

@@ -44,7 +44,7 @@
       ru: {...words.ru, '英语原创音声与有声故事，支持排行和搜索': 'Оригинальные английские аудио и рассказы с рейтингами и поиском', '评分最高': 'По рейтингу', '播放最多': 'По прослушиваниям'},
       ar: {...words.ar, '英语原创音声与有声故事，支持排行和搜索': 'صوتيات وقصص إنجليزية أصلية مع ترتيب وبحث', '评分最高': 'الأعلى تقييمًا', '播放最多': 'الأكثر تشغيلًا'},
     },
-    key: 'literotica_audio', name: 'Literotica Audio', version: '0.0.3', minAppVersion: '0.13.6',
+    key: 'literotica_audio', name: 'Literotica Audio', version: '0.0.4', minAppVersion: '0.13.6',
     type: 'voice', category: 'asmr', color: '#AE3942',
     description: '英语原创音声与有声故事，支持排行和搜索',
     homepage: HOME + '/c/audio-sex-stories', domains: ['literotica.com'],
@@ -85,7 +85,7 @@
     },
     async page(url, params = {}) {
       const target = this.safePage(url);
-      const result = await this.http.get(target.href, {params});
+      const result = await this.http.get(target.href, {params, document: true});
       if (result.status === 404) throw Park.error('NOT_FOUND', '内容不存在或已被删除');
       if (!result.ok) throw Park.error('HTTP', 'HTTP {status}', {status: result.status, params: {status: result.status}});
       this.safePage(result.url || target.href);

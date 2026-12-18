@@ -129,7 +129,6 @@ internal static class DiscoveryFeed
         var renderedUids = new HashSet<string>(StringComparer.Ordinal);
         CancellationTokenSource? pending = null;
         bool visible = false;
-        bool loading = false;
         int autoFillsSinceScroll = 0;
         double lastUserOffset = -1;
 
@@ -162,13 +161,13 @@ internal static class DiscoveryFeed
                 VerticalAlignment = VerticalAlignment.Center,
             };
 
-            if (loading)
+            if (pending is not null)
             {
                 stack.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24 });
             }
             else if (session.LastError is not null)
             {
-                var verify = VerificationView.Action(session.LastError, v => LoadPageAsync(append: session.Items.Count > 0, manual: true, resume: v));
+                var verify = VerificationView.Action(session.LastError, RetryAsync);
                 stack.Children.Add(new TextBlock
                 {
                     Text = verify is null ? L.Tr("加载失败") : L.Tr("站点验证暂未完成"),
@@ -177,7 +176,7 @@ internal static class DiscoveryFeed
                     TextWrapping = TextWrapping.Wrap,
                     TextAlignment = TextAlignment.Center,
                 });
-                stack.Children.Add(verify ?? ParkKit.TonalButton(L.Tr("重试"), onClick: () => _ = LoadPageAsync(append: session.Items.Count > 0, manual: true)));
+                stack.Children.Add(verify ?? ParkKit.TonalButton(L.Tr("重试"), onClick: () => _ = RetryAsync(null)));
             }
             else if (session.HasNext)
             {
@@ -219,7 +218,7 @@ internal static class DiscoveryFeed
                 }
                 else if (session.LastError is not null)
                 {
-                    var verify = VerificationView.Action(session.LastError, v => LoadPageAsync(append: false, manual: true, resume: v));
+                    var verify = VerificationView.Action(session.LastError, RetryAsync);
                     var errRow = new StackPanel
                     {
                         Orientation = Orientation.Horizontal,
@@ -233,7 +232,7 @@ internal static class DiscoveryFeed
                         Foreground = ParkTheme.Current.OnSurfaceVariant,
                         VerticalAlignment = VerticalAlignment.Center,
                     });
-                    errRow.Children.Add(verify ?? ParkKit.TonalButton(L.Tr("重试"), onClick: () => _ = LoadPageAsync(append: false, manual: true)));
+                    errRow.Children.Add(verify ?? ParkKit.TonalButton(L.Tr("重试"), onClick: () => _ = RetryAsync(null)));
                     shelf.Children.Add(errRow);
                 }
                 else
@@ -292,17 +291,19 @@ internal static class DiscoveryFeed
             scroller.ResetNearEndGuard();
         }
 
+        // 前一页可能为空，或所有条目都被屏蔽。重试仍需沿用失败页的页码和游标。
+        Task RetryAsync(SiteVerification? resume) =>
+            LoadPageAsync(append: session.NextPage > 1, manual: true, resume: resume);
+
         async Task LoadPageAsync(bool append, bool manual = false, SiteVerification? resume = null)
         {
             if (!shelf.IsLoaded || AppSettings.Instance.DataSavingMode || !AppSettings.Instance.ShowsHomeWorks(source)) return;
             if (!manual && !visible) return;
-            if (loading) return;
+            if (pending is not null) return;
             if (append && (!session.HasNext || (!manual && (session.AutoPaused || session.LastError is not null)))) return;
 
-            pending?.Cancel();
             using var request = new CancellationTokenSource();
             pending = request;
-            loading = true;
             session.LastError = null;
 
             if (!append)
@@ -374,7 +375,13 @@ internal static class DiscoveryFeed
                 session.EmptyPages = fresh.Any(w => !AppHost.Instance.CurrentBlockEngine.IsBlocked(w)) ? 0 : session.EmptyPages + 1;
                 session.AutoPaused = session.EmptyPages >= 3;
                 if (session.EmptyPages > 0 && !session.AutoPaused && session.HasNext)
-                    shelf.DispatcherQueue.TryEnqueue(() => _ = LoadPageAsync(true));
+                {
+                    var nextPage = session.NextPage;
+                    shelf.DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (session.NextPage == nextPage) _ = LoadPageAsync(true);
+                    });
+                }
 
                 RenderFromSession(resetRow: !append);
             }
@@ -390,9 +397,11 @@ internal static class DiscoveryFeed
             }
             finally
             {
-                loading = false;
-                if (ReferenceEquals(pending, request)) pending = null;
-                if (shelf.IsLoaded) UpdateTail();
+                if (ReferenceEquals(pending, request))
+                {
+                    pending = null;
+                    if (shelf.IsLoaded) UpdateTail();
+                }
             }
         }
 
@@ -407,14 +416,23 @@ internal static class DiscoveryFeed
 
         scroller.NearEndReached += () =>
         {
-            if (!visible || loading || !session.HasNext || session.AutoPaused || session.LastError is not null) return;
+            if (!visible || pending is not null || !session.HasNext || session.AutoPaused || session.LastError is not null) return;
             if (autoFillsSinceScroll >= 24) return;
             autoFillsSinceScroll++;
             _ = LoadPageAsync(append: true);
         };
 
+        void CancelPending()
+        {
+            // 先解除占用，避免旧请求的 finally 清除新请求的加载状态。
+            var previous = pending;
+            pending = null;
+            previous?.Cancel();
+        }
+
         void Refresh()
         {
+            CancelPending();
             session = GetOrCreateSession(source, defaultAspect);
             session.Reset();
             autoFillsSinceScroll = 0;
@@ -432,7 +450,7 @@ internal static class DiscoveryFeed
         {
             var rect = e.EffectiveViewport;
             visible = rect.Bottom > -160 && rect.Right > 0 && rect.Top < shelf.ActualHeight + 160 && rect.Left < shelf.ActualWidth;
-            if (visible && !session.Initialized && !loading)
+            if (visible && !session.Initialized && pending is null)
                 _ = LoadPageAsync(append: false);
         };
 
@@ -441,14 +459,14 @@ internal static class DiscoveryFeed
             reload.Add(Refresh);
             // Instant restore from in-memory session cache if already populated!
             RenderFromSession(resetRow: true);
-            if (visible && !session.Initialized && !loading)
+            if (visible && !session.Initialized && pending is null)
                 _ = LoadPageAsync(append: false);
         };
 
         shelf.Unloaded += (_, _) =>
         {
             reload.Remove(Refresh);
-            pending?.Cancel();
+            CancelPending();
         };
 
         // Render initial cached content or aspect-matched skeleton immediately

@@ -1,4 +1,8 @@
 {
+  "备用 DNS": "Fallback DNS",
+  "原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。": "If a native request fails to resolve a site or media domain, send the domain to Google over HTTPS.",
+  "替换并重置": "Replace and reset",
+  "无法核实文件来源。替换后将清除该站点的设置、登录信息、Cookie 和私有数据，需重新登录。书库、阅读进度和下载会保留。": "The file’s origin cannot be verified. Replacing this site clears its settings, sign-in details, cookies and private data. You’ll need to sign in again. Your library, reading progress and downloads are kept.",
   "失去焦点时隐藏内容": "Hide content when the window loses focus",
   "只在隔离环境中运行内置插件的注册代码；不会安装插件或访问备份中的网址。": "Only the registration code of bundled plugins runs in isolation. No plugins are installed and no URLs from the backup are opened.",
   "检查内置插件": "Check bundled plugins",
@@ -2166,6 +2170,7 @@
   "章节不可用": "Chapter unavailable",
   "相册列数": "Album columns",
   "浏览器离线。已载入的页面可以查看，读取实例文件和保存更改需要重新连接。": "Your browser is offline. You can view loaded pages. Reconnect to open files on the instance or save changes.",
+  "筛选结果加载超时，当前显示原始匹配结果": "Filtered results timed out. Showing the original matches.",
   "反搜页面加载失败，请重试": "Reverse image search failed. Retry.",
   "图片反搜上传": "Reverse image upload",
   "画质": "Quality",

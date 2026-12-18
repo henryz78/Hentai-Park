@@ -62,7 +62,7 @@ internal fun RecentHistoryCards(store:ProgressStore,prefs:ReaderPreferences,rows
         fun isLandscape(row: LibraryWork): Boolean =
             row.media in setOf("video", "article") || row.contentDomain in setOf("video", "article", "live")
         fun playbackTime(row: LibraryWork): String? {
-            if (row.media !in setOf("video", "voice")) return null
+            if (row.media != "video" && !row.isVoiceWork) return null
             val seconds = positions.getValue(row.source to row.workId).position ?: return null
             return if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
             else "%d:%02d".format(seconds / 60, seconds % 60)
@@ -79,7 +79,7 @@ internal fun RecentHistoryCards(store:ProgressStore,prefs:ReaderPreferences,rows
             val site = sourceName(row)
             val action = when {
                 row.source == "tavern-session" -> "继续对话"
-                row.media in setOf("video", "voice") -> "继续播放"
+                row.media == "video" || row.isVoiceWork -> "继续播放"
                 else -> "继续阅读"
             }
             return "$site · ${prefs.tr(action)}"

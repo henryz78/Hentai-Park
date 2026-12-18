@@ -52,7 +52,7 @@ func siteMessage(_ error: Error) -> String {
     let startedAt = Date()
     do { return try await call(nil) } catch SiteReadError.confirmation(let read) {
       let id = UUID()
-      let origin = originKey(read.url())
+      let origin = originKey(read.url()).map { "\(read.confirmationPartition()):\($0)" }
       let choice: ManualRead = try await withTaskCancellationHandler {
         try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { response in
@@ -165,6 +165,8 @@ extension View {
   private let playback: PlaybackConfirmation?
   private var session: SiteDocumentSession?
   private weak var view: WKWebView?
+  private(set) var generation = 0
+  func navigationStarted() { generation += 1 }
 
   init(_ read: ManualRead) { self.read = read; playback = nil }
   init(playback: PlaybackConfirmation) { read = nil; self.playback = playback }
@@ -173,6 +175,11 @@ extension View {
 
   func prepare(_ view: WKWebView, url: URL) async throws -> URLRequest {
     self.view = view
+    // 无重读授权的原站提示只允许匿名查看，不导入分区或恢复原操作。
+    if let read, !read.canReadAgain() {
+      guard url.absoluteString == read.url() else { throw SiteReadError.malformed }
+      return URLRequest(url: url)
+    }
     guard canResume else { throw CancellationError() }
     guard let grant = try read?.session(request: Request()) ?? playback?.session else { throw CancellationError() }
     guard grant.allows(address: url.absoluteString) else { throw SiteReadError.malformed }
@@ -202,16 +209,33 @@ extension View {
           session.allows(address: url.absoluteString), let host = url.host?.lowercased()
     else { throw SiteReadError.malformed }
     let jar = view.configuration.websiteDataStore.httpCookieStore
-    let challenge = try await view.evaluateJavaScript(
-      #"!!document.querySelector('form#challenge-form, #cf-challenge-running') || !!window._cf_chl_opt"#)
-    if challenge as? Bool == true { throw VerificationState.pending }
-    let cookies: [HTTPCookie] = await withCheckedContinuation { done in
-      jar.getAllCookies { done.resume(returning: $0) }
+    let document = generation
+    let script = session.verificationReadyScript()
+    let deadline = ProcessInfo.processInfo.systemUptime + 4
+    var stable = false
+    var rows: [String] = []
+    while true {
+      if stable { try await Task.sleep(nanoseconds: 500_000_000) }
+      try Task.checkCancellation()
+      guard self.view === view, !view.isLoading, view.url == url, document == generation,
+            session.active(), canResume else { throw CancellationError() }
+      let ready = try await view.evaluateJavaScript(script, in: nil, in: .defaultClient)
+      guard ready as? Bool == true else { throw VerificationState.pending }
+      let cookies: [HTTPCookie] = await withCheckedContinuation { done in
+        jar.getAllCookies { done.resume(returning: $0) }
+      }
+      rows = SiteWindowCookies.headers(cookies, host: host, url: url)
+      let available = session.verificationCookiesReady(address: url.absoluteString, cookies: rows)
+      guard ProcessInfo.processInfo.systemUptime < deadline else { throw VerificationState.pending }
+      if available && stable { break }
+      stable = available
+      if !stable { try await Task.sleep(nanoseconds: 200_000_000) }
     }
-    let rows = SiteWindowCookies.headers(cookies, host: host, url: url)
     let userAgent = try await view.evaluateJavaScript("navigator.userAgent", in: nil, in: .defaultClient)
-    guard let userAgent = userAgent as? String, self.view === view, !view.isLoading, view.url == url, canResume
+    guard let userAgent = userAgent as? String, self.view === view, !view.isLoading, view.url == url,
+          document == generation, session.active(), canResume
     else { throw SiteReadError.malformed }
+    try Task.checkCancellation()
     try session.finishVerification(address: url.absoluteString, cookies: rows, userAgent: userAgent)
   }
 }

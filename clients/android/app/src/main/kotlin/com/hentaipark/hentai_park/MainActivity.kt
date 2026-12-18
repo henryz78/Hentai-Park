@@ -83,6 +83,13 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         if (enabled && !incognito) privacyGeneration++
         incognito = enabled
     }
+    private val appContext = activity.applicationContext
+    var siteDnsFallback by mutableStateOf(AndroidSources.siteDnsFallback(appContext))
+        private set
+    suspend fun updateSiteDns(enabled: Boolean) {
+        withContext(Dispatchers.IO) { AndroidSources.updateSiteDns(appContext, enabled) }
+        siteDnsFallback = enabled
+    }
     var proxy by mutableStateOf(data.optString("proxy"))
         private set
     var replyWithoutAsking by mutableStateOf(data.optJSONArray("replyWithoutAsking")?.let { rows ->

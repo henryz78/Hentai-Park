@@ -112,16 +112,21 @@ export function browserOperationError(error:unknown){
   return toPluginError(error);
 }
 
-export async function confirmPage(page:Pick<Page,'evaluateHandle'|'waitForLoadState'>,declaration:NetworkConfirmation,act:boolean,timeout=20000):Promise<{gate:boolean;ready:boolean;acted:boolean;navigated:boolean}>{
+export async function confirmPage(page:Pick<Page,'evaluateHandle'|'waitForLoadState'>,declaration:NetworkConfirmation,expectedUrl?:string,act=false,timeout=20000):Promise<{valid:boolean;gate:boolean;ready:boolean;acted:boolean;navigated:boolean;documentId?:number}>{
   let prepared:JSHandle<ReturnType<typeof confirmationAction>>|undefined;
   try{
     prepared=await page.evaluateHandle(confirmationAction,{declaration,act});
-    const state=await prepared.evaluate(value=>({gate:value.gate,ready:value.ready,documentId:performance.timeOrigin}));
+    const state=await prepared.evaluate(value=>({
+      gate:value.gate,ready:value.ready,documentId:performance.timeOrigin,
+      valid:location.protocol==='https:'&&document.contentType==='text/html',
+    }));
+    const expectedOrigin=expectedUrl?new URL(expectedUrl).origin:undefined;
+    const valid=state.valid&&(!expectedOrigin||await prepared.evaluate(()=>location.origin)===expectedOrigin);
     const property=await prepared.getProperty('action');
-    try{const button=property.asElement();if(!button)return {gate:state.gate,ready:state.ready,acted:false,navigated:false};
+    try{const button=property.asElement();if(!button)return {...state,valid,acted:false,navigated:false};
       // ElementHandle.click waits for the navigation initiated by this one click. Never replay the action.
       await button.click({timeout});await page.waitForLoadState('domcontentloaded',{timeout});
-      const current=await page.evaluateHandle(()=>performance.timeOrigin);try{return {gate:state.gate,ready:state.ready,acted:true,navigated:await current.jsonValue()!==state.documentId};}finally{await current.dispose();}
+      const current=await page.evaluateHandle(()=>performance.timeOrigin);try{return {...state,valid,acted:true,navigated:await current.jsonValue()!==state.documentId};}finally{await current.dispose();}
     }finally{await property.dispose();}
   }catch(error){throw browserOperationError(error);}
   finally{await prepared?.dispose();}

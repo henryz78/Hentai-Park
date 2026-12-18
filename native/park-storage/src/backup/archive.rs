@@ -1,6 +1,5 @@
 use super::{encode, object, read_json, Error, Result, Scope};
 use crate::recovery;
-use flate2::read::MultiGzDecoder;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
@@ -344,7 +343,7 @@ fn automatic_files(dir: &Path, cancelled: &impl Fn() -> bool) -> Result<Vec<(i64
             Err(Error::Invalid) => continue,
             Err(error) => return Err(error),
         };
-        let stream = BufReader::new(MultiGzDecoder::new(input));
+        let stream = BufReader::new(super::envelope::decode(input));
         if let Ok(h) = serde_json::from_reader::<_, Header>(stream) {
             if h.format == "parkbak" && h.version == 1 && h.origin == "automatic" {
                 files.push((h.created_at, p));

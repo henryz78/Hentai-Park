@@ -852,7 +852,7 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
         val suggestions = if (capabilities.optBoolean("searchSuggestions")) listOf(SuggestionSite(source,site.optString("name",source))) else emptyList()
         val requester=remember { androidx.compose.ui.focus.FocusRequester() }
         LaunchedEffect(Unit){if(needsFocus){requester.requestFocus();needsFocus=false}}
-        SearchField(input, { input = it }, suggestions, prefs, false, focusOnEntry = requester,
+        SearchField(input, { input = it }, suggestions, prefs, false, focusOnEntry = requester, reader = siteReader,
             translatedHint = prefs.tr("在{category}中搜索", mapOf("category" to siteName)),
             multilingualSearch = if (!metadata && capabilities.optBoolean("search")) ::submit else null,
         ) { keyword, _ ->

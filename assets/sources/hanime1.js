@@ -48,7 +48,7 @@ Park.register({
   },
   key: 'hanime1',
   name: 'Hanime1',
-  version: '0.0.12', minAppVersion: '0.13.6',
+  version: '0.0.13', minAppVersion: '0.13.6',
   type: 'video',
   category: 'anime',
   color: '#E5355F',
@@ -233,7 +233,8 @@ Park.register({
       if (!/^\d+$/.test(foreign || '') || !/^[a-zA-Z]+$/.test(type || '')) throw Park.error('PARSE', '评论数据无效');
       path = '/loadComment'; params = {id: foreign, type, content: 'comment-tablink'};
     }
-    const response = this.http.ensureOk(await this.http.get(this.BASE + path, {params, headers: {Referer: this.BASE + '/watch?v=' + work}}));
+    // 同源公开评论沿用清单声明的浏览器读取，自定义请求头会使 Windows 切回原生传输。
+    const response = this.http.ensureOk(await this.http.get(this.BASE + path, {params}));
     let data; try { data = response.json(); } catch (_) { throw Park.error('PARSE', '评论数据无效'); }
     const html = parent ? data.replies : data.comments;
     if (typeof html !== 'string') throw Park.error('PARSE', '评论数据无效');

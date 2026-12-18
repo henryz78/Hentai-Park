@@ -11,7 +11,7 @@ Park.register({
   },
   key: 'missav',
   name: 'MissAV',
-  version: '0.0.15', minAppVersion: '0.13.6',
+  version: '0.0.16', minAppVersion: '0.13.6',
   type: 'video',
   category: 'jav',
   color: '#EF4444',
@@ -183,7 +183,7 @@ Park.register({
   },
 
   async getPage(path, params) {
-    const response = await this.http.get(this.BASE + path, {params});
+    const response = await this.http.get(this.BASE + path, {params, document: true});
     if (response.status === 404) throw Park.error('NOT_FOUND', '影片不存在');
     if (!response.ok) throw Park.error('HTTP', 'MissAV 返回 HTTP {value0}', { params: {value0: response.status},status: response.status});
     return {html: response.body, doc: Park.html.parse(response.body)};

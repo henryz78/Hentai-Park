@@ -1,11 +1,13 @@
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
+using Park.App.Controls;
 using Park.App.Interop;
 using Park.App.Services;
 using Park.App.Shell;
@@ -13,6 +15,7 @@ using Park.App.Theme;
 using Park.Core;
 using Park.Core.Localization;
 using Park.Core.Models;
+using Park.Engine.Images;
 using Park.Engine.Sources;
 using Park.Native.Bindings;
 using Windows.ApplicationModel.DataTransfer;
@@ -308,19 +311,50 @@ internal sealed class ReverseImageSearchView : UserControl
                     var candidates = await AppHost.Instance.Sources.ReverseImageAsync(service.Key, image, token);
                     if (token.IsCancellationRequested) { candidates.Dispose(); return; }
                     _queries.Add(candidates);
-                    ShowMatches(panel, JsonNode.Parse(candidates.Preview())!.AsArray());
+                    ShowMatches(panel, JsonNode.Parse(candidates.Preview())!.AsArray(), service.Manifest, token);
                     if (candidates.HasMore())
                     {
-                        var more = ParkKit.TonalButton(L.Tr("查看全部结果"));
+                        var more = ParkKit.TonalButton(L.Tr(candidates.ContinuationJson() == null ? "查看全部结果" : "加载更多"));
+                        var issue = Label("");
                         more.Click += async (_, _) =>
                         {
+                            if (token.IsCancellationRequested || !more.IsEnabled) return;
                             more.IsEnabled = false;
+                            panel.Children.Remove(issue);
+                            using var batch = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            var stop = ParkKit.TonalButton(L.Tr("取消"), onClick: batch.Cancel);
+                            panel.Children.Add(stop);
+                            ReverseCandidates? next = null;
                             try
                             {
-                                var rows = await AppHost.Instance.Sources.AllReverseMatchesAsync(service.Key, candidates, token);
-                                if (!token.IsCancellationRequested) ShowMatches(panel, rows);
+                                if (candidates.ContinuationJson() != null)
+                                    next = await AppHost.Instance.Sources.NextReverseBatchAsync(service.Key, candidates, batch.Token);
+                                batch.Token.ThrowIfCancellationRequested();
+                                var rows = JsonNode.Parse((next ?? candidates).BatchRows())!.AsArray();
+                                ShowMatches(panel, rows, service.Manifest, token);
+                                if (next != null)
+                                {
+                                    _queries.Remove(candidates);
+                                    candidates.Dispose();
+                                    candidates = next;
+                                    next = null;
+                                    if (candidates.ContinuationJson() != null) panel.Children.Add(more);
+                                }
                             }
-                            catch { if (!token.IsCancellationRequested) panel.Children.Add(Label(L.Tr("反搜服务返回无效数据"))); }
+                            catch (Exception) when (batch.IsCancellationRequested) { }
+                            catch (Exception e)
+                            {
+                                issue.Text = e is SourceError se
+                                    ? L.TranslatePlugin(service.Manifest.I18n, se.RawMessage, se.Params)
+                                    : L.Tr("反搜服务返回无效数据");
+                                panel.Children.Add(issue);
+                            }
+                            finally
+                            {
+                                next?.Dispose();
+                                panel.Children.Remove(stop);
+                                more.IsEnabled = true;
+                            }
                         };
                         panel.Children.Add(more);
                     }
@@ -345,19 +379,63 @@ internal sealed class ReverseImageSearchView : UserControl
         }
     }
 
-    private void ShowMatches(StackPanel panel, JsonArray rows)
+    private static Border Thumbnail(SourceManifest source, string url, string label, CancellationToken token)
+    {
+        var slot = new Border { Width = 128, Height = 112, Background = ParkTheme.Current.Card };
+        // 只为当前可见的候选创建图片。移出视口后由 PrivatePreview 取消加载并释放订阅。
+        slot.EffectiveViewportChanged += (_, args) =>
+        {
+            var rect = args.EffectiveViewport;
+            if (token.IsCancellationRequested || rect.Width <= 0 || rect.Height <= 0 || rect.Right <= 0 ||
+                rect.Bottom <= 0 || rect.Left >= slot.Width || rect.Top >= slot.Height)
+            {
+                slot.Child = null;
+                return;
+            }
+            if (slot.Child != null) return;
+            var image = new Image { Stretch = Stretch.Uniform };
+            AutomationProperties.SetName(image, label);
+            var retry = ParkKit.TonalButton(L.Tr("重试"));
+            retry.Visibility = Visibility.Collapsed;
+            retry.HorizontalAlignment = HorizontalAlignment.Center;
+            var reload = PrivatePreview.Bind(image, async (refresh, ct) =>
+            {
+                token.ThrowIfCancellationRequested();
+                // ReverseCandidates 已校验内联图片格式及大小，内联数据不写入磁盘。
+                if (url.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    return ImagePipeline.ProcessImagePayload(Convert.FromBase64String(url[(url.IndexOf(',') + 1)..]), null);
+                using var request = CancellationTokenSource.CreateLinkedTokenSource(token, ct);
+                return await AppHost.Instance.Images.FetchImageBytesAsync(source, url, ct: request.Token,
+                    anonymous: true, refresh: refresh);
+            }, failed: value => retry.Visibility = value ? Visibility.Visible : Visibility.Collapsed, decodePixelWidth: 128);
+            retry.Click += (_, _) => reload(true);
+            slot.Child = new Grid { Children = { image, retry } };
+        };
+        return slot;
+    }
+
+    private void ShowMatches(StackPanel panel, JsonArray rows, SourceManifest source, CancellationToken token)
     {
         panel.Children.Clear();
         if (rows.Count == 0) panel.Children.Add(Label(L.Tr("服务未返回候选结果")));
         foreach (var row in rows.OfType<JsonObject>())
         {
-            panel.Children.Add(Label(row["title"]!.GetValue<string>()));
+            var title = row["title"]!.GetValue<string>();
+            panel.Children.Add(Label(title));
+            if (row["images"] is JsonArray { Count: > 0 } images)
+            {
+                var strip = new FlowWrapPanel();
+                foreach (var item in images.OfType<JsonObject>())
+                    strip.Children.Add(Thumbnail(source, item["url"]!.GetValue<string>(),
+                        item["label"]?.GetValue<string>() is { Length: > 0 } label ? label : title, token));
+                panel.Children.Add(strip);
+            }
             if (row["description"]?.GetValue<string>() is { Length: > 0 } description)
                 panel.Children.Add(Label(description));
             if (row["keyword"]?.GetValue<string>() is { Length: > 0 } keyword)
                 panel.Children.Add(ParkKit.TonalButton(L.Tr("搜索资源"), onClick: () => _host.SearchAcrossSources(keyword)));
             if (Uri.TryCreate(row["url"]?.GetValue<string>(), UriKind.Absolute, out var address))
-                panel.Children.Add(new HyperlinkButton { Content = L.Tr("打开原站"), NavigateUri = address });
+                panel.Children.Add(new HyperlinkButton { Content = L.Tr(row["indirect"]?.GetValue<bool>() == true ? "打开链接" : "打开原站"), NavigateUri = address });
         }
     }
 }

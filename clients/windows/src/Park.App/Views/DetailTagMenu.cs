@@ -8,6 +8,7 @@ using Park.Core;
 using Park.Core.Configuration;
 using Park.Core.Localization;
 using Park.Core.Models;
+using Park.Engine.Runtime;
 using Park.Native.Bindings;
 using Windows.ApplicationModel.DataTransfer;
 
@@ -34,7 +35,7 @@ internal static class DetailTagMenu
     }
 
     public static void Attach(Button button, TextBlock status, string source, TagEntry tag, string scope,
-        string? dictionary, bool subscriptions)
+        string? dictionary, bool subscriptions, ReviewSitePage? review = null)
     {
         var menu = new MenuFlyout();
         CancellationTokenSource? current = null;
@@ -71,7 +72,10 @@ internal static class DetailTagMenu
         {
             var input = JsonSerializer.Serialize(new {keyword=tag.Keyword,filters=tag.Filters ?? new JsonObject()});
             var app = AppHost.Instance;
-            var (id,added) = await Park.Library.DetailSubscriptions.SaveAsync(app.Database,source,"filter",input,tag.Name,app.Sources.NormalizeSubscriptionAsync,ct);
+            Func<string, string, string, CancellationToken, Task<string>> normalize = review is null
+                ? (key, dimension, value, token) => app.Sources.NormalizeSubscriptionAsync(key, dimension, value, token)
+                : (key, dimension, value, token) => app.Sources.NormalizeSubscriptionAsync(key, dimension, value, token, review);
+            var (id,added) = await Park.Library.DetailSubscriptions.SaveAsync(app.Database,source,"filter",input,tag.Name,normalize,ct);
             ct.ThrowIfCancellationRequested();
             Message(added?L.Tr("已添加更新订阅"):L.Tr("该订阅目标已存在"));
             if(!added)return;

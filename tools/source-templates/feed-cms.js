@@ -248,8 +248,13 @@
           seen.add(id);
           items.push({id, title, cover: image(card.querySelector('img'), base), mediaKind: 'article'});
         }
+        // 有结果时页面也带有空状态模板。存在服务端结果区或卡片时仍须成功解析。
+        if (search && !items.length && !doc.querySelector('.search-ssr, .result-item, .video-item') &&
+            doc.querySelector('.search-result-page .result-nodata, .search-empty, .empty-result')) {
+          return {items, page, hasNext: false};
+        }
         if (!items.length && !doc.querySelector('.pagination, .tag-main-list, .video-list') &&
-            !(search && doc.querySelector('a.category-nav__link, .search-empty, .empty-result, .result-nodata'))) throw Park.error('PARSE', '加载失败');
+            !(search && doc.querySelector('a.category-nav__link'))) throw Park.error('PARSE', '加载失败');
         return {items, page, hasNext: !!doc.querySelector('link[rel="next"], .pagination a.next, a[rel="next"]')};
       }
       for (const card of doc.querySelectorAll('article .post-card')) {

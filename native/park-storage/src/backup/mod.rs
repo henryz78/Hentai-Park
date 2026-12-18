@@ -91,6 +91,8 @@ fn object(value: Option<Value>) -> Result<Object> {
 fn portable_settings(mut settings: Object) -> Object {
     for name in [
         "downloadDirectory",
+        "proxy",
+        "siteDnsFallback",
         "adultConfirmed",
         "appLock",
         "appLockAfter",

@@ -1,6 +1,8 @@
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { probeScript } from '../../../tools/publish_sources.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const windowsRoot = resolve(scriptDir, '..');
@@ -69,5 +71,22 @@ for (const folder of ['runtime', 'sources', 'i18n', 'tag_translations', 'worldbo
 await cp(join(windowsRoot, 'locales'), join(assetsOut, 'windows-locales'), { recursive: true });
 await cp(join(repoRoot, 'LICENSE'), join(assetsOut, 'LICENSE'));
 await cp(join(repoRoot, 'docs/licenses'), join(assetsOut, 'licenses'), { recursive: true });
+
+// Keep template-provided capabilities available at cold start without launching WebView2.
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const runtime = (await readFile(join(assetsOut, 'runtime/park_runtime.js'), 'utf8')).replace(/^\uFEFF/, '');
+const indexPath = join(assetsOut, 'sources/index.json');
+const index = JSON.parse(await readFile(indexPath, 'utf8'));
+index.runtimeSha256 = sha256(runtime);
+for (const entry of index.sources) {
+  const script = await readFile(join(assetsOut, 'sources', entry.file));
+  const { manifest } = probeScript(runtime, script.toString('utf8'), entry.file);
+  if (manifest.key !== entry.key || manifest.version !== entry.version) {
+    throw new Error(`Bundled source mismatch: ${entry.file}`);
+  }
+  entry.scriptSha256 = sha256(script);
+  entry.manifest = manifest;
+}
+await writeFile(indexPath, JSON.stringify(index));
 
 console.log(`Synced Windows shared assets and generated PublicContract.g.cs (v${appVersion}+${buildNumber})`);

@@ -9,7 +9,7 @@ Park.register({
     "ru": {"成人视频播放数据解析失败": "Не удалось разобрать данные воспроизведения видео для взрослых", "综合成人视频，支持推荐、搜索和多清晰度播放": "Видео для взрослых с рекомендациями, поиском и выбором качества"},
     "ar": {"成人视频播放数据解析失败": "تعذر تحليل بيانات تشغيل الفيديو للبالغين", "综合成人视频，支持推荐、搜索和多清晰度播放": "فيديوهات للبالغين مع توصيات وبحث وخيارات جودة متعددة"},
   },
-  key: 'pornhub', name: 'Pornhub', version: '0.0.14', minAppVersion: '0.13.6', type: 'video', category: 'adult',
+  key: 'pornhub', name: 'Pornhub', version: '0.0.16', minAppVersion: '0.13.6', type: 'video', category: 'adult',
   color: '#FF9900', description: '综合成人视频，支持推荐、搜索和多清晰度播放',
   homepage: 'https://www.pornhub.com', domains: ['pornhub.com'], language: 'en',
   network: {mode: 'auto', origin: 'https://www.pornhub.com', vpnHint: true},
@@ -121,14 +121,26 @@ Park.register({
     const sorts = [{value: 'newest', label: '最新'}, {value: 'popular', label: '热门'}];
     if (page > 1) return {items: [], page, hasNext: false, sorts};
     const url = this.BASE + '/view_video.php?viewkey=' + work, detail = await this.getPage(url);
-    const internal = /\/comment\/show\?id=(\d+)/.exec(detail.html)?.[1];
-    if (!internal) throw Park.error('PARSE', '评论数据无效');
-    const response = this.http.ensureOk(await this.http.get(this.BASE + '/comment/show', {params: {id: internal, popular: sort === 'popular' ? 1 : 0, what: 'video', page: 1}, headers: {Referer: url}}));
-    const doc = Park.html.parse(response.body), area = doc.querySelector('#commentsWrapper');
+    // 桌面版详情已内嵌评论，独立接口可能返回同一详情页，无法确认排序。
+    const desktop = detail.doc.querySelector('#cmtContent');
+    let area = desktop;
+    if (desktop) {
+      if (sort !== 'default') throw Park.error('UNSUPPORTED', '评论暂不支持此操作');
+      // 桌面页标题明确标零且容器为空时，才能确认没有评论。
+      if (!desktop.firstElementChild && !Park.html.text(desktop) &&
+          Park.html.text(detail.doc.querySelector('.cmtHeader h2 > span')) === '(0)') {
+        return {items: [], page, hasNext: false, sorts: []};
+      }
+    } else {
+      const internal = /\/comment\/show\?id=(\d+)/.exec(detail.html)?.[1];
+      if (!internal) throw Park.error('PARSE', '评论数据无效');
+      const response = this.http.ensureOk(await this.http.get(this.BASE + '/comment/show', {params: {id: internal, popular: sort === 'popular' ? 1 : 0, what: 'video', page: 1}, headers: {Referer: url}}));
+      area = Park.html.parse(response.body).querySelector('#commentsWrapper');
+    }
     if (!area) throw Park.error('PARSE', '评论数据无效');
     const items = [], seen = new Set();
-    for (const row of area.querySelectorAll('.commentBlock[data-id]')) {
-      const id = row.getAttribute('data-id');
+    for (const row of area.querySelectorAll(desktop ? '.commentBlock > .topCommentBlock' : '.commentBlock[data-id]')) {
+      const id = desktop ? /(?:^|\s)commentTag([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})(?:\s|$)/i.exec(row.parentElement.className)?.[1] : row.getAttribute('data-id');
       if (!id || seen.has(id) || row.closest('#commentClone,.commentClone,[hidden]')) continue;
       const content = row.querySelector('.commentMessage'), body = Park.comments.html(content?.innerHTML || '', url);
       if (!body.length) continue;
@@ -138,7 +150,7 @@ Park.register({
         date: Park.html.text(row.querySelector('.date')), likes: Number(Park.html.text(row.querySelector('[class*="thumbsUpVote"]'))) || 0});
     }
     if (!items.length) throw Park.error('PARSE', '评论数据无效');
-    return {items, page, hasNext: false, sorts};
+    return {items, page, hasNext: false, sorts: desktop ? [] : sorts};
   },
   resolveContentLink(value) {
     const url = Park.url.site(this, value);

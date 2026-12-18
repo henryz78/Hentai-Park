@@ -355,7 +355,9 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         throw challengeFailure(remaining, 'completed-document');
       }
       await validateNetworkUrl(response.url, allowedResourceDomains, lookup);
-      const cookies = imageSession
+      const success = response.status >= 200 && response.status < 300;
+      if (!success && imageSession) await this.retireResourceSession(poolKey, resSession);
+      const cookies = imageSession && success
         ? (await resSession.guarded.context.cookies([origin.href])).filter((cookie) =>
             cookieDomainAllowed(cookie.domain, manifest.domains),
           )
@@ -538,20 +540,43 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
       let confirmedOrigin = false;
       const confirmDocument = async () => {
         if (confirmation) {
-          let acted = false;
+          let observedUntil: number | undefined;
           let gateSeen = false;
+          let acted = false;
+          let stable: { url: string; documentId: number; since: number } | undefined;
+          const required = confirmation.requiredCookies ?? [];
           for (;;) {
+            signal.throwIfAborted();
             await waitForChallenge(guarded!.page, () => documentResponse, signal, 'confirmation', deadline, request.challengeDeadlineAt);
-            const state = await confirmPage(
-              guarded!.page,
-              confirmation,
+            const state = await confirmPage(guarded!.page, confirmation, origin.href,
               !acted && (!confirmation.auto?.birthDate || this.options.adultConfirmed?.() === true),
-              Math.max(1, deadline - Date.now()),
-            );
+              Math.max(1, deadline - Date.now()));
+            if (!state.valid) throw failure('VERIFICATION_REQUIRED');
+            if (state.gate) observedUntil ??= Date.now() + 4000;
             gateSeen = gateSeen || state.gate;
             // 与挑战页相同，仅在确实能看到确认层时提前回传给业务调用。
             if (state.gate && request.challengeDeadlineAt && Date.now() >= request.challengeDeadlineAt - 1000) {
               throw failure('VERIFICATION_REQUIRED');
+            }
+            // 页面与 Cookie 可能先后就绪。同址刷新也要重新计时，不重复执行确认操作。
+            if (state.gate || !state.ready) stable = undefined;
+            if (state.acted) acted = state.navigated ? false : true;
+            if (!state.gate && state.ready && (gateSeen || required.length)) {
+              const url = guarded!.page.url();
+              const cookies = await guarded!.context.cookies([url]);
+              const now = Date.now();
+              signal.throwIfAborted();
+              if (now >= Math.min(deadline, request.challengeDeadlineAt ?? deadline)) throw failure('VERIFICATION_REQUIRED');
+              if (url !== guarded!.page.url() ||
+                  required.some((name) => !cookies.some((cookie) => cookie.name === name && cookie.value))) {
+                stable = undefined;
+              } else if (stable?.url !== url || stable.documentId !== state.documentId) {
+                stable = { url, documentId: state.documentId!, since: now };
+              }
+              if (!stable || now - stable.since < 500) {
+                await new Promise((resolve) => setTimeout(resolve, 100));
+                continue;
+              }
             }
             if (!state.gate) {
               if (documentContext) {
@@ -567,8 +592,9 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
                 }
                 documentContext = true;
                 fetching = true;
-                acted = false;
+                observedUntil = undefined;
                 gateSeen = false;
+                acted = false;
                 if (guarded!.page.url() !== target.href) {
                   await guarded!.page.goto(target.href, {
                     waitUntil: 'domcontentloaded',
@@ -579,8 +605,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
                 continue;
               }
             }
-            if ((state.gate && !state.acted && !acted) || Date.now() >= deadline) throw failure('VERIFICATION_REQUIRED');
-            acted = state.navigated ? false : acted || state.acted;
+            if (Date.now() >= Math.min(deadline, observedUntil ?? deadline)) throw failure('VERIFICATION_REQUIRED');
             await new Promise((resolve) => setTimeout(resolve, 100));
           }
           if (documentContext || gateSeen) {
@@ -642,17 +667,22 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
               for (let i = 0; i < bytes.length; i += 16384) {
                 body += String.fromCharCode(...bytes.subarray(i, i + 16384));
               }
-              const gate = Boolean(
-                data.confirmationSelector &&
-                  result.headers.get('content-type')?.includes('text/html') &&
-                  new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'text/html').querySelector(data.confirmationSelector),
-              );
+              let gate = false;
+              let hiddenGate = false;
+              if (data.confirmationSelector && /^text\/html\b/i.test(result.headers.get('content-type') ?? '')) {
+                const doc = new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'text/html');
+                const gates = Array.from(doc.querySelectorAll<HTMLElement>(data.confirmationSelector));
+                hiddenGate = gates.length > 0 && Boolean(data.readySelector && doc.querySelector(data.readySelector)) &&
+                  gates.every((el) => el.closest('[hidden]') || el.style.display === 'none');
+                gate = gates.length > 0 && !hiddenGate;
+              }
               return {
                 status: result.status,
                 headers: Object.fromEntries(result.headers.entries()),
                 body: btoa(body),
                 url: result.url,
                 gate,
+                hiddenGate,
               };
             },
             {
@@ -661,6 +691,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
               headers: request.headers,
               body: request.body,
               confirmationSelector: confirmation?.selector,
+              readySelector: confirmation?.readySelector,
             },
           );
         response = await fetchTarget();
@@ -687,17 +718,25 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
           if (repeated) throw challengeFailure(repeated, 'target-replay');
         }
         if ((response as NetworkResponse & { gate?: boolean }).gate) throw failure('VERIFICATION_REQUIRED');
+        if ((response as NetworkResponse & { hiddenGate?: boolean }).hiddenGate && confirmation?.requiredCookies?.length) {
+          const active = await guarded.context.cookies([response.url]);
+          if (confirmation.requiredCookies.some((name) => !active.some((cookie) => cookie.name === name && cookie.value))) {
+            throw failure('VERIFICATION_REQUIRED');
+          }
+        }
       }
 
       if (!response) throw guarded.lastError ?? failure('NETWORK');
       const remaining = responseChallenge({ ...response, body: Buffer.from(response.body, 'base64').toString('utf8') });
       if (remaining) throw challengeFailure(remaining, 'completed-document');
       await validateNetworkUrl(response.url, manifest.domains, lookup);
-      const cookies = (await guarded.context.cookies()).filter((cookie) =>
-        cookieDomainAllowed(cookie.domain, manifest.domains),
-      );
-      if (session) session.cookies = cookieKey(cookies);
-      succeeded = true;
+      succeeded = response.status >= 200 && response.status < 300;
+      const cookies = succeeded
+        ? (await guarded.context.cookies()).filter((cookie) =>
+            cookieDomainAllowed(cookie.domain, manifest.domains),
+          )
+        : undefined;
+      if (session && cookies) session.cookies = cookieKey(cookies);
       return {
         ...response,
         body: request.responseType === 'base64' ? response.body : Buffer.from(response.body, 'base64').toString('utf8'),

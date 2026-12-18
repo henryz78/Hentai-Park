@@ -28,6 +28,7 @@ internal fun TavernSourceDetail(store: ProgressStore, source: String, id: String
                                images: SourceImages?, prefs: ReaderPreferences) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val reader = rememberSiteReader(prefs)
     var resource by remember { mutableStateOf<SourceTavernResource?>(null) }
     var summary by remember { mutableStateOf(JSONObject()) }
     var card by remember { mutableStateOf(JSONObject()) }
@@ -72,12 +73,10 @@ internal fun TavernSourceDetail(store: ProgressStore, source: String, id: String
     LaunchedEffect(asset) {
         if (original.isBlank() && !asset.saved()) {
             try {
-                val detail = sourceCall(context, prefs.proxy) { service, request ->
-                    val result = service.browse(source, BrowseMethod.DETAIL, JSONArray().put(id).put(summary).toString(), request)
-                    result.confirmation?.close()
-                    result.content
+                val detail = reader.read(context, prefs.proxy) { service, request ->
+                    service.browse(source, BrowseMethod.DETAIL, JSONArray().put(id).put(summary).toString(), request)
                 }
-                if (detail != null) original = JSONObject(detail).optString("url")
+                original = JSONObject(detail).optString("url")
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { /* 原站链接可缺省，已解析的资源仍可操作。 */ }
         }

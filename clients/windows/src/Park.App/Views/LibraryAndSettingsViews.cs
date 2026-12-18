@@ -12,6 +12,7 @@ using Park.Core.Configuration;
 using Park.Core.Diagnostics;
 using Park.Core.Localization;
 using Park.Core.Models;
+using Park.Engine.Network;
 using Park.Engine.Sources;
 using Park.Library;
 using Windows.ApplicationModel.DataTransfer;
@@ -431,7 +432,8 @@ public static partial class LibraryAndSettingsViews
 
     internal enum SubscriptionSection { Overview, Targets, Updates }
 
-    private static async Task EditSubscriptionTarget(XamlRoot owner, JsonObject? original, CancellationToken ct)
+    private static async Task EditSubscriptionTarget(XamlRoot owner, Grid reviewHost, MainWindow window,
+        JsonObject? original, CancellationToken ct)
     {
         var app = AppHost.Instance;
         using var scope = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -492,33 +494,37 @@ public static partial class LibraryAndSettingsViews
         }
         dialog.IsPrimaryButtonEnabled = original != null;
         dimension.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = dimension.SelectedItem != null;
-        dialog.PrimaryButtonClick += async (_, args) => {
-            var deferral = args.GetDeferral();
-            dialog.IsPrimaryButtonEnabled = false;
-            try {
+        var populate = PopulateSites();
+        try {
+            // 等模态框关闭后再发起读取，允许原站确认页接收输入。失败时保留表单。
+            while (await dialog.ShowAsync() == ContentDialogResult.Primary) {
+                if (ct.IsCancellationRequested || !reviewHost.IsLoaded || window.IsGated) break;
                 var key = (source.SelectedItem as ComboBoxItem)?.Tag as string;
                 var dim = (dimension.SelectedItem as ComboBoxItem)?.Tag as string;
                 var id = target.Text.Trim();
                 var title = label.Text.Trim();
-                if (key == null || dim == null || id.Length == 0) { args.Cancel = true; error.Text = L.Tr("订阅目标无效"); return; }
-                if (id != original?["target"]?.ToString()) {
-                    var resolved = await app.Sources.ResolveSubscriptionTargetAsync(key, dim, id, ct);
-                    id = resolved.Id;
-                    if (title.Length == 0) title = resolved.Label;
-                }
-                if (title.Length == 0) title = id;
-                ct.ThrowIfCancellationRequested();
-                if (original == null) await app.Database.SaveSubscriptionAsync(key, dim, id, title, ct);
-                else if (!await app.Database.EditSubscriptionAsync(original["id"]!.ToString(), key, dim, id, title, ct)) {
-                    args.Cancel = true; error.Text = L.Tr("该订阅目标已存在");
-                }
-            } catch (OperationCanceledException) { args.Cancel = false; }
-            catch (Exception) { args.Cancel = true; error.Text = L.Tr("订阅保存失败，请重试"); }
-            finally { dialog.IsPrimaryButtonEnabled = true; deferral.Complete(); }
-        };
-        var populate = PopulateSites();
-        try { await dialog.ShowAsync(); }
-        finally {
+                if (key == null || dim == null || id.Length == 0) { error.Text = L.Tr("订阅目标无效"); continue; }
+                try {
+                    if (id != original?["target"]?.ToString()) {
+                        var resolved = await app.Sources.ResolveSubscriptionTargetAsync(key, dim, id, ct,
+                            (page, token) => SiteReview.ShowAsync(reviewHost, window, page, token));
+                        id = resolved.Id;
+                        if (title.Length == 0) title = resolved.Label;
+                    }
+                    if (title.Length == 0) title = id;
+                    if (ct.IsCancellationRequested || !reviewHost.IsLoaded || window.IsGated) break;
+                    if (original == null) await app.Database.SaveSubscriptionAsync(key, dim, id, title, ct);
+                    else if (!await app.Database.EditSubscriptionAsync(original["id"]!.ToString(), key, dim, id, title, ct)) {
+                        error.Text = L.Tr("该订阅目标已存在");
+                        continue;
+                    }
+                    break;
+                } catch (OperationCanceledException) { break; }
+                catch (SourceError e) when (e.Code == "CANCELLED") { error.Text = ""; }
+                catch (Exception) { error.Text = L.Tr("订阅保存失败，请重试"); }
+                if (ct.IsCancellationRequested || !reviewHost.IsLoaded || window.IsGated) break;
+            }
+        } finally {
             scope.Cancel();
             try { await populate; } catch (OperationCanceledException) { }
         }
@@ -566,7 +572,7 @@ public static partial class LibraryAndSettingsViews
                 finally {updating=false; saved.IsHitTestVisible=true;}
             }
             if (section != SubscriptionSection.Updates)
-                saved.Children.Add(ParkKit.TonalButton(L.Tr("添加订阅"),onClick:()=>_ = Run(()=>EditSubscriptionTarget(root.XamlRoot, null, ct))));
+                saved.Children.Add(ParkKit.TonalButton(L.Tr("添加订阅"),onClick:()=>_ = Run(()=>EditSubscriptionTarget(root.XamlRoot, root, window, null, ct))));
             foreach (var item in targets.OfType<JsonObject>())
             {
                 var id=item["id"]!.GetValue<string>();
@@ -583,7 +589,7 @@ public static partial class LibraryAndSettingsViews
                 var commands=new MenuFlyout();
                 var enabled=item["enabled"]!.GetValue<bool>();var notify=item["notify"]!.GetValue<bool>();
                     var edit = new MenuFlyoutItem { Text = L.Tr("编辑订阅") };
-                    edit.Click += (_, _) => _ = Run(() => EditSubscriptionTarget(root.XamlRoot, item, ct));
+                    edit.Click += (_, _) => _ = Run(() => EditSubscriptionTarget(root.XamlRoot, root, window, item, ct));
                     commands.Items.Add(edit);
                 var checks=new MenuFlyoutItem {Text=enabled?L.Tr("暂停检查"):L.Tr("恢复检查")};
                 checks.Click+=(_,_)=>_ = Run(()=>app.Database.SetSubscriptionOptionAsync(id,!enabled,null,ct));
@@ -630,10 +636,10 @@ public static partial class LibraryAndSettingsViews
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
                 row.Children.Add(ParkKit.TonalButton(title,onClick:()=>_ = Run(async ()=>{
-                    async Task<bool> Review(Uri page, bool replay, CancellationToken token)
+                    async Task<bool> Review(SiteVerification page, CancellationToken token)
                     {
                         list.IsHitTestVisible=false;
-                        try { return await SiteReview.ShowAsync(reviewPanel,window,page,replay,token); }
+                        try { return await SiteReview.ShowAsync(reviewPanel,window,page,token); }
                         finally { list.IsHitTestVisible=true; }
                     }
                     var detail=kind=="post"
@@ -989,20 +995,9 @@ public static partial class LibraryAndSettingsViews
         return group;
     }
 
-    private static bool TryProxyAddress(string value, out Uri? address)
-    {
-        var normalized = value.Trim();
-        if (!normalized.Contains("://", StringComparison.Ordinal)) normalized = "http://" + normalized;
-        return Uri.TryCreate(normalized, UriKind.Absolute, out address)
-            && address.Scheme is "http" or "https" && address.Host.Length > 0
-            && address.AbsolutePath == "/" && address.Query.Length == 0 && address.Fragment.Length == 0
-            && int.TryParse(normalized.TrimEnd('/').AsSpan(normalized.LastIndexOf(':') + 1), out var port)
-            && port is > 0 and <= 65535 && address.Port == port;
-    }
-
     private static string ProxySummary(string value) => string.IsNullOrWhiteSpace(value)
         ? L.Tr("未设置（使用系统网络 / VPN）")
-        : TryProxyAddress(value, out var address) ? $"{address!.Host}:{address.Port}" : L.Tr("代理地址格式无效，请填写主机:端口");
+        : HttpProxy.TryParse(value, out var address) ? $"{address!.Host}:{address.Port}" : L.Tr("代理地址格式无效，请填写主机:端口");
 
     public static FrameworkElement CreateSettingsView(MainWindow hostWindow)
     {
@@ -1139,22 +1134,26 @@ public static partial class LibraryAndSettingsViews
         ]));
 
         // 2. Network & Proxy
+        var dnsFallback = new ToggleSwitch { IsOn = AppSettings.Instance.SiteDnsFallback,
+            Header = L.Tr("备用 DNS"), OnContent = string.Empty, OffContent = string.Empty };
+        dnsFallback.Toggled += (_, _) => AppSettings.Instance.SiteDnsFallback = dnsFallback.IsOn;
         var proxyButton = ParkKit.TonalButton(ProxySummary(AppSettings.Instance.Proxy));
         proxyButton.Click += async (_, _) =>
         {
-            var address = new TextBox { Header = L.Tr("填写代理主机:端口，留空表示不使用"), Text = AppSettings.Instance.Proxy };
+            var address = new PasswordBox { Header = L.Tr("填写代理主机:端口，留空表示不使用"), Password = AppSettings.Instance.Proxy };
+            var hint = new TextBlock { Text = L.Tr("更改代理后，请重启应用以更新内置浏览器的连接。"), TextWrapping = TextWrapping.Wrap };
             var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
-            var fields = new StackPanel { Spacing = 8, Children = { address, error } };
+            var fields = new StackPanel { Spacing = 8, Children = { address, hint, error } };
             var prompt = new ContentDialog { XamlRoot = body.XamlRoot, Title = L.Tr("HTTP 代理"), Content = fields,
                 PrimaryButtonText = L.Tr("保存"), CloseButtonText = L.Tr("取消") };
             prompt.PrimaryButtonClick += (sender, args) =>
             {
-                if (address.Text.Trim().Length == 0 || TryProxyAddress(address.Text, out _)) return;
+                if (string.IsNullOrWhiteSpace(address.Password) || HttpProxy.TryParse(address.Password, out _)) return;
                 args.Cancel = true;
                 error.Text = L.Tr("代理地址格式无效，请填写主机:端口");
             };
             if (await prompt.ShowAsync() != ContentDialogResult.Primary) return;
-            AppSettings.Instance.Proxy = address.Text.Trim();
+            AppSettings.Instance.Proxy = address.Password.Trim();
             ParkKit.SetTonalButtonLabel(proxyButton, ProxySummary(AppSettings.Instance.Proxy));
         };
         var saving = new ComboBox();
@@ -1177,6 +1176,9 @@ public static partial class LibraryAndSettingsViews
         body.Children.Add(ParkKit.RowGroupCard(L.Tr("网络设置"),
         [
             MakeSettingRow(L.Tr("HTTP 代理"), proxyButton),
+            dnsFallback,
+            new TextBlock { Text = L.Tr("原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。"),
+                TextWrapping = TextWrapping.Wrap },
             MakeSettingRow(L.Tr("省流量模式"), saving),
             subscriptionChecks,
             subscriptionNotifications,
@@ -1225,6 +1227,8 @@ public static partial class LibraryAndSettingsViews
         // 4. Privacy, Hardware Anti-Capture & Windows Hello AppLock
         var incognitoSwitch = new ToggleSwitch { IsOn = AppSettings.Instance.Incognito, OnContent = string.Empty, OffContent = string.Empty };
         incognitoSwitch.Toggled += (_, _) => AppSettings.Instance.Incognito = incognitoSwitch.IsOn;
+        var onlineSuggestionsSwitch = new ToggleSwitch { IsOn = AppSettings.Instance.OnlineSearchSuggestions, OnContent = string.Empty, OffContent = string.Empty };
+        onlineSuggestionsSwitch.Toggled += (_, _) => AppSettings.Instance.OnlineSearchSuggestions = onlineSuggestionsSwitch.IsOn;
 
         var secureSwitch = new ToggleSwitch { IsOn = AppSettings.Instance.SecureScreen, OnContent = string.Empty, OffContent = string.Empty };
         secureSwitch.Toggled += (_, _) => AppSettings.Instance.SecureScreen = secureSwitch.IsOn;
@@ -1298,6 +1302,7 @@ public static partial class LibraryAndSettingsViews
         body.Children.Add(ParkKit.RowGroupCard(L.Tr("隐私与安全"),
         [
             MakeSettingRow(L.Tr("无痕浏览"), incognitoSwitch),
+            MakeSettingRow(L.Tr("在线搜索联想"), onlineSuggestionsSwitch),
             MakeSettingRow(L.Tr("已启用硬件防截屏保护"), secureSwitch),
             MakeSettingRow(L.Tr("模糊作品封面"), blurSwitch),
             lockGroup,

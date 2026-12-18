@@ -106,7 +106,7 @@ Park.register({
       "此视频需要在 Fansly 订阅或购买后才能观看": "اشترك أو اشترِ على Fansly لمشاهدة هذا الفيديو"
     }
   },
-  key: 'fansly', name: 'Fansly', version: '0.0.15', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
+  key: 'fansly', name: 'Fansly', version: '0.0.17', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
   color: '#00AFF0', description: '匿名可看公开短视频；敏感内容需登录', language: 'en',
   homepage: 'https://fansly.com/explore/foryou', domains: ['fansly.com'],
   network: {mode: 'native', vpnHint: true},
@@ -235,7 +235,7 @@ Park.register({
     const preview = variants.find(v => v.type === 3) || variants.find(v => v.type === 1) || variants.find(v => v.type === 4);
     const cover = this.cleanUrl(preview?.locations?.[0]?.location || '');
     const account = data?.accounts?.find(x => String(x.id) === String(media.accountId));
-    const title = String(post?.content || account?.displayName || account?.username || 'Fansly 视频').replace(/\s+/g, ' ').trim().slice(0, 160) || 'Fansly 视频';
+    const title = String(post?.content || account?.displayName || account?.username || 'Fansly 视频').replace(/\s+/g, ' ').trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/, '') || 'Fansly 视频';
     const tags = (suggestion.postTags || []).map(x => x?.tag).filter(x => typeof x === 'string' && x.length < 80);
     const entry = {id: offer, accountId: String(media.accountId || ''), access, paid, needsLogin, sensitive, fetchedAt: Date.now(),
       media: {id: String(raw.id || ''), type: Number(raw.type), mimetype: String(raw.mimetype || ''),
@@ -245,6 +245,10 @@ Park.register({
       cover, coverAspect: 9 / 16, url: 'https://fansly.com/post/' + postId,
       locked: !access, loginRequired: needsLogin, tags: tags.map(name => ({name, keyword: name})),
       mediaKind: 'video', chapters: null};
+    if (/^[0-9]{15,21}$/.test(postId) && Array.isArray(post?.attachments) &&
+        post.attachments.some(a => a?.contentType === 1 && a.contentId === offer)) {
+      entry.postId = postId;
+    }
     entry.preview = work;
     return {entry, work};
   },
@@ -279,7 +283,7 @@ Park.register({
       cursor: result.hasNext ? result.cursor : undefined};
   },
   async searchTags(keyword) {
-    const query = String(keyword || '').trim().replace(/^#/, '').slice(0, 100);
+    const query = String(keyword || '').trim().replace(/^#/, '').slice(0, 100).replace(/[\uD800-\uDBFF]$/, '');
     if (!query) return [];
     const response = await this.api('/search/mediaoffersuggestiontags', {query, limit: 10, offset: 0});
     const rows = response.searchResults?.mediaOfferSuggestionTags;
@@ -296,7 +300,7 @@ Park.register({
     return [{value: '', label: '默认'}, ...(await this.searchTags(req.keyword)).map(x => ({value: x.tag, label: x.label}))];
   },
   async search(req = {}) {
-    const query = String(req.keyword || '').trim().replace(/^#/, '').slice(0, 100);
+    const query = String(req.keyword || '').trim().replace(/^#/, '').slice(0, 100).replace(/[\uD800-\uDBFF]$/, '');
     if (!query) return {items: [], page: 1, hasNext: false};
     if (Number(req.page) > 1 && !req.cursor) throw Park.error('CONFIG', '请按顺序加载搜索');
     const after = req.cursor ? this.validId(req.cursor) : '0';
@@ -332,9 +336,6 @@ Park.register({
     if (!Number.isInteger(page) || page < 1 || req.cursor || !['default', ''].includes(req.sort || 'default')) {
       throw Park.error('CONFIG', '分页参数无效');
     }
-    // 作品身份是 mediaOfferId；官网用媒体位置接口确认所属帖子，不能拿媒体 ID 请求评论。
-    const locations = await this.api('/mediaoffers/mediaoffers', {locationType: 1001, mediaOfferId: mediaId});
-    if (!Array.isArray(locations?.data)) throw Park.error('PARSE', 'Fansly 返回的数据无效');
     let contextPost = '';
     if (req.context?.url) {
       try {
@@ -345,11 +346,21 @@ Park.register({
         contextPost = /^\/post\/([0-9]{15,21})\/?$/.exec(url.pathname)?.[1] || '';
       } catch (_) { throw Park.error('CONFIG', '视频编号无效'); }
     }
-    const location = locations.data.find(row => String(row.mediaOfferId) === mediaId &&
-      row.locationType === 1001 && /^[0-9]{15,21}$/.test(String(row.correlationId || '')) &&
-      (!contextPost || row.correlationId === contextPost));
-    if (!location) throw Park.error('NOT_FOUND', '视频不存在或已被删除');
-    const postId = String(location.correlationId), parentId = String(req.parentId || '');
+    // 推荐响应已用帖子附件确认媒体归属。上下文缺失、不符或过期时仍需向原站核实。
+    const cached = (this.store.get('media') || {})[mediaId];
+    let postId = contextPost;
+    const age = Date.now() - cached?.fetchedAt;
+    const verified = postId && cached?.id === mediaId && cached.postId === postId && age >= 0 && age < 60000;
+    if (!verified) {
+      const locations = await this.api('/mediaoffers/mediaoffers', {locationType: 1001, mediaOfferId: mediaId});
+      if (!Array.isArray(locations?.data)) throw Park.error('PARSE', 'Fansly 返回的数据无效');
+      const location = locations.data.find(row => String(row.mediaOfferId) === mediaId &&
+        row.locationType === 1001 && /^[0-9]{15,21}$/.test(String(row.correlationId || '')) &&
+        (!contextPost || row.correlationId === contextPost));
+      if (!location) throw Park.error('NOT_FOUND', '视频不存在或已被删除');
+      postId = String(location.correlationId);
+    }
+    const parentId = String(req.parentId || '');
     let targetId = postId;
     if (parentId) {
       const parts = parentId.split('/');

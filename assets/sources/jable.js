@@ -9,7 +9,7 @@ Park.register({
     "ru": {"JAV 视频，支持热门、搜索与 HLS 播放": "JAV: популярное, поиск и воспроизведение HLS"},
     "ar": {"JAV 视频，支持热门、搜索与 HLS 播放": "فيديوهات JAV مع قوائم شائعة وبحث وتشغيل HLS"},
   },
-  key: 'jable', name: 'JableTV', version: '0.0.10', minAppVersion: '0.13.6', type: 'video', category: 'jav',
+  key: 'jable', name: 'JableTV', version: '0.0.11', minAppVersion: '0.13.6', type: 'video', category: 'jav',
   color: '#14B8A6', description: 'JAV 视频，支持热门、搜索与 HLS 播放',
   homepage: 'https://jable.tv', domains: ['jable.tv'], language: 'zh-Hant',
   network: {mode: 'browser', origin: 'https://jable.tv', vpnHint: true},
@@ -95,7 +95,7 @@ Park.register({
     return value;
   },
   async getPage(path, params = {}) {
-    const response = await this.http.get(this.BASE + path, {params});
+    const response = await this.http.get(this.BASE + path, {params, document: true});
     if (response.status === 404) throw Park.error('NOT_FOUND', '影片不存在');
     if (!response.ok) throw Park.error('HTTP', 'JableTV HTTP {value0}', { params: {value0: response.status},status: response.status});
     if (response.body.length > 4 * 1024 * 1024) throw Park.error('PARSE', '影片页面过大');

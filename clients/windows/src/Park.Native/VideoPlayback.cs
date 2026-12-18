@@ -23,9 +23,9 @@ public sealed class VideoPlayback : IDisposable
     public bool OffersRecording {get{lock(grantGate)return liveGrant!=null;}}
 
     public static Task<VideoPlayback> OpenLiveAsync(string source,string work,string manifest,string entries,
-        string cacheDirectory,string proxy, CancellationToken cancellation) => Task.Run(()=>{
+        string cacheDirectory,string proxy, bool siteDnsFallback, CancellationToken cancellation) => Task.Run(()=>{
         using var request=new Request();using var registration=cancellation.Register(request.Cancel);cancellation.ThrowIfCancellationRequested();
-        var grant=ParkFfiMethods.HostLiveLines(new(source,work,"_"),manifest,entries,cacheDirectory,proxy,WindowsTrust.Roots(),request);
+        var grant=ParkFfiMethods.HostLiveLines(new(source,work,"_"),manifest,entries,cacheDirectory,proxy,WindowsTrust.Roots(),siteDnsFallback,request);
         try{
             int index=checked((int)grant.PreferredIndex());
             var session=grant.Play(index,request);
@@ -45,8 +45,8 @@ public sealed class VideoPlayback : IDisposable
     },ct);
 
     public static Task<VideoPlayback> OpenAsync(string source, string manifest, string entries,
-        string cacheDirectory, string proxy, CancellationToken cancellation) => OpenSessionAsync(request =>
-        ParkFfiMethods.OpenHostVideo(source, manifest, entries, cacheDirectory, proxy, WindowsTrust.Roots(), request), cancellation);
+        string cacheDirectory, string proxy, bool siteDnsFallback, CancellationToken cancellation) => OpenSessionAsync(request =>
+        ParkFfiMethods.OpenHostVideo(source, manifest, entries, cacheDirectory, proxy, WindowsTrust.Roots(), siteDnsFallback, request), cancellation);
 
     public static Task<VideoPlayback> OpenOfflineAsync(string databaseFile, ChapterKey key, CancellationToken cancellation) =>
         OpenSessionAsync(request =>

@@ -66,6 +66,17 @@ internal object AndroidSources {
     private var activeProxy: String? = null
     private var activity: java.lang.ref.WeakReference<android.app.Activity>? = null
 
+    fun dnsSettings(context: Context) =
+        context.applicationContext.getSharedPreferences("site_network", Context.MODE_PRIVATE)
+
+    fun siteDnsFallback(context: Context) = dnsSettings(context).getBoolean("fallback", true)
+
+    @Synchronized
+    fun updateSiteDns(context: Context, enabled: Boolean) {
+        check(dnsSettings(context).edit().putBoolean("fallback", enabled).commit())
+        service?.setSiteDnsFallback(enabled)
+    }
+
     @Synchronized fun attach(activity: android.app.Activity) {
         this.activity = java.lang.ref.WeakReference(activity)
         browser?.attach(activity)
@@ -91,6 +102,7 @@ internal object AndroidSources {
             context.filesDir.path, context.cacheDir.path, script, proxy, certs, nextBrowser
         )
         try {
+            replacement.setSiteDnsFallback(siteDnsFallback(context))
             val index = context.assets.open("sources/index.json").bufferedReader().use { it.readText() }
             Request().use { request ->
                 replacement.loadBundledPlugins(index, object : BundledScripts {
@@ -275,7 +287,9 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                 result.thenAccept { attempt.complete(it) }
                 attempt.thenAccept { raw ->
                     val interrupted = mayRecover && !retry && (epoch != foregroundEpoch || backgroundSince != 0L)
-                    val code = if (interrupted) runCatching { JSONObject(raw).optString("error") }.getOrNull() else null
+                    val code = if (interrupted) runCatching {
+                        JSONObject(raw).takeUnless { it.optBoolean("recoveryAttempted") }?.optString("error")
+                    }.getOrNull() else null
                     if (!result.isDone && code in setOf("NETWORK", "CONNECTION", "RECEIVE_TIMEOUT", "TIMEOUT")) {
                         handler.post { submit(true) }
                     } else result.complete(raw)
@@ -363,7 +377,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             entry.inFlight++
             entry.requests.add(result)
             entry.lastUsedAt = SystemClock.elapsedRealtime()
-            result.whenComplete { _, _ -> handler.post {
+            result.whenComplete { response, _ -> handler.post {
                 entry.requests.remove(result)
                 val wasFirst = entry.reads.keys.firstOrNull() === result
                 entry.reads.remove(result)
@@ -373,8 +387,10 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                     drainAdmission()
                     return@post
                 }
-                if (entry.loading) {
+                if (response == null || response.contains("\"error\":")) entry.lastSeedSignature = null
+                if (entry.loading || entry.refreshing) {
                     entry.loading = false
+                    entry.refreshing = false
                     entry.ready = false
                     entry.view.stopLoading()
                 }
@@ -478,9 +494,12 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
         fun seeded(success: Boolean) {
             if (closed || entries[entry.key] !== entry) return
             entry.seeding = false
-            entry.lastSeedSignature = if (success) signature else null
+            entry.lastSeedSignature = if (success && !result.isDone) signature else null
             when {
-                entry.reads.keys.firstOrNull() !== result -> startNext(entry)
+                entry.reads.keys.firstOrNull() !== result -> {
+                    startNext(entry)
+                    drainAdmission()
+                }
                 result.isDone -> return
                 !success -> result.complete("{\"error\":\"NETWORK\"}")
                 else -> onDone()
@@ -501,7 +520,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                 val url = row.optString("url")
                 val header = row.optString("header")
                 val uri = runCatching { Uri.parse(url) }.getOrNull() ?: continue
-                if (uri.scheme.equals("https", true) && allowedHost(uri.host.orEmpty(), domains) && header.isNotEmpty()) {
+                if (verificationHost(url) != null && allowedHost(uri.host.orEmpty(), domains) && header.isNotEmpty()) {
                     add(url to header)
                 }
             }
@@ -543,7 +562,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
         entry.loading = true
         entry.waiting += task
         if (switching) entry.view.stopLoading()
-        if (blankDocument) entry.view.loadDataWithBaseURL(targetUrl, "<html><body></body></html>", "text/html", "UTF-8", null)
+        if (blankDocument) entry.view.loadDataWithBaseURL(targetUrl, "<html><body></body></html>", "text/html", "UTF-8", targetUrl)
         else entry.view.loadUrl(targetUrl)
     }
 
@@ -568,9 +587,9 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
         if (closed || drainingAdmission) return
         drainingAdmission = true
         try {
-            while (admission.isNotEmpty()) {
-                evictExcess()
-                if (entries.size >= maxEntries) break
+            // A reset can requeue itself while its own profile is busy, even
+            // with free slots. Give each waiter one turn per completion.
+            repeat(admission.size) {
                 val next = admission.removeFirst()
                 if (!next.result.isDone) execute(next.source, next.input, next.result, next.deadline)
             }
@@ -670,7 +689,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                 if (request.isForMainFrame) {
                     val key = documentKey(request.url.toString())
                     entry.documentStatuses[key] = response.statusCode
-                    if (entry.navigationUrl?.let(::documentKey) == key || entry.loading) {
+                    if (entry.navigationUrl?.let(::documentKey) == key) {
                         entry.documentStatus = response.statusCode
                     }
                 }
@@ -692,7 +711,9 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                 }
                 if (!entry.loading) return
                 val domains = entry.waiting.firstOrNull()?.domains ?: entry.documentDomains
-                if (allowedHost(Uri.parse(url).host.orEmpty(), domains)) {
+                val current = Uri.parse(url)
+                if (current.scheme == "https" && current.port in listOf(-1, 443) &&
+                    current.userInfo == null && allowedHost(current.host.orEmpty(), domains)) {
                     observeEntryChallenge(entry, url)
                     entry.loading = false
                     entry.ready = true
@@ -728,7 +749,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                 if (!request.isForMainFrame && isCloudflareChallengeResource(url)) return false
                 val host = request.url.host.orEmpty()
                 val domains = entry.waiting.firstOrNull()?.domains ?: entry.documentDomains
-                return request.url.scheme != "https" || request.url.port.let { it != -1 && it != 443 } ||
+                return request.url.scheme != "https" || request.url.userInfo != null || request.url.port.let { it != -1 && it != 443 } ||
                     !allowedHost(host, domains)
             }
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -901,15 +922,21 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
 
     private fun readDocumentOrFetch(
         entry: Entry, input: JSONObject, domains: org.json.JSONArray, result: CompletableFuture<String>,
-        until: Long, requestDeadline: Long, stableGeneration: Long = -1L, turnstileSince: Long = 0L,
+        until: Long, requestDeadline: Long, stableGeneration: Long = -1L, challengeSince: Long = 0L,
     ) {
         if (closed || result.isDone || entries[entry.key] !== entry) return
-        fun pending(stable: Long = -1L, turnstileAt: Long = turnstileSince) {
+        fun pending(stable: Long = -1L, challengeAt: Long = challengeSince) {
+            if (challengeAt > 0 && stable < 0 && visibleTime() >= until) {
+                entry.ready = false
+                entry.documentConsumed = true
+                requireConfirmation(input, result, entry.documentStatus)
+                return
+            }
             if (visibleTime() >= until) {
                 result.complete(JSONObject().put("error", "RECEIVE_TIMEOUT").toString())
                 return
             }
-            handler.postDelayed({ readDocumentOrFetch(entry, input, domains, result, until, requestDeadline, stable, turnstileAt) },
+            handler.postDelayed({ readDocumentOrFetch(entry, input, domains, result, until, requestDeadline, stable, challengeAt) },
                 if (stable < 0) 250L else 500L)
         }
         if (entry.refreshing || backgroundSince != 0L) { pending(); return }
@@ -938,7 +965,8 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                 const hasReady = !!(ready && document.querySelector(ready));
                 if (!hasReady && embeddedTurnstile(document, html, '')) return 'TURNSTILE';
                 if (gate && activeGate(document, gate, ready)) return 'GATE';
-                if ($status >= 200 && $status < 300 && ready && !hasReady) return 'LOADING';
+                // A selector for the gate's landing page need not exist on a login, detail or empty results page.
+                if ($status >= 200 && $status < 300 && ready && !hasReady && !document.body?.innerText?.trim()) return 'LOADING';
             } catch { return 'CONFIG'; }
             const bytes = new TextEncoder().encode(html);
             if (bytes.length > 16777216) return 'LIMIT';
@@ -960,12 +988,14 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                 return@evaluateJavascript
             }
             if (payload == "CONFIRM" || payload == "TURNSTILE") {
-                AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.CHALLENGE)
-                // Only observe the document already loading. Never submit or replay an action here.
+                // 文档自行刷新时沿用本次读取的截止时间，不单独缩短或重置。
                 val now = visibleTime()
-                val firstSeen = if (payload == "TURNSTILE" && turnstileSince == 0L) now else turnstileSince
-                val waitLimit = if (payload == "TURNSTILE") minOf(until, firstSeen + 10_000L) else until
-                if (now < waitLimit) { pending(turnstileAt = firstSeen); return@evaluateJavascript }
+                if (challengeSince == 0L) AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.CHALLENGE)
+                val firstSeen = challengeSince.takeIf { it > 0L } ?: now
+                if (now < until) {
+                    pending(challengeAt = firstSeen)
+                    return@evaluateJavascript
+                }
                 entry.ready = false
                 entry.documentConsumed = true
                 requireConfirmation(input, result, status)
@@ -973,16 +1003,15 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             }
             if (payload == "GATE") {
                 val allowConfirmation = input.optBoolean("allowConfirmation", true)
-                val autoConf = conf?.takeIf { it.optJSONObject("auto") != null }
                 val remaining = requestDeadline - visibleTime() - 2_000L
-                if (allowConfirmation && autoConf != null && remaining >= 4_000L) {
+                if (allowConfirmation && conf != null && remaining >= 4_000L) {
                     AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.CONFIRM)
-                    val isMultiStage = autoConf.optJSONObject("auto")?.optJSONObject("questionnaire") != null
+                    val isMultiStage = conf.optJSONObject("auto")?.optJSONObject("questionnaire") != null
                     val budget = remaining.coerceAtMost(if (isMultiStage) 24_000L else 18_000L)
                     runDeclarativeConfirmation(
                         entry.view,
                         currentUrl,
-                        autoConf,
+                        conf,
                         handler,
                         { closed || result.isDone || entries[entry.key] !== entry },
                         timeoutMs = budget,
@@ -1066,20 +1095,21 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
         val maxBytes = input.optInt("maxBytes", 16 * 1024 * 1024).coerceIn(1, 32 * 1024 * 1024)
         val timeoutMs = input.optLong("timeoutMs", 30_000L).coerceIn(1_000L, 45_000L)
         val confirmation = if (input.optString("method", "GET") == "GET") {
-            input.optJSONObject("confirmation")?.takeIf { it.optJSONObject("auto") != null }
+            input.optJSONObject("confirmation")
         } else null
 
         pending[token] = result
-        if (entry.mediaSession == null && (initialRecovery ||
+        val recovered = initialRecovery ||
             (!allowChallenge && input.optBoolean("allowChallenge", true)) ||
-            (!allowConfirmation && input.optBoolean("allowConfirmation", true)))) {
+            (!allowConfirmation && input.optBoolean("allowConfirmation", true))
+        if (entry.mediaSession == null && recovered) {
             AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.RETRY)
         }
         val requestGeneration = entry.generation
         pendingTasks[token] = handleResponse@{ payload ->
             if (!closed && !result.isDone) {
                 if (entry.generation != requestGeneration || entries[entry.key] !== entry) {
-                    result.complete("{\"error\":\"CONNECTION\"}")
+                    result.complete(JSONObject().put("error", "CONNECTION").put("recoveryAttempted", recovered).toString())
                     return@handleResponse
                 }
                 val obj = runCatching { JSONObject(payload) }.getOrNull()
@@ -1087,10 +1117,11 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                     AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.CHALLENGE)
                     val target = input.optString("url")
                     val targetUri = runCatching { Uri.parse(target) }.getOrNull()
-                    val readySel = input.optJSONObject("confirmation")?.optString("readySelector").orEmpty()
+                    val readyCheck = uniffi.park_ffi.documentReadyScript()
+                    val host = verificationHost(target)
                     val isEmbedded = obj.optBoolean("_embeddedTurnstile")
                     val remaining = requestDeadline - visibleTime() - 2_500L
-                    if (targetUri != null && targetUri.scheme.equals("https", true) && allowedHost(targetUri.host.orEmpty(), domains)) {
+                    if (targetUri != null && host != null && allowedHost(targetUri.host.orEmpty(), domains)) {
                         if (remaining < 3_000L) {
                             entry.ready = false
                             entry.documentConsumed = true
@@ -1100,44 +1131,47 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                         val task = PageTask(domains, result, {
                             val cap = if (isEmbedded) 10_000L else 22_000L
                             val challengeDeadline = minOf(visibleTime() + cap, requestDeadline - 2_500L)
-                            var awaitingChallenge = true
                             var stableSince = 0L
                             var stableGeneration = -1L
+                            var stableUrl: String? = null
                             fun poll() {
                                 if (closed || result.isDone) return
                                 if (visibleTime() >= challengeDeadline) {
-                                    if (awaitingChallenge) {
-                                        entry.ready = false
-                                        entry.documentConsumed = true
-                                        requireConfirmation(input, result, entry.documentStatus)
-                                    } else {
-                                        fetch(entry, input, domains, result, allowConfirmation, allowChallenge = false, requestDeadline = requestDeadline)
-                                    }
+                                    entry.ready = false
+                                    entry.documentConsumed = true
+                                    requireConfirmation(input, result, entry.documentStatus)
                                     return
                                 }
                                 val generation = entry.generation
+                                val address = entry.view.url
+                                if (backgroundSince != 0L || !entry.ready || entry.refreshing || address == null) {
+                                    stableSince = 0L
+                                    handler.postDelayed(::poll, 250)
+                                    return
+                                }
+                                if (verificationHost(address) != host) {
+                                    result.complete("{\"error\":\"BLOCKED\"}")
+                                    return
+                                }
                                 entry.view.evaluateJavascript("""(() => {
                                   $firewallCheck
                                   const html = document.documentElement?.outerHTML || '';
                                   if (firewallBlocked(${entry.documentStatus}, html)) return 403;
-                                  const ready = ${JSONObject.quote(readySel)};
-                                  const challenge = /(?:window\.)?_cf_chl_opt\s*=|\bid\s*=\s*["'](?:challenge-form|cf-challenge-running)["']/i.test(html) ||
-                                    verificationTitle(document.title, html) || embeddedTurnstile(document, html, ready);
-                                  if (challenge) return 'confirm';
-                                  return document.readyState === 'complete' && html.length > 0;
+                                  return ($readyCheck)(null);
                                 })()""") { value ->
-                                    if (closed || result.isDone) return@evaluateJavascript
+                                    if (closed || result.isDone || entries[entry.key] !== entry) return@evaluateJavascript
                                     if (value == "403" && generation == entry.generation) {
                                         completeBlocked(input, result)
                                         return@evaluateJavascript
                                     }
-                                    if (generation == entry.generation) {
-                                        awaitingChallenge = value == "\"confirm\""
-                                    }
-                                    if (value == "true" && generation == entry.generation) {
-                                        if (stableGeneration != generation) { stableSince = 0L; stableGeneration = generation }
-                                        if (stableSince == 0L) stableSince = SystemClock.elapsedRealtime()
-                                        if (SystemClock.elapsedRealtime() - stableSince >= 500) {
+                                    if (value == "true" && visibleTime() < challengeDeadline && generation == entry.generation && entry.ready &&
+                                        !entry.refreshing && entry.documentStatus in 200..299 && entry.view.url == address && backgroundSince == 0L) {
+                                        if (stableGeneration != generation || stableUrl != address || stableSince == 0L) {
+                                            stableSince = visibleTime()
+                                            stableGeneration = generation
+                                            stableUrl = address
+                                        }
+                                        if (visibleTime() - stableSince >= 500) {
                                             fetch(entry, input, domains, result, allowConfirmation, allowChallenge = false, requestDeadline = requestDeadline)
                                             return@evaluateJavascript
                                         }
@@ -1166,7 +1200,8 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                             .put("bodyBase64", "").put("confirmationRequired", true).toString())
                         return@handleResponse
                     }
-                    if (gateUri != null && gateUri.scheme.equals("https", true) && allowedHost(gateUri.host.orEmpty(), domains)) {
+                    if (gateUri != null && verificationHost(gateUrl) != null &&
+                        verificationHost(gateUrl) == verificationHost(input.getString("url")) && allowedHost(gateUri.host.orEmpty(), domains)) {
                         val confirmTask = PageTask(
                             domains,
                             result,
@@ -1210,7 +1245,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                                     }
                                 }
                             },
-                            { _ -> if (!closed && !result.isDone) fetch(entry, input, domains, result, allowConfirmation = false, allowChallenge = allowChallenge, requestDeadline = requestDeadline) },
+                            { err -> result.complete(JSONObject().put("error", err).put("recoveryAttempted", true).toString()) },
                         )
                         val currentUrl = entry.view.url.orEmpty()
                         if (entry.ready && currentUrl == gateUrl) {
@@ -1219,7 +1254,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                             navigateForTask(entry, gateUrl, confirmTask)
                         }
                     } else {
-                        fetch(entry, input, domains, result, allowConfirmation = false, allowChallenge = allowChallenge, requestDeadline = requestDeadline)
+                        result.complete("{\"error\":\"BLOCKED\"}")
                     }
                 } else if (obj != null && obj.has("status")) {
                     if ((!allowChallenge && input.optBoolean("allowChallenge", true)) ||
@@ -1242,9 +1277,10 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                         }
                     }
                     result.complete(obj.toString())
-                } else {
-                    result.complete(payload)
-                }
+                } else if (recovered && obj?.has("error") == true) {
+                    // 已经恢复过的读取即使没有收到 HTTP 响应，也不能从头重复确认。
+                    result.complete(obj.put("recoveryAttempted", true).toString())
+                } else result.complete(payload)
             }
         }
         result.whenComplete { value, _ ->
@@ -1318,7 +1354,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                     parsedDoc = new DOMParser().parseFromString(decoder.decode(bytes), 'text/html');
                   }
                   const turnstile = !!(maybeTurnstile && embeddedTurnstile(parsedDoc, html, p.readySelector));
-                  const marked = r.headers.get('cf-mitigated') === 'challenge' ||
+                  const marked = (title && verificationTitle(title, html)) || r.headers.get('cf-mitigated') === 'challenge' ||
                     (isHtml && /_cf_chl_opt\s*=|\bid\s*=\s*["'](?:challenge-form|cf-challenge-running)["']/i.test(html)) ||
                     turnstile;
                   if (${if (allowChallenge && input.optString("method", "GET") == "GET") "true" else "false"} &&
@@ -1326,7 +1362,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                     bridge.finish(token, JSON.stringify({_needsChallenge:true, _embeddedTurnstile:turnstile, status:r.status}));
                     return;
                   }
-                  if ((title && verificationTitle(title, html)) || marked) {
+                  if (marked) {
                     bridge.finish(token, JSON.stringify({status:r.status,url:r.url,headers:{},bodyBase64:'',confirmationRequired:true}));
                     return;
                   }
@@ -1359,12 +1395,12 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             entry.view.evaluateJavascript(script) { raw ->
                 if (raw == null || raw == "null") {
                     pendingTasks.remove(token)
-                    pending.remove(token)?.complete("{\"error\":\"NETWORK\"}")
+                    pending.remove(token)?.complete(JSONObject().put("error", "NETWORK").put("recoveryAttempted", recovered).toString())
                 }
             }
         } catch (_: Exception) {
             pendingTasks.remove(token)
-            pending.remove(token)?.complete("{\"error\":\"NETWORK\"}")
+            pending.remove(token)?.complete(JSONObject().put("error", "NETWORK").put("recoveryAttempted", recovered).toString())
         }
     }
 

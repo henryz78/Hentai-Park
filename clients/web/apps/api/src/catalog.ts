@@ -1,6 +1,7 @@
 // 将请求参数交给相应站点并缓存读取结果与游标。失败页只在内存中传递验证上下文。
 // 待恢复的站点账号和配置与宿主文件共享卷外密钥，按字段及站点隔离。
 import {volumeKey} from './data-key.js';
+import { matchLinks } from './link-patterns.js';
 // 站点验证的内部地址标记只随失败传递，在 API 边界换成当前会话的临时标识。
 import {verificationPage} from '@hentai-park/source-host';
 // 给重读游标留出打开入口和操作验证窗口的时间，普通分页仍按原有效期处理。
@@ -846,9 +847,13 @@ export class SourceCatalog {
   }
   async resolveInput(input:string,source?:string,signal?:AbortSignal){
     contentText(input,4096);const candidates:Row[]=[];const records=this.host.registry.list().filter(r=>r.enabled&&(!source||source===r.source)&&this.db.db.prepare('SELECT enabled FROM source_registry WHERE source=?').get(r.source)?.enabled!==0);
-    for(const record of records){const manifest=record.manifest;const ids:string[]=[];for(const pattern of manifest.linkPatterns??[]){const regex=new RegExp(pattern,'g');for(const match of input.matchAll(regex)){if(ids.length>=100)throw fail('PARSE');const id=match[1]??match[0];if(id)ids.push(id);}}
-      if(!ids.length&&manifest.idPattern){const match=new RegExp(manifest.idPattern).exec(input.trim());if(match&&match[0]===input.trim())ids.push(match[2]?String(match[1])+'/'+match[2]:match[1]??match[0]);}
-      for(let id of new Set(ids)){if(manifest.capabilities?.resolveLink)id=contentText(await this.invoke(record.source,'resolveLink',{id},signal),512);candidates.push({source:record.source,type:'work',workId:id,href:'/work/'+[record.source,id].map(encodeURIComponent).join('/')});}
+    const matches = await matchLinks(input, records.map(({ manifest }) => ({
+      linkPatterns: manifest.linkPatterns, idPattern: manifest.idPattern,
+    })), signal);
+    for(const [index, record] of records.entries()){
+      const manifest = record.manifest;
+      const ids = matches[index]!;
+      for(let id of ids){if(manifest.capabilities?.resolveLink)id=contentText(await this.invoke(record.source,'resolveLink',{id},signal),512);candidates.push({source:record.source,type:'work',workId:id,href:'/work/'+[record.source,id].map(encodeURIComponent).join('/')});}
       if(!ids.length&&(manifest.capabilities as Record<string,boolean>|undefined)?.resolveContentLink&&/^https:\/\/\S+$/.test(input)){const raw=await this.invoke(record.source,'resolveContentLink',{url:input},signal);if(raw){const result=object(raw);if(result.type==='work'){const id=contentText(result.id,512);candidates.push({source:record.source,type:'work',workId:id,href:'/work/'+[record.source,id].map(encodeURIComponent).join('/')});}else if(result.type==='search'){const url=contentUrl(result.url);candidates.push({source:record.source,type:'search',url,href:'/source/'+encodeURIComponent(record.source)+'?link='+encodeURIComponent(url)+(result.authorPlaylist===true&&manifest.capabilities?.videos&&manifest.capabilities?.searchLink?'&authorQueue=1':'')});}else if(result.type==='external')candidates.push({source:record.source,type:'external',url:contentUrl(result.url)});}}
     }return {items:candidates};
   }

@@ -11,7 +11,7 @@ namespace Park.Engine.Network;
 /// </summary>
 public static class PublicAddressValidator
 {
-    public static bool IsAllowedRemoteAddress(IPAddress address, bool allowProxyFakeIp = true)
+    public static bool IsAllowedRemoteAddress(IPAddress address, bool allowProxyFakeIp = false)
     {
         if (address.IsIPv4MappedToIPv6)
         {
@@ -37,6 +37,7 @@ public static class PublicAddressValidator
             if (b[0] == 172 && b[1] is >= 16 and <= 31) return false;    // 172.16.0.0/12
             if (b[0] == 192 && b[1] == 0 && b[2] == 0) return false;     // 192.0.0.0/24
             if (b[0] == 192 && b[1] == 0 && b[2] == 2) return false;     // 192.0.2.0/24 TEST-NET-1
+            if (b[0] == 192 && b[1] == 88 && b[2] == 99) return false;
             if (b[0] == 192 && b[1] == 168) return false;                // 192.168.0.0/16
             if (b[0] == 198 && b[1] == 51 && b[2] == 100) return false;  // 198.51.100.0/24 TEST-NET-2
             if (b[0] == 203 && b[1] == 0 && b[2] == 113) return false;   // 203.0.113.0/24 TEST-NET-3
@@ -52,27 +53,16 @@ public static class PublicAddressValidator
             Span<byte> b = stackalloc byte[16];
             address.TryWriteBytes(b, out _);
 
-            // ::/128 unspecified
-            var allZero = true;
-            for (var i = 0; i < 16; i++) if (b[i] != 0) { allZero = false; break; }
-            if (allZero) return false;
-
-            // Only proxy-aware DNS resolution accepts mihomo's default pool.
-            ReadOnlySpan<byte> mihomoPrefix = [0xfd, 0xfe, 0xdc, 0xba, 0x98, 0x76];
-            if (b.StartsWith(mihomoPrefix))
+            if (address.ScopeId != 0) return false;
+            if (b.StartsWith((ReadOnlySpan<byte>)[0, 100, 255, 155, 0, 0, 0, 0, 0, 0, 0, 0]))
+                return IsAllowedRemoteAddress(new IPAddress(b[12..]), false);
+            if (b.StartsWith((ReadOnlySpan<byte>)[0xfd, 0xfe, 0xdc, 0xba, 0x98, 0x76]) ||
+                b.StartsWith((ReadOnlySpan<byte>)[0x20, 1, 0, 2, 0, 0]))
                 return allowProxyFakeIp;
-
-            // fc00::/7 Unique Local
-            if ((b[0] & 0xFE) == 0xFC) return false;
-
-            // 2001:db8::/32 Documentation
-            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8) return false;
-
-            // 2001:2::/48 Benchmarking / proxy fake-ip
-            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x02 && b[4] == 0x00 && b[5] == 0x00)
-                return allowProxyFakeIp;
-
-            return true;
+            return (b[0] & 0xe0) == 0x20 &&
+                !(b[0] == 0x20 && b[1] == 1 && (b[2] < 2 || b[2] == 13 && b[3] == 184)) &&
+                !(b[0] == 0x20 && b[1] == 2) &&
+                !(b[0] == 0x3f && b[1] == 0xff && b[2] < 16);
         }
 
         return false;
@@ -94,6 +84,7 @@ public static class PublicAddressValidator
 
     public static async Task<IPAddress[]> ResolveValidatedAddressesAsync(string host, bool allowFakeIp, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (IPAddress.TryParse(host, out var literal))
         {
             if (!IsAllowedRemoteAddress(literal, allowProxyFakeIp: false))
@@ -101,9 +92,7 @@ public static class PublicAddressValidator
             return [literal];
         }
 
-        if (host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
-            host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+        if (!IsRemoteDomain(host))
         {
             throw CreateNetworkError(host, "PRIVATE_ADDRESS", "不允许访问私网或保留地址");
         }
@@ -116,10 +105,18 @@ public static class PublicAddressValidator
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception)
         {
-            throw CreateNetworkError(host, "DNS", "域名解析失败");
+            throw CreateNetworkError(host, "DNS", "无法解析站点域名");
         }
 
         return FilterAddresses(host, addresses, allowFakeIp);
+    }
+
+    internal static bool IsRemoteDomain(string host)
+    {
+        var name = host.TrimEnd('.');
+        return name.Contains('.') && !IPAddress.TryParse(name, out _) &&
+            !new[] { ".local", ".localhost", ".internal", ".home.arpa", ".onion" }
+                .Any(suffix => name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
     }
 
     internal static IPAddress[] FilterAddresses(string host, IPAddress[] addresses, bool allowFakeIp)
@@ -127,6 +124,10 @@ public static class PublicAddressValidator
         var accepted = Array.FindAll(addresses, ip => IsAllowedRemoteAddress(ip, allowFakeIp));
         if (accepted.Length == 0)
         {
+            if (addresses.All(ip => IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) ||
+                ip.Equals(IPAddress.IPv6Any) || ip.IsIPv4MappedToIPv6 && ip.MapToIPv4().Equals(IPAddress.Any) ||
+                IsAllowedRemoteAddress(ip, true)))
+                throw CreateNetworkError(host, "DNS", "无法解析站点域名");
             throw CreateNetworkError(host, "PRIVATE_ADDRESS", "目标解析到了不允许的私网或保留地址");
         }
 

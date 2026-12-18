@@ -13,7 +13,7 @@ namespace Park.App.Views;
 
 internal static class WorkInformation
 {
-    public static Grid Create(WorkItem work, SourceManifest source, MainWindow window)
+    public static Grid Create(WorkItem work, SourceManifest source, MainWindow window, Park.Engine.Sources.RankingBoard? board = null)
     {
         var host = new Grid { Padding = new Thickness(24, 18, 24, 32) };
         CancellationTokenSource? loading = null;
@@ -29,7 +29,8 @@ internal static class WorkInformation
             try
             {
                 var data = await AppHost.Instance.Sources.FetchMetadataAsync(work.Source, work.Id,
-                    request.Token, (page, replay, token) => SiteReview.ShowAsync(host, window, page, replay, token), resume);
+                    request.Token, (page, token) => SiteReview.ShowAsync(host, window, page, token), resume,
+                    board, work.RawJson["url"]?.ToString());
                 request.Token.ThrowIfCancellationRequested();
                 var content = new StackPanel { Spacing = 12, MaxWidth = 900, HorizontalAlignment = HorizontalAlignment.Left };
                 content.Children.Add(ParkKit.SerifHeader(data["title"]!.ToString(), 26));
@@ -40,7 +41,7 @@ internal static class WorkInformation
                 }
                 var code=data["code"]?.ToString()??"";
                 AddText(code);
-                var category=source.Category;
+                var category=board?.Category ?? source.Category;
                 var term=(category=="jav"?code:data["title"]?.ToString())?.Trim()??"";
                 if(term.Length>0){
                     var target=ParkKit.TonalButton(L.Tr(category=="jav"?"搜索 JAV 站点":"搜索"),onClick:()=>{
@@ -88,7 +89,14 @@ internal static class WorkInformation
                 host.Children.Clear();
                 var verify = VerificationView.Action(error, ReadAsync);
                 var retry = verify ?? ParkKit.PrimaryButton(L.Tr("重试"), "\uE72C", () => _ = ReadAsync());
-                var message = verify == null ? L.Tr("站点加载失败，请重试") : L.Tr("站点验证暂未完成");
+                var message = error switch
+                {
+                    SourceError { Code: "LOGIN_REQUIRED" } or SourceError { Status: 401 } =>
+                        L.Tr("这个站点需要登录后才能浏览"),
+                    _ when verify != null => L.Tr("站点验证暂未完成"),
+                    SourceError se => L.TranslatePlugin(source.I18n, se.RawMessage, se.Params),
+                    _ => L.Tr("站点加载失败，请重试")
+                };
                 host.Children.Add(ParkKit.EmptyState("\uE783", message, source.Name, retry));
             }
             finally

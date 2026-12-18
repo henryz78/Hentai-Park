@@ -1,5 +1,5 @@
 Park.register({
-  key: 'metadata-javbus', name: 'JavBus', version: '0.0.4', minAppVersion: '0.11.0',
+  key: 'metadata-javbus', name: 'JavBus', version: '0.0.5', minAppVersion: '0.11.0',
   type: 'video', category: 'jav', metadataOnly: true,
   description: '作品资料与磁链', homepage: 'https://www.javbus.com/',
   domains: ['javbus.com'], network: {
@@ -165,7 +165,9 @@ Park.register({
     const base = key === 'uncensored' ? 'uncensored/' : '';
     const genre = String(req.options?.genre || '');
     if (genre && !/^[a-z0-9_-]+$/i.test(genre)) throw Park.error('CONFIG', '筛选条件无效');
-    const path = genre ? `${base}genre/${encodeURIComponent(genre)}${page > 1 ? `/${page}` : ''}` : `${base}${page > 1 ? `page/${page}` : ''}`;
+    // 栏目首页的规范路径不带尾斜杠，避免重定向时丢失筛选条件。
+    const path = genre ? `${base}genre/${encodeURIComponent(genre)}${page > 1 ? `/${page}` : ''}`
+      : page > 1 ? `${base}page/${page}` : base.replace(/\/$/, '');
     const url = new URL(path, this.homepage);
     url.searchParams.set('magnet', req.options?.magnet === 'yes' ? 'exist' : 'all');
     return {...await this.list(url.href), page};

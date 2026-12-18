@@ -87,7 +87,7 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                 }
                 var books = JsonNode.Parse(batch.Targets())!.AsArray();
                 int updated = 0, chapters = 0, failures = 0;
-                Task<bool> Review(Uri url, bool replay, CancellationToken ct) => SiteReview.ShowAsync(reviewHost, window, url, replay, ct);
+                Task<bool> Review(SiteVerification url, CancellationToken ct) => SiteReview.ShowAsync(reviewHost, window, url, ct);
                 for (int i = 0; i < books.Count; i++)
                 {
                     pending.Token.ThrowIfCancellationRequested();
@@ -539,7 +539,7 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
             layout.Unloaded += Leave;
             try
             {
-                Task<bool> Review(Uri url, bool replay, CancellationToken token) => SiteReview.ShowAsync(reviewHost, window, url, replay, token);
+                Task<bool> Review(SiteVerification url, CancellationToken token) => SiteReview.ShowAsync(reviewHost, window, url, token);
                 var results = new List<WorkItem>();
                 WorkPage page;
                 int number = 1;

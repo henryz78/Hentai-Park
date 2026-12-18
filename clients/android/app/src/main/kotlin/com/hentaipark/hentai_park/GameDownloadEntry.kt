@@ -108,7 +108,10 @@ internal fun GameDownloadEntry(row: JSONObject, store: ProgressStore, prefs: Rea
             val total = row.optLong("total")
             Text(prefs.tr(label) + " · " + bytes + if (total > 0) " / " + android.text.format.Formatter.formatShortFileSize(context,total) else "")
             if (row.optBoolean("missing")) Text(prefs.tr("本地文件已被删除"))
-            if (status == "failed" && !row.optBoolean("missing")) Text(prefs.tr("直链下载失败，可重试或选择网盘渠道"))
+            if (status == "failed" && !row.optBoolean("missing")) Text(
+                if (row.isNull("error")) prefs.tr("直链下载失败，可重试或选择网盘渠道")
+                else downloadFailureText(row.optString("error"), prefs)
+            )
             for ((field,name) in listOf("extractionCode" to "提取码","archivePassword" to "解压密码")) {
                 if (!row.isNull(field)) row.optString(field).takeIf(String::isNotBlank)?.let { Text(prefs.tr(name) + ": " + it) }
             }

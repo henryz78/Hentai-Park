@@ -40,6 +40,9 @@ import kotlinx.coroutines.withContext
 import android.os.SystemClock
 import uniffi.park_ffi.*
 
+internal val LibraryWork.isVoiceWork: Boolean
+    get() = media == "voice" || itemKind == "voice" || contentDomain == "asmr"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, restored: () -> Unit) {
@@ -324,9 +327,18 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 }
                 return@Column
             }
+            fun openDetails(row: LibraryWork) {
+                if (row.source == "local" || row.downloaded && shelves.catalog?.none { it.optString("key") == row.source } == true) {
+                    source = row.source; workId = row.workId; detail = true
+                } else if (row.source == "tavern-session") session = row.workId
+                else { onlineSource = row.source; onlineId = row.workId; onlineEpisode = null; discover = true }
+            }
             fun open(row: LibraryWork) {
                 if (row.source == "tavern-session") {
                     session = row.workId
+                } else if (tab == 1 && row.downloaded && row.isVoiceWork) {
+                    // A downloaded track only describes the offline subset of a voice directory.
+                    openDetails(row)
                 } else if (!row.downloaded && (tab == 1 || row.media != "video" || row.contentDomain in setOf("shortvideo","aiDrama","asmr"))) {
                     onlineEpisode = row.historyChapter.takeIf { tab == 0 && (row.media in setOf("comic", "novel") || row.contentDomain in setOf("aiDrama","asmr")) }
                     onlineSource = row.source; onlineId = row.workId; discover = true
@@ -511,12 +523,6 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                     favoriteAction = ""
                     scope.launch { runBulk { row -> store.favoriteWithCategories(row.source, row.favoriteSummary(), ids) } }
                 }
-            }
-            fun openDetails(row: LibraryWork) {
-                if (row.source == "local" || row.downloaded && shelves.catalog?.none { it.optString("key") == row.source } == true) {
-                    source = row.source; workId = row.workId; detail = true
-                } else if (row.source == "tavern-session") session = row.workId
-                else { onlineSource = row.source; onlineId = row.workId; onlineEpisode = null; discover = true }
             }
             val limitedOverview = if (homeDomain.isEmpty() && (prefs.homeMedia != "all" || prefs.homeDimension != "all")) prefs.homeDomains.toSet() else null
             if (history) {
@@ -843,6 +849,20 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 for (row in group) {
                                     val favorite = tab == 1
+                                    val download = if (!favorite) rememberDownloadInfo(store, row, queueOnline) else null
+                                    val state = download?.status ?: row.downloadStatus
+                                    val sizeLabel = download?.bytes?.takeIf { it > 0uL }?.let {
+                                        android.text.format.Formatter.formatShortFileSize(context, it.toLong())
+                                    }
+                                    val failureLabel = if (!favorite && state == 4) downloadFailureText(download?.error, prefs) else null
+                                    val downloadLabel = if (favorite) "" else listOfNotNull(
+                                        failureLabel ?: prefs.tr(when(state) {
+                                            1 -> "正在下载"
+                                            2 -> "已暂停"
+                                            3 -> "下载完成"
+                                            else -> "等待下载"
+                                        }), download?.fraction()?.let { "${(it*100).toInt()}%" }, sizeLabel
+                                    ).joinToString(" · ")
                                     val stats = if (favorite) favoriteStats?.optJSONObject(row.source+":"+row.workId) else null
                                     val count = if (favorite) recentPositions?.getOrNull()?.positions?.get(keyOf(row))?.pageCount ?: 0L else 0L
                                     val progress = if (count > 0) ((row.historyPage+1).toFloat()/count).coerceIn(0f,1f) else 0f
@@ -852,7 +872,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                         onClick = { if (selectionMode) toggleSelection(row) else open(row) },
                                         onLongClick = { selectionMode = true; toggleSelection(row) }
                                     ).semantics {
-                                        if (favorite) stateDescription = listOf(readLabel,progressLabel).filter { it.isNotEmpty() }.joinToString(", ")
+                                        stateDescription = if (favorite) listOf(readLabel,progressLabel).filter { it.isNotEmpty() }.joinToString(", ") else downloadLabel
                                     }) {
                                         val coverClick = if (favorite || selectionMode) Modifier else Modifier.combinedClickable(
                                             onClick = { openDownload(row,true) },
@@ -862,6 +882,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                             LibraryCover(store, row, prefs, Modifier.fillMaxSize(),
                                                 description = if (favorite) null else prefs.tr("继续看"), subduedPlaceholder = true)
                                             if (favorite) Box(Modifier.padding(2.dp)) { FavoriteBadges(prefs,stats) }
+                                            else DownloadCoverProgress(state, download?.fraction())
                                             if (selectionMode) Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
                                                 shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surface) {
                                                 Checkbox(keyOf(row) in selectedWorks, null, modifier = Modifier.size(24.dp))
@@ -873,9 +894,12 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                         val metadata = buildList {
                                             if (!favorite || prefs.favoriteOptions["badgeSource"] == true)
                                                 add(siteByKey[row.source]?.optString("name",row.source) ?: row.source)
+                                            if (!favorite && sizeLabel != null) add(sizeLabel)
                                             addAll(row.categoryNames)
                                             if (favorite && !phoneLibrary && readLabel.isNotBlank()) add(readLabel)
                                         }
+                                        if (failureLabel != null) Text(failureLabel, color = MaterialTheme.colorScheme.error,
+                                            style = MaterialTheme.typography.bodySmall)
                                         if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), Modifier.padding(top = 2.dp),
                                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -990,7 +1014,16 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
             when (selected.media) {
                 "novel" -> key(chapter.id) { NovelReader(store, selected, chapter, prefs, ::back) }
                 "video" -> VideoReader(store, selected, chapter, prefs, { chapterId = it }, ::back)
-                "bundle" -> key(chapter.id) { BundleReader(store, selected, chapter, prefs, ::back) }
+                "bundle" -> key(chapter.id) {
+                    val canOpenSite = selected.source != "local" &&
+                        shelves.catalog?.none { it.optString("key") == selected.source } != true
+                    BundleReader(store, selected, chapter, prefs, ::back, openDetails = if (canOpenSite) ({
+                        onlineSource = selected.source
+                        onlineId = selected.workId
+                        onlineEpisode = null
+                        discover = true
+                    }) else null)
+                }
                 else -> ReaderBackPreview(::back, libraryPage) { ChapterReader(store, selected, chapter, prefs, ::back) { chapterId=it } }
             }
         }

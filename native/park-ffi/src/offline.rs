@@ -42,6 +42,7 @@ pub struct OfflineChapter {
 
 #[derive(uniffi::Record)]
 pub struct DownloadRowInfo {
+    pub transfer_active: bool,
     pub status: i32,
     pub chapters: Vec<OfflineChapter>,
     pub completed: Vec<String>,
@@ -706,13 +707,28 @@ impl ProgressStore {
         } else {
             task.status
         };
+        let transfer = &record["transfer"];
+        let active = status != 3
+            && transfer["chapter"].as_str().is_some_and(|id| {
+                task.chapters.iter().any(|c| c.id == id) && !task.completed.iter().any(|c| c == id)
+            });
+        let counters = if active { transfer } else { &record };
+        let partial = if active {
+            transfer["bytes"].as_u64().unwrap_or(0)
+        } else {
+            0
+        };
         Ok(DownloadRowInfo {
+            transfer_active: active,
             status,
             chapters: task.chapters,
             completed: task.completed,
-            done: record["done"].as_u64().unwrap_or(0),
-            total: record["total"].as_u64().unwrap_or(0),
-            bytes: record["bytes"].as_u64().unwrap_or(0),
+            done: counters["done"].as_u64().unwrap_or(0),
+            total: counters["total"].as_u64().unwrap_or(0),
+            bytes: record["bytes"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_add(partial),
             error: record["error"].as_str().map(str::to_owned),
             video_quality: record["videoQuality"]
                 .as_u64()

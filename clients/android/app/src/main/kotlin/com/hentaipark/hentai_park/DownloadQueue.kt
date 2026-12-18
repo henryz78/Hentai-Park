@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -19,7 +21,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -30,6 +37,11 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import uniffi.park_ffi.LibraryWork
+import uniffi.park_ffi.ProgressStore
+import uniffi.park_ffi.StorageException
+import androidx.core.app.NotificationCompat
+import android.text.format.Formatter
+import org.json.JSONArray
 
 internal data class DownloadKey(val source: String, val work: String, val edition: String? = null, val channel: String? = null) {
     fun parts() = listOf(source, work, checkNotNull(edition), checkNotNull(channel))
@@ -60,6 +72,8 @@ internal fun DownloadQueue(prefs: ReaderPreferences, catalog: List<LibraryWork>?
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val stage by lifecycle.currentStateFlow.collectAsState()
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    var notificationPermissionAsked by rememberSaveable { mutableStateOf(false) }
     val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
     val wifiOnly = prefs.downloadWifiOnly
     // 由网络回调发布初始值和变化，避免在每次重组时通过 Binder 重查网络。
@@ -77,6 +91,11 @@ internal fun DownloadQueue(prefs: ReaderPreferences, catalog: List<LibraryWork>?
             prefs.tr("下载、录制与翻译"), prefs.tr("任务进行中，切到后台后继续"))
     }
     LaunchedEffect(plan, online, stage) {
+        if (!notificationPermissionAsked && plan.keys.isNotEmpty() && stage.isAtLeast(Lifecycle.State.STARTED) && Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermissionAsked = true
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         if (!DownloadService.update(context, plan, online && stage.isAtLeast(Lifecycle.State.STARTED))) {
             Toast.makeText(context, prefs.tr("无法启动后台下载，请返回应用后重试"), Toast.LENGTH_SHORT).show()
         }
@@ -91,6 +110,8 @@ class DownloadService : Service() {
     private val finished = mutableSetOf<DownloadKey>()
     private var wake: PowerManager.WakeLock? = null
     private var monitor: Job? = null
+    private var notificationRefresh: Job? = null
+    private var idleTimeout: Job? = null
     private var plan: QueuePlan? = null
     private lateinit var manager: ConnectivityManager
 
@@ -102,14 +123,7 @@ class DownloadService : Service() {
             val title = next?.title ?: "HentaiPark"
             if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_LOW))
-            @Suppress("DEPRECATION")
-            val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
-            val open = PendingIntent.getActivity(this, ID, Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val note = builder.setContentTitle(title).setContentText(next?.notice).setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentIntent(open).setOnlyAlertOnce(true).setOngoing(true).setCategory(Notification.CATEGORY_PROGRESS)
-                .setVisibility(Notification.VISIBILITY_PRIVATE).build()
+            val note = notification(title, next?.notice)
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(ID, note)
             if (next == null || next.keys.isEmpty()) { stopSelf(startId); return START_NOT_STICKY }
@@ -130,7 +144,67 @@ class DownloadService : Service() {
             monitor?.cancel()
             monitor = scope.launch { manager.connectivity(next.wifiOnly).collect { reconcile() } }
         }
+        if (notificationRefresh == null) {
+            notificationRefresh = scope.launch {
+                while (isActive) {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            openLibrary(this@DownloadService).use { store ->
+                                while (isActive) {
+                                    delay(1000)
+                                    val keys = withContext(Dispatchers.Main) { jobs.keys.toList() }
+                                    if (keys.isEmpty()) continue
+                                    val stats = transferStats(store, keys)
+                                    withContext(Dispatchers.Main) {
+                                        if (keys == jobs.keys.toList()) refreshNotification(stats)
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { delay(3000) }
+                }
+            }
+        }
         reconcile()
+    }
+
+    private fun notification(title: String, text: String?, percent: Int? = null): Notification {
+        val open = PendingIntent.getActivity(this, ID, Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return NotificationCompat.Builder(this, CHANNEL).setContentTitle(title).setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_download).setContentIntent(open).setOnlyAlertOnce(true)
+            .setOngoing(true).setCategory(Notification.CATEGORY_PROGRESS)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setProgress(100, percent ?: 0, percent == null).build()
+    }
+
+    // 计量单位可能是页、章、分片或字节，多个并发任务按各自完成比例等权汇总。
+    private data class Transfer(val fraction: Double?, val bytes: Long)
+
+    private fun transferStats(store: ProgressStore, keys: List<DownloadKey>): List<Transfer> {
+        val games = if (keys.any { it.edition != null }) JSONArray(store.gameDownloads()).objects().associateBy { it.gameKey() }
+            else emptyMap()
+        return keys.mapNotNull { key ->
+            if (key.edition != null) {
+                val game = games[key] ?: return@mapNotNull null
+                val bytes = game.optLong("bytes")
+                Transfer(game.optLong("total").takeIf { it > 0 }?.let { bytes.toDouble() / it }, bytes)
+            } else try {
+                val row = store.downloadRowInfo(key.source, key.work)
+                Transfer(row.fraction(), row.bytes.toLong())
+            } catch (_: StorageException) { null }
+        }
+    }
+
+    private fun refreshNotification(stats: List<Transfer>) {
+        val current = plan ?: return
+        val percent = if (stats.isEmpty() || stats.any { it.fraction == null }) null
+            else (stats.map { it.fraction!! }.average() * 100).toInt().coerceIn(0, 100)
+        val size = stats.sumOf { it.bytes }.takeIf { it > 0 }?.let { Formatter.formatShortFileSize(this, it) }
+        val text = listOfNotNull(percent?.let { "$it%" }, size, current.notice).joinToString(" · ")
+        getSystemService(NotificationManager::class.java).notify(ID, notification(current.title, text, percent))
     }
 
     private fun reconcile() {
@@ -149,19 +223,22 @@ class DownloadService : Service() {
                 try {
                     val grant = if (key.edition != null) GameQueueGrants.take(key) else null
                     grant.use {
-                    withContext(Dispatchers.IO) {
-                        openLibrary(this@DownloadService).use { store ->
-                            if (key.edition != null) sourceCall(this@DownloadService, next.proxy) { service, request ->
-                                service.runGameDownload(store, key.parts(), grant, request)
-                            } else while (!sourceCall(this@DownloadService, next.proxy) { service, request ->
-                                service.runDownload(store, key.source, key.work, next.sites, next.works, next.pages, request)
-                            }) delay(700)
+                        withContext(Dispatchers.IO) {
+                            openLibrary(this@DownloadService).use { store ->
+                                if (key.edition != null) sourceCall(this@DownloadService, next.proxy) { service, request ->
+                                    service.runGameDownload(store, key.parts(), grant, request)
+                                } else while (!sourceCall(this@DownloadService, next.proxy) { service, request ->
+                                    service.runDownload(store, key.source, key.work, next.sites, next.works, next.pages, request)
+                                }) delay(700)
+                            }
                         }
-                    }
                     }
                     finished.add(key)
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { finished.add(key) }
+                catch (_: Exception) {
+                    // 失败任务仍由持久化队列标记为失败，用户点击继续后必须能够重新领取。
+                    // 只有成功完成或明确返回 false 的协作窗口才进入 finished。
+                }
             }
             jobs[key] = worker
             active[key.source] = count + 1
@@ -174,7 +251,18 @@ class DownloadService : Service() {
             }
             worker.start()
         }
-        if (jobs.isEmpty()) {
+        if (jobs.isNotEmpty()) {
+            idleTimeout?.cancel()
+            idleTimeout = null
+        } else if (next.keys.any { it !in finished }) {
+            // 短时断网时保留网络监听；长时间离线则释放前台服务和唤醒锁。
+            if (idleTimeout == null) idleTimeout = scope.launch {
+                delay(60_000)
+                owner = null
+                stopSelf()
+            }
+        } else {
+            idleTimeout?.cancel()
             owner = null
             stopSelf()
         }
@@ -184,6 +272,7 @@ class DownloadService : Service() {
     override fun onDestroy() {
         if (owner === this) owner = null
         scope.cancel()
+        notificationRefresh = null
         wake?.let { if (it.isHeld) it.release() }
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

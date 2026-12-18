@@ -8,6 +8,12 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 
+internal fun verificationHost(url: String): String? = runCatching {
+    val uri = java.net.URI(url)
+    if (!uri.scheme.equals("https", true) || uri.rawUserInfo != null || uri.port !in listOf(-1, 443)) return null
+    uri.host?.lowercase()
+}.getOrNull()
+
 internal fun hasRequiredConfirmationCookies(view: WebView, url: String, conf: JSONObject): Boolean {
     val required = conf.optJSONArray("requiredCookies") ?: return false
     if (required.length() == 0) return false
@@ -40,6 +46,7 @@ internal fun runDeclarativeConfirmation(
     clock: () -> Long = { SystemClock.elapsedRealtime() },
     onDone: (Boolean) -> Unit,
 ) {
+    val targetHost = verificationHost(targetUrl) ?: return onDone(false)
     val deadline = clock() + timeoutMs
     var submittedGeneration: Long? = null
     var submissions = 0
@@ -48,6 +55,7 @@ internal fun runDeclarativeConfirmation(
     var stableSince = 0L
 
     val script = uniffi.park_ffi.documentConfirmationScript()
+    val ready = uniffi.park_ffi.documentReadyScript()
     val rule = JSONObject.quote(conf.toString())
     val address = JSONObject.quote(targetUrl)
 
@@ -82,8 +90,15 @@ internal fun runDeclarativeConfirmation(
             handler.postDelayed(::step, 250)
             return
         }
+        if (verificationHost(url) != targetHost) return finish(false)
         val alreadySubmitted = submittedGeneration == generation || submissions >= maxSubmissions
-        view.evaluateJavascript("$script(JSON.parse($rule), $address, $alreadySubmitted)") { raw ->
+        val check = """(() => {
+            const conf = JSON.parse($rule);
+            const state = $script(conf, $address, $alreadySubmitted);
+            if (state.startsWith('READY:') && !($ready)({gate:conf.selector,ready:conf.readySelector})) return 'WAITING';
+            return state;
+        })()"""
+        view.evaluateJavascript(check) { raw ->
             if (expired()) return@evaluateJavascript finish(false)
             val state = raw?.trim('"')
             // A navigation can start before the submit callback is delivered.
@@ -97,8 +112,7 @@ internal fun runDeclarativeConfirmation(
                 submittedGeneration = generation
             }
             if (!changed && state?.startsWith("READY:") == true &&
-                android.net.Uri.parse(url).scheme.equals("https", true) &&
-                confirmationStateReady(view, url, conf)) {
+                confirmationStateReady(view, targetUrl, conf)) {
                 val marker = "$generation:$url:$state"
                 if (stableUrl != marker) {
                     stableUrl = marker

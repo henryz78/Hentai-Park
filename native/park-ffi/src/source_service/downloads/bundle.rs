@@ -300,6 +300,12 @@ impl ChapterJob<'_> {
             .flatten()
             .filter_map(|e| Some((e["id"].as_str()?, e)))
             .collect();
+        let count = contents
+            .entries
+            .iter()
+            .filter(|e| e["type"] != "directory")
+            .count() as u64;
+        let mut saved = 0;
         let mut total = 0u64;
         for entry in &mut contents.entries {
             if let Some(old) = prior
@@ -308,6 +314,7 @@ impl ChapterJob<'_> {
             {
                 if let Ok(file) = crate::offline::saved_attachment(&dir, old) {
                     total += file_size(&file)?;
+                    saved += 1;
                     for k in ["file", "size", "format"] {
                         entry[k] = old[k].clone();
                     }
@@ -318,6 +325,7 @@ impl ChapterJob<'_> {
             detail["locked"] == true || contents.entries.iter().any(|e| e["previewOnly"] == true);
         let mut doc = json!({"kind":if voice{json!("voice")}else{manifest["type"].clone()},"title":detail["title"],"entries":contents.entries,"blocks":contents.blocks,"complete":false,"previewOnly":preview});
         self.save_bundle(&doc)?;
+        self.progress(saved, count, total)?;
         for i in 0..doc["entries"].as_array().unwrap().len() {
             let e = &doc["entries"][i];
             if e["file"].is_string() || e["type"] == "directory" {
@@ -338,6 +346,8 @@ impl ChapterJob<'_> {
             e["size"] = len.into();
             total = total.checked_add(bytes).ok_or(SourceFailure::Storage)?;
             self.save_bundle(&doc)?;
+            saved += 1;
+            self.progress(saved, count, total)?;
         }
         doc["complete"] = true.into();
         self.save_bundle(&doc)?;

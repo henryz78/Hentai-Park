@@ -79,9 +79,15 @@ internal fun LoadHomeSites(home: HomeShelves, prefs: ReaderPreferences, active: 
         if (!active || home.catalog != null) return@LaunchedEffect
         home.failed = false
         try {
-            home.catalog = sourceCall(context,prefs.proxy) { s,r -> JSONArray(s.discoverySources(r)).objects() }
+            val sites = sourceCall(context,prefs.proxy) { s,r -> JSONArray(s.discoverySources(r)).objects() }
+            // A failed manifest yields only a key and unavailable, with no category to display.
+            if (sites.isNotEmpty() && sites.all { it.optBoolean("unavailable") }) home.failed = true
+            else home.catalog = sites
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { home.failed = true }
+        catch (e: Exception) {
+            RuntimeJournal.sourceFailure(RuntimeJournal.Event.SourceManifest, e)
+            home.failed = true
+        }
     }
 }
 

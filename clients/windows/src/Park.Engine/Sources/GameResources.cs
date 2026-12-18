@@ -22,7 +22,7 @@ public sealed partial class SourceManager
         var entries = await InvokeRawAsync(installed, "gameResources", [work], token, value => manifest = value, review, digest);
         if (entries is not JsonArray || manifest is null) throw new SourceError("PARSE", "资源列表无效");
         var offers = await Task.Run(() => ParkFfiMethods.OpenHostGameOffers(source, work, manifest.RawManifest.ToJsonString(),
-            entries.ToJsonString(), AppPaths.CacheDir, AppSettings.Instance.Proxy, WindowsTrust.Roots()), token);
+            entries.ToJsonString(), AppPaths.CacheDir, AppSettings.Instance.Proxy, WindowsTrust.Roots(), AppSettings.Instance.SiteDnsFallback), token);
         return new GameMenu(source, work, digest, offers);
     }
 

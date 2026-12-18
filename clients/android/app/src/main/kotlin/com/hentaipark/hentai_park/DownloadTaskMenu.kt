@@ -1,6 +1,13 @@
 package com.hentaipark.hentai_park
 
 import android.content.Intent
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.drawscope.Stroke
 import android.net.Uri
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,9 +29,29 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import uniffi.park_ffi.*
+
+internal fun downloadFailureText(code: String?, prefs: ReaderPreferences): String {
+    return when (code) {
+        "NETWORK", "CONNECTION" -> prefs.tr("网络连接失败")
+        "RECEIVE_TIMEOUT", "TIMEOUT" -> prefs.tr("请求超时")
+        "LOGIN_REQUIRED" -> prefs.tr("需要登录")
+        "CONFIRMATION_REQUIRED" -> prefs.tr("请在站点页面中完成确认后继续")
+        "DNS" -> prefs.tr("无法解析站点域名")
+        "UNSUPPORTED" -> prefs.tr("该媒体暂不支持，请在原站打开")
+        "LIMIT" -> prefs.tr("响应大小超出限制")
+        "CONFIGURATION" -> prefs.tr("请求参数无效")
+        "CANCELLED" -> prefs.tr("已取消")
+        "UNAVAILABLE" -> prefs.tr("站点加载失败，请重试")
+        "ACCESS_DENIED" -> prefs.tr("访问受限，请在原站检查权限")
+        "FIREWALL_BLOCKED" -> prefs.tr("站点拒绝了当前网络的访问，请更换网络或代理后重试")
+        "NOT_FOUND" -> prefs.tr("内容不存在或已被删除")
+        "PARSE" -> prefs.tr("站点接口已变化，请稍后重试")
+        "STORAGE" -> prefs.tr("站点数据存储不可用")
+        else -> prefs.tr("下载失败")
+    }
+}
 
 /** 下载项的视频导出：记住已授权来源与阶段，系统选择期间进程被重建后仍能完成。 */
 private data class VideoExport(val chapter: String, val quality: Int = 0, val source: String = "",
@@ -58,30 +85,88 @@ internal fun rememberDownloadInfo(store: ProgressStore, row: LibraryWork, online
     return info
 }
 
+internal fun DownloadRowInfo.fraction(): Double? =
+    if (total == 0uL) null else (done.toDouble() / total.toDouble()).coerceIn(0.0, 1.0)
+
+@Composable
+internal fun DownloadCoverProgress(state: Int?, fraction: Double?) {
+    val color = when (state) {
+        1 -> Color(0xFF3989F8)
+        2 -> Color.Gray
+        3 -> Color(0xFFFFB300)
+        4 -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.outline
+    }
+    val phase = if (state == 1) rememberInfiniteTransition(label = "download").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(1900, easing = LinearEasing)), label = "position"
+    ) else null
+    Canvas(Modifier.fillMaxSize()) {
+        val width = 1.5.dp.toPx()
+        val inset = width / 2
+        val radius = (ParkRadii.small.toPx() - inset).coerceAtLeast(0f)
+        val rect = Rect(inset, inset, size.width - inset, size.height - inset)
+        val path = Path().apply {
+            moveTo(size.width / 2, inset)
+            lineTo(rect.right - radius, inset)
+            arcTo(Rect(rect.right - radius*2, inset, rect.right, inset + radius*2), -90f, 90f, false)
+            lineTo(rect.right, rect.bottom - radius)
+            arcTo(Rect(rect.right - radius*2, rect.bottom - radius*2, rect.right, rect.bottom), 0f, 90f, false)
+            lineTo(inset + radius, rect.bottom)
+            arcTo(Rect(inset, rect.bottom - radius*2, inset + radius*2, rect.bottom), 90f, 90f, false)
+            lineTo(inset, inset + radius)
+            arcTo(Rect(inset, inset, inset + radius*2, inset + radius*2), 180f, 90f, false)
+            close()
+        }
+        val style = Stroke(width)
+        if (state != 1 && state != 2) {
+            drawPath(path, color, style = style)
+        } else {
+            drawPath(path, color.copy(alpha = 0.3f), style = style)
+            val measure = PathMeasure().apply { setPath(path, true) }
+            val length = measure.length * (fraction?.toFloat() ?: 1f)
+            fun segment(start: Float, end: Float, tint: Color) {
+                val part = Path()
+                if (measure.getSegment(start, end, part)) drawPath(part, tint, style = style)
+            }
+            if (fraction != null) segment(0f, length, color)
+            if (phase != null) {
+                val start = phase.value * length
+                val end = start + length * 0.16f
+                val tint = if (fraction == null) color else Color(0xFF95CAFF)
+                segment(start, minOf(end, length), tint)
+                if (end > length) segment(0f, end - length, tint)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun DownloadTaskStatus(row: LibraryWork, info: DownloadRowInfo?, online: Boolean,
                                prefs: ReaderPreferences, sourceBadge: @Composable () -> Unit) {
     val context = LocalContext.current
     val known = info != null && info.total > 0uL
-    val fraction = if (known) (info!!.done.toDouble()/info.total.toDouble()).coerceIn(0.0,1.0).toFloat() else 0f
-    val progress = if (known && row.media == "video") "${(fraction*100).roundToInt()}%"
-        else if (known) "${info!!.done}/${info.total}" else ""
+    val fraction = info?.fraction()?.toFloat() ?: 0f
+    val progress = when {
+        !known -> null
+        row.media == "video" -> "${(fraction * 100).toInt()}%"
+        row.media == "novel" -> prefs.tr("{value0}/{value1} 章",
+            mapOf("value0" to info!!.done.toString(), "value1" to info.total.toString()))
+        row.media == "comic" && info!!.transferActive -> prefs.tr("{value0}/{value1} 页",
+            mapOf("value0" to info.done.toString(), "value1" to info.total.toString()))
+        else -> "${info!!.done}/${info.total}"
+    }
     val bytes = info?.bytes?.takeIf { it > 0uL }?.let { Formatter.formatShortFileSize(context,it.toLong()) }
     val state = info?.status ?: row.downloadStatus
+    val details = listOfNotNull(progress, bytes).joinToString(" · ")
     val status = when (state) {
-        0 -> prefs.tr(if (!online && prefs.downloadWifiOnly) "等待 Wi-Fi" else "等待中")
-        1 -> when {
-            !known -> prefs.tr("准备中…")
-            row.media=="video" -> listOfNotNull(progress,bytes).joinToString(" · ")
-            else -> prefs.tr(if(row.media=="novel") "{value0}/{value1} 章" else "{value0}/{value1} 页",
-                mapOf("value0" to info!!.done.toString(), "value1" to info.total.toString()))
-        }
-        2 -> prefs.tr("已暂停 {value0}",mapOf("value0" to progress)).trimEnd()
+        0 -> listOfNotNull(prefs.tr(if (!online && prefs.downloadWifiOnly) "等待 Wi-Fi" else "等待中"), bytes).joinToString(" · ")
+        1 -> details.ifEmpty { prefs.tr("准备中…") }
+        2 -> prefs.tr("已暂停 {value0}",mapOf("value0" to details)).trimEnd()
         3 -> prefs.tr(if(row.source=="local") "本地导入{value0}" else "已完成{value0}",mapOf("value0" to bytes?.let { " · $it" }.orEmpty()))
-        4 -> prefs.tr("失败：{value0}",mapOf("value0" to info?.error.orEmpty()))
+        4 -> listOfNotNull(prefs.tr("失败：{value0}",mapOf("value0" to downloadFailureText(info?.error, prefs))), bytes).joinToString(" · ")
         else -> prefs.tr("未完成")
     }
-    val chapters = if (info != null && info.chapters.size > 1)
+    val chapters = if (info != null && info.chapters.size > 1 && (info.transferActive || state != 1))
         prefs.tr(if (row.media=="video") "{value0}/{value1} 集" else "{value0}/{value1} 章",
             mapOf("value0" to info.completed.size.toString(), "value1" to info.chapters.size.toString())) else null
     Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(6.dp)) {

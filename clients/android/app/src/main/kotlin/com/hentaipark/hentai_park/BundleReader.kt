@@ -53,7 +53,10 @@ import java.io.File
 import java.io.IOException
 
 @Composable
-internal fun BundleReader(store: ProgressStore, work: LibraryWork, chapter: OfflineChapter, prefs: ReaderPreferences, back: () -> Unit) {
+internal fun BundleReader(
+    store: ProgressStore, work: LibraryWork, chapter: OfflineChapter, prefs: ReaderPreferences,
+    back: () -> Unit, openDetails: (() -> Unit)?,
+) {
     val key = remember(work.source, work.workId, chapter.id) { ChapterKey(work.source, work.workId, chapter.id) }
     var contents by remember(key) { mutableStateOf<BundleContents?>(null) }
     var error by remember(key) { mutableStateOf<String?>(null) }
@@ -78,6 +81,9 @@ internal fun BundleReader(store: ProgressStore, work: LibraryWork, chapter: Offl
         Row(Modifier.fillMaxWidth().padding(horizontal = ParkGap.xs), verticalAlignment = Alignment.CenterVertically) {
             ParkBackButton(prefs, onClick = ::up)
             ParkBarTitle(entry?.name ?: byId[folder]?.name ?: work.title)
+            if (book?.kind == "voice" && entry == null && openDetails != null) {
+                TextButton(onClick = openDetails) { Text(prefs.tr("作品详情")) }
+            }
         }
         error?.let { Failure(it, prefs::tr) { retry++ }; return@Column }
         if (book == null) { CircularProgressIndicator(); return@Column }

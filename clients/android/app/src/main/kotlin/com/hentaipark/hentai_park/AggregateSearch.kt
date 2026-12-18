@@ -260,6 +260,7 @@ internal fun AggregateSearch(
         sites = suggestions,
         prefs = prefs,
         showSource = !metadataMode,
+        reader = siteReader,
         label = searchLabel,
         translatedHint = searchPlaceholder,
         multilingualSearch = if (metadataMode) null else { words -> submit(words) },

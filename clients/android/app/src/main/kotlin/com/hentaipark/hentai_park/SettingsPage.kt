@@ -550,5 +550,10 @@ internal fun NetworkSettingsFields(prefs:ReaderPreferences,enabled:Boolean,inval
         save { prefs.setDataSavingMode(it) }
     }
     SettingsDivider()
+    SettingsSwitch(prefs.tr("备用 DNS"), prefs.siteDnsFallback, enabled,
+        prefs.tr("原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。")) {
+        save { prefs.updateSiteDns(it) }
+    }
+    SettingsDivider()
     ProxySetting(prefs,enabled,invalid) {address,done->save {prefs.setNetworkProxy(address);done()} }
 }

@@ -461,6 +461,11 @@ export function requestErrorMessage(code?: string) {
     case 'VERIFICATION_EXPIRED':
       return t('验证请求已过期，请重新加载内容。');
     case 'BLOCKED':
+      return t('请求被拦截，请检查实例的网络设置和站点访问限制。');
+    case 'ORIGIN_FORBIDDEN':
+      return t('访问地址与实例配置不符，请检查访问地址和反向代理设置。');
+    case 'CSRF_INVALID':
+      return t('会话验证失败，请刷新页面后重试。');
     case 'FORBIDDEN':
     case 'PERMISSION_DENIED':
       return t('当前没有访问此内容的权限。');

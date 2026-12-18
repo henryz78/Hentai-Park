@@ -101,7 +101,7 @@ function validateChat(manifest) {
   }
 }
 
-function probeScript(runtimeCode, code, filename) {
+export function probeScript(runtimeCode, code, filename) {
   const context = createProbe(runtimeCode);
   const apiVersion = vm.runInContext('Park.API_VERSION', context, executionOptions);
   vm.runInContext('Park.__pending = null', context, executionOptions);

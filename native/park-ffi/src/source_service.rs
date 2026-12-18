@@ -146,6 +146,10 @@ impl park_runtime::BrowserTransport for BrowserTransportBridge {
         let value: serde_json::Value =
             serde_json::from_str(&raw).map_err(|_| park_runtime::Error::Network)?;
         if let Some(error) = value["error"].as_str() {
+            // Keep the recovery marker for the runtime's network retry decision.
+            if value["recoveryAttempted"] == true && matches!(error, "NETWORK" | "CONNECTION") {
+                return Ok(value);
+            }
             return Err(match error {
                 "CANCELLED" => park_runtime::Error::Cancelled,
                 "TIMEOUT" => park_runtime::Error::Timeout,
@@ -282,44 +286,7 @@ fn check_browser_resource(
     headers: &serde_json::Value,
     bytes: &[u8],
 ) -> std::result::Result<(), park_net::Error> {
-    use std::sync::LazyLock;
-    static CHALLENGE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"(?i)_cf_chl_opt\s*=|\bid\s*=\s*["'](?:challenge-form|cf-challenge-running)["']|<title[^>]*>\s*(?:Just a moment(?:\.{3}|…)?\s*</title>|Attention Required!?\s*\|\s*Cloudflare\b)"#).unwrap()
-    });
-    if headers["cf-mitigated"] == "challenge" {
-        return Err(park_net::Error::ConfirmationRequired);
-    }
-    let prefix = &bytes[..bytes.len().min(65536)];
-    let declared_html = headers["content-type"].as_str().is_some_and(|value| {
-        value
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .eq_ignore_ascii_case("text/html")
-    });
-    let start = prefix
-        .strip_prefix(b"\xef\xbb\xbf")
-        .unwrap_or(prefix)
-        .trim_ascii_start();
-    if !start.starts_with(b"<") {
-        return Ok(());
-    }
-    if !declared_html
-        && ![b"<!doctype html".as_slice(), b"<html", b"<title", b"<head"]
-            .iter()
-            .any(|tag| {
-                start
-                    .get(..tag.len())
-                    .is_some_and(|s| s.eq_ignore_ascii_case(tag))
-            })
-    {
-        return Ok(());
-    }
-    if CHALLENGE.is_match(&String::from_utf8_lossy(prefix)) {
-        return Err(park_net::Error::ConfirmationRequired);
-    }
-    if (200..300).contains(&status) {
+    if park_runtime::browser_document(headers, bytes)? && (200..300).contains(&status) {
         return Err(park_net::Error::Blocked);
     }
     Ok(())
@@ -546,6 +513,16 @@ pub struct VideoLines {
 #[derive(Object)]
 pub struct WebPlayback(park_net::WebNavigation);
 
+/// Windows 由同一插件实例提供网页入口，导航策略与移动端共享。
+#[cfg(target_os = "windows")]
+#[uniffi::export]
+pub fn host_web_playback(entry: String) -> Result<Arc<WebPlayback>> {
+    let value = serde_json::from_str(&entry).map_err(|_| SourceFailure::Unsupported)?;
+    let navigation =
+        park_net::WebNavigation::from_plugin(&value).map_err(|_| SourceFailure::Unsupported)?;
+    Ok(Arc::new(WebPlayback(navigation)))
+}
+
 #[uniffi::export]
 impl WebPlayback {
     pub fn url(&self) -> String {
@@ -646,6 +623,9 @@ impl SourceService {
             system_roots,
             Some(Arc::new(BrowserTransportBridge(Arc::from(browser)))),
         )
+    }
+    pub fn set_site_dns_fallback(&self, enabled: bool) {
+        self.routes.transport.set_site_dns_fallback(enabled);
     }
     pub fn video_lines(
         &self,

@@ -113,14 +113,16 @@ pub(super) fn start(hooks: Hooks) -> Option<Rc<Mpris>> {
             let root_hooks = hooks_for_owner.clone();
             let root_registration = connection
                 .register_object(OBJECT_PATH, &root_for_owner)
-                .method_call(move |_connection, _sender, _path, _interface, method, _params, invocation| {
-                    match method {
-                        "Raise" | "Quit" => empty_reply(invocation),
-                        _ => unsupported(invocation, method),
-                    }
-                })
-                .property(move |_connection, _sender, _path, _interface, property| {
-                    match property {
+                .method_call(
+                    move |_connection, _sender, _path, _interface, method, _params, invocation| {
+                        match method {
+                            "Raise" | "Quit" => empty_reply(invocation),
+                            _ => unsupported(invocation, method),
+                        }
+                    },
+                )
+                .property(
+                    move |_connection, _sender, _path, _interface, property| match property {
                         "CanQuit" | "CanRaise" | "HasTrackList" => false.to_variant(),
                         "Identity" => "HentaiPark".to_variant(),
                         "DesktopEntry" => "hentai-park".to_variant(),
@@ -128,8 +130,8 @@ pub(super) fn start(hooks: Hooks) -> Option<Rc<Mpris>> {
                             Vec::<String>::new().to_variant()
                         }
                         _ => false.to_variant(),
-                    }
-                })
+                    },
+                )
                 .build();
             if let Ok(registration) = root_registration {
                 registrations_for_owner
@@ -140,34 +142,36 @@ pub(super) fn start(hooks: Hooks) -> Option<Rc<Mpris>> {
             let player_hooks = root_hooks;
             let player_registration = connection
                 .register_object(OBJECT_PATH, &player_for_owner)
-                .method_call(move |_connection, _sender, _path, _interface, method, params, invocation| {
-                    match method {
-                        "Next" => (player_hooks.next)(),
-                        "Previous" => (player_hooks.previous)(),
-                        "Pause" => (player_hooks.pause)(),
-                        "PlayPause" => (player_hooks.play_pause)(),
-                        "Stop" => (player_hooks.stop)(),
-                        "Play" => (player_hooks.play)(),
-                        "Seek" => {
-                            if let Some((offset,)) = params.get::<(i64,)>() {
-                                (player_hooks.seek_relative)(offset);
-                            } else {
-                                return unsupported(invocation, method);
+                .method_call(
+                    move |_connection, _sender, _path, _interface, method, params, invocation| {
+                        match method {
+                            "Next" => (player_hooks.next)(),
+                            "Previous" => (player_hooks.previous)(),
+                            "Pause" => (player_hooks.pause)(),
+                            "PlayPause" => (player_hooks.play_pause)(),
+                            "Stop" => (player_hooks.stop)(),
+                            "Play" => (player_hooks.play)(),
+                            "Seek" => {
+                                if let Some((offset,)) = params.get::<(i64,)>() {
+                                    (player_hooks.seek_relative)(offset);
+                                } else {
+                                    return unsupported(invocation, method);
+                                }
                             }
-                        }
-                        "SetPosition" => {
-                            if let Some((_, position)) = params.get::<(glib::Variant, i64)>() {
-                                (player_hooks.seek_absolute)(position);
-                            } else {
-                                return unsupported(invocation, method);
+                            "SetPosition" => {
+                                if let Some((_, position)) = params.get::<(glib::Variant, i64)>() {
+                                    (player_hooks.seek_absolute)(position);
+                                } else {
+                                    return unsupported(invocation, method);
+                                }
                             }
+                            _ => return unsupported(invocation, method),
                         }
-                        _ => return unsupported(invocation, method),
-                    }
-                    empty_reply(invocation);
-                })
-                .property(move |_connection, _sender, _path, _interface, property| {
-                    match property {
+                        empty_reply(invocation);
+                    },
+                )
+                .property(
+                    move |_connection, _sender, _path, _interface, property| match property {
                         "PlaybackStatus" => (player_hooks.playback_status)().to_variant(),
                         "LoopStatus" => "None".to_variant(),
                         "Rate" | "MinimumRate" | "MaximumRate" | "Volume" => 1.0_f64.to_variant(),
@@ -178,8 +182,8 @@ pub(super) fn start(hooks: Hooks) -> Option<Rc<Mpris>> {
                         "CanGoPrevious" => (player_hooks.can_go_previous)().to_variant(),
                         "CanPlay" | "CanPause" | "CanSeek" | "CanControl" => true.to_variant(),
                         _ => false.to_variant(),
-                    }
-                })
+                    },
+                )
                 .build();
             if let Ok(registration) = player_registration {
                 registrations_for_owner

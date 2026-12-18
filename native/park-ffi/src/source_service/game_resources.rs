@@ -497,6 +497,7 @@ impl Drop for GameTransfer {
                 self.ids.each_ref().map(String::as_str),
                 self.attempt,
                 self.request.cancelled.is_cancelled(),
+                None,
             );
         }
     }
@@ -512,15 +513,27 @@ impl SourceService {
         request: Arc<Request>,
     ) -> Result<()> {
         let transfer = store.claim_game_download(identity, request.clone())?;
-        let links = match resolved {
-            Some(links) => links,
-            None => {
-                let [source, work, resource, channel] = &transfer.ids;
-                let menu = self.game_offers(source.clone(), work.clone(), request.clone())?;
-                // 后台重试从不授权新的原站回复。若站点重新要求确认，用户须回到资源入口。
-                menu.resolve(resource.clone(), channel.clone(), None, request)?
-            }
-        };
-        transfer.save(links)
+        let result = (|| {
+            let links = match resolved {
+                Some(links) => links,
+                None => {
+                    let [source, work, resource, channel] = &transfer.ids;
+                    let menu = self.game_offers(source.clone(), work.clone(), request.clone())?;
+                    // 后台重试从不授权新的原站回复。若站点重新要求确认，用户须回到资源入口。
+                    menu.resolve(resource.clone(), channel.clone(), None, request)?
+                }
+            };
+            downloads::retry_transfer(&transfer.request, || transfer.save(links.clone()))
+        })();
+        if let Err(error) = &result {
+            let _ = park_storage::game_downloads::finish_error(
+                &transfer.store.root,
+                transfer.ids.each_ref().map(String::as_str),
+                transfer.attempt,
+                transfer.request.cancelled.is_cancelled(),
+                Some(downloads::source_failure_code(error)),
+            );
+        }
+        result
     }
 }

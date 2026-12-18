@@ -83,7 +83,7 @@ Image search sends images to the selected service; local image search history is
 
 **A site will not open or content is unavailable?**
 
-Check your connection, then sign in, confirm your age or complete site verification as prompted. Some regions may require a VPN or proxy; content and access are controlled by the original site. For supported birthday checks, the app uses the fixed date 1999-12-31 only after local adult confirmation; it does not read your real birthday.
+Check your connection, then sign in, confirm your age or complete site verification as prompted. Some regions may require a VPN or proxy; content and access are controlled by the original site.
 
 **Can I send comments or live chat?**
 

@@ -10,6 +10,7 @@ pub fn open_host_video(
     cache_directory: String,
     proxy: String,
     system_roots: Vec<Vec<u8>>,
+    site_dns_fallback: bool,
     request: Arc<Request>,
 ) -> Result<Arc<PlaybackSession>> {
     let lines = host_lines(
@@ -19,6 +20,7 @@ pub fn open_host_video(
         cache_directory,
         proxy,
         system_roots,
+        site_dns_fallback,
         None,
         false,
         &request,
@@ -50,6 +52,7 @@ pub fn host_episode_lines(
     cache_directory: String,
     proxy: String,
     system_roots: Vec<Vec<u8>>,
+    site_dns_fallback: bool,
     request: Arc<Request>,
 ) -> Result<Arc<VideoLines>> {
     if key.work_id.is_empty() || key.chapter_id.is_empty() {
@@ -62,6 +65,7 @@ pub fn host_episode_lines(
         cache_directory,
         proxy,
         system_roots,
+        site_dns_fallback,
         Some((key.work_id, key.chapter_id)),
         false,
         &request,
@@ -75,6 +79,7 @@ pub(super) fn host_lines(
     cache_directory: String,
     proxy: String,
     system_roots: Vec<Vec<u8>>,
+    site_dns_fallback: bool,
     episode: Option<(String, String)>,
     require_live: bool,
     request: &Request,
@@ -97,5 +102,6 @@ pub(super) fn host_lines(
     }
     let sessions = Arc::new(Sessions::new(std::path::Path::new(&cache_directory)));
     let host = RouteHost::open(cache_directory, sessions, proxy, system_roots)?;
+    host.transport.set_site_dns_fallback(site_dns_fallback);
     host.lines(source, &manifest, &entries, live, episode, request, None)
 }

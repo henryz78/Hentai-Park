@@ -2,6 +2,9 @@ package com.hentaipark.hentai_park
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -9,7 +12,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -46,6 +53,30 @@ internal fun TavernConversation(store:ProgressStore,prefs:ReaderPreferences,id:S
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun ChatMessage(name: String, text: String, user: Boolean, portrait: ImageBitmap?) {
+    val colors = MaterialTheme.colorScheme
+    val avatar: @Composable () -> Unit = {
+        Surface(Modifier.size(36.dp).clearAndSetSemantics {}, shape = CircleShape,
+            color = if (user) colors.primaryContainer else colors.secondaryContainer) {
+            if (portrait != null) Image(portrait, null, contentScale = ContentScale.Crop)
+            else Box(contentAlignment = Alignment.Center) {
+                Text(name.substring(0, name.offsetByCodePoints(0, 1)), style = MaterialTheme.typography.titleSmall)
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(top = ParkGap.s), horizontalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+        if (!user) avatar()
+        Column(Modifier.weight(1f), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
+            Text(name, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            Surface(shape = MaterialTheme.shapes.medium, color = if (user) colors.primaryContainer else colors.surfaceContainer) {
+                Text(text, Modifier.padding(ParkGap.s), style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        if (user) avatar()
+    }
+}
+
+@Composable
 private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat,leave:()->Unit) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -63,6 +94,34 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
     var fault by remember {mutableStateOf("")}
     val list=rememberLazyListState()
     val messages=doc.getJSONArray("messages")
+    var followReply by remember { mutableStateOf(false) }
+    val endIndex = messages.length() + if (draft.isEmpty()) 0 else 1
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) followReply = false
+        }
+    }
+    LaunchedEffect(followReply, endIndex, draft.length, job != null) {
+        if (followReply) {
+            list.scrollToItem(endIndex)
+            if (job == null) followReply = false
+        }
+    }
+    val card = doc.optJSONObject("card")
+    val character = (card?.optJSONObject("data") ?: card)?.optString("name").orEmpty()
+    val uid = doc.optString("resourceUid")
+    val portrait by produceState<ImageBitmap?>(null, store, uid) {
+        value = try {
+            withContext(Dispatchers.IO) {
+                store.tavernEditor(uid, "character", true).portrait?.let { decodeTavernPortrait(it, 160) }
+            }
+        } catch (_: StorageException) { null }
+    }
+    @Composable fun message(m: JSONObject, text: String) {
+        val role = m.optString("role", "assistant")
+        val name = m.optString("name").ifBlank { role.ifBlank { "?" } }
+        ChatMessage(name, text, role == "user", portrait.takeIf { role == "assistant" && name == character })
+    }
     val busy=job!=null || committing || pendingFinish!=null
     var branch by remember(chat) { mutableStateOf<TavernChat?>(null) }
     val changes=remember(chat) { Mutex() }
@@ -141,7 +200,7 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
         job=scope.launch {
             var begun=false
             var status="complete"
-            val follow=!list.canScrollForward || mode=="reply"
+            followReply = !list.canScrollForward || mode == "reply"
             try {
                 if(!writer.flush()) return@launch
                 val cfg=TavernService.config(context)
@@ -159,15 +218,22 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
                 }
                 plan=info
                 var last=0L
-                if(follow && messages.length()>0) list.scrollToItem(messages.length()-1)
                 TavernService.generate(context,prefs,info.getJSONArray("messages")){part->
                     draft+=part
                     val now=SystemClock.elapsedRealtime()
                     if(now-last>=2000) {change(op("checkpoint","text" to draft));last=now}
                 }
-            } catch(e:CancellationException){status="cancelled";throw e}
-              catch(_:Exception){status="error";fault="生成失败，请检查模型连接后重试"}
-            finally {
+            } catch (e: CancellationException) {
+                status = "cancelled"
+                throw e
+            } catch (_: Exception) {
+                // 取消原生请求时，网络层可能先于协程抛出自己的错误。
+                if (!isActive) status = "cancelled"
+                else {
+                    status = "error"
+                    fault = "生成失败，请检查模型连接后重试"
+                }
+            } finally {
                 withContext(NonCancellable){
                     if(begun)try {change(op("finish","text" to draft,"status" to status));draft=""}
                     catch(_:StorageException){pendingFinish=status;fault="回复暂存于当前页面，保存失败，请重试"}
@@ -214,9 +280,8 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
         LazyColumn(Modifier.weight(1f),state=list){
             items(messages.length()){i->
                 val m=messages.getJSONObject(i)
-                Text(m.optString("name"),style=MaterialTheme.typography.labelMedium,modifier=Modifier.padding(top=8.dp))
-                Text(m.optString("content"))
-                FlowRow {
+                message(m, m.optString("content"))
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = if (m.optString("role") == "user") Arrangement.End else Arrangement.Start) {
                     var messageMenu by remember { mutableStateOf(false) }
                     Box {
                         IconButton(enabled = !busy, onClick = { messageMenu = true }) {
@@ -240,10 +305,15 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
                         }}){Text(prefs.tr("切换候选回复"))}
                 }
             }
+            if (draft.isNotEmpty()) item {
+                message(doc.optJSONObject("pendingReply") ?: JSONObject(), draft)
+            }
+            // 最后一条回复可能高于视口，定位到它之后才能看到末行。
+            item { Spacer(Modifier.height(1.dp)) }
         }
-        if (!busy && list.canScrollForward && messages.length()>0)
-            TextButton(onClick={scope.launch { list.animateScrollToItem(messages.length()-1) }}) { Text(prefs.tr("回到底部")) }
-        if(draft.isNotEmpty()) Text(draft,Modifier.heightIn(max=156.dp).verticalScroll(rememberScrollState()))
+        if (!followReply && list.canScrollForward && endIndex > 0) {
+            TextButton(onClick = { followReply = true }) { Text(prefs.tr("回到底部")) }
+        }
         if(pendingFinish!=null) TextButton(enabled=!committing,onClick={scope.launch {
             committing=true
             try { saveReply() } finally { committing=false }

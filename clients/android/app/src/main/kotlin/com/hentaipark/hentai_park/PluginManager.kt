@@ -299,11 +299,13 @@ internal fun PluginReview(prefs: ReaderPreferences, candidate: PluginOffer, busy
         val manifest=info.optJSONObject("manifest")
         val old=info.optJSONObject("existing")
         val withdraw=info.optBoolean("withdrawn")
+        val reset=info.optBoolean("resetPrivateState")
         val action=when { info.optBoolean("personal")->"卸载";withdraw->"移除";info.optString("origin")=="builtin"->"恢复内置版本";else->"安装" }
         AlertDialog(onDismissRequest={if(!busy)cancel()},title={Text(manifest?.optString("name") ?: old?.optString("key").orEmpty())},
             text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 val key = manifest?.optString("key").orEmpty().ifBlank { old?.optString("key").orEmpty() }
                 if (key.isNotEmpty()) ReviewField(key)
+                if(reset) Text(prefs.tr("无法核实文件来源。替换后将清除该站点的设置、登录信息、Cookie 和私有数据，需重新登录。书库、阅读进度和下载会保留。"),color=MaterialTheme.colorScheme.error)
                 ReviewField(listOfNotNull(old?.optString("version"),manifest?.optString("version")).joinToString(" → "))
                 if(withdraw) Text(prefs.tr("这个站点的设置、登录信息与 Cookie 都会被删除。书架中的收藏与下载不受影响。"))
                 else {
@@ -316,7 +318,12 @@ internal fun PluginReview(prefs: ReaderPreferences, candidate: PluginOffer, busy
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 message?.let{Text(prefs.tr(it))}
             }},dismissButton={TextButton(enabled=!busy,onClick=cancel){Text(prefs.tr("取消"))}},
-            confirmButton={Button(enabled=!busy,onClick=confirm){Text(prefs.tr(action))}})
+            confirmButton={
+                if(reset) Button(enabled=!busy,onClick=confirm,colors=ButtonDefaults.buttonColors(
+                    containerColor=MaterialTheme.colorScheme.error,contentColor=MaterialTheme.colorScheme.onError
+                )){Text(prefs.tr("替换并重置"))}
+                else Button(enabled=!busy,onClick=confirm){Text(prefs.tr(action))}
+            })
 }
 
 

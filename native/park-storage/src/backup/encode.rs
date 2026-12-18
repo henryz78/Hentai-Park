@@ -140,7 +140,8 @@ pub(super) fn write_sections(
             return Err(Error::Invalid);
         }
     }
-    let mut out = GzEncoder::new(dest, Compression::default());
+    use super::envelope::Limited;
+    let mut out = Limited::new(GzEncoder::new(Limited::new(dest), Compression::default()));
     let origin = if scope == Scope::Automatic {
         "automatic"
     } else {
@@ -185,7 +186,7 @@ pub(super) fn write_sections(
         group(&mut out, &tx, "library", &LIBRARY, &cancelled)?;
     }
     out.write_all(b"}")?;
-    out.finish()?.flush()?;
+    out.0.finish()?.flush()?;
     tx.commit()?;
     Ok(())
 }

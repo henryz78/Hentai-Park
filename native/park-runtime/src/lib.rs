@@ -6,7 +6,7 @@ mod native_host;
 mod pool;
 mod state;
 pub use engine::{Capabilities, Error, Invocation, SourceRuntime};
-pub use native_host::NativeHost;
+pub use native_host::{browser_document, NativeHost};
 use serde_json::Value;
 pub use state::SourceState;
 use std::sync::Arc;

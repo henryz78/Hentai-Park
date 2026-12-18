@@ -17,6 +17,7 @@ public sealed partial class SourceManager
     private sealed record Registration(RepositoryItem Item, string Digest, bool Removed, JsonObject? Manifest = null);
     private readonly SemaphoreSlim _installation = new(1, 1);
     private bool _registryDamaged;
+    private readonly List<Registration> _conflictingRegistrations = [];
     private readonly ConcurrentDictionary<string, Registration> _installed = new(StringComparer.Ordinal);
     private static string RegistryPath => Path.Combine(AppPaths.InstalledSourcesDir, "repositories.json");
     private static string ScriptFile(string digest) => Path.Combine(AppPaths.InstalledSourcesDir, digest + ".js");
@@ -56,8 +57,15 @@ public sealed partial class SourceManager
         return ParseRepository(index, bytes).Where(CanInstall).ToList();
     }
 
+    // Cookie files share a case-insensitive namespace, even for removed registrations.
+    private bool HasKeyAlias(string key) =>
+        _conflictingRegistrations.Any(entry => StringComparer.OrdinalIgnoreCase.Equals(entry.Item.Key, key)) ||
+        _records.Keys.Concat(_installed.Keys).Any(existing =>
+            existing != key && StringComparer.OrdinalIgnoreCase.Equals(existing, key));
+
     private bool CanInstall(RepositoryItem item)
     {
+        if (HasKeyAlias(item.Key)) return false;
         if (_records.TryGetValue(item.Key, out var rec) && rec.IsBuiltIn) return false;
         if (!_installed.TryGetValue(item.Key, out var previous)) return true;
         return previous.Item.RepositoryUrl == item.RepositoryUrl &&
@@ -78,6 +86,11 @@ public sealed partial class SourceManager
         try { entries = JsonSerializer.Deserialize<Registration[]>(await File.ReadAllTextAsync(RegistryPath, ct)); }
         catch (JsonException) { _registryDamaged = true; return; }
         if (entries == null) { _registryDamaged = true; return; }
+        // Never choose the first of two ambiguous registrations based on file order.
+        var ambiguous = entries.Select(e => e?.Item?.Key).OfType<string>()
+            .GroupBy(key => key, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var migrated = false;
         for (var i = 0; i < entries.Length; i++)
         {
@@ -89,6 +102,12 @@ public sealed partial class SourceManager
                 !Regex.IsMatch(item.Key, @"\A[A-Za-z0-9_-]{1,64}\z") ||
                 !ValidUrl(item.RepositoryUrl) || !ValidUrl(item.Url) || !Version.TryParse(item.Version, out _))
             { _registryDamaged = true; continue; }
+            if (ambiguous.Contains(item.Key) || HasKeyAlias(item.Key))
+            {
+                // Keep the records on disk without activating either conflicting script.
+                _conflictingRegistrations.Add(entry);
+                continue;
+            }
             if (_records.ContainsKey(item.Key)) continue;
             _installed[item.Key] = entry;
             if (entry.Removed) continue;
@@ -141,7 +160,8 @@ public sealed partial class SourceManager
     private async Task RegisterAsync(Registration entry)
     {
         if (_registryDamaged) throw new InvalidDataException();
-        var entries = _installed.Values.Where(x => x.Item.Key != entry.Item.Key).Append(entry);
+        var entries = _installed.Values.Where(x => x.Item.Key != entry.Item.Key)
+            .Concat(_conflictingRegistrations).Append(entry);
         await AppPaths.WriteTextAtomicAsync(RegistryPath, JsonSerializer.Serialize(entries));
         _installed[entry.Item.Key] = entry;
     }
@@ -179,7 +199,7 @@ public sealed partial class SourceManager
 
     private void DeleteUnusedScript(string digest)
     {
-        if (_installed.Values.Any(x => !x.Removed && x.Digest == digest)) return;
+        if (_installed.Values.Concat(_conflictingRegistrations).Any(x => !x.Removed && x.Digest == digest)) return;
         try { File.Delete(ScriptFile(digest)); }
         catch (IOException) { /* A running reader can still hold the old file. */ }
         catch (UnauthorizedAccessException) { }

@@ -46,15 +46,17 @@ export async function unwrapMediaResponse(
       prefix.push(next.value);
       length += next.value.length;
     }
-    const head = Buffer.concat(prefix);
+    const head = Buffer.concat(prefix, Math.min(length, 512));
     if (head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+      const envelopeLimit = Math.min(maxBytes, 64 * 1024 * 1024) + 1024;
+      if (length > envelopeLimit) throw invalid();
       let bytes = length;
-      const chunks: Uint8Array[] = [head];
+      const chunks = prefix;
       for (;;) {
         const next = await reader.read();
         if (next.done) break;
         bytes += next.value.length;
-        if (bytes > 64 * 1024 * 1024 + 1024) throw invalid();
+        if (bytes > envelopeLimit) throw invalid();
         chunks.push(next.value);
       }
       const decoded = unwrapHlsResource(Buffer.concat(chunks), maxBytes);

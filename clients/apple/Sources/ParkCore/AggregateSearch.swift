@@ -36,7 +36,8 @@ extension ProgressSession {
     let raw=String(decoding:try JSONEncoder().encode(canonical),as:UTF8.self)
     try await run {store,_ in try store.savePreference(name:"translateTargets",json:raw)}
   }
-  public func querySuggestions(_ library:SourceLibrary,site:InstalledSite,keyword:String,locale:String)async throws->[SiteQuerySuggestion]{
+  public func querySuggestions(_ library:SourceLibrary,site:InstalledSite,keyword:String,locale:String,
+    confirmation: ManualRead? = nil) async throws -> [SiteQuerySuggestion]{
     let word=keyword.trimmingCharacters(in:.whitespacesAndNewlines)
     guard site.searchSuggestions,!word.isEmpty,word.utf8.count<=4096 else{return []}
     var dictionary:[Any]=[]
@@ -45,7 +46,7 @@ extension ProgressSession {
          let rows=try JSONSerialization.jsonObject(with:Data(pack.suggestions(query:word).utf8)) as? [Any],!rows.isEmpty {dictionary=rows;break}
     }
     let args=try JSONSerialization.data(withJSONObject:[word,["dictionary":dictionary]])
-    let raw=try await siteRead(library,site:site.key,method:.searchSuggestions,arguments:String(decoding:args,as:UTF8.self),confirmation:nil)
+    let raw=try await siteRead(library,site:site.key,method:.searchSuggestions,arguments:String(decoding:args,as:UTF8.self),confirmation:confirmation)
     guard let rows=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [[String:Any]] else{throw SiteReadError.malformed}
     var seen=Set<String>(),found=[SiteQuerySuggestion]()
     for row in rows {

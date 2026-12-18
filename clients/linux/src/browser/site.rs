@@ -65,6 +65,7 @@ pub fn open_site(
     let complete = Rc::new(RefCell::new(Some(finished)));
     let closing = Rc::new(Cell::new(false));
     let failure = Rc::new(Cell::new(false));
+    let generation = Rc::new(Cell::new(0u64));
     view.connect_load_failed({
         let failure = failure.clone();
         move |_, _, _, _| {
@@ -73,6 +74,7 @@ pub fn open_site(
         }
     });
     view.connect_load_changed({
+        let generation = generation.clone();
         let done = done.clone();
         let session = session.clone();
         let closing = closing.clone();
@@ -86,6 +88,7 @@ pub fn open_site(
                     .unwrap_or(""),
             );
             if event == webkit6::LoadEvent::Started {
+                generation.set(generation.get() + 1);
                 failure.set(false);
             }
             done.set_sensitive(
@@ -133,11 +136,59 @@ pub fn open_site(
             let jar = jar.clone();
             let session = session.clone();
             let complete = complete.clone();
+            let generation = generation.clone();
+            let document = generation.get();
+            let closing = closing.clone();
+            let button = button.clone();
             glib::spawn_future_local(async move {
                 let result = async {
                     let url = Url::parse(&address).map_err(|_| "BLOCKED")?;
-                    let cookies = cookie_headers(&jar, &url).await?;
+                    let cookies = if login {
+                        cookie_headers(&jar, &url).await?
+                    } else {
+                        let script = session.verification_ready_script();
+                        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+                        let mut stable = false;
+                        loop {
+                            if stable {
+                                glib::timeout_future(Duration::from_millis(500)).await;
+                            }
+                            if complete.borrow().is_none()
+                                || generation.get() != document
+                                || !session.active()
+                                || view.is_loading()
+                            {
+                                return Err("CANCELLED");
+                            }
+                            let ready = view
+                                .evaluate_javascript_future(
+                                    &script,
+                                    Some("org.hentaipark.verification"),
+                                    None,
+                                )
+                                .await
+                                .map_err(|_| "CONFIRM_REQUIRED")?;
+                            if ready.to_string() != "true" {
+                                return Err("CONFIRM_REQUIRED");
+                            }
+                            let cookies = cookie_headers(&jar, &url).await?;
+                            let available = session
+                                .verification_cookies_ready(address.clone(), cookies.clone());
+                            if std::time::Instant::now() >= deadline {
+                                return Err("CONFIRM_REQUIRED");
+                            }
+                            if stable && available {
+                                break cookies;
+                            }
+                            stable = available;
+                            if !stable {
+                                glib::timeout_future(Duration::from_millis(200)).await;
+                            }
+                        }
+                    };
                     if complete.borrow().is_none()
+                        || generation.get() != document
+                        || view.is_loading()
                         || view.uri().as_deref() != Some(address.as_str())
                     {
                         return Err("CANCELLED");
@@ -154,6 +205,11 @@ pub fn open_site(
                     .map_err(|_| "STORAGE")
                 }
                 .await;
+                if result == Err("CONFIRM_REQUIRED") && complete.borrow().is_some() {
+                    closing.set(false);
+                    button.set_sensitive(!view.is_loading());
+                    return;
+                }
                 if let Some(f) = complete.take() {
                     f(result.is_ok());
                 }

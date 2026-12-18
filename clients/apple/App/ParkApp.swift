@@ -11,6 +11,7 @@ import AppKit
 
 private struct PrivacyObscuredKey: EnvironmentKey { static let defaultValue = false }
 private struct CoverBlurKey: EnvironmentKey { static let defaultValue = false }
+private struct SiteProxyKey: EnvironmentKey { static let defaultValue = "" }
 private struct DataSavingModeKey: EnvironmentKey { static let defaultValue = DataSavingMode.off }
 #if os(iOS)
 private struct WindowSceneIdentifierKey: EnvironmentKey { static let defaultValue: String? = nil }
@@ -22,6 +23,10 @@ private extension EnvironmentValues {
 }
 #endif
 extension EnvironmentValues {
+    var siteProxyAddress: String {
+        get { self[SiteProxyKey.self] }
+        set { self[SiteProxyKey.self] = newValue }
+    }
     var dataSavingMode: DataSavingMode {
         get { self[DataSavingModeKey.self] }
         set { self[DataSavingModeKey.self] = newValue }
@@ -317,6 +322,7 @@ struct ParkApp: App {
                         .environment(\.blurCovers, settings.blurCovers == true)
                         .environment(\.autoTranslateContent, settings.autoTranslateContent == true)
                         .environment(\.dataSavingMode, settings.savingMode)
+                        .environment(\.siteProxyAddress, settings.proxy ?? "")
                         .environment(\.privacyObscured,hide)
                         .opacity(hide ? 0 : 1).accessibilityHidden(hide).allowsHitTesting(!hide)
                 }
@@ -619,7 +625,10 @@ private enum LibraryDestination {
                 .accessibilityHidden(true)
                 TabView(selection: selection) {
                     ForEach(labels.indices, id: \.self) { index in
-                        section(index).tabItem { rootLabel(index) }.tag(index)
+                        // Keep one tab per section even when the loading state changes its child views.
+                        VStack(spacing: 0) { section(index) }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .tabItem { rootLabel(index) }.tag(index)
                     }
                 }
             }
@@ -925,6 +934,16 @@ private enum LibraryDestination {
                              incognito: access.privacy?.incognito == true, showBack: showBack, tr: access.tr, back: back, library:online).id(key)
             } else {
                 PageReader(incognito:access.privacy?.incognito==true,tr:access.tr,session:session,key:key,work:work,showBack:showBack,back:back,library:online,changeChapter: { route.wrappedValue = .chapter($0) }).id(key)
+            }
+        } else if route.wrappedValue != nil {
+            VStack {
+                Button(access.tr("返回"), action: back)
+                if model.session == nil && !model.failed {
+                    ProgressView()
+                } else {
+                    Text(access.tr("加载失败"))
+                    Button(access.tr("重试")) { retry += 1 }
+                }
             }
         } else { Text(access.tr("选择作品")).foregroundColor(.secondary) }
     }
@@ -1800,6 +1819,10 @@ private struct HomeRefresh: ViewModifier {
     @State private var optionsSite: InstalledSite?
     @StateObject private var translation = TranslationPage()
 
+    private var catalogUnavailable: Bool {
+        !sites.isEmpty && sites.allSatisfy { $0.unavailable == true }
+    }
+
     private var categories: [AppleCategoryOption] {
         discoveryDomains(order: order, dimension: dimension, media: media).compactMap { id in
             appleCategoryOptions.first { $0.id == id }
@@ -1845,7 +1868,7 @@ private struct HomeRefresh: ViewModifier {
                 Text(tr("音频")).tag("voice")
                 Text(tr("其他")).tag("other")
             }.pickerStyle(.menu).disabled(saving)
-            if failed { Button(tr("站点加载失败，请重试")) { attempt += 1 } }
+            if failed || catalogUnavailable { Button(tr("站点加载失败，请重试")) { attempt += 1 } }
             ForEach(categories) { option in
                 let rows = displayOrder.ordered(sites.filter { $0.isBrowsableSite && $0.category == option.id })
                 let catalogs = displayOrder.ordered(sites.filter { $0.offersReference(in: option.id) })

@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 mod queue;
 pub use queue::{
-    change_queue_batch, change_status, finish_chapter, plan, record_failure, video_pending,
-    with_chapter, ActiveDownloads, DownloadPlan, DownloadSlot,
+    change_queue_batch, change_status, finish_chapter, plan, record_failure, record_progress,
+    video_pending, with_chapter, ActiveDownloads, DownloadPlan, DownloadSlot,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -105,6 +105,11 @@ pub fn enqueue_chapters(
         let nodes = data["bundleNodes"].as_object_mut().ok_or(Error::Invalid)?;
         nodes.insert(id.to_owned(), selection.cloned().ok_or(Error::Invalid)?);
     } else if let Some(choice) = selection {
+        if data["videoSelection"] != *choice {
+            data.as_object_mut()
+                .ok_or(Error::Invalid)?
+                .remove("transfer");
+        }
         data["videoQuality"] = choice["quality"].clone();
         data["videoSelection"] = choice.clone();
     }
@@ -208,6 +213,9 @@ pub fn choose_video_line(
         return Err(Error::Invalid);
     }
     data["videoQuality"] = choice["quality"].clone();
+    data.as_object_mut()
+        .ok_or(Error::Invalid)?
+        .remove("transfer");
     data["videoSelection"] = choice;
     data["error"] = Value::Null;
     if data["status"] != 1 {
@@ -424,6 +432,16 @@ fn delete_selected(
         if let Some(completed) = data["completed"].as_array_mut() {
             completed.retain(|c| !c.as_str().is_some_and(|id| scope.contains(id)));
         }
+        if data["transfer"]["chapter"]
+            .as_str()
+            .is_some_and(|id| scope.contains(id))
+        {
+            data.as_object_mut()
+                .ok_or(Error::Invalid)?
+                .remove("transfer");
+        }
+        data["total"] = Value::from(data["chapters"].as_array().map_or(0, Vec::len));
+        data["done"] = Value::from(data["completed"].as_array().map_or(0, Vec::len));
         for name in ["videoFiles", "bundleNodes"] {
             if let Some(map) = data[name].as_object_mut() {
                 map.retain(|id, _| !scope.contains(id));

@@ -38,6 +38,7 @@ public sealed class ParkHttpService : IDisposable
 
     private readonly SourceCookieStore _cookies;
     private readonly Lock _poolLock = new();
+    private bool _currentFallback;
     private string _currentProxy = string.Empty;
     private HttpMessageInvoker? _defaultInvoker;
 
@@ -84,6 +85,8 @@ public sealed class ParkHttpService : IDisposable
         if (!string.IsNullOrEmpty(connectAddress))
         {
             if (targetUri.Scheme != Uri.UriSchemeHttps || targetUri.Port != 443 ||
+                !PublicAddressValidator.IsRemoteDomain(targetUri.IdnHost) ||
+                !PublicAddressValidator.HostInDomains(targetUri.IdnHost, declaredDomains) ||
                 !IPAddress.TryParse(connectAddress, out var parsedIp) ||
                 parsedIp.AddressFamily != AddressFamily.InterNetwork ||
                 !PublicAddressValidator.IsAllowedRemoteAddress(parsedIp, allowProxyFakeIp: false))
@@ -103,6 +106,13 @@ public sealed class ParkHttpService : IDisposable
         }
 
         var (bodyBytes, contentType) = BuildRequestBody(options);
+        // 共享运行时会把 JSON 编码为文本、把带边界的表单编码为二进制。
+        // 保留原始正文声明的类型，直接构造的 multipart 仍使用本机生成的边界。
+        if (bodyBytes is not null && !options.TryGetProperty("multipart", out _) &&
+            customHeaders.TryGetValue("Content-Type", out var declaredType) &&
+            MediaTypeHeaderValue.TryParse(declaredType, out var parsedType))
+            contentType = parsedType.ToString();
+
         var isSafeRetryable = (methodStr is "GET" or "HEAD" && bodyBytes is null) ||
                               (methodStr == "POST" && readOnlyPost && bodyBytes is not null && !options.TryGetProperty("bodyBase64", out _) && !options.TryGetProperty("multipart", out _));
 
@@ -117,7 +127,8 @@ public sealed class ParkHttpService : IDisposable
                     partition, declaredDomains, targetUri, methodStr, customHeaders, bodyBytes, contentType,
                     followRedirects, responseType, timeoutMs, pinnedConnectIp, ct, replay).ConfigureAwait(false);
 
-                if (isSafeRetryable && attempt < maxAttempts && res.Status is 502 or 503 or 504)
+                if (isSafeRetryable && attempt < maxAttempts && res.Status is 502 or 503 or 504 &&
+                    !LooksLikeCloudflareChallenge(res))
                 {
                     await Task.Delay(attempt * 300, ct).ConfigureAwait(false);
                     continue;
@@ -184,9 +195,9 @@ public sealed class ParkHttpService : IDisposable
         {
             for (var hop = 0; hop <= 5; hop++)
             {
-                var usePinned = hop == 0 && connectAddress is not null;
+                var usePinned = !crossedOrigin && connectAddress is not null;
                 var invoker = usePinned
-                    ? (oneShotInvoker = CreateInvoker(AppSettings.Instance.Proxy, connectAddress))
+                    ? (oneShotInvoker ??= CreateInvoker(AppSettings.Instance.Proxy, connectAddress, false))
                     : GetOrCreateSharedInvoker();
 
                 using var req = new HttpRequestMessage(new HttpMethod(currentMethod), currentUri);
@@ -195,6 +206,7 @@ public sealed class ParkHttpService : IDisposable
 
                 foreach (var (hk, hv) in currentHeaders)
                 {
+                    if (IsTransportHeader(hk)) continue;
                     if (string.Equals(hk, "Content-Type", StringComparison.OrdinalIgnoreCase)) continue;
                     req.Headers.TryAddWithoutValidation(hk, hv);
                 }
@@ -212,7 +224,7 @@ public sealed class ParkHttpService : IDisposable
                 if (!crossedOrigin && siteHeaders is not null)
                     foreach (var (name, value) in siteHeaders)
                     {
-                        if (name.StartsWith("Content-", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (IsTransportHeader(name) || name.StartsWith("Content-", StringComparison.OrdinalIgnoreCase)) continue;
                         req.Headers.Remove(name);
                         req.Headers.TryAddWithoutValidation(name, value);
                     }
@@ -249,6 +261,11 @@ public sealed class ParkHttpService : IDisposable
                 }
                 catch (HttpRequestException hre)
                 {
+                    // ConnectCallback 的域名解析和地址校验异常会被 HttpClient 包装。
+                    // 保留原始分类，避免按临时断连重试 DNS 或被拒绝的私网目标。
+                    if (hre.GetBaseException() is SourceError resolution &&
+                        resolution.Diagnostics.GetValueOrDefault("reason") is "DNS" or "PRIVATE_ADDRESS")
+                        throw resolution;
                     var terminated = hre.InnerException?.Message.Contains("Connection terminated during handshake", StringComparison.OrdinalIgnoreCase) == true;
                     throw new SourceError("NETWORK", "{host}: 无法连接（{error}）",
                         new Dictionary<string, string> { ["host"] = currentUri.Host, ["error"] = hre.HttpRequestError.ToString() },
@@ -277,6 +294,8 @@ public sealed class ParkHttpService : IDisposable
                             throw new SourceError("NETWORK", "重定向次数过多");
 
                         var nextUri = loc.IsAbsoluteUri ? loc : new Uri(currentUri, loc);
+                        if (currentUri.Scheme == Uri.UriSchemeHttps && nextUri.Scheme != Uri.UriSchemeHttps)
+                            throw new SourceError("BLOCKED", "访问受限");
                         if ((nextUri.Scheme != Uri.UriSchemeHttps && nextUri.Scheme != Uri.UriSchemeHttp) || !string.IsNullOrEmpty(nextUri.UserInfo))
                             throw new SourceError("BLOCKED", "访问受限");
 
@@ -316,7 +335,17 @@ public sealed class ParkHttpService : IDisposable
                         continue;
                     }
 
-                    var rawBytes = await ReadBoundedBytesAsync(resp.Content, maxBytes: 24 * 1024 * 1024, ct).ConfigureAwait(false);
+                    byte[] rawBytes;
+                    try
+                    {
+                        rawBytes = await ReadBoundedBytesAsync(resp.Content, maxBytes: 24 * 1024 * 1024, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or HttpRequestException)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        throw new SourceError("NETWORK", "网络连接失败",
+                            diagnostics: new Dictionary<string, string> { ["host"] = currentUri.Host, ["transport"] = "native", ["reason"] = "RESPONSE_STREAM" });
+                    }
                     var headersOut = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var h in resp.Headers) headersOut[h.Key.ToLowerInvariant()] = string.Join(", ", h.Value);
                     foreach (var h in resp.Content.Headers) headersOut[h.Key.ToLowerInvariant()] = string.Join(", ", h.Value);
@@ -333,6 +362,12 @@ public sealed class ParkHttpService : IDisposable
                 }
             }
             throw new SourceError("NETWORK", "网络请求异常中止");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested && !outerCt.IsCancellationRequested)
+        {
+            throw new SourceError("TIMEOUT", "{host}: 连接超时",
+                new Dictionary<string, string> { ["host"] = currentUri.Host },
+                diagnostics: new Dictionary<string, string> { ["host"] = currentUri.Host, ["transport"] = "native", ["reason"] = "RECEIVE_TIMEOUT" });
         }
         finally
         {
@@ -381,7 +416,7 @@ public sealed class ParkHttpService : IDisposable
             if (!currentHeaders.ContainsKey("User-Agent"))
                 req.Headers.TryAddWithoutValidation("User-Agent", DefaultUserAgent);
             foreach (var (k, v) in currentHeaders)
-                req.Headers.TryAddWithoutValidation(k, v);
+                if (!IsTransportHeader(k)) req.Headers.TryAddWithoutValidation(k, v);
 
             var resp = await invoker.SendAsync(req, ct).ConfigureAwait(false);
             var code = (int)resp.StatusCode;
@@ -409,17 +444,22 @@ public sealed class ParkHttpService : IDisposable
         throw new SourceError("NETWORK", "重定向次数过多");
     }
 
+    private static bool IsTransportHeader(string key) =>
+        key.Equals("Host", StringComparison.OrdinalIgnoreCase) || key.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase);
+
     private HttpMessageInvoker GetOrCreateSharedInvoker()
     {
         var proxy = AppSettings.Instance.Proxy;
+        var fallback = AppSettings.Instance.SiteDnsFallback;
         lock (_poolLock)
         {
-            if (_defaultInvoker is not null && string.Equals(_currentProxy, proxy, StringComparison.Ordinal))
+            if (_defaultInvoker is not null && _currentFallback == fallback && string.Equals(_currentProxy, proxy, StringComparison.Ordinal))
                 return _defaultInvoker;
 
             var old = _defaultInvoker;
+            _defaultInvoker = CreateInvoker(proxy, null, fallback);
+            _currentFallback = fallback;
             _currentProxy = proxy;
-            _defaultInvoker = CreateInvoker(proxy, pinnedIp: null);
             if (old is not null)
             {
                 _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => old.Dispose(), TaskScheduler.Default);
@@ -428,11 +468,18 @@ public sealed class ParkHttpService : IDisposable
         }
     }
 
-    private static HttpMessageInvoker CreateInvoker(string proxyRaw, IPAddress? pinnedIp)
+    private static HttpMessageInvoker CreateInvoker(string proxyRaw, IPAddress? pinnedIp, bool fallback)
     {
-        var hasProxy = !string.IsNullOrWhiteSpace(proxyRaw);
+        Uri? proxy = null;
+        if (!string.IsNullOrWhiteSpace(proxyRaw))
+        {
+            if (!HttpProxy.TryParse(proxyRaw, out var address)) throw new SourceError("CONFIG", "代理地址格式无效，请填写主机:端口");
+            proxy = address;
+        }
         var handler = new SocketsHttpHandler
         {
+            UseProxy = false,
+            ConnectCallback = (context, token) => SiteConnection.OpenAsync(context, pinnedIp, proxy, fallback, token),
             AllowAutoRedirect = false,
             UseCookies = false,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
@@ -444,37 +491,6 @@ public sealed class ParkHttpService : IDisposable
                 // System root CA verification strictly kept ON per AGENTS.md
             },
         };
-
-        if (hasProxy)
-        {
-            var normalized = proxyRaw.Contains("://", StringComparison.Ordinal) ? proxyRaw : $"http://{proxyRaw}";
-            handler.Proxy = new WebProxy(normalized);
-            handler.UseProxy = true;
-        }
-        else
-        {
-            handler.UseProxy = false;
-            handler.ConnectCallback = async (context, token) =>
-            {
-                var host = context.DnsEndPoint.Host;
-                var port = context.DnsEndPoint.Port;
-                var candidates = pinnedIp is not null
-                    ? [pinnedIp]
-                    : await PublicAddressValidator.ResolveValidatedAddressesAsync(host, allowFakeIp: true, token).ConfigureAwait(false);
-
-                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-                try
-                {
-                    await socket.ConnectAsync(candidates, port, token).ConfigureAwait(false);
-                    return new NetworkStream(socket, ownsSocket: true);
-                }
-                catch
-                {
-                    socket.Dispose();
-                    throw;
-                }
-            };
-        }
 
         return new HttpMessageInvoker(handler, disposeHandler: true);
     }
@@ -581,7 +597,7 @@ public sealed class ParkHttpService : IDisposable
 
     private static bool IsTransientReason(SourceError err) =>
         err.Diagnostics.TryGetValue("reason", out var r) &&
-        r is "CONNECTION" or "CONNECT_TIMEOUT" or "RECEIVE_TIMEOUT" or "TLS_HANDSHAKE_TERMINATED";
+        r is "CONNECTION" or "CONNECT_TIMEOUT" or "RECEIVE_TIMEOUT" or "RESPONSE_STREAM" or "TLS_HANDSHAKE_TERMINATED";
 
     public void Dispose()
     {

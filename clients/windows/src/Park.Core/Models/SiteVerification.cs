@@ -13,13 +13,28 @@ public sealed class SiteVerification(string source, string operation, Uri origin
     public bool DeclaredGate { get; } = declaredGate;
     public CancellationToken Session { get; } = session;
     public string ScriptIdentity { get; } = scriptIdentity;
+    public string Operation => operation;
+    public string? ArgumentIdentity { get; init; }
+    public string? RequestIdentity { get; init; }
+    public bool BrowserFallback { get; init; }
+    private int _consumed;
+    private static bool SecureAddress(Uri uri) => uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps &&
+        uri.IsDefaultPort && uri.HostNameType == UriHostNameType.Dns && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0;
+
+    public bool CanResume => SecureAddress(original) && SecureAddress(Page) && original.IdnHost == Page.IdnHost;
 
     // 身份来自发起读取的运行时，防止从旧错误页面进入已替换的插件。
     public bool CanOpen(string key, string currentScript, bool enabled, bool adultConfirmed) =>
         enabled && adultConfirmed && !Session.IsCancellationRequested && key == Source && currentScript == ScriptIdentity;
 
     public static bool IsPublicRead(string operation) =>
-        operation is "feed" or "search" or "searchLink" or "metadataSearch" or "detail" or "metadataDetail";
+        operation is "feed" or "filterOptions" or "searchSuggestions" or "search" or "searchLink" or "metadataSearch" or "detail" or "metadataDetail"
+            or "ranking" or "rankingOptions" or "comments" or "related" or "thumbnails" or "voiceDirectory"
+            or "metadataMagnets"
+            or "subscription.targets" or "subscription.resolve" or "subscription.posts" or "subscription.media"
+            or "updateSubscriptions.normalize" or "updateSubscriptions.query" or "updateSubscriptions.check"
+            or "favoriteFolders" or "favorites" or "gameResources" or "resolveContentLink" or "resolveLink"
+            or "random" or "chapter" or "resolveImage" or "subscription.mediaChunk" or "textChapter" or "videos" or "webVideo";
 
     public static bool IsFirewallBlocked(int status, string body)
     {
@@ -87,11 +102,8 @@ public sealed class SiteVerification(string source, string operation, Uri origin
         if (Regex.IsMatch(sample, """(?:window\.)?_cf_chl_opt\s*=|\bid\s*=\s*["'](?:challenge-form|cf-challenge-running)["']""",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking))
             return true;
-        if (status is 403 or 429 or 503)
-        {
-            var titleMatch = Regex.Match(sample, """<title[^>]*>([^<]*)</title>""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            if (titleMatch.Success && IsVerificationTitle(titleMatch.Groups[1].Value, sample)) return true;
-        }
+        var titleMatch = Regex.Match(sample, """<title[^>]*>([^<]*)</title>""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (titleMatch.Success && IsVerificationTitle(titleMatch.Groups[1].Value, sample)) return true;
         return IsEmbeddedTurnstileHtml(sample);
     }
 
@@ -102,6 +114,11 @@ public sealed class SiteVerification(string source, string operation, Uri origin
         (target.IdnHost == Page.IdnHost || subresource && target.IdnHost == "challenges.cloudflare.com");
 
     public bool CanReplay(string key, string action, string? verb, Uri? address, int requests, bool bodyless) =>
-        !Session.IsCancellationRequested && key == Source && action == operation && IsPublicRead(action) &&
-        requests == 1 && bodyless && verb is "GET" or "HEAD" && verb == method && address == original;
+        CanResume && !Session.IsCancellationRequested && key == Source && action == operation && IsPublicRead(action) &&
+        requests == 1 && bodyless && verb is "GET" or "HEAD" && verb == method &&
+        address != null && SecureAddress(address) && address.AbsoluteUri == original.AbsoluteUri;
+
+    // 同一验证结果即使被并发调用或被旧页面再次使用，也只能授权一次网络读取。
+    public bool TryBeginReplay(string key, string action, string? verb, Uri? address, int requests, bool bodyless) =>
+        CanReplay(key, action, verb, address, requests, bodyless) && Interlocked.Exchange(ref _consumed, 1) == 0;
 }

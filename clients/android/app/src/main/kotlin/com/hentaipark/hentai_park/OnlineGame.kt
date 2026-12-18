@@ -193,7 +193,6 @@ private fun GameBrowser(source:String,game:OnlineGame,prefs:ReaderPreferences,le
             WebView(ctx).apply{
                 val browser=this
                 WebViewCompat.setProfile(this,game.profileName())
-                installChallengeInput(this)
                 settings.apply{
                     javaScriptEnabled=true;domStorageEnabled=true;allowContentAccess=false;allowFileAccess=false
                     mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW;setSupportMultipleWindows(true)
@@ -218,7 +217,7 @@ private fun GameBrowser(source:String,game:OnlineGame,prefs:ReaderPreferences,le
                         return if(allowed)null else WebResourceResponse("text/plain","UTF-8",403,"Blocked",emptyMap(),ByteArrayInputStream(byteArrayOf()))
                     }
                     override fun onPageStarted(view:WebView,url:String,icon:Bitmap?){ready=false;keys.release();if(!game.allowsDocument(url)){view.stopLoading();failed()}}
-                    override fun onPageFinished(view:WebView,url:String){ready=view==keys.view && view.url==url && game.allowsDocument(url); if(ready) observeChallengeInput(view,url){view==keys.view && game.allowsDocument(url)}}
+                    override fun onPageFinished(view:WebView,url:String){ready=view==keys.view && view.url==url && game.allowsDocument(url)}
                     override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){if(request.isForMainFrame)failed()}
                     override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean{failed();return true}
                 }

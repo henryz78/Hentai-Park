@@ -21,6 +21,49 @@ const PARKBAK: u8 = 1;
 const HEADER: usize = 38;
 // 整体认证必须暂存压缩数据。与 Web 文件上限一致，在分配前同时限制读写。
 const MAX_FILE: usize = 128 * 1024 * 1024;
+
+// Count across all gzip members. At the exact limit, require a real EOF (including CRC).
+pub(super) struct Limited<T>(pub(super) T, usize);
+
+impl<T> Limited<T> {
+    pub(super) fn new(inner: T) -> Self {
+        Self(inner, MAX_FILE)
+    }
+}
+
+impl<T: Read> Read for Limited<T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let limit = buf.len().min(self.1 + 1);
+        let count = self.0.read(&mut buf[..limit])?;
+        self.1 = self
+            .1
+            .checked_sub(count)
+            .ok_or_else(|| io::Error::other("backup_too_large"))?;
+        Ok(count)
+    }
+}
+
+impl<T: Write> Write for Limited<T> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.1 {
+            return Err(io::Error::other("backup_too_large"));
+        }
+        let count = self.0.write(bytes)?;
+        self.1 -= count;
+        Ok(count)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+pub(super) fn decode(input: impl Read) -> impl Read {
+    Limited::new(flate2::read::MultiGzDecoder::new(Limited::new(input)))
+}
+
 struct Packed(Vec<u8>);
 impl Write for Packed {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -91,11 +134,11 @@ pub(super) fn open(
     cancelled: &impl Fn() -> bool,
 ) -> Result<Box<dyn Read>> {
     let mut file = BufReader::new(File::open(path)?);
-    if file.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
-        return Ok(Box::new(file));
-    }
     if file.get_ref().metadata()?.len() > MAX_FILE as u64 {
         return Err(Error::Invalid);
+    }
+    if file.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
+        return Ok(Box::new(file));
     }
     let mut header = [0u8; HEADER];
     file.read_exact(&mut header).map_err(|e| {

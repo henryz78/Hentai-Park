@@ -4,6 +4,10 @@
 
 Web 宿主遵循共享插件协议。`feed` 是合法分类；插件可同时实现 `videos` 和 `webVideo`。`album`、频道订阅和更新订阅分别声明。`media.scope` 支持 `session`。修改协议适配时，同步类型定义、JSON Schema、校验和运行时转换。生成索引后仍需验证受影响的站点能力。
 
+内置站点和官方站点共用官方更新渠道。第三方站点只能由同一仓库或原直链更新。预览和安装都检查来源，回滚也受安装检查约束。来源冲突时保留原站点及其私有数据。
+
+链接识别在独立工作线程中执行清单的 `linkPatterns` 和 `idPattern`。每次请求的匹配预算为 1 秒，每个 API 进程最多同时处理 4 批匹配。取消或超时后终止对应线程。
+
 API经SourceCatalog/SourceOperations调用SourceHost；source-runner为独立受限Node进程，插件和共享SDK在QuickJS WASM执行。JSON-RPC不注入Node、宿主函数、文件系统、进程或原生网络对象；保留内存、栈、超时、Node permission、请求取消、池上限、空闲回收、崩溃与进程退出释放。可信安装校验SHA、版本、实际inspect manifest，使用不可变包和事务日志恢复/回滚。
 
 执行截止由宿主为每个RPC签入deadlineAt，并与宿主取消定时器使用同一预算（上限300秒）；runner校验该字段，执行与pending jobs使用最早在途请求截止，不按任意1秒片段截断合法解析。冷启动通过 `bootstrapBundled` 基于可信 `source-index.json` SHA-256 校验一次性注册内置插件，避免百余次子进程派生。QuickJS 运行时配置 256MiB 堆和 2MiB 栈上限，通过宿主 ICU 桥接完整支持 `TextDecoder` 多字符集（UTF-8、GBK、GB18030、Big5、Shift_JIS、EUC-JP 等）、原生 `atob`/`btoa` 及 `crypto.getRandomValues`/`randomUUID`，并使用安全的参数句柄传递替代字符串拼接 `evalCode`。引擎实际中断事实一旦触发即锁存并回收进程，返回可重试TIMEOUT，不能被SDK捕获后变为PARSE；取消请求通过 `abortInvocation` 即时释放槽位。

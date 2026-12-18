@@ -52,12 +52,19 @@
     return /(?:\+18|🔞|\bnsfw\b)/i.test(text);
   }
 
-  function cardItem(card, base, requestedKind) {
+  function cardItem(link, base, requestedKind) {
     let url;
-    try { url = new URL(card.getAttribute('href'), base); } catch (_) { return null; }
+    try { url = new URL(link.getAttribute('href'), base); } catch (_) { return null; }
     if (url.hostname !== 'realm.risuai.net') return null;
     const match = /^\/character\/([A-Fa-f0-9-]{16,100})\/?$/.exec(url.pathname);
     if (!match) return null;
+    // 新版把整卡链接放在标题和封面旁边。只接受一条链接对应一个标题的父节点。
+    let card = link;
+    if (!link.querySelector('h2')) {
+      card = link.parentElement;
+      if (!card || card.querySelectorAll('a[href^="/character/"]').length !== 1 ||
+          card.querySelectorAll('h2').length !== 1) return null;
+    }
     const title = Park.html.text(card.querySelector('h2'));
     if (!title) return null;
     const tags = tagsOf(card);
@@ -77,7 +84,7 @@
       id: kind + ':' + match[1].toLowerCase(),
       title,
       url: url.href,
-      subtitle: body.slice(0, 512),
+      subtitle: body.slice(0, 512).replace(/[\uD800-\uDBFF]$/, ''),
       cover: safeImage(imageValue(card.querySelector('img')), base),
       authors: author.replace(/^By\s+/i, '').trim() ? [author.replace(/^By\s+/i, '').trim()] : [],
       tags,
@@ -210,7 +217,7 @@
     },
     key: 'risu_realm',
     name: 'RisuRealm',
-    version: '0.0.5',
+    version: '0.0.7',
     minAppVersion: '0.14.0',
     type: 'tavern',
     category: 'tavern',

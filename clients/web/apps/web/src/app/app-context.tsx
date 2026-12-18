@@ -1,6 +1,7 @@
 import { createContext, useEffect, useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react';
 import type { WorkTag } from '@hentai-park/domain-model';
 import type { ApiWork, Source } from '../api.js';
+import { onScrollIntent } from '../native.js';
 
 export const AppNavigate = createContext<(to: string, replace?: boolean) => void>((to) => {
   window.location.assign(to);
@@ -130,7 +131,6 @@ export function KeepAliveView({
       return 0;
     }
   })());
-  const wasActive = useRef(active);
   const restoring = useRef(false);
 
   // Capture scrollY synchronously on user scroll while active — BEFORE display:none collapses the DOM to 0.
@@ -167,21 +167,28 @@ export function KeepAliveView({
   }, [active, storageKey, incognito]);
 
   useLayoutEffect(() => {
-    if (!wasActive.current && active) {
-      const target = savedScroll.current;
-      restoring.current = true;
+    if (!active) return;
+    const target = savedScroll.current;
+    // Returning to a shelf can precede the async cards that give it its height.
+    // Keep the original target until it is reachable or the user takes over.
+    restoring.current = true;
+    const restore = () => {
+      if (!restoring.current) return;
       window.scrollTo({ top: target, behavior: 'auto' });
-      const raf = requestAnimationFrame(() => {
-        window.scrollTo({ top: target, behavior: 'auto' });
-        restoring.current = false;
-      });
-      wasActive.current = active;
-      return () => {
-        cancelAnimationFrame(raf);
-        restoring.current = false;
-      };
-    }
-    wasActive.current = active;
+      if (Math.abs(window.scrollY - target) < 1) finish();
+    };
+    const observer = new ResizeObserver(restore);
+    const finish = () => {
+      restoring.current = false;
+      observer.disconnect();
+      stopListening();
+      clearTimeout(timeout);
+    };
+    const stopListening = onScrollIntent(finish);
+    const timeout = setTimeout(finish, 3000);
+    observer.observe(document.body);
+    restore();
+    return finish;
   }, [active]);
 
   return (

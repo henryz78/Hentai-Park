@@ -1,5 +1,5 @@
 Park.register({
-  key: 'google_lens', name: '谷歌智能镜头', version: '0.0.10', minAppVersion: '0.9.2', apiVersion: 2,
+  key: 'google_lens', name: '谷歌智能镜头', version: '0.0.12', minAppVersion: '0.9.2', apiVersion: 2,
   type: 'comic', category: 'other', reverseSearchCategory: 'general', homepage: 'https://lens.google.com/',
   description: '综合图片反搜；在应用内浏览器上传并查找完全匹配出处',
   domains: ['google.com'], network: { vpnHint: true },
@@ -69,43 +69,49 @@ Park.register({
       if (/No matches for your search|No exact matches found|No results found|No matching images found|couldn't find any results/i.test(text)) return [];
       throw Park.error('PARSE', '反搜服务返回无效数据');
     }
-    // 已含出处的链接直接显示，跳板解析留给“加载全部”，不阻塞首批结果。
-    const direct = candidates.filter(candidate => candidate.url);
-    const ordered = [...direct, ...candidates.filter(candidate => !candidate.url)];
-    let matches = [], offset = 0, failure;
-    while (offset < ordered.length && !matches.length) {
-      const batch = offset < direct.length ? Math.min(20, direct.length - offset) : 4;
-      const end = Math.min(ordered.length, offset + batch);
-      try {
-        matches = await this.resolveCandidates(ordered.slice(offset, end), matches);
-      } catch (error) { failure = failure || error; }
-      offset = end;
-    }
-    if (!matches.length) throw failure || Park.error('PARSE', '反搜服务返回无效数据');
-    return offset < ordered.length
-      ? { matches, continuation: { candidates: ordered.slice(offset), matches } }
-      : matches;
+    return this.reverseSearchMore({ candidates, matches: [] }, { batchSize: 20 });
   },
-  async reverseSearchMore(continuation) {
+  async reverseSearchMore(continuation, options = {}) {
     if (!Array.isArray(continuation?.candidates) || !Array.isArray(continuation.matches)) {
       throw Park.error('PARSE', '反搜服务返回无效数据');
     }
-    return this.resolveCandidates(continuation.candidates, continuation.matches);
+    const { candidates, matches } = continuation;
+    if (!options.batchSize) return this.resolveCandidates(candidates, matches);
+    // 原生宿主逐次执行跳转请求。每批限制网络等待，直接链接可一起解析。
+    const limit = Math.min(20, Math.max(1, Math.floor(options.batchSize)));
+    let requests = 0, size = 0;
+    for (const candidate of candidates) {
+      if (size >= limit || (!candidate.url && ++requests > 4)) break;
+      size++;
+    }
+    const rows = await this.resolveCandidates(candidates.slice(0, size), matches);
+    return candidates.length > size
+      ? { matches: rows, continuation: { candidates: candidates.slice(size), matches: rows } }
+      : rows;
   },
   async resolveCandidates(candidates, previous = []) {
     const resolved = new Array(candidates.length);
     let next = 0, failure;
-    // 限制并发与单次等待，个别跳板失败不丢弃已经得到的出处。
+    // 仅识别服务给出的 HTTP 跳转。返回脚本页时保留原始结果链接，不执行脚本。
     await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, async () => {
       while (next < candidates.length) {
         const index = next++, candidate = candidates[index];
         try {
-          let url = candidate.url;
+          let url = candidate.url, indirect = false;
           if (!url) {
+            if (!/^https:\/\/www\.google\.com\/(goto|url|imgres)\?[^\s#]+$/.test(candidate.redirect)) {
+              throw Park.error('PARSE', '反搜服务返回无效数据');
+            }
             const response = await this.http.get(candidate.redirect, { followRedirects: false, timeout: 8000 });
             if ([301, 302, 303, 307, 308].includes(response.status)) url = response.headers.location || '';
+            else if (response.status === 200 && candidate.titles.length &&
+                /^https:\/\/www\.google\.com\/goto\?url=[^&]+/.test(candidate.redirect) &&
+                candidate.redirect.length <= 4096 && /<script\b/i.test(response.body)) {
+              url = candidate.redirect;
+              indirect = true;
+            }
           }
-          resolved[index] = { ...candidate, url };
+          resolved[index] = { ...candidate, url, indirect };
         } catch (error) { failure = failure || error; }
       }
     }));
@@ -116,7 +122,9 @@ Park.register({
       if (!candidate) continue;
       const url = candidate.url;
       if (!/^https?:\/\/(?![^/]*@)[^/\s?#]+(?:[/?#]|$)/i.test(url) ||
-          /^https?:\/\/(?:[^/]+\.)?google\.com(?:[/:?#]|$)/i.test(url)) continue;
+          (!candidate.indirect && /^https?:\/\/(?:[^/]+\.)?google\.com(?:[/:?#]|$)/i.test(url))) {
+        throw Park.error('PARSE', '反搜服务返回无效数据');
+      }
       const images = candidate.images.filter(image => /^(https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i.test(image)).map(url => ({ url }));
       if (urls.has(url)) {
         const existing = urls.get(url);
@@ -129,11 +137,12 @@ Park.register({
         continue;
       }
       const match = {
-        title: candidate.title, url,
+        title: candidate.title, url, indirect: candidate.indirect,
         images, details: { title: candidate.title, titles: candidate.titles, url },
       };
       urls.set(url, match); matches.push(match);
     }
+    if (failure) throw failure;
     if (!matches.length) throw failure || Park.error('PARSE', '反搜服务返回无效数据');
     return matches;
   },

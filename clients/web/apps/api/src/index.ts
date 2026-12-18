@@ -334,8 +334,8 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
     }>();
     app.addHook('onRequest', async (request, reply) => {
         reply.header('x-request-id', request.id);
-        if(request.url.startsWith('/api/')) {
-          const urlPath=request.url.split('?')[0]!;
+        const urlPath = request.routeOptions.url;
+        if(urlPath?.startsWith('/api/')) {
           const isFrame=/^\/api\/v1\/(?:game-sessions\/[^/]+\/(?:frame|audio)|web-player\/[^/]+\/(?:frames|audio)|source-logins\/[^/]+\/frames)$/.test(urlPath);
           if(!isFrame){
             const login=urlPath==='/api/v1/session/login'||urlPath==='/api/v1/session/unlock';

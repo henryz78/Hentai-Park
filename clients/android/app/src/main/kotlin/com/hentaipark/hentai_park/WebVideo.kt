@@ -184,15 +184,23 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
             view.evaluateMediaScript(pauseDocumentMedia)
             backgroundDocument = -1
         }
+        var requestedPlayback = false
         while (true) {
             // 网页可在加载结束后才添加播放器。恢复成功前不以空时间轴覆盖已有位置。
             if (!initialized && savedPosition != null && savedPosition.isFinite() && savedPosition >= 0) {
                 val status = view.mediaState("""
-                    if (!m.readyState || w.document.hidden) return false;
+                    if (w.document.hidden) return false;
+                    // 部分网页禁用预加载。仅恢复此前正在播放的媒体，当前文档最多请求一次。
+                    if (!m.readyState) {
+                      if ($savedPaused || $requestedPlayback || m.error || !m.currentSrc || !m.paused) return false;
+                      m.play().catch(() => {});
+                      return "requested";
+                    }
                     if (Math.abs(m.currentTime - $savedPosition) > 0.25) m.currentTime = $savedPosition;
-                    if ($savedPaused) m.pause(); else if (m.paused) m.play().catch(() => {});
+                    if ($savedPaused) m.pause(); else if (m.paused && !$requestedPlayback) m.play().catch(() => {});
                     return m.paused === $savedPaused ? true : "blocked";
                 """.trimIndent())
+                if (status == "\"requested\"") requestedPlayback = true
                 if (status != "true" && status != "\"blocked\"") { delay(1000); continue }
             }
             initialized = true
@@ -209,7 +217,6 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             try {
                 profile = PlayerProfiles.open(view)
-                installChallengeInput(view)
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
@@ -261,7 +268,6 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
                     }
                     override fun onPageFinished(view: WebView, url: String) {
                         if (active.get() && navigation(url, false)) {
-                            observeChallengeInput(view, url) { active.get() && navigation(url, false) }
                             // Chromium 的独立媒体文档有时将百分比布局解析为零高。
                             // 仅修正浏览器生成的空画面，嵌有播放器的普通网页自行布局。
                             view.evaluateJavascript("""
