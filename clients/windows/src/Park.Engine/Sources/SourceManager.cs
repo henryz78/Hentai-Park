@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Park.Core;
 using Park.Core.Configuration;
 using Park.Core.Diagnostics;
 using Park.Core.Lifecycle;
@@ -145,6 +146,12 @@ public sealed partial class SourceManager
                 manifest = SourceManifest.FromJson(synthesized);
                 cachedManifests[cacheKey] = synthesized;
                 cacheDirty = true;
+            }
+
+            if (!IsCompatible(manifest))
+            {
+                _bundledOrder.Remove(key);
+                continue;
             }
 
             _records[key] = new InstalledSourceRecord
@@ -288,11 +295,11 @@ public sealed partial class SourceManager
         {
             if (row is not JsonObject obj || obj["value"] is not JsonValue raw ||
                 !(raw.TryGetValue<string>(out _) || (raw.TryGetValue<double>(out var n) && double.IsFinite(n))) ||
-                !seen.Add(raw.ToString()) || obj["label"] is not JsonValue text ||
+                !seen.Add(raw.ToJsonString()) || obj["label"] is not JsonValue text ||
                 !text.TryGetValue<string>(out var label) || string.IsNullOrWhiteSpace(label) ||
                 label.Length > 256 || label.Any(char.IsControl))
                 throw new SourceError("PARSE", "站点返回了无效结果");
-            choices.Add(new FeedChoice(raw.ToString(), label));
+            choices.Add(new FeedChoice(raw, label));
         }
         return choices;
     }
@@ -988,10 +995,18 @@ public sealed partial class SourceManager
             ct.ThrowIfCancellationRequested();
             if (probe.Key != source.Key || hash != source.ScriptSha256 || GetSource(source.Key) != source)
                 throw new SourceError("CONFIG", "站点脚本已更改，请重新打开资源");
+            if (!IsCompatible(probe.Manifest)) throw new SourceError("INCOMPATIBLE", "插件与当前本体版本不兼容");
             _probeManifests[source.Key] = (hash, probe.Manifest);
             return probe.Manifest;
         }
         finally { source.ManifestProbe.Release(); }
+    }
+
+    private static bool IsCompatible(SourceManifest manifest)
+    {
+        if (!Version.TryParse(manifest.MinAppVersion, out var minimum) || minimum > Version.Parse(PublicContract.AppVersion)) return false;
+        if (manifest.MaxAppVersion is null) return true;
+        return Version.TryParse(manifest.MaxAppVersion, out var maximum) && maximum > minimum && Version.Parse(PublicContract.AppVersion) < maximum;
     }
 
     // 插件初始化可能改变图片设置。优先使用当前运行时的结果，不用它覆盖设置页的独立探测清单。
@@ -1314,6 +1329,7 @@ public sealed partial class SourceManager
             ["name"] = name,
             ["version"] = version,
             ["minAppVersion"] = minApp,
+            ["maxAppVersion"] = indexEntry.TryGetProperty("maxAppVersion", out var maxEl) ? maxEl.GetString() : null,
             ["description"] = desc,
             ["type"] = type,
             ["category"] = category,

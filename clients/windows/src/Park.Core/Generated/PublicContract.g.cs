@@ -8,8 +8,8 @@ public sealed record LanguageSpec(string Id, string Name, string TranslationId);
 
 public static class PublicContract
 {
-    public const string AppVersion = "0.17.3";
-    public const int BuildNumber = 94;
+    public const string AppVersion = "0.17.4";
+    public const int BuildNumber = 95;
     public const int ApiVersion = 2;
 
     public static IReadOnlyList<string> SourceTypes { get; } = ["comic", "video", "voice", "novel", "tavern", "game", "article"];

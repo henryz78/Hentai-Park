@@ -2,62 +2,64 @@
 
 ### 新功能
 
-- Windows 支持按分类浏览排行榜、逐层打开语音目录，并可在设置中开启站内搜索联想。
-- Android 和 Windows 新增备用 DNS 选项。系统无法解析站点或媒体域名时，可通过 HTTPS 向 Google 查询域名。
+- 反向搜图支持在隔离浏览器中完成上传和验证，并可继续加载更多候选结果。
+- Web、Windows、Linux 和 Apple 客户端完善站点浏览、动态筛选与反向搜图流程。
 
 ### 改进
 
-- Android 的下载通知和离线书库会显示下载进度与已传输大小，下载中断后可重试，失败时会提示原因。
-- Android 酒馆对话增加头像和消息气泡，向上翻看历史时可以暂停跟随新回复。
-- Android 和 Windows 改进站点验证，验证通过后可继续读取原来的页面，保留搜索条件和翻页位置。
-- Windows 漫画阅读器支持滚轮翻页和复制单页或多页图片。支持网页播放的站点在原生线路不可用时可打开网页播放器。
-- Web 阅读器优先使用已下载的章节，优化了长页滚动位置恢复、窄屏视频播放和触摸操作。
+- 支持按应用版本范围安装和运行站点插件，超出范围的插件会暂停运行并保留用户数据。
+- 应用更新检查可查看另一个候选版本，并在正式版低于当前版本时提示版本回退。
+- 改进站点验证、资源访问、翻译响应和 Web 文本处理，减少验证卡住及内容读取失败。
+- 动态筛选支持多选、选项搜索，并保留旧版本保存的筛选值。
 
 ### 修复
 
-- 修复 Android 部分短视频首帧不显示、网页视频无法续播，以及使用系统代理时本地播放可能失败的问题。
-- 修复 Windows 调整窗口大小后部分区域无法点击，以及漫画续传时可能混用不同版本图片的问题。
-- 修复 Web 离线漫画部分拼图无法加载、未读数量不准确和事件连接中断后未恢复的问题。
+- 修复反向搜图上传后结果地址校验不严格、重复加载和分页续载异常。
+- 修复 E-Hentai 切换站点设置后列表项目可能打开错误画廊的问题。
+- 修复 PixiBB 标签请求重复和标签较多时加载缓慢的问题。
+- 修复百度验证码结果未被明确提示，以及 Google Lens 结果模式失效的问题。
 
 ### 插件更新
 
-- 禁漫天堂 0.0.18 支持多选分类，区分标签搜索和关键词搜索。iXXX 0.0.21 修复多语言分类目录。
-- 谷歌智能镜头 0.0.12 支持分批加载反搜结果，筛选超时时保留原始匹配结果。
-- FC2 0.0.14 改进未登录时的搜索提示。黑料网 0.0.13 改进线路识别、搜索翻页和资源地址解析。
+- 谷歌智能镜头 0.0.13 修复当前结果页参数。
+- 百度 0.0.9 增加验证码提示。
+- E-Hentai 0.0.26 保留原站画廊地址。
+- PixiBB 0.0.10 改进标签解析和并发加载。
 
 ### 注意事项
 
-- 备用 DNS 在 Android 默认开启，在 Windows 默认关闭，可在网络设置中更改。查询仅发送域名，不包含页面路径或登录信息。
-- 在 Android 和 Linux 上用本地文件替换第三方站点时，确认后会重置该站点的设置和登录状态。书库、进度和下载会保留。
+- 站点验证、反向搜图和部分翻译功能仍取决于第三方站点的可用性。
+- 超出当前应用版本范围的已安装插件会暂停运行，不会删除设置、Cookie 或其他站点数据。
 
 ## English
 
 ### New
 
-- Windows now lets you browse rankings by category, navigate folders in audio collections and turn on site search suggestions in Settings.
-- Android and Windows now offer fallback DNS. If the system cannot resolve a site or media domain, the app can query Google over HTTPS.
+- Reverse image search can complete uploads and verification in an isolated browser, then load more candidates.
+- Web, Windows, Linux and Apple clients improve site browsing, dynamic filters and reverse image search.
 
 ### Improvements
 
-- Android download notifications and the offline library now show progress and bytes transferred. Interrupted downloads can retry, and failures show a reason.
-- Android tavern conversations now show avatars and chat bubbles. Scrolling up pauses automatic scrolling as replies arrive.
-- Android and Windows can resume the original page after site verification while keeping search filters and the current page number.
-- The Windows comic reader supports mouse wheel navigation and copying one or more pages. Supported sites can open a web player when native playback is unavailable.
-- The web reader now prefers downloaded chapters. Long pages restore their scroll position more reliably, and video controls work better on narrow touchscreens.
+- Plugins can declare an application version range. Out-of-range plugins are paused while their user data is kept.
+- App update checks can show an alternate candidate and warn when the stable release would be a downgrade.
+- Site verification, resource loading, translation responses and Web text handling are more reliable.
+- Dynamic filters support multiple selections and option search while preserving values saved by older versions.
 
 ### Fixes
 
-- Fixed missing first frames in some Android short videos, web videos failing to resume and local playback failures when using a system proxy.
-- Fixed unresponsive areas after resizing the Windows app and prevented resumed comic downloads from mixing different versions of an image.
-- Fixed missing tiles in offline web comics, inaccurate unread counts and event connections failing to reconnect.
+- Fixed loose result URL checks, duplicate loads and continuation errors after reverse image uploads.
+- Fixed E-Hentai list items opening the wrong gallery after changing the site setting.
+- Fixed duplicate PixiBB tag requests and slow loading with many tags.
+- Fixed unclear Baidu verification results and Google Lens result mode handling.
 
 ### Plugin updates
 
-- JM 0.0.18 supports multiple category filters and separate tag and keyword searches. iXXX 0.0.21 fixes category browsing across languages.
-- Google Lens 0.0.12 loads more matches in batches and keeps the original results if filtering times out.
-- FC2 0.0.14 improves search messages for signed-out users. Heiliao 0.0.13 improves mirror selection, search pagination and media link handling.
+- Google Lens 0.0.13 fixes current result page parameters.
+- Baidu 0.0.9 adds a verification message.
+- E-Hentai 0.0.26 keeps the gallery origin in list items.
+- PixiBB 0.0.10 improves tag parsing and concurrent loading.
 
 ### Notes
 
-- Fallback DNS is on by default on Android and off by default on Windows. You can change it in network settings. Queries include only the domain name, with no page path or sign-in data.
-- On Android and Linux, confirming a local file replacement for a third-party site resets its settings and sign-in state. Your library, progress and downloads are preserved.
+- Site verification, reverse image search and some translation features still depend on third-party service availability.
+- Installed plugins outside the current application version range are paused. Their settings, cookies and other site data are kept.

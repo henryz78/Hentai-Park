@@ -34,36 +34,43 @@ const baiduCards = (doc) => {
 
 Park.register({
   i18n: {
-    "zh-Hant": {"百度":"百度",
+    "zh-Hant": {
+      "百度识图要求完成验证码，请稍后在百度原站验证后重试": "百度識圖要求完成驗證碼，請稍後在百度原站驗證後重試","百度":"百度",
       "通用图片反搜；结果覆盖取决于百度识图索引": "通用圖片反搜；結果涵蓋範圍取決於百度識圖索引",
       "百度识图拒绝了图片上传，请稍后重试或更换图片": "百度識圖拒絕了圖片上傳，請稍後重試或更換圖片"
     },
-    "ja": {"百度":"Baidu",
+    "ja": {
+      "百度识图要求完成验证码，请稍后在百度原站验证后重试": "Baidu画像検索で確認が必要です。Baidu公式サイトで確認してから再試行してください","百度":"Baidu",
       "通用图片反搜；结果覆盖取决于百度识图索引": "画像の逆検索。検索範囲は Baidu のインデックスに依存",
       "百度识图拒绝了图片上传，请稍后重试或更换图片": "Baidu が画像のアップロードを拒否しました。後で再試行するか別の画像をお試しください"
     },
-    "ko": {"百度":"바이두",
+    "ko": {
+      "百度识图要求完成验证码，请稍后在百度原站验证后重试": "Baidu 이미지 검색에서 인증이 필요합니다. Baidu 원본 사이트에서 인증한 후 다시 시도하세요","百度":"바이두",
       "通用图片反搜；结果覆盖取决于百度识图索引": "일반 이미지 역검색, 검색 범위는 Baidu 색인에 따라 달라짐",
       "百度识图拒绝了图片上传，请稍后重试或更换图片": "Baidu에서 이미지 업로드를 거부했습니다. 나중에 다시 시도하거나 다른 이미지를 사용하세요"
     },
-    "en": {"百度":"Baidu",
+    "en": {
+      "百度识图要求完成验证码，请稍后在百度原站验证后重试": "Baidu image search requires a verification step. Complete it on the Baidu site and try again later","百度":"Baidu",
       "通用图片反搜；结果覆盖取决于百度识图索引": "General reverse image search; coverage depends on the Baidu index",
       "百度识图拒绝了图片上传，请稍后重试或更换图片": "Baidu rejected the image upload. Try again later or choose another image"
     },
-    "es": {"百度":"Baidu",
+    "es": {
+      "百度识图要求完成验证码，请稍后在百度原站验证后重试": "Baidu requiere una verificación. Complétala en el sitio de Baidu y vuelve a intentarlo más tarde","百度":"Baidu",
       "通用图片反搜；结果覆盖取决于百度识图索引": "Búsqueda inversa general; la cobertura depende del índice de Baidu",
       "百度识图拒绝了图片上传，请稍后重试或更换图片": "Baidu rechazó la imagen. Inténtalo más tarde o elige otra imagen"
     },
-    "ru": {"百度":"Baidu",
+    "ru": {
+      "百度识图要求完成验证码，请稍后在百度原站验证后重试": "Для поиска изображений Baidu требуется проверка. Пройдите её на сайте Baidu и повторите попытку позже","百度":"Baidu",
       "通用图片反搜；结果覆盖取决于百度识图索引": "Обратный поиск изображений; охват зависит от индекса Baidu",
       "百度识图拒绝了图片上传，请稍后重试或更换图片": "Baidu отклонил загрузку. Повторите позже или выберите другое изображение"
     },
-    "ar": {"百度":"بايدو",
+    "ar": {
+      "百度识图要求完成验证码，请稍后在百度原站验证后重试": "يتطلب بحث الصور في Baidu إجراء تحقق. أكمله على موقع Baidu ثم أعد المحاولة لاحقًا","百度":"بايدو",
       "通用图片反搜；结果覆盖取决于百度识图索引": "بحث عكسي عام؛ تعتمد التغطية على فهرس Baidu",
       "百度识图拒绝了图片上传，请稍后重试或更换图片": "رفض Baidu رفع الصورة. أعد المحاولة لاحقًا أو اختر صورة أخرى"
     }
   },
-  key: 'baidu', name: '百度', version: '0.0.8', minAppVersion: '0.9.2', apiVersion: 2,
+  key: 'baidu', name: '百度', version: '0.0.9', minAppVersion: '0.9.2', apiVersion: 2,
   type: 'comic', category: 'other', reverseSearchCategory: 'general',
   homepage: 'https://graph.baidu.com/',
   description: '通用图片反搜；结果覆盖取决于百度识图索引',
@@ -109,6 +116,7 @@ Park.register({
     this.http.ensureOk(result);
     const cards = baiduCards(Park.html.parse(result.body));
     if (cards === null) throw Park.error('PARSE', '反搜服务返回无效数据');
+    if (cards.some(card => card?.cardName === 'captcha')) throw Park.error('BLOCKED', '百度识图要求完成验证码，请稍后在百度原站验证后重试');
     if (cards.some(card => card?.cardName === 'noresult')) return [];
     const similar = cards.find(card => card?.cardName === 'simipic')?.tplData?.firstUrl;
     if (similar) {

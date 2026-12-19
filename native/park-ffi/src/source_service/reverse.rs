@@ -240,21 +240,31 @@ impl ReverseQuery {
         }))
     }
     pub fn all(&self, request: Arc<Request>) -> Result<String> {
-        if let Some(next) = &self.candidates.continuation {
-            let (_, raw) = self.catalog.invoke_installed(
-                &self.source,
-                "reverseSearchMore",
-                std::slice::from_ref(next),
-                plugins::budget(&request),
-                Some(&self.digest),
-            )?;
-            checked_rows(&take_rows(downloads::checked(raw)?, 1000)?)
-        } else {
+        let mut current = ReverseCandidates {
+            rows: self.candidates.rows.clone(),
+            continuation: self.candidates.continuation.clone(),
+        };
+        let call = Invocation::child(Duration::from_secs(120), &request.cancelled);
+        while let Some(next) = current.continuation.clone() {
             if request.cancelled.is_cancelled() {
                 return Err(SourceFailure::Cancelled);
             }
-            self.candidates.cached_rows()
+            let (_, raw) = self.catalog.invoke_installed(
+                &self.source,
+                "reverseSearchMore",
+                &[next, json!({"batchSize": 20})],
+                call.clone(),
+                Some(&self.digest),
+            )?;
+            current = current.advance(downloads::checked(raw)?)?;
+            if current.rows.len() >= 1000 {
+                break;
+            }
         }
+        if request.cancelled.is_cancelled() {
+            return Err(SourceFailure::Cancelled);
+        }
+        checked_rows(&take_rows(Value::Array(current.rows), 1000)?)
     }
 
     /// 返回需要可见应用内浏览器上传的初始地址。浏览器反搜不会把图片交给
@@ -331,7 +341,8 @@ impl SourceService {
         if png.len() > 1_800_000 || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
             return invalid();
         }
-        let call = plugins::budget(&request);
+        // 上传与检索共用一次调用，允许插件声明的 80–90 秒请求完成。取消仍由调用方控制。
+        let call = Invocation::child(Duration::from_secs(120), &request.cancelled);
         let (manifest, digest) = self.catalog.manifest_with_digest(&source, call.clone())?;
         if manifest["capabilities"]["reverseSearch"] != true {
             return invalid();

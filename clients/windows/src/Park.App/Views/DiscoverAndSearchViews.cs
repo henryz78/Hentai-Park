@@ -347,8 +347,17 @@ public static class DiscoverAndSearchViews
         string? currentCursor = null;
 
         string FilterScope() => new JsonArray(sourceKey, searching ? null : currentFeed).ToJsonString();
+        IReadOnlyList<FilterOptionDef>? FilterDefinitions() => searching ? rec.Manifest.SearchFilters
+            : rec.Manifest.Feeds.FirstOrDefault(f => f.Key == currentFeed)?.Options;
         var settings = AppSettings.Instance;
-        var preset = initialPage == null ? settings.RememberedFilters(FilterScope()) ?? new JsonObject() : new JsonObject();
+        JsonObject LoadPreset()
+        {
+            var saved = settings.RememberedFilters(FilterScope())?.DeepClone() as JsonObject ?? new JsonObject();
+            if (saved["filters"] is JsonObject values)
+                foreach (var option in FilterDefinitions() ?? []) option.RestoreSelection(values);
+            return saved;
+        }
+        var preset = initialPage == null ? LoadPreset() : new JsonObject();
         if (initialFilters is { Count: > 0 })
         {
             preset = (JsonObject)preset.DeepClone();
@@ -743,9 +752,7 @@ public static class DiscoverAndSearchViews
             Func<Task>? verifyFilter = null;
             var filters = preset["filters"]?.DeepClone() as JsonObject ?? new JsonObject();
             var fields = new StackPanel { Spacing = 8 };
-            var definitions = !searching
-                ? rec.Manifest.Feeds.FirstOrDefault(f => f.Key == currentFeed)?.Options
-                : rec.Manifest.SearchFilters;
+            var definitions = FilterDefinitions();
             using var lifetime = new CancellationTokenSource();
             var controls = new Dictionary<string, Action>();
             var choicesCache = new Dictionary<string, (DateTimeOffset Until, IReadOnlyList<FeedChoice> Rows)>();
@@ -767,29 +774,73 @@ public static class DiscoverAndSearchViews
             foreach (var option in definitions ?? [])
             {
                 var label = L.TranslatePlugin(rec.Manifest.I18n, option.Label);
-                if (option.Type == "select" || option.Dynamic)
+                if (option.Type is "select" or "multi" || option.Dynamic)
                 {
-                    var combo = new ComboBox { Header = label, HorizontalAlignment = HorizontalAlignment.Stretch };
+                    var binding = false;
+                    var multi = option.Type == "multi";
+                    var combo = multi ? null : new ComboBox { Header = label, HorizontalAlignment = HorizontalAlignment.Stretch };
+                    var search = new TextBox { PlaceholderText = L.Tr("搜索"), Visibility = Visibility.Collapsed };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, L.Tr("搜索") + " · " + label);
+                    if (multi) fields.Children.Add(new TextBlock { Text = label });
+                    fields.Children.Add(search);
+                    var list = multi ? new ListView { SelectionMode = ListViewSelectionMode.Multiple,
+                        MaxHeight = 240, DisplayMemberPath = nameof(FeedChoice.Label) } : null;
+                    Control picker = (Control?)list ?? combo!;
                     var retry = ParkKit.TonalButton(L.Tr("重试"));
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(combo, label);
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(picker, label);
                     Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(retry, L.Tr("重试") + " · " + label);
                     retry.Visibility = Visibility.Collapsed;
-                    fields.Children.Add(combo);
+                    fields.Children.Add(picker);
                     fields.Children.Add(retry);
                     CancellationTokenSource? pending = null;
-                    var binding = false;
-                    void Bind(IReadOnlyList<FeedChoice> values)
+                    FeedChoice[] choices = [];
+                    JsonArray Selected() => filters[option.Key] as JsonArray ?? option.DefaultSelections ?? new JsonArray();
+                    void Display()
                     {
                         binding = true;
-                        combo.Items.Clear();
-                        foreach (var choice in values)
-                            combo.Items.Add(new ComboBoxItem { Content = option.Dynamic ? choice.Label :
-                                L.TranslatePlugin(rec.Manifest.I18n, choice.Label), Tag = choice.Value });
-                        combo.SelectedItem = combo.Items.Cast<ComboBoxItem>().FirstOrDefault(item =>
-                            (string)item.Tag == (filters[option.Key]?.ToString() ?? option.DefaultValue));
-                        combo.IsEnabled = values.Count > 0;
-                        binding = false;
+                        try
+                        {
+                            var term = search.Text.Trim();
+                            var shown = choices.Where(c => c.Label.Contains(term, StringComparison.CurrentCultureIgnoreCase)).ToArray();
+                            if (list != null)
+                            {
+                                var selected = Selected();
+                                list.ItemsSource = shown;
+                                foreach (var row in shown)
+                                    if (selected.Any(v => JsonNode.DeepEquals(v, row.Value))) list.SelectedItems.Add(row);
+                            }
+                            else if (combo != null)
+                            {
+                                combo.DisplayMemberPath = nameof(FeedChoice.Label);
+                                combo.ItemsSource = shown;
+                                combo.SelectedItem = shown.FirstOrDefault(c =>
+                                    c.Value.ToString() == (filters[option.Key]?.ToString() ?? option.DefaultValue));
+                            }
+                            picker.IsEnabled = shown.Length > 0;
+                        }
+                        finally { binding = false; }
                     }
+                    search.TextChanged += (_, _) => Display();
+                    void Bind(IReadOnlyList<FeedChoice> values)
+                    {
+                        choices = values.Select(c => option.Dynamic ? c :
+                            c with { Label = L.TranslatePlugin(rec.Manifest.I18n, c.Label) }).ToArray();
+                        search.Visibility = choices.Length > 8 ? Visibility.Visible : Visibility.Collapsed;
+                        search.Text = string.Empty;
+                        Display();
+                    }
+                    if (list != null) list.SelectionChanged += (_, args) =>
+                    {
+                        if (binding) return;
+                        var selected = (JsonArray)Selected().DeepClone();
+                        foreach (var row in args.RemovedItems.Cast<FeedChoice>())
+                            for (var i = selected.Count - 1; i >= 0; i--)
+                                if (JsonNode.DeepEquals(selected[i], row.Value)) selected.RemoveAt(i);
+                        foreach (var row in args.AddedItems.Cast<FeedChoice>())
+                            if (!selected.Any(v => JsonNode.DeepEquals(v, row.Value))) selected.Add(row.Value.DeepClone());
+                        filters[option.Key] = selected;
+                        Changed(option.Key);
+                    };
                     SiteVerification? verification = null;
                     async Task RefreshAsync(SiteVerification? resume = null)
                     {
@@ -824,7 +875,16 @@ public static class DiscoverAndSearchViews
                                 choicesCache[identity] = saved = (DateTimeOffset.UtcNow.AddMinutes(2), choices);
                             }
                             Bind(saved.Rows);
-                            if (combo.SelectedItem is null && filters.Remove(option.Key)) Changed(option.Key);
+                            if (combo != null && combo.SelectedItem is null && filters.Remove(option.Key)) Changed(option.Key);
+                            if (multi && filters[option.Key] is JsonArray selected)
+                            {
+                                var valid = selected.Where(v => choices.Any(c => JsonNode.DeepEquals(c.Value, v))).ToArray();
+                                if (valid.Length != selected.Count)
+                                {
+                                    filters[option.Key] = new JsonArray(valid.Select(v => v?.DeepClone()).ToArray());
+                                    Changed(option.Key);
+                                }
+                            }
                         }
                         catch (Exception) when (request.IsCancellationRequested) { }
                         catch (Exception ex)
@@ -837,10 +897,10 @@ public static class DiscoverAndSearchViews
                         }
                         finally { if (pending == request) pending = null; }
                     }
-                    combo.SelectionChanged += (_, _) =>
+                    if (combo != null) combo.SelectionChanged += (_, _) =>
                     {
-                        if (binding || combo.SelectedItem is not ComboBoxItem selected) return;
-                        filters[option.Key] = (string)selected.Tag;
+                        if (binding || combo.SelectedItem is not FeedChoice selected) return;
+                        filters[option.Key] = selected.Value.DeepClone();
                         Changed(option.Key);
                     };
                     retry.Click += (_, _) =>
@@ -1029,7 +1089,7 @@ public static class DiscoverAndSearchViews
                         currentKeyword = string.Empty;
                         searchBox.Text = string.Empty;
                         searching = false;
-                        preset = settings.RememberedFilters(FilterScope()) ?? new JsonObject();
+                        preset = LoadPreset();
                         RebuildFeedTabs();
                         _ = LoadPageAsync(append: false);
                     }));
@@ -1102,7 +1162,7 @@ public static class DiscoverAndSearchViews
             currentKeyword = e.QueryText?.Trim() ?? string.Empty;
             searching = !string.IsNullOrWhiteSpace(currentKeyword);
             if(searching && !settings.Incognito) _=RememberQuery(currentKeyword,settings.BeginPlaybackHistory());
-            if (FilterScope() != previousScope) preset = settings.RememberedFilters(FilterScope()) ?? new JsonObject();
+            if (FilterScope() != previousScope) preset = LoadPreset();
             if (searching && oldKeyword != currentKeyword && preset["filters"] is JsonObject selected)
             {
                 preset = (JsonObject)preset.DeepClone();

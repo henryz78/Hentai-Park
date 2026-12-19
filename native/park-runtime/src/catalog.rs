@@ -2,7 +2,7 @@ use crate::{BrowserTransport, Error, Invocation, NativeHost, SourceRuntime};
 mod install;
 mod settings;
 mod warm;
-pub use install::{release, PluginPreview};
+pub use install::{compatible_manifest, release, PluginPreview};
 use park_net::{Sessions, Transport};
 use serde::Deserialize;
 use serde_json::Value;
@@ -39,6 +39,7 @@ pub struct SourceCatalog {
     sessions: Arc<Sessions>,
     transport: Arc<Transport>,
     browser: Option<Arc<dyn BrowserTransport>>,
+    app_compatibility: Mutex<Option<(String, u64)>>,
     writers: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     manifests: Mutex<HashMap<(String, String), Value>>,
     warm: warm::WarmPool,
@@ -96,6 +97,7 @@ impl SourceCatalog {
             sessions,
             transport,
             browser: None,
+            app_compatibility: Mutex::new(None),
             writers: Mutex::default(),
             manifests: Mutex::default(),
             warm: warm::WarmPool::default(),
@@ -114,10 +116,30 @@ impl SourceCatalog {
             sessions,
             transport,
             browser: Some(browser),
+            app_compatibility: Mutex::new(None),
             writers: Mutex::default(),
             manifests: Mutex::default(),
             warm: warm::WarmPool::default(),
         }
+    }
+    pub fn set_compatibility(&self, app: &str, api: u64) -> Result<(), Error> {
+        crate::release(app)?;
+        *self.app_compatibility.lock().map_err(|_| Error::Storage)? = Some((app.to_owned(), api));
+        Ok(())
+    }
+    fn ensure_compatible(&self, manifest: &Value) -> Result<(), Error> {
+        let Some((app, api)) = self
+            .app_compatibility
+            .lock()
+            .map_err(|_| Error::Storage)?
+            .clone()
+        else {
+            return Ok(());
+        };
+        crate::compatible_manifest(manifest, &app, api)
+    }
+    pub fn is_compatible(&self, manifest: &Value) -> bool {
+        self.ensure_compatible(manifest).is_ok()
     }
     fn inspect_script_cached(
         &self,
@@ -180,6 +202,7 @@ impl SourceCatalog {
             .ok_or(Error::Config)?;
         let script = read_script(&self.root, key, &entry.sha256)?;
         let mut manifest = self.inspect_script_cached(key, &script, call)?.0;
+        self.ensure_compatible(&manifest)?;
         if let Some(category) = entry.category_override {
             manifest["category"] = Value::String(category);
         }
@@ -200,6 +223,9 @@ impl SourceCatalog {
         {
             let script = read_script(&self.root, &entry.key, &entry.sha256)?;
             let (manifest, _) = self.inspect_script_cached(&entry.key, &script, call.clone())?;
+            if self.ensure_compatible(&manifest).is_err() {
+                continue;
+            }
             if let Some(kind) = manifest["type"].as_str() {
                 kinds.insert(entry.key, kind.to_owned());
             }
@@ -214,7 +240,9 @@ impl SourceCatalog {
             .find(|s| s.key == key)
             .ok_or(Error::Config)?;
         let script = read_script(&self.root, key, &source.sha256)?;
-        Ok(self.inspect_script_cached(key, &script, call)?.0)
+        let manifest = self.inspect_script_cached(key, &script, call)?.0;
+        self.ensure_compatible(&manifest)?;
+        Ok(manifest)
     }
     pub fn manifest_with_digest(
         &self,
@@ -228,7 +256,9 @@ impl SourceCatalog {
             .find(|r| r.key == key)
             .ok_or(Error::Config)?;
         let bytes = read_script(&self.root, key, &entry.sha256)?;
-        self.inspect_script_cached(key, &bytes, call)
+        let result = self.inspect_script_cached(key, &bytes, call)?;
+        self.ensure_compatible(&result.0)?;
+        Ok(result)
     }
     pub fn invoke(
         &self,
@@ -318,6 +348,7 @@ impl SourceCatalog {
             .ok_or(Error::Config)?;
         let bytes = read_script(&self.root, key, &source.sha256)?;
         let (manifest, sha_digest) = self.inspect_script_cached(key, &bytes, call.clone())?;
+        self.ensure_compatible(&manifest)?;
         let digest = if source.sha256.is_empty() {
             sha_digest
         } else {

@@ -62,15 +62,37 @@ public extension ProgressSession {
     /// 选图、裁剪或更改引擎不应调用此方法；只在用户确认目标后提交。
     func submitReverseImage(_ library: SourceLibrary, source: String, png: Data) async throws -> AppleReverseBatch {
         let root = directory
-        return try await run { _, request in
-            let query = try library.service(directory: root, request: request).reverseImage(source: source, png: png, request: request)
-            let rows = try JSONDecoder().decode([AppleReverseResult].self, from: Data(query.preview().utf8))
-            return AppleReverseBatch(query: query, source: source, rows: rows, hasMore: query.hasMore())
+        let (query, domains) = try await run { _, request in
+            let service = try library.service(directory: root, request: request)
+            let query = try service.reverseImage(source: source, png: png, request: request)
+            guard query.browserUrl() != nil else { return (query, [String]()) }
+            struct Scope: Decodable { let domains: [String] }
+            let raw = try service.sourceManifest(source: source, request: request)
+            return (query, try JSONDecoder().decode(Scope.self, from: Data(raw.utf8)).domains)
         }
+        let resolved: ReverseQuery
+        if query.browserUrl() != nil {
+            let settings = try await privacySettings()
+            guard let proxy = SiteBrowserProxy(settings.proxy ?? "") else { throw SourceFailure.Configuration }
+            let page = try await runSessionTask {
+                try await AppleReversePage.read(query: query, domains: domains, image: png, proxy: proxy)
+            }
+            resolved = try await run { _, request in
+                try query.browserResult(url: page.0, html: page.1, request: request)
+            }
+        } else {
+            resolved = query
+        }
+        let rows = try await run { _, _ in
+            try JSONDecoder().decode([AppleReverseResult].self, from: Data(resolved.preview().utf8))
+        }
+        return AppleReverseBatch(query: resolved, source: source, rows: rows, hasMore: resolved.hasMore())
     }
-    func expandReverseImage(_ batch: AppleReverseBatch) async throws -> [AppleReverseResult] {
+    func expandReverseImage(_ batch: AppleReverseBatch) async throws -> AppleReverseBatch {
         try await run { _, request in
-            try JSONDecoder().decode([AppleReverseResult].self, from: Data(batch.query.all(request: request).utf8))
+            let query = batch.query.hasContinuation() ? try batch.query.nextBatch(request: request) : batch.query
+            let rows = try JSONDecoder().decode([AppleReverseResult].self, from: Data(query.batchRows().utf8))
+            return AppleReverseBatch(query: query, source: batch.source, rows: rows, hasMore: query.hasContinuation())
         }
     }
     func reverseHistoryEntries() async throws -> [AppleReverseHistoryEntry] {

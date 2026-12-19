@@ -69,7 +69,7 @@ public sealed record WorkIdentity(string Source, string Id)
     public string Uid => $"{Source}:{Id}";
 }
 
-public sealed record FeedChoice(string Value, string Label, string? Color = null);
+public sealed record FeedChoice(JsonValue Value, string Label, string? Color = null);
 
 public sealed record FilterOptionDef(
     string Key,
@@ -82,7 +82,17 @@ public sealed record FilterOptionDef(
     double Step = 1,
     double? Minimum = null,
     double? Maximum = null,
-    bool KeywordDependent = false);
+    bool KeywordDependent = false)
+{
+    public JsonArray? DefaultSelections { get; init; }
+
+    public void RestoreSelection(JsonObject filters)
+    {
+        // 旧版动态多选以单选值保存，保持其余条件及显式空数组不变。
+        if (Type == "multi" && filters[Key] is JsonValue value)
+            filters[Key] = new JsonArray(value.DeepClone());
+    }
+}
 
 public sealed record FeedDefinition(
     string Key,
@@ -128,6 +138,7 @@ public sealed record SourceManifest(
     string Name,
     string Version,
     string MinAppVersion,
+    string? MaxAppVersion,
     string Type,
     string Category,
     string Color,
@@ -166,6 +177,7 @@ public sealed record SourceManifest(
         var name = obj["name"]?.GetValue<string>() ?? key;
         var version = obj["version"]?.GetValue<string>() ?? "0.0.1";
         var minAppVersion = obj["minAppVersion"]?.GetValue<string>() ?? "0.9.0";
+        var maxAppVersion = obj["maxAppVersion"]?.GetValue<string>();
         var type = obj["type"]?.GetValue<string>() ?? "comic";
         var category = obj["category"]?.GetValue<string>() ?? "other";
         var color = obj["color"]?.GetValue<string>() ?? "#C96442";
@@ -269,7 +281,7 @@ public sealed record SourceManifest(
         }
 
         return new SourceManifest(
-            key, name, version, minAppVersion, type, category, color, desc, homepage,
+            key, name, version, minAppVersion, maxAppVersion, type, category, color, desc, homepage,
             domains, linkPatterns, idPattern, defaultFeed, anonFeed, browseLayout,
             netMode, vpnHint, imgHeaders, decrypt, feeds, searchFilters, settings, caps, i18n,
             (JsonObject)obj.DeepClone());
@@ -300,7 +312,7 @@ public sealed record SourceManifest(
                 foreach (var c in valuesArr.OfType<JsonObject>())
                 {
                     choices.Add(new FeedChoice(
-                        c["value"]?.ToString() ?? string.Empty,
+                        c["value"] as JsonValue ?? JsonValue.Create(string.Empty),
                         c["label"]?.GetValue<string>() ?? string.Empty,
                         c["color"]?.GetValue<string>()));
                 }
@@ -314,7 +326,8 @@ public sealed record SourceManifest(
                 item["dynamic"]?.GetValue<bool>() ?? false,
                 ReadStringList(item["dependsOn"]), item["step"]?.GetValue<double>() ?? 1,
                 item["min"]?.GetValue<double>(), item["max"]?.GetValue<double>(),
-                item["keywordDependent"]?.GetValue<bool>() ?? false));
+                item["keywordDependent"]?.GetValue<bool>() ?? false)
+                { DefaultSelections = item["default"] as JsonArray });
         }
         return result;
     }

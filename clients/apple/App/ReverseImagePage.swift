@@ -252,7 +252,6 @@ private struct ReverseCropView:View {
         do {
           let b=try await session.submitReverseImage(library,source:key,png:input.png)
           try Task.checkCancellation();guard generation==id else{return}
-          if b.browserURL != nil {failures[key]="此反搜服务需要在应用内打开浏览器";continue}
           batches[key]=b;rows[key]=b.rows;failures[key]=nil;active=active ?? key;any=true
         } catch {if !Task.isCancelled && generation==id {failures[key]=siteMessage(error)}}
       }
@@ -274,7 +273,7 @@ private struct ReverseCropView:View {
         if let key=active,let matches=rows[key]{
           if matches.isEmpty {Text(tr("服务未返回候选结果"))}
           ForEach(Array(matches.enumerated()),id:\.offset){_,row in Button(row.title){detail = .init(row:row)}}
-          if let b=batches[key],b.hasMore {Button(tr("查看全部结果")){expand(key,b)}.disabled(querying)}
+          if let b=batches[key],b.hasMore {Button(tr("加载更多")){expand(key,b)}.disabled(querying)}
         }
       }
     }
@@ -283,7 +282,13 @@ private struct ReverseCropView:View {
     guard !querying else{return};let id=UUID();generation=id
     query=Task{
       defer{if generation==id{query=nil}}
-      do{let rest=try await session.expandReverseImage(batch);try Task.checkCancellation();guard id==generation else{return};rows[key]=rest;batches[key]=nil}
+      do {
+        let next = try await session.expandReverseImage(batch)
+        try Task.checkCancellation()
+        guard id == generation else { return }
+        rows[key] = next.rows
+        batches[key] = next.hasMore ? next : nil
+      }
       catch{if !Task.isCancelled && id==generation {note=siteMessage(error)}}
     }
   }

@@ -15,6 +15,8 @@ export interface BrowserResponseBoundary {
   error?: (error: unknown) => void;
 }
 type RequestRecord = {
+  identity: symbol;
+  frameId: string;
   id: string;
   url: string;
   method: string;
@@ -169,7 +171,14 @@ export async function interceptRequests(
           ? networks.get(event.networkId)
           : undefined;
       const redirected = previous && [301, 302, 303, 307, 308].includes(previous.status ?? 0) ? previous : undefined;
+      // Chromium can pause the same navigation twice with distinct Fetch IDs.
+      // Never share an identity across CDP sessions, frames or redirect hops.
+      const sameRequest = event.networkId && !event.redirectedRequestId && previous &&
+        previous.status === undefined && previous.frameId === event.frameId &&
+        previous.url === request.url && previous.method === request.method;
       const record: RequestRecord = {
+        identity: sameRequest ? previous!.identity : Symbol(),
+        frameId: event.frameId,
         id: event.requestId,
         url: request.url,
         method: request.method,
@@ -205,6 +214,7 @@ export async function interceptRequests(
           method: () => request.method,
           postData: () => body?.toString() ?? null,
           postDataBuffer: () => body,
+          requestIdentity: record.identity,
           redirectCount: () => record.hops,
           redirectedFrom: () =>
             redirected

@@ -39,8 +39,13 @@ try {
   let confirmationRequired = false;
   let hiddenGate = false;
   let firewallBlocked = false;
+  let challenge = false;
   const type = response.headers.get('content-type') || '';
   if ([200,403,429,503].includes(response.status) && /^text\/html\b/i.test(type)) {
+    if (response.headers.get('cf-mitigated')?.trim().toLowerCase() === 'challenge') {
+      confirmationRequired = true;
+      challenge = true;
+    }
     const charset = /charset\s*=\s*["']?([^;"'\s]+)/i.exec(type)?.[1];
     let decoder;
     try { decoder = new TextDecoder(charset); } catch { decoder = new TextDecoder(); }
@@ -55,14 +60,19 @@ try {
         const ready = p.confirmation?.readySelector && doc.querySelector(p.confirmation.readySelector);
         const gates = p.confirmation?.selector ? Array.from(doc.querySelectorAll(p.confirmation.selector)) : [];
         hiddenGate = Boolean(gates.length && ready && gates.every(el => el.closest('[hidden]') || el.style.display === 'none'));
-        confirmationRequired = gates.length > 0 && !hiddenGate;
+        confirmationRequired ||= gates.length > 0 && !hiddenGate;
         if (embedded && !ready && !doc.querySelector('article, video, audio') && doc.querySelectorAll('a[href]').length < 25) {
           doc.querySelectorAll('script, style').forEach(el => el.remove());
-          if (doc.body.textContent.replace(/\s+/g, ' ').trim().length < 1500) confirmationRequired = true;
+          if (doc.body.textContent.replace(/\s+/g, ' ').trim().length < 1500) {
+            confirmationRequired = true;
+            challenge = true;
+          }
         }
       }
-      if (/(?:window\.)?_cf_chl_opt\s*=|\bid\s*=\s*["'](?:challenge-form|cf-challenge-running)["']/i.test(sample))
+      if (/(?:window\.)?_cf_chl_opt\s*=|\bid\s*=\s*["'](?:challenge-form|cf-challenge-running)["']/i.test(sample)) {
         confirmationRequired = true;
+        challenge = true;
+      }
     }
   }
   const binary = [];
@@ -70,7 +80,7 @@ try {
     binary.push(String.fromCharCode(...bytes.subarray(i, i + 32768)));
   }
   return JSON.stringify({status: response.status, url: response.url, headers: Object.fromEntries(response.headers),
-    bodyBase64: btoa(binary.join('')), confirmationRequired, hiddenGate, firewallBlocked, userAgent: navigator.userAgent});
+    bodyBase64: btoa(binary.join('')), confirmationRequired, hiddenGate, firewallBlocked, challenge, userAgent: navigator.userAgent});
 } catch (error) {
   return JSON.stringify({error: error.name === 'AbortError' ? 'RECEIVE_TIMEOUT' : 'NETWORK'});
 } finally {

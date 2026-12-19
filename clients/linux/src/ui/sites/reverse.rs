@@ -337,25 +337,56 @@ fn candidates(
         };
     render(&s, &group, &values);
     if query.has_more() {
-        let g = group.downgrade();
-        group.append(&button(&s.tr("查看全部结果"), move || {
-            let Some(g) = g.upgrade() else {
-                return;
-            };
-            let (s, q) = (s.clone(), query.clone());
-            loading(&g, &s.app);
-            p.run(
-                move |r| parse(&q.all(r).map_err(source_error)?),
-                move |result| {
-                    clear(&g);
-                    match result {
-                        Ok(v) => render(&s, &g, &v),
-                        Err(e) => g.append(&label(&s.tr(e))),
-                    }
-                },
-            );
-        }));
+        more_candidates(s, p, group, query, None);
     }
+}
+
+fn more_candidates(
+    s: Rc<Shell>,
+    p: Scope,
+    group: gtk::Box,
+    query: Arc<park_ffi::ReverseQuery>,
+    error: Option<&str>,
+) {
+    let footer = column(4);
+    group.append(&footer);
+    if let Some(key) = error {
+        footer.append(&label(&s.tr(key)));
+    }
+    let g = group.downgrade();
+    let target = footer.downgrade();
+    footer.append(&button(&s.tr("加载更多"), move || {
+        let Some(group) = g.upgrade() else { return };
+        let (s, q, prior, scope) = (s.clone(), query.clone(), query.clone(), p.clone());
+        let Some(footer) = target.upgrade() else {
+            return;
+        };
+        loading(&footer, &s.app);
+        p.run(
+            move |r| {
+                let next = if q.has_continuation() {
+                    q.next_batch(r).map_err(source_error)?
+                } else {
+                    q
+                };
+                let rows: Value = parse(&next.batch_rows().map_err(source_error)?)?;
+                Ok((next, rows))
+            },
+            move |result| match result {
+                Ok((next, rows)) => {
+                    clear(&group);
+                    render(&s, &group, &rows);
+                    if next.has_continuation() {
+                        more_candidates(s, scope, group, next, None);
+                    }
+                }
+                Err(e) => {
+                    group.remove(&footer);
+                    more_candidates(s, scope, group, prior, Some(e));
+                }
+            },
+        );
+    }));
 }
 
 fn history(

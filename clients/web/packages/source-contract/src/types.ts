@@ -201,6 +201,8 @@ export interface PluginManifest {
   name: string;
   version: string;
   minAppVersion: string;
+  /** Exclusive upper bound for the app versions supported by this plugin. */
+  maxAppVersion?: string;
   apiVersion: number;
   type: PluginType;
   category: PluginCategory;

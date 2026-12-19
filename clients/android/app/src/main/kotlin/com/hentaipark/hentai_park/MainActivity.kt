@@ -116,6 +116,8 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         private set
     var autoSourceUpdates by mutableStateOf(data.optBoolean("autoSourceUpdates",true))
         private set
+    var ignoreAppDowngrade by mutableStateOf(data.optBoolean("ignoreAppDowngrade", false))
+        private set
     var ignoredAppVersion by mutableStateOf(data.optString("ignoredAppUpdate"))
         private set
     var ignoredPluginVersions by mutableStateOf(data.optJSONObject("ignoredSourceUpdates") ?: JSONObject())
@@ -123,6 +125,10 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
     suspend fun ignoreAppUpdate(version: String) {
         save("ignoredAppUpdate", JSONObject.quote(version))
         ignoredAppVersion = version
+    }
+    suspend fun updateIgnoreAppDowngrade(enabled: Boolean) {
+        save("ignoreAppDowngrade", enabled)
+        ignoreAppDowngrade = enabled
     }
     suspend fun ignorePluginUpdates(versions: Map<String, String>) {
         val merged = JSONObject(ignoredPluginVersions.toString())

@@ -192,6 +192,7 @@ internal fun BrowserReversePage(
                     WebView(ctx).apply{
                         try{
                             profile=PlayerProfiles.open(this)
+                            installChallengeInput(this)
                             settings.javaScriptEnabled=true
                             settings.domStorageEnabled=true
                             settings.cacheMode=WebSettings.LOAD_NO_CACHE
@@ -201,24 +202,41 @@ internal fun BrowserReversePage(
                             WebViewCompat.getProfile(this).cookieManager.setAcceptThirdPartyCookies(this,false)
                             webViewClient=object:WebViewClient(){
                                 private var generation = 0L
+                                private var observed: String? = null
+                                private var session: String? = null
                                 override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=!allowed(request.url.toString()) && !(!request.isForMainFrame && (request.url.toString() == "about:blank" || isCloudflareChallengeResource(request.url.toString())))
                                 override fun onPageStarted(view:WebView,url:String,icon:Bitmap?){
                                     generation++
+                                    observed = null
+                                    refreshChallengeInput(view)
                                     if(!allowed(url)){view.stopLoading();failed=true}
                                 }
                                 override fun onPageFinished(view:WebView,url:String){
                                     if(!allowed(url)){failed=true;return}
-                                    if (view.url != url) return
+                                    refreshChallengeInput(view)
                                     processDocument(view, url)
                                 }
+                                // 同一文档更新查询参数时，WebView 不一定再次触发 onPageFinished。
+                                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                                    if (allowed(url)) processDocument(view, url)
+                                }
                                 private fun processDocument(view:WebView,url:String){
-                                    val document = generation
+                                    if (view.url != url || observed == url || failed || sent) return
+                                    observed = url
+                                    val document = ++generation
                                     val currentDocument = { !failed && !sent && view.isAttachedToWindow && generation == document && allowed(view.url.orEmpty()) }
+                                    observeChallengeInput(view, url, currentDocument)
                                     waitForChallengeDocument(view,url,currentDocument) {
                                     val finalUrl = view.url ?: return@waitForChallengeDocument
                                     val current=Uri.parse(finalUrl)
                                     val isResult=current.path==resultPath && !current.getQueryParameter(resultQuery).isNullOrBlank()
                                     if(isResult && posted && !sent){
+                                        val ids = current.getQueryParameters(resultQuery)
+                                        if (ids.size != 1 || (session != null && session != ids.single())) {
+                                            failed = true
+                                            return@waitForChallengeDocument
+                                        }
+                                        session = ids.single()
                                         val next=runCatching { reverseResultUri(current,resultQuery,conditions) }.getOrNull()
                                         if(next==null || !allowed(next.toString())) { failed=true;return@waitForChallengeDocument }
                                         if(next!=current){

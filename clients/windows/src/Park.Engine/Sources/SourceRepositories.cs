@@ -39,9 +39,15 @@ public sealed partial class SourceManager
             var version = row.GetProperty("version").GetString() ?? "";
             var name = row.TryGetProperty("name", out var label) ? label.GetString() : key;
             var digest = row.TryGetProperty("sha256", out var hash) ? hash.GetString() : null;
+            var minApp = row.TryGetProperty("minAppVersion", out var minEl) ? minEl.GetString() : null;
+            var maxApp = row.TryGetProperty("maxAppVersion", out var maxEl) ? maxEl.GetString() : null;
             var href = row.TryGetProperty("file", out var file) ? file.GetString() : row.GetProperty("url").GetString();
             if (!Regex.IsMatch(key, @"\A[A-Za-z0-9_-]{1,64}\z") || !keys.Add(key) ||
-                !Version.TryParse(version, out _) || string.IsNullOrWhiteSpace(href) ||
+                !Version.TryParse(version, out _) || minApp is null || !Version.TryParse(minApp, out var minimum) ||
+                (maxApp is not null && (!Version.TryParse(maxApp, out var maximum) || maximum <= minimum)) ||
+                minimum > Version.Parse(PublicContract.AppVersion) ||
+                (maxApp is not null && Version.Parse(PublicContract.AppVersion) >= Version.Parse(maxApp)) ||
+                string.IsNullOrWhiteSpace(href) ||
                 !Uri.TryCreate(index, href, out var url) || !ValidUrl(url) ||
                 !string.Equals(index.IdnHost, url.IdnHost, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException();
@@ -153,7 +159,10 @@ public sealed partial class SourceManager
         if (manifest.Key != item.Key || manifest.Version != item.Version ||
             manifest.RawManifest["apiVersion"] is not JsonValue api || !api.TryGetValue<int>(out var version) ||
             version != PublicContract.ApiVersion || !Version.TryParse(manifest.MinAppVersion, out var minimum) ||
-            minimum > Version.Parse(PublicContract.AppVersion))
+            minimum > Version.Parse(PublicContract.AppVersion) ||
+            manifest.MaxAppVersion is not null &&
+            (!Version.TryParse(manifest.MaxAppVersion, out var maximum) || maximum <= minimum ||
+             Version.Parse(PublicContract.AppVersion) >= maximum))
             throw new InvalidDataException();
     }
 

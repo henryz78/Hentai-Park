@@ -405,7 +405,7 @@ public actor ProgressSession {
         }
     }
     private struct Pending: Sendable {
-        let request: Request
+        let cancel: @Sendable () -> Void
         let join: @Sendable () async -> Void
     }
 
@@ -850,17 +850,22 @@ public actor ProgressSession {
 
     func run<T: Sendable>(request: Request = Request(), _ operation: @escaping @Sendable (ProgressStore, Request) throws -> T) async throws -> T {
         guard let store else { throw CancellationError() }
+        return try await runSessionTask(request: request) { try operation(store, request) }
+    }
+
+    func runSessionTask<T: Sendable>(request: Request? = nil,
+                                     _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        guard store != nil else { throw CancellationError() }
         try Task.checkCancellation()
         let id = UUID()
-        let task = Task.detached { try operation(store, request) }
-        pending[id] = Pending(request: request, join: { _ = await task.result })
+        let task = Task.detached { try await operation() }
+        let cancel: @Sendable () -> Void = { task.cancel(); request?.cancel() }
+        pending[id] = Pending(cancel: cancel, join: { _ = await task.result })
         defer { pending.removeValue(forKey: id) }
         do {
             let result = try await withTaskCancellationHandler {
                 try await task.value
-            } onCancel: {
-                request.cancel()
-            }
+            } onCancel: { cancel() }
             try Task.checkCancellation()
             guard self.store != nil else { throw CancellationError() }
             return result
@@ -874,7 +879,7 @@ public actor ProgressSession {
     public func close() async {
         store = nil
         let calls = Array(pending.values)
-        for call in calls { call.request.cancel() }
+        for call in calls { call.cancel() }
         for call in calls { await call.join() }
     }
 }

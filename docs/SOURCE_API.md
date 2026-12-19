@@ -72,6 +72,7 @@ Park.register({
   name: '我的站点',
   version: '0.0.1',
   minAppVersion: '0.9.2',     // 最低本体版本，三段数字；与官方清单一致
+  maxAppVersion: '0.19.0',    // 可选的排他上限；本体版本必须小于此值
   type: 'comic',              // comic | video | voice | novel | tavern | game | article：决定内容行为
   category: 'doujin',         // doujin | anime | aiDrama | jav | adult | asmr | shortvideo | recording | live | gallery | illustration | novel | tavern | game | other
   color: '#E5355F',           // 品牌色：站点头像与站点页
@@ -766,8 +767,8 @@ async ranking(board, { page = 1, offset = 0, cursor, options = {} }) {
 
 ### 版本与更新规则
 
-- 插件必须声明 `minAppVersion`（如 `0.9.1`），表示最低本体版本；官方清单与脚本声明必须一致。当前协议为 `apiVersion: 2`。官方更新与手动 URL 安装均在替换旧插件前校验，不满足要求时保留旧插件。发布器不允许缺失、格式错误或不一致的声明。
-- 自动提示分别显示可直接更新的插件数量，以及按最低本体版本分组的受限插件数量。只有兼容的插件参与安装。
+- 插件必须声明 `minAppVersion`（如 `0.9.1`），也可声明排他的 `maxAppVersion`。本体版本必须满足 `minAppVersion <= appVersion < maxAppVersion`，上限缺失表示没有上限。官方清单与脚本声明必须一致。当前协议为 `apiVersion: 2`。官方更新与手动 URL 安装均在替换旧插件前校验，不满足要求时保留旧插件。发布器不允许缺失、格式错误或 `maxAppVersion <= minAppVersion` 的声明。
+- 自动提示分别显示可直接更新的插件数量，以及按版本范围受限的插件数量。只有兼容的插件参与安装，已安装但超出范围的插件保留数据并暂停运行。
 - 本体与插件更新均可选择“不再提醒”，只忽略当前提示中的版本，重启后保留；后续新版本重新提示，手动检查不受影响。
 
 - 版本必须是三段、点分隔、无前导零的非负整数（如 `0.0.1`），逐段按数字比较；不接受缺段、多段或预发布后缀。

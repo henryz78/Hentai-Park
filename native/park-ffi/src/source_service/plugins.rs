@@ -13,7 +13,7 @@ pub trait BundledScripts: Send + Sync {
 }
 pub(super) static CONTRACT: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(park_domain::PUBLIC_CONTRACT).expect("public contract"));
-fn api() -> u64 {
+pub(super) fn api() -> u64 {
     CONTRACT["sourceProtocol"]["apiVersion"].as_u64().unwrap()
 }
 pub(super) fn base() -> &'static str {
@@ -105,10 +105,20 @@ fn valid_entry(row: &Value, channel: &str) -> bool {
     {
         return false;
     }
-    row["name"].as_str().is_some_and(|s| !s.trim().is_empty())
+    let versions_valid = row["name"].as_str().is_some_and(|s| !s.trim().is_empty())
         && ["version", "minAppVersion"]
             .iter()
             .all(|k| row[k].as_str().is_some_and(|s| release(s).is_ok()))
+        && row.get("maxAppVersion").is_none_or(|value| {
+            value.is_null() || {
+                value.as_str().is_some_and(|max| {
+                    release(max).is_ok()
+                        && release(max).unwrap()
+                            > release(row["minAppVersion"].as_str().unwrap()).unwrap()
+                })
+            }
+        });
+    versions_valid
         && row["apiVersion"].as_u64().is_some_and(|v| v > 0)
         && row["sha256"]
             .as_str()
@@ -327,7 +337,7 @@ impl SourceService {
                 "name":row["name"].as_str().or(row["key"].as_str()).unwrap_or(path),
                 "repositoryUrl":address, "url":url.as_str(), "sha256":row["sha256"],
                 "key":row["key"], "version":row["version"], "apiVersion":row["apiVersion"],
-                "minAppVersion":row["minAppVersion"]
+                "minAppVersion":row["minAppVersion"], "maxAppVersion":row["maxAppVersion"]
             }));
         }
         Ok(result)
@@ -450,6 +460,9 @@ impl SourceService {
                     incomplete = true;
                     continue;
                 }
+                if !self.catalog.is_compatible(row) {
+                    continue;
+                }
                 let mut row = row.clone();
                 if let Some(rest) = row["url"].as_str().and_then(official_rest) {
                     row["url"] = json!(format!("{}/{rest}", base()));
@@ -512,10 +525,13 @@ impl SourceService {
                 self.direct_update(old, &app, &request)
             };
             match result {
-                Ok(Some(entry)) => items.push(Arc::new(PluginChange {
-                    old: old.clone(),
-                    entry: Some(entry),
-                })),
+                Ok(Some(entry)) if self.catalog.is_compatible(&entry) => {
+                    items.push(Arc::new(PluginChange {
+                        old: old.clone(),
+                        entry: Some(entry),
+                    }))
+                }
+                Ok(Some(_)) => (),
                 Ok(None) => (),
                 Err(SourceFailure::Cancelled) => return Err(SourceFailure::Cancelled),
                 Err(_) => incomplete = true,
@@ -558,9 +574,15 @@ impl SourceService {
             budget(&request),
         )?;
         if p.existing.as_ref() != Some(&change.old)
-            || ["key", "version", "apiVersion", "minAppVersion"]
-                .iter()
-                .any(|k| !entry[k].is_null() && p.manifest[k] != entry[k])
+            || [
+                "key",
+                "version",
+                "apiVersion",
+                "minAppVersion",
+                "maxAppVersion",
+            ]
+            .iter()
+            .any(|k| !entry[k].is_null() && p.manifest[k] != entry[k])
         {
             return Err(SourceFailure::Unsupported);
         }

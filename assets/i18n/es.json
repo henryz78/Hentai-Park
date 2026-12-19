@@ -73,6 +73,7 @@
   "正在检查软件更新…": "Buscando actualizaciones de la aplicación…",
   "发现软件新版本": "Hay una nueva versión de la aplicación",
   "当前版本：{current}，最新版本：{latest}": "Versión actual: {current}, última versión: {latest}",
+  "查看另一个版本 {version} 的差异": "Ver las diferencias de la otra versión {version}",
   "前往下载": "Abrir página de descarga",
   "稍后": "Más tarde",
   "发现 {count} 个插件更新": "Hay {count} actualizaciones de plugins",
@@ -2234,5 +2235,7 @@
   "确认应用锁 PIN": "Confirmar PIN de bloqueo",
   "应用锁需要设置 PIN": "Configura primero un PIN de bloqueo",
   "后台自动锁定（秒）": "Bloqueo automático en segundo plano (segundos)",
-  "PIN 不正确": "PIN incorrecto"
+  "PIN 不正确": "PIN incorrecto",
+  "不再提示版本降级": "No volver a recordar las versiones anteriores",
+  "当前版本高于正式版时，不再提示安装较低的正式版本。": "Cuando tu versión instalada sea más reciente que la estable, no sugieras instalar la versión estable anterior."
 }

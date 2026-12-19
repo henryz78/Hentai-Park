@@ -16,6 +16,7 @@ import { Cookie, CookieJar } from 'tough-cookie';
 import {
   // 旧插件提交的私有状态进入宿主缓存前移除已停用的字段。
   stripRetiredFields,
+  compareVersions,
   operationCapability,
   toAbortError,
   toPluginError,
@@ -1476,7 +1477,7 @@ export class SourceHost {
 
   constructor(
     private readonly runnerPath: string,
-    private readonly appVersion = '0.14.8',
+    private readonly appVersion = '0.17.4',
     private readonly options: SourceHostOptions = {},
   ) {
     this.browserExecutor = options.browserExecutor;
@@ -1501,8 +1502,8 @@ export class SourceHost {
   loadManifest(input: unknown): PluginManifest {
     validateManifest(input);
     const m = input as PluginManifest;
-    if (!compatible(this.appVersion, m.minAppVersion)) {
-      throw new HostError('INCOMPATIBLE', 'plugin requires newer app');
+    if (!compatible(this.appVersion, m.minAppVersion, m.maxAppVersion)) {
+      throw new HostError('INCOMPATIBLE', 'plugin is incompatible with this app version');
     }
     return m;
   }
@@ -2594,14 +2595,9 @@ export class SourceHost {
   }
 }
 
-function compatible(actual: string, required: string) {
-  const a = actual.split(/[.-]/).slice(0, 3).map(Number);
-  const r = required.split(/[.-]/).slice(0, 3).map(Number);
-  for (let i = 0; i < 3; i++) {
-    if (a[i]! > r[i]!) return true;
-    if (a[i]! < r[i]!) return false;
-  }
-  return true;
+function compatible(actual: string, required: string, maximum?: string) {
+  return compareVersions(actual, required) >= 0 &&
+    (maximum === undefined || compareVersions(actual, maximum) < 0);
 }
 
 export const isCompatibleVersion = compatible;

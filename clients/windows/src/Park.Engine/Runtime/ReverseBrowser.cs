@@ -48,7 +48,7 @@ internal static class ReverseBrowser
         var selectors = JsonSerializer.Serialize(new { result = resultSelector, empty = emptySelector, text = emptyText });
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        timeout.CancelAfter(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
         CoreWebView2Controller? controller = null;
         try
@@ -56,9 +56,12 @@ internal static class ReverseBrowser
             var options = env.CreateCoreWebView2ControllerOptions();
             options.ProfileName = "reverse_" + Guid.NewGuid().ToString("N");
             options.IsInPrivateModeEnabled = true;
-            controller = await env.CreateCoreWebView2ControllerAsync(parent, options);
-            controller.IsVisible = false;
-            controller.Bounds = new System.Drawing.Rectangle(0, 0, 1280, 800);
+            controller = await PrivateBrowser.CreateAsync(env, parent, options, token);
+            // Keep the isolated page rendered off-screen. A fully hidden WebView2
+            // can suspend layout and visibility callbacks, which stalls result
+            // pages that finish through client-side rendering or a challenge flow.
+            controller.Bounds = new System.Drawing.Rectangle(-1280, -800, 1280, 800);
+            controller.IsVisible = true;
             var web = controller.CoreWebView2;
             if (!web.Profile.IsInPrivateModeEnabled || web.Profile.ProfileName != options.ProfileName) throw Blocked();
             web.Settings.AreHostObjectsAllowed = false;
@@ -167,21 +170,26 @@ internal static class ReverseBrowser
             if (!sent) throw Blocked();
 
             bool adjusted = false;
-            string? previous = null;
+            string? session = null;
+            (ulong Navigation, string Url, string State)? previous = null;
+            int missing = 0;
             while (true)
             {
                 await Task.Delay(400, token);
+                var id = navigation;
                 var current = web.Source;
                 if (!Allowed(source, current) || SiteVerification.IsVerificationTitle(web.DocumentTitle, "")) throw Blocked();
                 var result = new Uri(current);
                 var args = System.Web.HttpUtility.ParseQueryString(result.Query, Encoding.UTF8);
                 if (result.AbsolutePath != path || string.IsNullOrWhiteSpace(args[query])) { previous = null; continue; }
-                if (args.GetValues(query)?.Length != 1) throw Invalid();
-                if (parameters.Any(p => args[p.Key] != p.Value!.GetValue<string>()))
+                if (args.GetValues(query)?.Length != 1 || session != null && args[query] != session) throw Invalid();
+                session = args[query];
+                if (parameters.Any(p => args.GetValues(p.Key)?.Length != 1 || args[p.Key] != p.Value!.GetValue<string>()))
                 {
                     if (adjusted) throw Invalid();
                     foreach (var p in parameters) args[p.Key] = p.Value!.GetValue<string>();
                     var target = new UriBuilder(result) { Query = args.ToString() }.Uri;
+                    if (target.AbsoluteUri.Length > 4096) throw Invalid();
                     adjusted = true;
                     completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
                     web.Navigate(target.AbsoluteUri);
@@ -189,17 +197,20 @@ internal static class ReverseBrowser
                     continue;
                 }
                 var check = await web.ExecuteScriptAsync($"({Check})({selectors})").WaitAsync(token);
-                if (check == "null" || web.Source != current) { previous = null; continue; }
-                if (check == "-1") throw Invalid();
-                if (previous != current + check) { previous = current + check; continue; }
-                var raw = await web.ExecuteScriptAsync("(() => {const html = document.documentElement.outerHTML; return html.length <= 4194304 ? html : null;})()").WaitAsync(token);
-                if (web.Source != current) { previous = null; continue; }
+                if (id != navigation || web.Source != current || check == "null") { previous = null; continue; }
+                if (current.Length > 4096 || check == "-1") throw Invalid();
+                var state = (id, current, check);
+                if (previous != state) { previous = state; missing = 0; continue; }
+                // 空结果文案可能随语言变化。只将稳定且加载完毕的文档交给插件核验。
+                if (check == "-2" && ++missing < 50) continue;
+                var raw = await web.ExecuteScriptAsync(ReadDocument).WaitAsync(token);
+                if (id != navigation || web.Source != current) { previous = null; continue; }
                 var html = JsonSerializer.Deserialize<string>(raw);
                 if (string.IsNullOrWhiteSpace(html) || Encoding.UTF8.GetByteCount(html) > 4 * 1024 * 1024) throw Invalid();
                 return new JsonObject { ["url"] = current, ["html"] = html };
             }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException && !ct.IsCancellationRequested)
         {
             throw new SourceError("TIMEOUT", "网络请求超时");
         }
@@ -210,6 +221,20 @@ internal static class ReverseBrowser
         }
     }
 
+    private const string ReadDocument = """
+        (() => {
+          const root = document.documentElement;
+          const encoder = new TextEncoder();
+          const fits = html => html.length <= 4194304 && encoder.encode(html).length <= 4194304;
+          const html = root.outerHTML;
+          if (fits(html)) return html;
+          const copy = root.cloneNode(true);
+          copy.querySelectorAll('script,style,noscript,template').forEach(node => node.remove());
+          const compact = copy.outerHTML;
+          return fits(compact) ? compact : null;
+        })()
+        """;
+
     private const string Check = """
         p => {
           if (document.readyState !== 'complete') return null;
@@ -217,7 +242,7 @@ internal static class ReverseBrowser
           try {
             const count = p.result ? document.querySelectorAll(p.result).length : 0;
             if (count) return count;
-            return p.empty && document.querySelector(p.empty)?.innerText?.includes(p.text) ? 0 : null;
+            return p.empty && document.querySelector(p.empty)?.innerText?.includes(p.text) ? 0 : -2;
           } catch { return -1; }
         }
         """;

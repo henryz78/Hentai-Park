@@ -309,6 +309,11 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                         }
                         SettingsDivider()
                     }
+                    SettingsSwitch(prefs.tr("不再提示版本降级"), prefs.ignoreAppDowngrade, !saving,
+                        prefs.tr("当前版本高于正式版时，不再提示安装较低的正式版本。")) {
+                        save { prefs.updateIgnoreAppDowngrade(it) }
+                    }
+                    SettingsDivider()
                     SettingsInset {
                         appUpdateCheck.checkedVersion?.let { Text("HentaiPark v$it", style = MaterialTheme.typography.bodyMedium) }
                         val checking = appUpdateCheck.loading

@@ -43,7 +43,9 @@ impl TranslationState {
     }
 }
 
-// Preserve the original 12-second budget across both Google endpoints.
+// Preserve the original 12-second budget across both Google hosts.  The
+// lightweight /translate_a/t endpoint is the public endpoint currently used
+// by the web translator.
 // Never replay a denied, rate-limited, cancelled or TLS-failed request.
 fn translation_response(
     mut send: impl FnMut(&str, Duration) -> std::result::Result<park_net::Response, park_net::Error>,
@@ -72,9 +74,15 @@ fn translation_text(bytes: &[u8]) -> Result<String> {
     let body: Value = serde_json::from_slice(bytes).map_err(|_| SourceFailure::Unavailable)?;
     let mut text = String::new();
     if let Some(rows) = body[0].as_array() {
-        for row in rows {
-            if let Some(part) = row[0].as_str() {
-                text.push_str(part);
+        // /translate_a/t returns [text, detectedLanguage]. The older
+        // /single response wraps each sentence in another array.
+        if let Some(part) = rows.first().and_then(Value::as_str) {
+            text.push_str(part);
+        } else {
+            for row in rows {
+                if let Some(part) = row[0].as_str() {
+                    text.push_str(part);
+                }
             }
         }
     } else if let Some(rows) = body["sentences"].as_array() {
@@ -139,7 +147,7 @@ impl SourceService {
             .partition("_translation", Purpose::Translation)
             .map_err(|_| SourceFailure::Storage)?;
         let response = translation_response(|host, remaining| {
-            let mut url = Url::parse(&format!("https://{host}/translate_a/single")).unwrap();
+            let mut url = Url::parse(&format!("https://{host}/translate_a/t")).unwrap();
             url.query_pairs_mut().extend_pairs([
                 ("client", "gtx"),
                 ("sl", "auto"),
@@ -223,6 +231,9 @@ mod tests {
     fn translation_parses_google_sentences_and_rejects_error_pages() {
         let array = br#"[[["Good ","a"],[null,null],["morning","b"]]]"#;
         assert_eq!(translation_text(array).unwrap(), "Good morning");
+        // The current public /translate_a/t endpoint returns a flat pair.
+        let flat = "[[\"你好\",\"en\"]]".as_bytes();
+        assert_eq!(translation_text(flat).unwrap(), "你好");
         let object = b"\xef\xbb\xbf)]}'\n{\"sentences\":[{\"trans\":\"Hi\"},{\"trans\":\"!\"}]}";
         assert_eq!(translation_text(object).unwrap(), "Hi!");
         for invalid in ["", "[]", "{}", "<html>error</html>", "[[[null]]]"] {

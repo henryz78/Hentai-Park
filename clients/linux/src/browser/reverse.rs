@@ -10,33 +10,6 @@ fn permitted(url: &Url, domains: &[String]) -> bool {
     park_net::public_https(url) && park_net::authorize(url, domains).is_ok()
 }
 
-fn rules(domains: &[String]) -> Result<glib::Bytes> {
-    let mut filters = vec![json!({"trigger":{"url-filter":".*"},"action":{"type":"block"}})];
-    for raw in domains {
-        let bare = raw.strip_prefix("*.").unwrap_or(raw);
-        if bare.is_empty()
-            || !bare
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
-        {
-            return Err(INVALID);
-        }
-        let domain = bare.replace('.', r"\.");
-        let prefix = if raw.starts_with("*.") {
-            r"[a-z0-9-]+\."
-        } else {
-            r"([a-z0-9-]+\.)*"
-        };
-        let pattern = format!("^https://{prefix}{domain}(:443)?/");
-        filters.push(
-            json!({"trigger":{"url-filter":pattern},"action":{"type":"ignore-previous-rules"}}),
-        );
-    }
-    Ok(glib::Bytes::from_owned(
-        serde_json::to_vec(&filters).map_err(|_| INVALID)?,
-    ))
-}
-
 fn session(host: &Host) -> Result<NetworkSession> {
     let session = NetworkSession::new_ephemeral();
     session.set_persistent_credential_storage_enabled(false);
@@ -98,6 +71,9 @@ fn validate(query: &ReverseQuery) -> Result<Value> {
             return Err(INVALID);
         }
     }
+    if conditions["emptySelector"].is_null() != conditions["emptyText"].is_null() {
+        return Err(INVALID);
+    }
     Ok(conditions)
 }
 
@@ -152,13 +128,16 @@ pub async fn reverse_upload(
                 .downcast_ref::<webkit6::NavigationPolicyDecision>()
                 .and_then(|d| d.navigation_action())
                 .and_then(|nav| nav.request());
-            let valid = request.is_some_and(|req| match req.http_method().as_deref() {
-                Some("GET") => true,
-                Some("POST") => {
-                    req.uri().as_deref() == Some(target.as_str()) && pending.replace(false)
-                }
-                _ => false,
-            });
+            let valid = request
+                .as_ref()
+                .map(|req| match req.http_method().as_deref() {
+                    Some("GET") => true,
+                    Some("POST") => {
+                        req.uri().as_deref() == Some(target.as_str()) && pending.replace(false)
+                    }
+                    _ => false,
+                })
+                .unwrap_or(true);
             if !valid {
                 failed.set(true);
                 decision.ignore();
@@ -182,19 +161,9 @@ pub async fn reverse_upload(
         .running
         .insert(id.clone(), Job { media: None, abort });
     let operation = async {
-        let filter_bytes = rules(&domains)?;
-        let dir = gio::spawn_blocking(tempfile::tempdir)
-            .await
-            .map_err(|_| FAILED)?
-            .map_err(|_| FAILED)?;
-        let store = webkit6::UserContentFilterStore::new(dir.path().to_str().ok_or(FAILED)?);
-        let filter = store
-            .save_future("restricted", &filter_bytes)
+        restrict_resources(&view, &domains)
             .await
             .map_err(|_| INVALID)?;
-        view.user_content_manager()
-            .ok_or(FAILED)?
-            .add_filter(&filter);
         for url in [&home, &upload] {
             for header in cookie_headers(&jar, url).await.map_err(|_| FAILED)? {
                 add_cookie(&temp, url, &header).await.map_err(|_| FAILED)?;
@@ -207,12 +176,15 @@ pub async fn reverse_upload(
         let mut posted = false;
         let mut merged = false;
         let mut previous = None;
+        let mut stable_since = Instant::now();
+        let mut session_id = None;
         loop {
             glib::timeout_future(Duration::from_millis(300)).await;
             if failed.get() || !active() {
                 return Err(FAILED);
             }
             if view.is_loading() {
+                previous = None;
                 continue;
             }
             let raw = view.uri().ok_or(FAILED)?;
@@ -233,16 +205,27 @@ pub async fn reverse_upload(
                 posted = true;
                 continue;
             }
-            if pending.get()
-                || url.path() != path
-                || !url.query_pairs().any(|(k, v)| k == name && !v.is_empty())
-            {
+            let mut ids = url.query_pairs().filter(|(key, _)| key == &name);
+            let Some((_, id)) = ids.next() else {
+                previous = None;
                 continue;
+            };
+            if pending.get() || url.path() != path || id.trim().is_empty() {
+                previous = None;
+                continue;
+            }
+            if ids.next().is_some()
+                || session_id.get_or_insert_with(|| id.to_string()) != id.as_ref()
+            {
+                return Err(INVALID);
             }
             if let Some(params) = conditions["resultParams"].as_object() {
                 if params.iter().any(|(k, v)| {
-                    !url.query_pairs()
-                        .any(|(key, val)| key == *k && Some(val.as_ref()) == v.as_str())
+                    let mut values = url.query_pairs().filter(|(key, _)| key == k);
+                    values
+                        .next()
+                        .is_none_or(|(_, val)| Some(val.as_ref()) != v.as_str())
+                        || values.next().is_some()
                 }) {
                     if merged {
                         return Err(INCOMPLETE);
@@ -275,6 +258,11 @@ pub async fn reverse_upload(
             }
             if previous.as_ref() != Some(&(url.clone(), mark.clone())) {
                 previous = Some((url.clone(), mark));
+                stable_since = Instant::now();
+                continue;
+            }
+            // 未命中声明的文案时，由插件判断稳定文档是否明确表示无结果。
+            if mark == "unmatched" && stable_since.elapsed() < Duration::from_secs(20) {
                 continue;
             }
             let html = evaluate(&view, HTML, &config).await?;
@@ -289,7 +277,7 @@ pub async fn reverse_upload(
     };
     let deadline = async {
         let start = Instant::now();
-        while active() && start.elapsed() < Duration::from_secs(40) {
+        while active() && start.elapsed() < Duration::from_secs(120) {
             glib::timeout_future(Duration::from_millis(80)).await;
         }
     };
@@ -325,14 +313,20 @@ return 'sent';
 const READY: &str = r#"
 const data=JSON.parse(payload);
 if(location.href!==data.page || document.readyState!=='complete') return 'pending';
-if(!data.resultSelector) return 'loaded';
-const links=document.querySelectorAll(data.resultSelector);
+if(!data.resultSelector && !data.emptySelector) return 'loaded';
+const links=data.resultSelector ? document.querySelectorAll(data.resultSelector) : [];
 if(links.length) return JSON.stringify([links.length,links[0].getAttribute('href'),links[links.length-1].getAttribute('href')]);
 if(data.emptySelector && data.emptyText && document.querySelector(data.emptySelector)?.innerText?.includes(data.emptyText)) return 'empty';
-return 'pending';
+return 'unmatched';
 "#;
 const HTML: &str = r#"
 if(location.href!==JSON.parse(payload).page) return '';
-const html=document.documentElement.outerHTML;
-return html.length<=4194304 && new TextEncoder().encode(JSON.stringify({url:location.href,html})).length<=4194304?html:'';
+const root=document.documentElement;
+const fits=html=>html.length<=4194304 && new TextEncoder().encode(JSON.stringify({url:location.href,html})).length<=4194304;
+const html=root.outerHTML;
+if(fits(html)) return html;
+const copy=root.cloneNode(true);
+copy.querySelectorAll('script,style,noscript,template').forEach(node=>node.remove());
+const compact=copy.outerHTML;
+return fits(compact)?compact:'';
 "#;

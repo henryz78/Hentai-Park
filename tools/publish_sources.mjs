@@ -180,6 +180,10 @@ export async function generateIndex({ root = defaultRoot, commit, previousIndex,
       throw new Error(`${key} 的清单 apiVersion 与运行时 API 不一致`);
     }
     versionParts(entry.minAppVersion);
+    if (entry.maxAppVersion !== undefined) {
+      versionParts(entry.maxAppVersion);
+      if (compareVersions(entry.maxAppVersion, entry.minAppVersion) <= 0) throw new Error(`${key} maxAppVersion 必须高于 minAppVersion`);
+    }
     const code = await readUtf8(await scriptPath(sourceRoot, entry.file));
     if (entry.file !== `${key}.js`) throw new Error(`${key} 的文件路径必须匹配 key`);
     const { apiVersion, manifest } = probeScript(runtimeCode, code, entry.file);
@@ -188,6 +192,9 @@ export async function generateIndex({ root = defaultRoot, commit, previousIndex,
     }
     if (manifest.minAppVersion !== entry.minAppVersion) {
       throw new Error(`${entry.file} 注册的 minAppVersion 与清单不一致`);
+    }
+    if ((manifest.maxAppVersion ?? undefined) !== (entry.maxAppVersion ?? undefined)) {
+      throw new Error(`${entry.file} 注册的 maxAppVersion 与清单不一致`);
     }
     const commonDeclarations = [manifest.searchCommonFilters, ...(manifest.feeds || []).map(feed => feed.commonFilters)];
     if (commonDeclarations.some(filters => filters && ('score' in filters || 'favorites' in filters)) &&
@@ -258,6 +265,7 @@ export async function generateIndex({ root = defaultRoot, commit, previousIndex,
       metadataOnly: manifest.metadataOnly,
       url: officialAssetUrl(commit, `assets/sources/${entry.file}`),
       sha256: digest, apiVersion: runtimeApi, minAppVersion: manifest.minAppVersion,
+      ...(manifest.maxAppVersion ? {maxAppVersion: manifest.maxAppVersion} : {}),
     });
   }
   const name = channel === 'metadata' ? 'HentaiPark Metadata' : channel === 'reverse-search' ? 'HentaiPark Reverse Search' : index.name;

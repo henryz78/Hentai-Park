@@ -241,6 +241,41 @@ type SourceFilterDeclaration = {
   options?: Array<{ value: string | number | boolean; label: string }>;
 };
 
+function MultiSourceFilter({ label, options, value, onChange }: {
+  label: string;
+  options: NonNullable<SourceFilterDeclaration['values']>;
+  value: unknown;
+  onChange: (next: unknown[]) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const selected = Array.isArray(value) ? value : [];
+  const term = search.trim().toLowerCase();
+  const visible = options.filter(o => o.label.toLowerCase().includes(term));
+  return (
+    <fieldset className="source-multi-filter">
+      <legend>{label}</legend>
+      {options.length > 8 && (
+        <input type="search" aria-label={t('搜索') + ' · ' + label} placeholder={t('搜索')}
+          value={search} onChange={event => setSearch(event.currentTarget.value)} />
+      )}
+      <div className="multi-pill-group">
+        {visible.length === 0 && <span>{t('暂无内容')}</span>}
+        {visible.map(option => {
+          const active = selected.includes(option.value);
+          return (
+            <button key={JSON.stringify(option.value)} type="button" className={`chip ${active ? 'active' : ''}`}
+              aria-pressed={active} onClick={() => onChange(active
+                ? selected.filter(v => v !== option.value)
+                : [...selected, option.value])}>
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
 function DynamicSourceFilter({
   source,
   scope,
@@ -299,6 +334,10 @@ function DynamicSourceFilter({
       });
     return () => control.abort();
   }, [identity, attempt]);
+
+  if (item.type === 'multi' && ready && !loading && !error) {
+    return <MultiSourceFilter key={identity} label={item.label} options={options} value={value} onChange={onChange} />;
+  }
 
   return (
     <div>
@@ -396,22 +435,26 @@ function SourceFilterFields({
   const [query, setQuery] = useState(!browse && routeApplies ? params.get('q') ?? '' : '');
   const [filterKeyword, setFilterKeyword] = useState(query);
   const { allowSuggestions, recordInput } = useSearchInputPrivacy();
+  const declarations = browse
+    ? selectedFeed?.options ?? []
+    : Array.isArray(manifest.searchFilters)
+      ? (manifest.searchFilters as SourceFilterDeclaration[])
+      : [];
   const [filters, setFilters] = useState<Record<string, unknown>>(() => {
     try {
       const value = JSON.parse(initial.get('filters') ?? '{}');
       if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
       const next = { ...value };
       delete next.common;
+      for (const item of declarations) {
+        const saved = next[item.key];
+        if (item.type === 'multi' && (typeof saved === 'string' || typeof saved === 'number')) next[item.key] = [saved];
+      }
       return next;
     } catch {
       return {};
     }
   });
-  const declarations = browse
-    ? selectedFeed?.options ?? []
-    : Array.isArray(manifest.searchFilters)
-      ? (manifest.searchFilters as SourceFilterDeclaration[])
-      : [];
   const common = browse
     ? selectedFeed?.commonFilters ?? {}
     : manifest.searchCommonFilters && typeof manifest.searchCommonFilters === 'object'
@@ -601,39 +644,9 @@ function SourceFilterFields({
           </label>;
         }
         if (item.type === 'multi') {
-          const currentArr = Array.isArray(value) ? value.map((v) => JSON.stringify(v)) : [];
-          return (
-            <fieldset key={item.key} style={{ flexBasis: '100%', margin: 0 }}>
-              <legend>{item.label}</legend>
-              <div className="multi-pill-group">
-                {options.map((option) => {
-                  const serialized = JSON.stringify(option.value);
-                  const active = currentArr.includes(serialized);
-                  return (
-                    <button
-                      key={serialized}
-                      type="button"
-                      className={`chip ${active ? 'active' : ''}`}
-                      aria-pressed={active}
-                      onClick={() => {
-                        const nextArr = active
-                          ? currentArr.filter((v) => v !== serialized)
-                          : [...currentArr, serialized];
-                        updateValue(
-                          item.key,
-                          nextArr
-                            .map((s) => options.find((cand) => JSON.stringify(cand.value) === s)?.value)
-                            .filter((v) => v !== undefined),
-                        );
-                      }}
-                    >
-                      {option.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </fieldset>
-          );
+          return <MultiSourceFilter key={item.key} label={pluginText(manifest, item.label)}
+            options={options.map(o => ({ ...o, label: pluginText(manifest, o.label) }))} value={value}
+            onChange={next => updateValue(item.key, next)} />;
         }
         return (
           <label key={item.key}>

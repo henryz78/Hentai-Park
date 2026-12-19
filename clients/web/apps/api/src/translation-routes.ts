@@ -32,11 +32,15 @@ export class ContentTranslator {
       this.finish(job,undefined,error);
     }).finally(()=>{this.active--;this.pump();});}}
   private async load(text:string,locale:string,signal?:AbortSignal){
-    const target=new URL('https://translate.googleapis.com/translate_a/single');for(const [key,value]of Object.entries({client:'gtx',sl:'auto',tl:targetCode(locale),dt:'t',q:text}))target.searchParams.set(key,value);
+    const target=new URL('https://translate.googleapis.com/translate_a/t');for(const [key,value]of Object.entries({client:'gtx',sl:'auto',tl:targetCode(locale),dt:'t',q:text}))target.searchParams.set(key,value);
     const response=await this.transfer(target.href,['translate.googleapis.com'],{signal:AbortSignal.any([AbortSignal.timeout(12000),...(signal?[signal]:[])])});if(!response.ok){await response.body?.cancel();throw Object.assign(fail(response.status===429?'RATE_LIMITED':'NETWORK',response.status===429?429:502),{details:{upstreamStatus:response.status,reason:response.status===429?'UPSTREAM_RATE_LIMITED':'UPSTREAM_HTTP'}});}
     const reader=response.body?.getReader(),chunks:Uint8Array[]=[];let size=0;try{if(reader)for(;;){const result=await reader.read();if(result.done)break;size+=result.value.length;if(size>512000)throw fail('PARSE',502);chunks.push(result.value);}}finally{await reader?.cancel().catch(()=>{});}
     let data:unknown;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw fail('PARSE',502);}if(!Array.isArray(data)||!Array.isArray(data[0]))throw fail('PARSE',502);
-    const translated=data[0].map(part=>Array.isArray(part)&&typeof part[0]==='string'?part[0]:'').join('').trim();if(!translated)throw fail('PARSE',502);return translated;
+    const rows = data[0];
+    const translated = (typeof rows[0] === 'string' ? rows[0] :
+      rows.map(part => Array.isArray(part) && typeof part[0] === 'string' ? part[0] : '').join('')).trim();
+    if (!translated) throw fail('PARSE', 502);
+    return translated;
   }
 }
 export function registerTranslationRoutes(router:FastifyInstance,db:DatabaseSync,signal:(request:FastifyRequest)=>AbortSignal|undefined){

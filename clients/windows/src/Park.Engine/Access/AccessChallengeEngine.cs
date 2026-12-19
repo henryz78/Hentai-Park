@@ -304,17 +304,23 @@ public static class AccessChallengeEngine
                 (() => {
                   const token = {{JsonSerializer.Serialize(oneTimeToken)}};
                   const frames = [...document.querySelectorAll('iframe[src^="https://challenges.cloudflare.com/"]')];
-                  if (frames.length !== 1) return null;
-                  const rect = frames[0].getBoundingClientRect();
+                  const frame = frames.find(item => {
+                    const rect = item.getBoundingClientRect();
+                    const style = getComputedStyle(item);
+                    return rect.width >= 40 && rect.height >= 24 &&
+                      style.display !== 'none' && style.visibility !== 'hidden' &&
+                      style.pointerEvents !== 'none' && rect.right > 0 && rect.bottom > 0 &&
+                      rect.left < window.innerWidth && rect.top < window.innerHeight;
+                  });
+                  if (!frame) return null;
+                  const rect = frame.getBoundingClientRect();
                   if (rect.width < 40 || rect.height < 24) return null;
                   const x = rect.left + Math.min(34, rect.width * 0.18);
                   const y = rect.top + rect.height * 0.5;
-                  const hit = document.elementFromPoint(x, y);
-                  if (hit !== frames[0]) return null;
                   return {
                     token,
                     url: location.href,
-                    frame: frames[0].src,
+                    frame: frame.src,
                     width: window.innerWidth,
                     height: window.innerHeight,
                     x,

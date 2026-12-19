@@ -101,6 +101,7 @@ internal object AndroidSources {
         val replacement = SourceService.newWithBrowser(
             context.filesDir.path, context.cacheDir.path, script, proxy, certs, nextBrowser
         )
+        replacement.setAppVersion(context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty())
         try {
             replacement.setSiteDnsFallback(siteDnsFallback(context))
             val index = context.assets.open("sources/index.json").bufferedReader().use { it.readText() }
@@ -696,6 +697,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             }
             override fun onPageFinished(view: WebView, url: String) {
                 if (url != view.url || entries[entry.key] !== entry) return
+                refreshChallengeInput(view)
                 entry.documentStatuses[documentKey(url)]?.let { entry.documentStatus = it }
                 if (entry.refreshing && !entry.loading) {
                     if (view.url != url) return

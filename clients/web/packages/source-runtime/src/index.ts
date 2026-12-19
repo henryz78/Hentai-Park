@@ -58,6 +58,7 @@ export function legacyInvocation(manifest: PluginManifest, method: string, param
   const path = method==='albumChunk'?'subscription.mediaChunk':method === 'subscription' ? 'subscription.posts'
     : method === 'album' ? 'subscription.media'
     : method === 'subscriptionUpdates' ? 'updateSubscriptions.check' : method === 'rankings' ? (value.queryOptions === true ? 'rankingOptions' : 'ranking') : method;
+  if (method === 'reverseSearchMore') return { path, args: [params, { batchSize: 20 }] };
   if (Array.isArray(value.args)) return { path, args: value.args };
   let args: unknown[];
   switch (method) {

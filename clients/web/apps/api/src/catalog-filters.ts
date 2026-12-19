@@ -1,10 +1,15 @@
-import type { CommonFilters } from '@hentai-park/source-contract';
+import type { CommonFilters, PluginSetting } from '@hentai-park/source-contract';
 
 type Values = Record<string, unknown>;
 const invalid = () => Object.assign(new Error('BAD_REQUEST'), { code: 'BAD_REQUEST', statusCode: 400, publicError: true, causeCategory: 'validation', retryable: false });
 
-export function normalizeFilters(input: Values | undefined, declaration: CommonFilters | undefined): { filters: Values; common?: Values } {
+export function normalizeFilters(input: Values | undefined, declaration: CommonFilters | undefined, options?: PluginSetting[]): { filters: Values; common?: Values } {
   const filters = { ...input };
+  // Older clients persisted a single choice for dynamic multi filters.
+  for (const option of options ?? []) {
+    const value = filters[option.key];
+    if (option.type === 'multi' && (typeof value === 'string' || typeof value === 'number')) filters[option.key] = [value];
+  }
   const common = filters.common;
   delete filters.common;
   if (common === undefined) return { filters };

@@ -269,6 +269,7 @@ import SwiftUI
   @Environment(\.dismiss) private var dismiss
   @State private var active: String?
   @State private var choices: [SiteFilterQuery: [PluginOption.Choice]] = [:]
+  @State private var searches: [String: String] = [:]
   @State private var expiry: [SiteFilterQuery: Date] = [:]
   @State private var busy = false
   @State private var failed = false
@@ -358,7 +359,13 @@ import SwiftUI
                 }, tr: tr) { row in pick(option, row, remote: true) }.id(request)
               }
             } else if let options = option.values, !options.isEmpty {
-              ForEach(options, id: \.value) { pick(option, $0, remote: false) }
+              if options.count > 8 {
+                TextField(tr("搜索"), text: Binding(get: { searches[option.key] ?? "" },
+                  set: { searches[option.key] = $0 }))
+              }
+              let term = searches[option.key] ?? ""
+              ForEach(options.filter { term.isEmpty || localize($0.label).localizedCaseInsensitiveContains(term) },
+                      id: \.value) { pick(option, $0, remote: false) }
             } else if option.type == "switch" {
               Toggle(label, isOn: Binding(get: { values[option.key] == .flag(true) }, set: { change(option, .flag($0)) }))
             } else if option.type != "select" && option.type != "multi" {
@@ -423,6 +430,7 @@ import SwiftUI
   let tr: (String) -> String
   @ViewBuilder let choice: (PluginOption.Choice) -> Choice
   @State private var rows: [PluginOption.Choice]?
+  @State private var search = ""
   @State private var failed = false
   @State private var attempt = 0
 
@@ -430,7 +438,9 @@ import SwiftUI
     Group {
       if let rows {
         if rows.isEmpty { Text(tr("暂无内容")) }
-        ForEach(rows, id: \.value) { choice($0) }
+        if rows.count > 8 { TextField(tr("搜索"), text: $search) }
+        ForEach(rows.filter { search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) },
+                id: \.value) { choice($0) }
       } else if failed { Button(tr("重试")) { attempt += 1 } }
       else { ProgressView() }
     }.task(id: attempt) {

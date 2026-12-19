@@ -88,8 +88,8 @@
 
   async function pixiItems(source, slugs, filters, limit = slugs.length) {
     const entries = [];
-    for (let start = 0; start < slugs.length && entries.length < limit; start += 3) {
-      const batch = await Promise.all(slugs.slice(start, start + 3).map(async slug => {
+    for (let start = 0; start < slugs.length && entries.length < limit; start += 6) {
+      const batch = await Promise.all(slugs.slice(start, start + 6).map(async slug => {
         try {
           const post = await pixiLoadPost(source, slug);
           const entry = allowed(source, post, filters) && item(post);

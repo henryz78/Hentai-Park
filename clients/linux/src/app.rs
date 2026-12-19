@@ -307,6 +307,9 @@ async fn initialize() -> Result<App, ()> {
         )
         .map_err(|_| ())?;
         service
+            .set_app_version(env!("CARGO_PKG_VERSION").to_owned())
+            .map_err(|_| ())?;
+        service
             .load_bundled_plugins(index, Box::new(Scripts(sources)), Request::new())
             .map_err(|_| ())?;
         Ok((service, script))

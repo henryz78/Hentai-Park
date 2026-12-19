@@ -774,6 +774,7 @@
     return {
       apiVersion: def.apiVersion || API_VERSION,
       minAppVersion: def.minAppVersion,
+      maxAppVersion: def.maxAppVersion,
       key: def.key,
       name: def.name,
       version: def.version || '0.0.0',

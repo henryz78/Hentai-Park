@@ -73,6 +73,7 @@
   "正在检查软件更新…": "Checking app updates…",
   "发现软件新版本": "New app version available",
   "当前版本：{current}，最新版本：{latest}": "Current version: {current}, latest version: {latest}",
+  "查看另一个版本 {version} 的差异": "View differences for the other version {version}",
   "前往下载": "Open download page",
   "稍后": "Later",
   "发现 {count} 个插件更新": "{count} plugin updates available",
@@ -2234,5 +2235,7 @@
   "确认应用锁 PIN": "Confirm app lock PIN",
   "应用锁需要设置 PIN": "Set an app lock PIN first",
   "后台自动锁定（秒）": "Background auto-lock (seconds)",
-  "PIN 不正确": "Incorrect PIN"
+  "PIN 不正确": "Incorrect PIN",
+  "不再提示版本降级": "Stop downgrade reminders",
+  "当前版本高于正式版时，不再提示安装较低的正式版本。": "When your installed version is newer than the stable release, do not suggest installing the older stable release."
 }

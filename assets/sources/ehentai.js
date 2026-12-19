@@ -90,7 +90,7 @@ Park.register({
   },
   key: 'ehentai',
   name: 'E-Hentai',
-  version: '0.0.24', minAppVersion: '0.13.6',
+  version: '0.0.26', minAppVersion: '0.13.6',
   type: 'comic',
   category: 'doujin',
   color: '#9C2A2A',
@@ -446,12 +446,15 @@ Park.register({
     return groups;
   },
 
-  toItem(meta) {
+  toItem(meta, base = this.base) {
     const groups = this.tagGroups(meta.tags);
     const lang = (groups.language || []).find((l) => l !== 'translated' && l !== 'rewrite') || '';
     const cat = this.CATEGORY_LABELS[meta.category] || [meta.category, '#777777'];
     return {
-      id: `${meta.gid}/${meta.token}`,
+      // Keep the origin with every list item.  The user can change the site
+      // setting between loading a list and opening its detail page, and a
+      // bare gid/token would then be resolved against the new origin.
+      id: `${base}/g/${meta.gid}/${meta.token}/`,
       title: Park.html.unescape(meta.title),
       subtitle: Park.html.unescape(meta.title_jpn || ''),
       authors: (groups.artist || []).concat(groups.group || []),
@@ -464,6 +467,7 @@ Park.register({
       badgeColor: cat[1],
       uploaded: Park.utils.formatDate(meta.posted),
       tags: (meta.tags || []).map(String),
+      url: `${base}/g/${meta.gid}/${meta.token}/`,
     };
   },
 
@@ -727,7 +731,7 @@ Park.register({
     const [metas, state] = await Promise.all([this.gdata([[gid, token]], base), this.galleryPage(gid, token, 0, base)]);
     const meta = metas[0];
     if (!meta) throw Park.error('NOT_FOUND', '画廊不存在或已被删除');
-    const item = this.toItem(meta);
+    const item = this.toItem(meta, base);
     const groups = this.tagGroups(meta.tags);
     const known = new Set(this.NAMESPACES.map(([ns]) => ns));
     const tags = this.NAMESPACES.filter(([ns]) => groups[ns])

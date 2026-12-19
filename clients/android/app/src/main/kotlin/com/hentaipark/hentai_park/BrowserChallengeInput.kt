@@ -47,24 +47,34 @@ private const val challengeScript = """
       }
     };
     visit(document);
-    if (budget <= 0 || frames.length !== 1) return null;
-    const frame = frames[0], r = frame.getBoundingClientRect();
-    for (let node = frame; node; node = node.parentElement || node.getRootNode().host) {
-      const style = getComputedStyle(node);
-      if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) === 0) return null;
+    if (budget <= 0) return null;
+    // Cloudflare may keep more than one challenge iframe in the document
+    // while replacing the widget.  Select the visible, correctly sized frame
+    // that actually receives a hit instead of requiring exactly one iframe.
+    let selected = null;
+    for (const frame of frames) {
+      const r = frame.getBoundingClientRect();
+      if (r.width < 290 || r.width > 310 || r.height < 60 || r.height > 85 ||
+          r.x < 0 || r.y < 0 || r.right > innerWidth || r.bottom > innerHeight) continue;
+      let visible = true;
+      for (let node = frame; node; node = node.parentElement || node.getRootNode().host) {
+        const style = getComputedStyle(node);
+        if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) === 0) { visible = false; break; }
+      }
+      if (!visible) continue;
+      const x = r.x + 28, y = r.y + r.height / 2;
+      let root = document, hit;
+      for (let depth = 0; depth <= 32; depth++) {
+        hit = root.elementFromPoint(x, y);
+        if (!hit) break;
+        const shadow = roots.get(hit) || hit.shadowRoot;
+        if (!shadow) break;
+        root = shadow;
+      }
+      if (hit === frame) { selected = {frame, r, x, y}; break; }
     }
-    if (r.width < 290 || r.width > 310 || r.height < 60 || r.height > 85 ||
-        r.x < 0 || r.y < 0 || r.right > innerWidth || r.bottom > innerHeight) return null;
-    const x = r.x + 28, y = r.y + r.height / 2;
-    let root = document, hit;
-    for (let depth = 0; depth <= 32; depth++) {
-      hit = root.elementFromPoint(x, y);
-      if (!hit) return null;
-      const shadow = roots.get(hit) || hit.shadowRoot;
-      if (!shadow) break;
-      root = shadow;
-    }
-    if (hit !== frame) return null;
+    if (!selected) return null;
+    const {frame, r, x, y} = selected;
     if (take) { attempts++; lastInput = performance.now(); }
     return {token: attemptToken, url: location.href, frame: frame.src, x, y,
       width: innerWidth, height: innerHeight};
@@ -82,6 +92,12 @@ internal fun installChallengeInput(view: WebView) {
     }
 }
 
+internal fun refreshChallengeInput(view: WebView) {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        view.evaluateJavascript(challengeScript, null)
+    }
+}
+
 private fun challengeDocumentAddress(value: String): String? = runCatching {
     val uri = Uri.parse(value)
     if (!uri.scheme.equals("https", true) || uri.host.isNullOrBlank() ||
@@ -95,7 +111,6 @@ private fun challengeDocumentAddress(value: String): String? = runCatching {
 }.getOrNull()
 
 internal fun observeChallengeInput(view: WebView, url: String, current: () -> Boolean) {
-    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
     val documentAddress = challengeDocumentAddress(url) ?: return
     val handler = Handler(Looper.getMainLooper())
     // Ordinary browser pages are also handled by this shared transport. Keep

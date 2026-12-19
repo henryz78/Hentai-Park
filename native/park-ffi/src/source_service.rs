@@ -192,6 +192,7 @@ impl From<park_runtime::Error> for SourceFailure {
             park_runtime::Error::Dns => Self::Dns,
             park_runtime::Error::Limit => Self::Limit,
             park_runtime::Error::Config => Self::Configuration,
+            park_runtime::Error::Incompatible => Self::Unsupported,
             park_runtime::Error::Script => Self::Parse,
             _ => Self::Unavailable,
         }
@@ -211,6 +212,11 @@ pub trait TavernOutput: Send + Sync {
 
 #[uniffi::export]
 impl SourceService {
+    pub fn set_app_version(&self, version: String) -> Result<()> {
+        self.catalog
+            .set_compatibility(&version, plugins::api())
+            .map_err(Into::into)
+    }
     pub fn tavern_models(
         &self,
         base: String,

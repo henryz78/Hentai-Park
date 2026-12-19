@@ -57,7 +57,7 @@ internal static class BrowserRead
         SourceCookieStore cookies, SourceManifest source, Uri target, int timeoutMs,
         IReadOnlyDictionary<string, string>? imageHeaders, CancellationToken ct, bool followPageRedirects = false,
         bool readDocument = false, bool head = false,
-        Func<ParkHttpResponse, CoreWebView2CookieManager, CancellationToken, Task<bool>>? pendingGate = null, AgeGateRule? passive = null)
+        Func<ParkHttpResponse, CoreWebView2CookieManager, CancellationToken, Task<bool>>? pendingGate = null, AgeGateRule? passive = null, bool allowChallenge = false)
     {
         using var session = CancellationTokenSource.CreateLinkedTokenSource(ct, cookies.Session(source.Key));
         if (passive != null)
@@ -72,19 +72,20 @@ internal static class BrowserRead
 
         Task<ParkHttpResponse?> RunAsync(AgeGateRule? gate, int budget) =>
             RunControllerAsync(env, parent, cookies, source, target, budget, imageHeaders, session.Token,
-                followPageRedirects, readDocument, head, pendingGate, gate);
+                followPageRedirects, readDocument, head, pendingGate, gate, allowChallenge && passive == null);
     }
 
     private static async Task<ParkHttpResponse?> RunControllerAsync(CoreWebView2Environment env, nint parent,
         SourceCookieStore cookies, SourceManifest source, Uri target, int timeoutMs,
         IReadOnlyDictionary<string, string>? imageHeaders, CancellationToken session, bool followPageRedirects,
         bool readDocument, bool head,
-        Func<ParkHttpResponse, CoreWebView2CookieManager, CancellationToken, Task<bool>>? pendingGate, AgeGateRule? passive)
+        Func<ParkHttpResponse, CoreWebView2CookieManager, CancellationToken, Task<bool>>? pendingGate, AgeGateRule? passive, bool allowChallenge)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(session);
-        if (imageHeaders == null) timeout.CancelAfter(timeoutMs);
+        if (imageHeaders == null) timeout.CancelAfter(allowChallenge ? Math.Min(45_000, timeoutMs + 25_000) : timeoutMs);
         var token = timeout.Token;
         CoreWebView2Controller? controller = null;
+        CoreWebView2CompositionController? compositionController = null;
         bool entered = false;
         try
         {
@@ -102,11 +103,21 @@ internal static class BrowserRead
             var options = env.CreateCoreWebView2ControllerOptions();
             options.ProfileName = "read_" + Guid.NewGuid().ToString("N");
             options.IsInPrivateModeEnabled = true;
-            controller = await PrivateBrowser.CreateAsync(env, parent, options, token);
-            // Collapsed WebView2 controllers suspend page layout and visibility callbacks.
-            // Keep only the isolated confirmation document rendering outside the client area.
-            controller.Bounds = passive == null ? System.Drawing.Rectangle.Empty : new System.Drawing.Rectangle(-1024, -768, 1024, 768);
-            controller.IsVisible = passive != null;
+            if (allowChallenge && site && !image && !head)
+            {
+                compositionController = await PrivateBrowser.CreateCompositionAsync(env, parent, options, token);
+                controller = compositionController;
+                // Keep a real composition surface. The host window itself is moved off-screen,
+                // while a non-negative local bounds rectangle is required for hit testing.
+                controller.Bounds = new System.Drawing.Rectangle(0, 0, 1024, 768);
+                controller.IsVisible = true;
+            }
+            else
+            {
+                controller = await PrivateBrowser.CreateAsync(env, parent, options, token);
+                controller.Bounds = passive == null ? System.Drawing.Rectangle.Empty : new System.Drawing.Rectangle(-1024, -768, 1024, 768);
+                controller.IsVisible = passive != null;
+            }
             token.ThrowIfCancellationRequested();
             var web = controller.CoreWebView2;
             if (!web.Profile.IsInPrivateModeEnabled || web.Profile.ProfileName != options.ProfileName)
@@ -166,23 +177,66 @@ internal static class BrowserRead
                 finally { web.NavigationStarting -= CancelNavigation; }
                 return null;
             }
+            ParkHttpResponse? firstDocument = null;
             if (readDocument && site && !image)
-                return await FinishAsync(await ReadDocumentAsync(web, env, target, followPageRedirects, token));
+            {
+                firstDocument = await ReadDocumentAsync(web, env, target, followPageRedirects, token);
+                if (!allowChallenge || firstDocument.FinalUrl != target.AbsoluteUri || !AccessChallengeEngine.IsCloudflareChallenge(firstDocument.Status, firstDocument.Headers, firstDocument.Body))
+                    return await FinishAsync(firstDocument);
+                web.Settings.IsScriptEnabled = true;
+            }
             // 只有本地文档发起一次 fetch。首次页面读取允许同源跳转，图片和验证重读禁止跳转。
             var document = target.GetLeftPart(UriPartial.Authority) + "/.park-read";
             var follow = followPageRedirects && !image;
             int sent = 0;
-            web.NavigationStarting += (_, e) => e.Cancel = e.Uri != document;
-            web.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            var recovering = false;
+            var reading = false;
+            var recovery = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var challengeLoaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            ulong? navigation = null;
+            int navigations = 0;
+            bool loaded = false;
+            Task<ParkHttpResponse>? recoveredDocument = null;
+            web.NavigationStarting += (_, e) =>
+            {
+                if (!recovering)
+                {
+                    e.Cancel = e.Uri != document;
+                    return;
+                }
+                loaded = false;
+                recoveredDocument = null;
+                if (token.IsCancellationRequested || e.Uri != target.AbsoluteUri || ++navigations > 5)
+                {
+                    e.Cancel = true;
+                    recovery.TrySetResult(false);
+                    return;
+                }
+                navigation = e.NavigationId;
+            };
+            web.FrameNavigationStarting += (_, e) => e.Cancel = !recovering || !ChallengeOrigin(e.Uri);
+            web.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
             web.WebResourceRequested += (_, e) =>
             {
+                if (recovering)
+                {
+                    var url = e.Request.Uri;
+                    var provider = ChallengeOrigin(url);
+                    var same = IsSameOrigin(target, url);
+                    var challengePath = same && new Uri(url).AbsolutePath.StartsWith("/cdn-cgi/challenge-platform/", StringComparison.Ordinal);
+                    if (!token.IsCancellationRequested && (provider || same) &&
+                        (e.Request.Method == "GET" || e.Request.Method == "POST" && (provider || challengePath))) return;
+                    e.Response = env.CreateWebResourceResponse(Stream.Null, 403, "Forbidden", "");
+                    return;
+                }
                 if (e.ResourceContext == CoreWebView2WebResourceContext.Document && e.Request.Uri == document)
                 {
                     e.Response = env.CreateWebResourceResponse(new MemoryStream("<!doctype html><title></title>"u8.ToArray()),
                         200, "OK", "Content-Type: text/html\r\nContent-Security-Policy: default-src 'none'; connect-src 'self'");
                     return;
                 }
-                if (!token.IsCancellationRequested && e.Request.Method == (head ? "HEAD" : "GET") &&
+                if (reading && !token.IsCancellationRequested &&
+                    e.Request.Method == (head ? "HEAD" : "GET") &&
                     (sent == 0 ? e.Request.Uri == target.AbsoluteUri :
                         follow && sent <= 5 && e.ResourceContext is CoreWebView2WebResourceContext.Fetch or CoreWebView2WebResourceContext.XmlHttpRequest &&
                         IsSameOrigin(target, e.Request.Uri)))
@@ -196,35 +250,111 @@ internal static class BrowserRead
                 }
                 e.Response = env.CreateWebResourceResponse(Stream.Null, 403, "Forbidden", "");
             };
+            if (firstDocument != null)
+            {
+                web.WebResourceResponseReceived += (_, e) =>
+                {
+                    if (recovering && navigation != null && e.Request.Method == "GET" &&
+                        e.Request.Uri == target.AbsoluteUri && e.Response.StatusCode == 200)
+                        recoveredDocument ??= DocumentResponseAsync(web, e, target.AbsoluteUri, token);
+                };
+            }
             var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var result = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            web.NavigationCompleted += (_, e) => ready.TrySetResult(e.IsSuccess && web.Source == document);
+            web.NavigationCompleted += (_, e) =>
+            {
+                if (recovering)
+                {
+                    if (navigation != e.NavigationId) return;
+                    if (web.Source == target.AbsoluteUri && e.HttpStatusCode is 403 or 429 or 503)
+                        challengeLoaded.TrySetResult(true);
+                    loaded = e.IsSuccess && e.HttpStatusCode == 200 && web.Source == target.AbsoluteUri;
+                    if (loaded || e.HttpStatusCode is not (403 or 429 or 503)) recovery.TrySetResult(loaded);
+                }
+                else ready.TrySetResult(e.IsSuccess && web.Source == document);
+            };
             web.WebMessageReceived += (_, e) =>
             {
-                if (e.Source == document) result.TrySetResult(e.WebMessageAsJson);
+                if (reading && e.Source == document && web.Source == document)
+                    result.TrySetResult(e.WebMessageAsJson);
             };
-            web.Navigate(document);
-            if (!await ready.Task.WaitAsync(token)) throw new SourceError("NETWORK", "网络请求失败");
-            var args = JsonSerializer.Serialize(new
+            async Task<ParkHttpResponse> ReadOnceAsync()
             {
-                url = target.AbsoluteUri, site, image, head, follow, limit = image ? ImagePipeline.MaxImageBytes : 24 * 1024 * 1024
-            });
-            await web.ExecuteScriptAsync($"({ReadScript})({args})").WaitAsync(token);
-            using var json = JsonDocument.Parse(await result.Task.WaitAsync(token));
-            var data = json.RootElement;
-            if (data.TryGetProperty("oversized", out _)) throw new SourceError("BLOCKED", "响应体积超过安全上限");
-            if (sent == 0 || !data.TryGetProperty("status", out var status)) throw new SourceError("NETWORK", "网络请求失败");
-            var final = follow ? data.GetProperty("url").GetString() : target.AbsoluteUri;
-            if (!IsSameOrigin(target, final)) throw new SourceError("BLOCKED", "访问受限");
-            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                web.Navigate(document);
+                if (!await ready.Task.WaitAsync(token)) throw new SourceError("NETWORK", "网络请求失败");
+                var args = JsonSerializer.Serialize(new
+                {
+                    url = target.AbsoluteUri, site, image, head, follow, limit = image ? ImagePipeline.MaxImageBytes : 24 * 1024 * 1024
+                });
+                reading = true;
+                await web.ExecuteScriptAsync($"({ReadScript})({args})").WaitAsync(token);
+                using var json = JsonDocument.Parse(await result.Task.WaitAsync(token));
+                reading = false;
+                var data = json.RootElement;
+                if (data.TryGetProperty("oversized", out _)) throw new SourceError("BLOCKED", "响应体积超过安全上限");
+                if (sent == 0 || !data.TryGetProperty("status", out var status)) throw new SourceError("NETWORK", "网络请求失败");
+                var final = follow ? data.GetProperty("url").GetString() : target.AbsoluteUri;
+                if (!IsSameOrigin(target, final)) throw new SourceError("BLOCKED", "访问受限");
+                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["content-type"] = data.GetProperty("type").GetString() ?? "",
+                    ["cf-mitigated"] = data.GetProperty("challenge").GetString() ?? ""
+                };
+                return new ParkHttpResponse(status.GetInt32(), headers, data.GetProperty("body").GetString() ?? "", final!)
+                {
+                    UserAgent = web.Settings.UserAgent
+                };
+            }
+
+            var response = firstDocument ?? await ReadOnceAsync();
+            if (allowChallenge && site && !image && !head && response.FinalUrl == target.AbsoluteUri &&
+                !SiteVerification.IsFirewallBlocked(response.Status, response.Body) &&
+                AccessChallengeEngine.IsCloudflareChallenge(response.Status, response.Headers, response.Body))
             {
-                ["content-type"] = data.GetProperty("type").GetString() ?? "",
-                ["cf-mitigated"] = data.GetProperty("challenge").GetString() ?? ""
-            };
-            return await FinishAsync(new ParkHttpResponse(status.GetInt32(), headers, data.GetProperty("body").GetString() ?? "", final!)
-            {
-                UserAgent = web.Settings.UserAgent
-            });
+                // 保留原始验证响应，等待超时或再次遇到验证时仍可打开原站。
+                web.Settings.IsWebMessageEnabled = false;
+                web.Settings.AreDefaultScriptDialogsEnabled = false;
+                web.IsMuted = true;
+                controller.Bounds = new System.Drawing.Rectangle(0, 0, 1024, 768);
+                controller.IsVisible = true;
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+                wait.CancelAfter(TimeSpan.FromSeconds(22));
+                bool Current() => loaded && !token.IsCancellationRequested && web.Source == target.AbsoluteUri;
+                try
+                {
+                    await PublicAddressValidator.ResolveValidatedAddressesAsync("challenges.cloudflare.com", allowFakeIp: true, wait.Token);
+                    recovering = true;
+                    web.Navigate(target.AbsoluteUri);
+                    if (compositionController != null)
+                    {
+                        await challengeLoaded.Task.WaitAsync(wait.Token);
+                        if (!await AccessChallengeEngine.TrySolveTurnstileOffscreenAsync(
+                                compositionController, target.AbsoluteUri, 1024, 768, wait.Token))
+                            return response;
+                    }
+                    if (!await recovery.Task.WaitAsync(wait.Token) || !Current() ||
+                        !await AccessChallengeEngine.IsStablePageAsync(web, null, source.Domains, Current, wait.Token) || !Current())
+                        return response;
+                }
+                catch (OperationCanceledException) when (!session.IsCancellationRequested) { return response; }
+                if (firstDocument != null)
+                {
+                    // 直接取本次原地址导航的真实 HTML 响应，不再以 fetch 重发文档请求。
+                    if (recoveredDocument == null) return response;
+                    var page = await recoveredDocument.WaitAsync(token);
+                    if (!Current() || string.IsNullOrWhiteSpace(page.Body)) return response;
+                    recovering = false;
+                    return await FinishAsync(page);
+                }
+                recovering = false;
+                follow = false;
+                ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                sent = 0;
+                web.Settings.IsWebMessageEnabled = true;
+                response = await ReadOnceAsync();
+            }
+            return await FinishAsync(response);
         }
         catch (Exception error) when (error is TimeoutException || error is OperationCanceledException && !session.IsCancellationRequested)
         {
@@ -250,6 +380,10 @@ internal static class BrowserRead
         return prefix.Length == 3 && prefix[0] == '/' && char.IsAsciiLetterLower(prefix[1]) &&
             char.IsAsciiLetterLower(prefix[2]) ? resource : original;
     }
+
+    private static bool ChallengeOrigin(string address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme == "https" &&
+        uri.UserInfo.Length == 0 && uri.IsDefaultPort && uri.IdnHost == "challenges.cloudflare.com";
 
     internal static bool IsSameOrigin(Uri target, string? address) =>
         Uri.TryCreate(address, UriKind.Absolute, out var next) && next.Scheme == "https" && next.IsDefaultPort &&
@@ -340,6 +474,36 @@ internal static class BrowserRead
         throw failure ?? new SourceError("CONFIRM_REQUIRED", "站点验证暂未完成");
     }
 
+    private static async Task<ParkHttpResponse> DocumentResponseAsync(CoreWebView2 web,
+        CoreWebView2WebResourceResponseReceivedEventArgs e, string final, CancellationToken token)
+    {
+        var status = e.Response.StatusCode;
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in new[] { "content-type", "cf-mitigated" })
+            if (e.Response.Headers.Contains(name)) headers[name] = e.Response.Headers.GetHeader(name);
+        var mime = headers.GetValueOrDefault("content-type")?.Split(';', 2)[0].Trim();
+        if (status is >= 200 and < 300 && !string.Equals(mime, "text/html", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(mime, "application/xhtml+xml", StringComparison.OrdinalIgnoreCase))
+            throw new SourceError("BLOCKED", "访问受限");
+        const int limit = 24 * 1024 * 1024;
+        if (e.Response.Headers.Contains("content-length") &&
+            long.TryParse(e.Response.Headers.GetHeader("content-length"), out var length) && length > limit)
+            throw new SourceError("BLOCKED", "响应体积超过安全上限");
+        using var stream = await e.Response.GetContentAsync().WaitAsync(token);
+        if (stream == null) throw new InvalidDataException();
+        using var data = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, token)) > 0)
+        {
+            if (data.Length + read > limit) throw new SourceError("BLOCKED", "响应体积超过安全上限");
+            data.Write(buffer, 0, read);
+        }
+        token.ThrowIfCancellationRequested();
+        return new ParkHttpResponse(status, headers, System.Text.Encoding.UTF8.GetString(data.GetBuffer(), 0, (int)data.Length), final)
+            { UserAgent = web.Settings.UserAgent };
+    }
+
     private static async Task<ParkHttpResponse> ReadDocumentAsync(CoreWebView2 web, CoreWebView2Environment env,
         Uri target, bool follow, CancellationToken token)
     {
@@ -354,7 +518,7 @@ internal static class BrowserRead
         int redirects = 0;
         bool requested = false;
         bool reading = false;
-        web.NavigationStarting += (_, e) =>
+        void NavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
         {
             if (reading || token.IsCancellationRequested || !IsSameOrigin(target, e.Uri) ||
                 (navigation == null ? e.Uri != target.AbsoluteUri : !follow || e.NavigationId != navigation || !e.IsRedirected || ++redirects > 5))
@@ -366,10 +530,9 @@ internal static class BrowserRead
             navigation = e.NavigationId;
             address = new Uri(e.Uri);
             requested = false;
-        };
-        web.FrameNavigationStarting += (_, e) => e.Cancel = true;
-        web.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
-        web.WebResourceRequested += (_, e) =>
+        }
+        void FrameNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e) => e.Cancel = true;
+        void WebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
         {
             if (!token.IsCancellationRequested && navigation != null && !requested &&
                 e.ResourceContext == CoreWebView2WebResourceContext.Document && e.Request.Method == "GET" &&
@@ -379,8 +542,8 @@ internal static class BrowserRead
                 return;
             }
             e.Response = env.CreateWebResourceResponse(Stream.Null, 403, "Forbidden", "");
-        };
-        web.WebResourceResponseReceived += async (_, e) =>
+        }
+        async void WebResourceResponseReceived(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
         {
             if (reading || !requested || token.IsCancellationRequested || response.Task.IsCompleted || e.Request.Uri != address.AbsoluteUri ||
                 e.Request.Method != "GET" || e.Response.StatusCode is 301 or 302 or 303 or 307 or 308) return;
@@ -389,43 +552,37 @@ internal static class BrowserRead
             try
             {
                 var final = address.AbsoluteUri;
-                var status = e.Response.StatusCode;
-                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var name in new[] { "content-type", "cf-mitigated" })
-                    if (e.Response.Headers.Contains(name)) headers[name] = e.Response.Headers.GetHeader(name);
-                var mime = headers.GetValueOrDefault("content-type")?.Split(';', 2)[0].Trim();
-                if (status is >= 200 and < 300 && !string.Equals(mime, "text/html", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(mime, "application/xhtml+xml", StringComparison.OrdinalIgnoreCase))
-                    throw new SourceError("BLOCKED", "访问受限");
-                const int limit = 24 * 1024 * 1024;
-                if (e.Response.Headers.Contains("content-length") &&
-                    long.TryParse(e.Response.Headers.GetHeader("content-length"), out var length) && length > limit)
-                    throw new SourceError("BLOCKED", "响应体积超过安全上限");
-                using var stream = await e.Response.GetContentAsync();
-                if (stream == null) throw new InvalidDataException();
-                using var data = new MemoryStream();
-                var buffer = new byte[64 * 1024];
-                int read;
-                while ((read = await stream.ReadAsync(buffer, token)) > 0)
-                {
-                    if (data.Length + read > limit) throw new SourceError("BLOCKED", "响应体积超过安全上限");
-                    data.Write(buffer, 0, read);
-                }
-                token.ThrowIfCancellationRequested();
-                if (final != address.AbsoluteUri) return;
-                response.TrySetResult(new ParkHttpResponse(status, headers, System.Text.Encoding.UTF8.GetString(data.GetBuffer(), 0, (int)data.Length), final)
-                    { UserAgent = web.Settings.UserAgent });
+                var page = await DocumentResponseAsync(web, e, final, token);
+                if (final == address.AbsoluteUri) response.TrySetResult(page);
             }
             catch (SourceError error) { response.TrySetException(error); }
             catch (Exception) { response.TrySetException(new SourceError("NETWORK", "网络请求失败")); }
-        };
-        web.NavigationCompleted += (_, e) =>
+        }
+        void NavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
         {
             if (e.NavigationId == navigation && !e.IsSuccess && e.HttpStatusCode == 0)
                 response.TrySetException(new SourceError("NETWORK", "网络请求失败"));
-        };
-        web.Navigate(target.AbsoluteUri);
-        return await response.Task.WaitAsync(token);
+        }
+        web.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+        web.NavigationStarting += NavigationStarting;
+        web.FrameNavigationStarting += FrameNavigationStarting;
+        web.WebResourceRequested += WebResourceRequested;
+        web.WebResourceResponseReceived += WebResourceResponseReceived;
+        web.NavigationCompleted += NavigationCompleted;
+        try
+        {
+            web.Navigate(target.AbsoluteUri);
+            return await response.Task.WaitAsync(token);
+        }
+        finally
+        {
+            web.NavigationStarting -= NavigationStarting;
+            web.FrameNavigationStarting -= FrameNavigationStarting;
+            web.WebResourceRequested -= WebResourceRequested;
+            web.WebResourceResponseReceived -= WebResourceResponseReceived;
+            web.NavigationCompleted -= NavigationCompleted;
+            web.RemoveWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+        }
     }
 
     // 按解压后的流式字节数限制响应，不依赖可能缺失或不准确的 Content-Length。

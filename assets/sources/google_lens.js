@@ -1,5 +1,5 @@
 Park.register({
-  key: 'google_lens', name: '谷歌智能镜头', version: '0.0.12', minAppVersion: '0.9.2', apiVersion: 2,
+  key: 'google_lens', name: '谷歌智能镜头', version: '0.0.13', minAppVersion: '0.9.2', apiVersion: 2,
   type: 'comic', category: 'other', reverseSearchCategory: 'general', homepage: 'https://lens.google.com/',
   description: '综合图片反搜；在应用内浏览器上传并查找完全匹配出处',
   domains: ['google.com'], network: { vpnHint: true },
@@ -17,7 +17,10 @@ Park.register({
       url: 'https://www.google.com/?hl=en',
       uploadUrl: 'https://lens.google.com/v3/upload?hl=en&re=df&stcs=' + Date.now() + '&vpw=1920&vph=1080&ep=subb',
       fileField: 'encoded_image', resultPath: '/search', resultQuery: 'vsrid',
-      resultParams: { udm: '48', hl: 'en' },
+      // Keep the mode selected by the upload response.  Replacing it with a
+      // fixed udm value turns the Lens result into an ordinary Google search
+      // on current Google endpoints.  Only pin the language parameter.
+      resultParams: { hl: 'en' },
       resultSelector: '#rso a[href], #search a[href^="/goto?"], #search a[href^="/url?"], #search a[href^="/imgres?"], #search a[href^="http"]',
       emptySelector: 'body', emptyText: 'No matches for your search',
     } };

@@ -16,6 +16,8 @@ pub enum Error {
     Script,
     #[error("CONFIG")]
     Config,
+    #[error("INCOMPATIBLE")]
+    Incompatible,
     #[error("UNSUPPORTED")]
     Unsupported,
     #[error("NETWORK")]

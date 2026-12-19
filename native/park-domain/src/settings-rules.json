@@ -7,6 +7,7 @@
   "appLockAfter": {"choices": [0, 60, 300, 900]},
   "askCategoryOnFavorite": "bool",
   "autoAppUpdates": "bool",
+  "ignoreAppDowngrade": "bool",
   "autoBackupHours": {"choices": [0, 12, 24, 72, 168]},
   "autoBackupKeep": {"choices": [1, 2, 3, 5, 10]},
   "autoDownloadNew": "bool",

@@ -5,9 +5,11 @@ use sha2::{Digest, Sha256};
 use std::{fs, io::Write};
 
 const LATEST: &str = "https://api.github.com/repos/twobirdsfly/Hentai-Park/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/twobirdsfly/Hentai-Park/releases?per_page=100";
 #[derive(Object)]
 pub struct AppRelease {
     release: Release,
+    latest: Option<Release>,
     host: Arc<RouteHost>,
 }
 #[uniffi::export(callback_interface)]
@@ -39,6 +41,7 @@ impl SourceService {
     pub fn check_app_release(
         &self,
         current: String,
+        manual: bool,
         call: Arc<Request>,
     ) -> Result<Option<Arc<AppRelease>>> {
         let session = self
@@ -46,44 +49,108 @@ impl SourceService {
             .sessions
             .partition("_updates", Purpose::Repository)
             .map_err(net)?;
-        let mut req = request(Url::parse(LATEST).unwrap(), false);
-        req.headers
-            .insert("accept", "application/vnd.github+json".parse().unwrap());
-        let response = self
-            .routes
-            .runtime
-            .block_on(self.routes.transport.execute(
-                &session,
-                &["api.github.com".into()],
-                req,
-                4 * 1024 * 1024,
-                Duration::from_secs(15),
-                &call.cancelled,
-            ))
-            .map_err(net)?;
-        if response.status.as_u16() == 404 {
-            return Ok(None);
-        }
-        if response.status.as_u16() != 200 {
-            return Err(SourceFailure::Unavailable);
-        }
-        let doc: Value =
-            serde_json::from_slice(&response.body).map_err(|_| SourceFailure::Unsupported)?;
-        let release = Release::parse(&doc, &current).map_err(|_| SourceFailure::Unsupported)?;
-        Ok(release.map(|release| {
-            Arc::new(AppRelease {
+        let fetch = |url: &str| -> Result<Value> {
+            let mut req = request(
+                Url::parse(url).map_err(|_| SourceFailure::Unsupported)?,
+                false,
+            );
+            req.headers
+                .insert("accept", "application/vnd.github+json".parse().unwrap());
+            let response = self
+                .routes
+                .runtime
+                .block_on(self.routes.transport.execute(
+                    &session,
+                    &["api.github.com".into()],
+                    req,
+                    8 * 1024 * 1024,
+                    Duration::from_secs(15),
+                    &call.cancelled,
+                ))
+                .map_err(net)?;
+            if response.status.as_u16() == 404 {
+                return Ok(Value::Null);
+            }
+            if response.status.as_u16() != 200 {
+                return Err(SourceFailure::Unavailable);
+            }
+            serde_json::from_slice(&response.body).map_err(|_| SourceFailure::Unsupported)
+        };
+        let latest_doc = fetch(LATEST)?;
+        if !manual {
+            let Some(release) =
+                Release::parse(&latest_doc, &current).map_err(|_| SourceFailure::Unsupported)?
+            else {
+                return Ok(None);
+            };
+            return Ok(Some(Arc::new(AppRelease {
                 release,
+                latest: None,
                 host: self.routes.clone(),
-            })
-        }))
+            })));
+        }
+        let releases_doc = fetch(RELEASES)?;
+        let latest =
+            Release::parse_any(&latest_doc, &current).map_err(|_| SourceFailure::Unsupported)?;
+        let mut highest = None;
+        let rows = releases_doc.as_array().ok_or(SourceFailure::Unsupported)?;
+        for row in rows {
+            if let Some(candidate) =
+                Release::parse_any(row, &current).map_err(|_| SourceFailure::Unsupported)?
+            {
+                if highest
+                    .as_ref()
+                    .is_none_or(|old: &Release| candidate.compare_version(old).is_gt())
+                {
+                    highest = Some(candidate);
+                }
+            }
+        }
+        let current_version = current.split('+').next().unwrap_or(&current);
+        // Android pre-release builds carry a build suffix (for example
+        // `0.17.3+94`) even when the Git tag itself is stable.
+        let current_pre = current_version.contains('-') || current.contains('+');
+        let is_candidate = |candidate: &Release| {
+            candidate.version != current_version && (!candidate.downgrade || current_pre)
+        };
+        let highest = highest.filter(is_candidate);
+        let latest = latest.filter(is_candidate);
+        let Some(primary) = [highest, latest.clone()]
+            .into_iter()
+            .flatten()
+            .max_by(|a, b| a.compare_version(b))
+        else {
+            return Ok(None);
+        };
+        let alternate = latest.filter(|candidate| candidate.version != primary.version);
+        Ok(Some(Arc::new(AppRelease {
+            release: primary,
+            latest: alternate,
+            host: self.routes.clone(),
+        })))
     }
 }
 #[uniffi::export]
 impl AppRelease {
     pub fn description(&self, chinese: bool, abis: Vec<String>) -> String {
         let release = &self.release;
+        let describe = |release: &Release| {
+            json!({"version":release.version,"url":release.url,
+            "notes":release.localized_notes(chinese),"downgrade":release.downgrade,
+            "prerelease":release.prerelease,"size":release.apk(&abis).map(|a|a.size)})
+        };
         json!({"version":release.version,"url":release.url,"notes":release.localized_notes(chinese),"downgrade":release.downgrade,
-            "size":release.apk(&abis).map(|a|a.size)}).to_string()
+            "prerelease":release.prerelease,"size":release.apk(&abis).map(|a|a.size),
+            "latest":self.latest.as_ref().map(describe)}).to_string()
+    }
+    pub fn latest(&self) -> Option<Arc<AppRelease>> {
+        self.latest.clone().map(|release| {
+            Arc::new(AppRelease {
+                release,
+                latest: Some(self.release.clone()),
+                host: self.host.clone(),
+            })
+        })
     }
     pub fn prepare_apk(
         &self,

@@ -136,7 +136,7 @@
     {
       "key": "pixibb",
       "name": "PixiBB",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "comic",
       "category": "gallery",
       "file": "pixibb.js",
@@ -216,7 +216,7 @@
     {
       "key": "ehentai",
       "name": "E-Hentai",
-      "version": "0.0.24",
+      "version": "0.0.26",
       "type": "comic",
       "category": "doujin",
       "file": "ehentai.js",
@@ -726,7 +726,7 @@
     {
       "key": "google_lens",
       "name": "谷歌智能镜头",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "comic",
       "category": "other",
       "reverseSearchCategory": "general",
@@ -748,7 +748,7 @@
     {
       "key": "baidu",
       "name": "百度",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "type": "comic",
       "category": "other",
       "reverseSearchCategory": "general",

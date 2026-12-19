@@ -1,5 +1,6 @@
 // 将请求参数交给相应站点并缓存读取结果与游标。失败页只在内存中传递验证上下文。
 // 待恢复的站点账号和配置与宿主文件共享卷外密钥，按字段及站点隔离。
+import { isDeepStrictEqual } from 'node:util';
 import {volumeKey} from './data-key.js';
 import { matchLinks } from './link-patterns.js';
 // 站点验证的内部地址标记只随失败传递，在 API 边界换成当前会话的临时标识。
@@ -70,6 +71,17 @@ function retainFailedPage(error: unknown, cursor: { expires: number } | undefine
   throw error;
 }
 
+type ReverseCursor = {
+  source: string;
+  sessionId: string;
+  artifact: string;
+  pending: Row[];
+  continuation?: unknown;
+  identities: string[];
+  expires: number;
+  result?: { items: Row[]; page: { limit: number; nextCursor: string | null }; sources: Row[] };
+};
+
 export class SourceCatalog {
   private readonly detailThumbnails=new Map<string,Row[]>();
   private readonly detailImages=new Map<string,Array<{url:string;thumbnail?:string}>>();
@@ -83,7 +95,7 @@ export class SourceCatalog {
   private readonly covers=new Map<string,{url:string;expires:number}>();
   private readonly voiceCursors=new Map<string,{source:string;workId:string;directoryId:string;page:number;offset:number;upstream?:string;pending:Row[];hasNext:boolean;expires:number;limit:number;artifact:string;result?:Record<string,unknown>}>();
   private readonly requests=new SharedRequests<Row>();
-  private readonly reverseCursors = new Map<string,{source:string;sessionId:string;artifact:string;pending:Row[];continuation?:unknown;expires:number;result?:{items:Row[];page:{limit:number;nextCursor:string|null};sources:Row[]}}>();
+  private readonly reverseCursors = new Map<string, ReverseCursor>();
   private readonly restoringPrivate = new Map<string,Promise<void>>();
   private readonly coverAuthorizations = new Map<string, string>();
   private readonly authorizations = new Map<string, { source: string; resourceKey: string; sessionId: string; artifact:string;coverKey?:string;url: string|undefined; domains: string[]; expires: number; hls?:InlineHls;mediaContext?:string;scope?:'session';playlist?:boolean;attachment?:MediaAttachment;issued?:boolean;image?:boolean;cachedToken?:string;cachedTokenExpires?:number;candidates?:MediaCandidate[]; refresh?: (signal?:AbortSignal) => Promise<string|{url:string;hls?:InlineHls;mediaContext?:string}> }>();
@@ -116,7 +128,8 @@ export class SourceCatalog {
     active.throwIfAborted();
     const capability=operationCapability(method);if(!capability||record.manifest.capabilities?.[capability] !== true) throw fail('UNSUPPORTED', 422);
     const searchDeadlineAt = method === 'search' || method === 'metadataSearch' ? deadlineAt : undefined;
-    const timeoutMs = deadlineAt === undefined || searchDeadlineAt !== undefined ? 30_000 : Math.max(1, deadlineAt - Date.now());
+    const operationTimeout = method === 'reverseSearch' || method === 'reverseSearchMore' ? 120_000 : 30_000;
+    const timeoutMs = deadlineAt === undefined || searchDeadlineAt !== undefined ? operationTimeout : Math.max(1, deadlineAt - Date.now());
     try { const result=await this.host.invoke(record.manifest, record.packagePath, method, params, { signal:active, timeoutMs, searchDeadlineAt });active.throwIfAborted();if(this.registered(source).packagePath!==record.packagePath)throw fail('CONFIG',409);return result; }
     catch (error) {
       active.throwIfAborted();
@@ -411,7 +424,7 @@ export class SourceCatalog {
   }
   async browse(input:{source:string;feed?:string;link?:string;filters?:Record<string,unknown>;cursor?:string;limit:number},signal?:AbortSignal) {
     const manifest=this.manifest(input.source);if(!manifest.capabilities?.feed)throw fail('UNSUPPORTED',422);const key=input.feed??manifest.defaultFeed??manifest.feeds?.[0]?.key;
-    const feed=manifest.feeds?.find(value=>value.key===key);if(!key||(manifest.feeds?.length&&!feed))throw fail('BAD_REQUEST',400);const {filters,common}=normalizeFilters(input.filters,feed?.commonFilters);
+    const feed=manifest.feeds?.find(value=>value.key===key);if(!key||(manifest.feeds?.length&&!feed))throw fail('BAD_REQUEST',400);const {filters,common}=normalizeFilters(input.filters,feed?.commonFilters,feed?.options);
     if(input.link){let url:URL;try{url=new URL(input.link);}catch{throw fail('BAD_REQUEST',400);}if(url.protocol!=='https:'||url.username||url.password||url.port||!manifest.domains.some(d=>url.hostname===d||url.hostname.endsWith('.'+d)))throw fail('BAD_REQUEST',400);}
     const fingerprint=createHash('sha256').update(JSON.stringify(['feed',input.link,input.source,manifest.version,this.registered(input.source).packagePath,key,filters,common,input.limit])).digest('hex');
     const budget = 20_000, deadlineAt = Date.now() + budget;
@@ -494,7 +507,7 @@ export class SourceCatalog {
     const maxRounds = prior?.retry ? 1 : 20;
     let rounds=0;while(state.pending.length<input.limit&&state.sources.some(value=>!value.done)&&rounds++<maxRounds){
       const batch:Array<SearchState['sources'][number]>=[];for(let scanned=0;scanned<state.sources.length&&batch.length<4;scanned++){const index=state.turn++%state.sources.length;const value=state.sources[index]!;if(!value.done)batch.push(value);}
-      const results=await Promise.all(batch.map(async entry=>{try{const manifest=this.manifest(entry.source);const {filters,common}=normalizeFilters(input.filters,manifest.searchCommonFilters);
+      const results=await Promise.all(batch.map(async entry=>{try{const manifest=this.manifest(entry.source);const {filters,common}=normalizeFilters(input.filters,manifest.searchCommonFilters,manifest.searchFilters);
         const method = (input.scope === 'metadata' && !manifest.metadataOnly) || !manifest.capabilities?.search ? 'metadataSearch' : 'search';
         const context=method==='metadataSearch' && input.category ? {category:input.category} : {};
         const rawResult=await this.invoke(entry.source,method,{keyword:entry.keyword,scope:input.scope,...context,page:entry.page,cursor:entry.cursor,filters,...(common===undefined?{}:{common})},active,searchDeadlineAt);const raw=Array.isArray(rawResult)?{items:rawResult,hasNext:false}:object(rawResult);const items=Array.isArray(raw.items)?raw.items:Array.isArray(raw.sections)?raw.sections.flatMap(section=>object(section).items??[]):undefined;if(!items||items.length>10000)throw fail('PARSE');entry.done=raw.hasNext!==true;entry.page++;entry.cursor=typeof raw.cursor==='string'?raw.cursor:undefined;return {entry,items,locator:{method,params:{keyword:entry.keyword,scope:input.scope,filters,...(common===undefined?{}:{common})}}};}catch(error){if(signal?.aborted)throw error;entry.done=true;return {entry,error};}}));
@@ -817,7 +830,7 @@ export class SourceCatalog {
   }
   async random(source:string,filters:Row,_sessionId:string,signal?:AbortSignal){
     const manifest=this.manifest(source);
-    const normalized=normalizeFilters(filters,manifest.searchCommonFilters);
+    const normalized=normalizeFilters(filters,manifest.searchCommonFilters,manifest.searchFilters);
     const raw=await this.invoke(source,'random',{filters:normalized.filters,...(normalized.common?{common:normalized.common}:{})},signal);
     const reference=typeof raw==='number' && Number.isSafeInteger(raw) ? String(raw) : typeof raw==='string' ? raw : object(raw).id;
     const id=contentText(reference,4096);
@@ -976,7 +989,11 @@ export class SourceCatalog {
   }
   private reverseMatch(source:string,raw:unknown,sessionId:string):Row {
     const value=object(raw);const title=text(value.title,'title');const result:Row={source,title};
-    for(const key of ['keyword','description'])if(value[key]!==undefined)result[key]=text(value[key],key,key==='keyword'?512:8192);
+    for (const key of ['keyword', 'description']) {
+      const field = value[key];
+      if (field == null || field === '') continue;
+      result[key] = text(field, key, key === 'keyword' ? 512 : 8192);
+    }
     if(value.url!==undefined){const url=new URL(text(value.url,'url',8192));if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.port||url.hostname==='localhost'||url.hostname.endsWith('.local'))throw fail('PARSE');result.url=url.toString();}
     if(!result.keyword&&!result.url)throw fail('PARSE');
     if(value.similarity!==undefined){if(typeof value.similarity!=='number'||!Number.isFinite(value.similarity)||value.similarity<0||value.similarity>100)throw fail('PARSE');result.similarity=value.similarity;}
@@ -985,12 +1002,47 @@ export class SourceCatalog {
   }
   async reverseSearch(body:Row,sessionId:string,signal?:AbortSignal) {
     for(const [key,value]of this.reverseCursors)if(value.expires<Date.now())this.reverseCursors.delete(key);
-    let state:{source:string;sessionId:string;artifact:string;pending:Row[];continuation?:unknown;expires:number;result?:{items:Row[];page:{limit:number;nextCursor:string|null};sources:Row[]}};
-    const parse=(source:string,raw:unknown)=>{const value=Array.isArray(raw)?{matches:raw}:object(raw);if(!Array.isArray(value.matches)||value.matches.length>1000)throw fail('PARSE');return {pending:value.matches.map(item=>this.reverseMatch(source,item,sessionId)),continuation:value.continuation};};
-    if(body.cursor!==undefined){const prior=this.reverseCursors.get(String(body.cursor));if(!prior||prior.sessionId!==sessionId||prior.artifact!==this.registered(prior.source).packagePath)throw fail('BAD_REQUEST',400);if(prior.result)return prior.result;state={...prior,pending:[...prior.pending]};if(!state.pending.length&&state.continuation!==undefined){const next=parse(state.source,await this.invoke(state.source,'reverseSearchMore',state.continuation,signal));state.pending=next.pending;state.continuation=next.continuation;}}
+    let state: ReverseCursor;
+    const parse = (source: string, raw: unknown, previous: string[] = []) => {
+      const value = Array.isArray(raw) ? { matches: raw } : object(raw);
+      if (!Array.isArray(value.matches) || value.matches.length > 1000 ||
+          value.matches.length < previous.length) throw fail('PARSE');
+      // 分批续载返回累计结果，校验已显示部分的顺序，仅为新增项创建媒体授权。
+      const identities = value.matches.map(item => {
+        const row = object(item);
+        return JSON.stringify([row.url, row.keyword]);
+      });
+      if (previous.some((key, index) => identities[index] !== key)) throw fail('PARSE');
+      const pending = value.matches.slice(previous.length).map(item => this.reverseMatch(source, item, sessionId));
+      return { pending, identities, continuation: value.continuation };
+    };
+    const cursor = body.cursor === undefined ? undefined : String(body.cursor);
+    if (cursor !== undefined) {
+      const prior = this.reverseCursors.get(cursor);
+      if (!prior || prior.sessionId !== sessionId ||
+          prior.artifact !== this.registered(prior.source).packagePath) throw fail('BAD_REQUEST', 400);
+      if (prior.result) return prior.result;
+      state = { ...prior, pending: [...prior.pending] };
+      if (!state.pending.length && state.continuation !== undefined) {
+        const raw = await this.invoke(state.source, 'reverseSearchMore', state.continuation, signal);
+        if (this.reverseCursors.get(cursor) !== prior || prior.expires <= Date.now()) throw fail('BAD_REQUEST', 400);
+        if (prior.result) return prior.result;
+        const next = parse(state.source, raw, state.identities);
+        if (isDeepStrictEqual(next.continuation, state.continuation)) throw fail('PARSE');
+        Object.assign(state, next);
+      }
+    }
     else {const source=text(body.source,'source',100);if(!isSourceKey(source))throw fail('BAD_REQUEST',400);this.registered(source);let raw=await this.invoke(source,'reverseSearch',{base64:body.contentBase64,mimeType:body.mimeType},signal);if(raw&&typeof raw==='object'&&!Array.isArray(raw)&&(raw as Row).browser){if(!this.browser||!this.host.finishReverseSearch)throw fail('SOURCE_HOST_UNAVAILABLE',503);const manifest=this.manifest(source);const id=this.browser.create({domains:manifest.domains,navigationDomains:manifest.domains,frameDomains:manifest.domains});try{const session=this.browser.get(id);if(this.host.browserCookies)await session.setCookies(await this.host.browserCookies(source));const page=await session.reverseSearch((raw as Row).browser as ReverseSearchDescriptor,{base64:String(body.contentBase64),mimeType:String(body.mimeType)},signal);if(this.host.setCookies)await this.host.setCookies(source,await session.cookies());raw=await this.host.finishReverseSearch(source,page,{signal,timeoutMs:30000});}catch(error){const code=(error as {code?:string}).code??'BROWSER_ERROR';throw fail(code,code==='TIMEOUT'?504:code==='CANCELLED'?499:502);}finally{await this.browser.cancel(id);}}state={source,sessionId,artifact:this.registered(source).packagePath,...parse(source,raw),expires:Date.now()+10*60_000};}
     const items=state.pending.splice(0,20);let nextCursor:string|null=null;if(state.pending.length||state.continuation!==undefined){if(this.reverseCursors.size>=1000)throw fail('RATE_LIMITED',429);nextCursor=randomBytes(24).toString('base64url');this.reverseCursors.set(nextCursor,state);}
-    const result={items,page:{limit:20,nextCursor},sources:[{source:state.source,status:'ready'}]};if(body.cursor!==undefined)this.reverseCursors.get(String(body.cursor))!.result=result;return result;
+    const result={items,page:{limit:20,nextCursor},sources:[{source:state.source,status:'ready'}]};
+    if (cursor !== undefined) {
+      const prior = this.reverseCursors.get(cursor)!;
+      prior.result = result;
+      prior.pending = [];
+      prior.identities = [];
+      delete prior.continuation;
+    }
+    return result;
   }
 
 }

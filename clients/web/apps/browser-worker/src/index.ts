@@ -114,6 +114,7 @@ export interface BrowserRoute {
     method(): string;
     postData(): string | null;
     postDataBuffer(): Buffer | null;
+    requestIdentity?: symbol;
     redirectCount?(): number;
     redirectedFrom?(): {
       url(): string;
@@ -197,6 +198,7 @@ export class BrowserSession {
   private context?: BrowserContext;
   private page?: BrowserPage;
   private reverseSearchActive = false;
+  private pendingUpload?: { url: string; identity?: symbol };
   private webVideoActive = false;
   private confirmationActive = false;
   private requests = new Set<AbortController>();
@@ -278,6 +280,16 @@ export class BrowserSession {
         } catch {}
 
         try {
+          if (this.reverseSearchActive && !['GET', 'HEAD'].includes(request.method())) {
+            const upload = this.pendingUpload;
+            if (request.method() !== 'POST' || !upload || request.url() !== upload.url ||
+                !request.isNavigationRequest() || request.frame().parentFrame() || request.redirectedFrom?.() ||
+                (upload.identity !== undefined && upload.identity !== request.requestIdentity)) {
+              throw new BrowserWorkerError('BLOCKED', 'unexpected reverse search submission');
+            }
+            if (request.requestIdentity === undefined) this.pendingUpload = undefined;
+            else upload.identity = request.requestIdentity;
+          }
           const publicMedia =
             this.webVideoActive &&
             this.manifest.sessionMedia &&
@@ -704,10 +716,13 @@ export class BrowserSession {
           if (!page.uploadImage || !page.waitResultUrl || !page.waitReverseSearchResult || !page.readHtml) {
             throw new BrowserWorkerError('ENVIRONMENT', 'browser reverse search operations are unavailable');
           }
+          this.pendingUpload = { url: new URL(descriptor.uploadUrl).href };
           await page.uploadImage({ uploadUrl: descriptor.uploadUrl, fileField: descriptor.fileField, image });
           await page.waitResultUrl(descriptor.resultPath, descriptor.resultQuery);
           let result = await checkUrl(page.url(), this.manifest.domains, this.lookup);
-          if (result.pathname !== descriptor.resultPath || !result.searchParams.get(descriptor.resultQuery)?.trim()) {
+          this.pendingUpload = undefined;
+          const ids = result.searchParams.getAll(descriptor.resultQuery);
+          if (result.pathname !== descriptor.resultPath || ids.length !== 1 || !ids[0]?.trim()) {
             throw new BrowserWorkerError('BROWSER_ERROR', 'reverse search result URL does not match');
           }
           const merged = new URL(result);
@@ -718,8 +733,10 @@ export class BrowserSession {
           }
           if (
             result.pathname !== descriptor.resultPath ||
-            !result.searchParams.get(descriptor.resultQuery)?.trim() ||
-            Object.entries(descriptor.resultParams ?? {}).some(([key, value]) => result.searchParams.get(key) !== value)
+            result.searchParams.getAll(descriptor.resultQuery).length !== 1 ||
+            result.searchParams.get(descriptor.resultQuery) !== ids[0] ||
+            Object.entries(descriptor.resultParams ?? {}).some(([key, value]) =>
+              result.searchParams.getAll(key).length !== 1 || result.searchParams.get(key) !== value)
           ) {
             throw new BrowserWorkerError('BROWSER_ERROR', 'reverse search result parameters were lost');
           }
@@ -731,16 +748,17 @@ export class BrowserSession {
           const finalUrl = await checkUrl(page.url(), this.manifest.domains, this.lookup);
           if (
             finalUrl.pathname !== descriptor.resultPath ||
-            !finalUrl.searchParams.get(descriptor.resultQuery)?.trim() ||
-            finalUrl.searchParams.get(descriptor.resultQuery) !== result.searchParams.get(descriptor.resultQuery) ||
-            Object.entries(descriptor.resultParams ?? {}).some(([key, value]) => finalUrl.searchParams.get(key) !== value)
+            finalUrl.searchParams.getAll(descriptor.resultQuery).length !== 1 ||
+            finalUrl.searchParams.get(descriptor.resultQuery) !== ids[0] ||
+            Object.entries(descriptor.resultParams ?? {}).some(([key, value]) =>
+              finalUrl.searchParams.getAll(key).length !== 1 || finalUrl.searchParams.get(key) !== value)
           ) {
             throw new BrowserWorkerError('BROWSER_ERROR', 'reverse search result changed during read');
           }
           return { url: finalUrl.href, html };
         },
         signal,
-        40000,
+        120000,
       );
     } catch (error) {
       this.state = signal?.aborted ? 'cancelled' : 'failed';
@@ -1062,15 +1080,16 @@ export async function playwrightFactory(options: PlaywrightOptions = {}): Promis
           },
           waitResultUrl: (path, query) =>
             page.waitForURL((url) => url.pathname === path && Boolean(url.searchParams.get(query)?.trim()), {
-              timeout: 25000,
+              timeout: 60000,
               waitUntil: 'domcontentloaded',
             }),
           async waitReverseSearchResult(condition) {
             let previous = '';
             let stableSince = 0;
-            const deadline = Date.now() + 25000;
+            const deadline = Date.now() + 60000;
             while (Date.now() < deadline) {
               const snapshot = await page.evaluate(({ resultSelector, emptySelector, emptyText }) => {
+                if (document.readyState !== 'complete') return { ready: false, key: '' };
                 if (resultSelector) {
                   const nodes = document.querySelectorAll(resultSelector);
                   const links = Array.from(nodes).filter(
@@ -1094,13 +1113,14 @@ export async function playwrightFactory(options: PlaywrightOptions = {}): Promis
                     return { ready: true, key: JSON.stringify({ kind: 'empty', text: text.slice(0, 4096) }) };
                   }
                 }
-                return { ready: false, key: '' };
+                // Only the source parser can distinguish a localized empty page from invalid markup.
+                return { ready: false, key: JSON.stringify([location.href, performance.timeOrigin]) };
               }, condition);
-              if (snapshot.ready) {
+              if (snapshot.key) {
                 if (snapshot.key !== previous) {
                   previous = snapshot.key;
                   stableSince = Date.now();
-                } else if (Date.now() - stableSince >= 500) {
+                } else if (Date.now() - stableSince >= (snapshot.ready ? 500 : 20000)) {
                   return;
                 }
               } else {
@@ -1114,9 +1134,15 @@ export async function playwrightFactory(options: PlaywrightOptions = {}): Promis
           async readHtml() {
             return page.evaluate(() => {
               if (!document.documentElement) throw Error('result document is missing');
+              const encoder = new TextEncoder();
+              const fits = (html: string) => html.length <= 4194304 && encoder.encode(html).byteLength <= 4194304;
               const html = '<!doctype html>' + document.documentElement.outerHTML;
-              if (new TextEncoder().encode(html).byteLength > 4 * 1024 * 1024) throw Error('result document exceeds limit');
-              return html;
+              if (fits(html)) return html;
+              const copy = document.documentElement.cloneNode(true) as Element;
+              copy.querySelectorAll('script,style,noscript,template').forEach((node) => node.remove());
+              const compact = '<!doctype html>' + copy.outerHTML;
+              if (!fits(compact)) throw Error('result document exceeds limit');
+              return compact;
             }, undefined);
           },
           async confirmation(declaration, expectedUrl, act) {

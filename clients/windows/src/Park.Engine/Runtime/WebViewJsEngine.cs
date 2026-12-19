@@ -968,7 +968,8 @@ internal sealed class IsolatedSourceRuntime : IAsyncDisposable
             var document = payload.TryGetProperty("document", out var flag) && flag.ValueKind == JsonValueKind.True;
             return BrowserRead.GetAsync(_env, _controller!.ParentWindow, _cookies, Manifest, target, timeout, null, cancellation, follow,
                 document, payload.TryGetProperty("method", out var verb) &&
-                    string.Equals(verb.GetString(), "HEAD", StringComparison.OrdinalIgnoreCase), PendingGateAsync, passive);
+                    string.Equals(verb.GetString(), "HEAD", StringComparison.OrdinalIgnoreCase), PendingGateAsync, passive,
+                allowChallenge: inspect && scope is { Replaying: false, Resume: null, ReadMethod: "GET" });
         }
         ParkHttpResponse resp;
         if (scope?.Resume?.BrowserFallback == true)
