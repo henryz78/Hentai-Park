@@ -3,7 +3,7 @@ Park.register({
   i18n: {
     "zh-Hant": {"成人美图画廊，支持评分排序、搜索与原图": "成人美圖畫廊，支援評分排序、搜尋與原圖"}, ja: {"成人美图画廊，支持评分排序、搜索与原图": "成人イラストギャラリー。評価順・検索・原寸画像に対応"}, ko: {"成人美图画廊，支持评分排序、搜索与原图": "성인 이미지 갤러리, 점수순 정렬·검색·원본 이미지 지원"}, en: {"成人美图画廊，支持评分排序、搜索与原图": "Adult image gallery with score sorting, search and originals"}, es: {"成人美图画廊，支持评分排序、搜索与原图": "Galería de imágenes para adultos con puntuación, búsqueda y originales"}, ru: {"成人美图画廊，支持评分排序、搜索与原图": "Галерея изображений для взрослых с рейтингом, поиском и оригиналами"}, ar: {"成人美图画廊，支持评分排序、搜索与原图": "معرض صور للبالغين مع الترتيب والبحث والصور الأصلية"},
   },
-  key: 'gelbooru', name: 'Gelbooru', version: '0.0.14', minAppVersion: '0.10.5', type: 'comic', category: 'illustration', language: 'en', color: '#657b83',
+  key: 'gelbooru', name: 'Gelbooru', version: '0.0.15', minAppVersion: '0.10.5', type: 'comic', category: 'illustration', language: 'en', color: '#657b83',
   homepage: 'https://gelbooru.com/', description: '成人美图画廊，支持评分排序、搜索与原图', domains: ['gelbooru.com'], network: {mode: 'native', vpnHint: true},
   imageHeaders: {Referer: 'https://gelbooru.com/'},
   idPattern: '^\\d{1,12}$', defaultFeed: 'popular', feeds: [{key: 'popular', label: '热门', commonFilters: {score: {range: true}}, options: [
@@ -46,10 +46,44 @@ Park.register({
     return {doc: Park.html.parse(r.body), url: u, page};
   },
   cards(doc) { const out = [], seen = new Set(); for (const a of doc.querySelectorAll('a[href*="page=post"][href*="s=view"][href*="id="]')) { const u = this.siteUrl(a.getAttribute('href')), id = u && u.searchParams.get('id'), img = a.querySelector('img'); if (!id || !img || seen.has(id)) continue; const src = img.getAttribute('src') || img.getAttribute('data-src') || '', cover = this.siteUrl(src); if (!cover) continue; seen.add(id); out.push({id, title: this.shortTitle(img.getAttribute('alt'), id), cover: cover.href, coverAspect: Number(img.getAttribute('width')) && Number(img.getAttribute('height')) ? Number(img.getAttribute('width')) / Number(img.getAttribute('height')) : 1, url: 'https://gelbooru.com/index.php?page=post&s=view&id=' + id}); } return out; },
-  // 没有结果时站点会明确显示 “Nobody here but us chickens!”；既无作品卡片又无此提示，说明页面结构变了，不能当作空结果。
-  cardsOrEmpty(doc) { const items = this.cards(doc); if (!items.length && !/Nobody here but us chickens/i.test(Park.html.text(doc.body))) throw Park.error('PARSE', '作品资料无效'); return items; },
-  async feed(key, req) { if (key !== 'popular') throw Park.error('CONFIG', '未知热门列表'); const x = await this.page(req), items = this.cardsOrEmpty(x.doc); return {items, page: x.page, hasNext: items.length >= this.PAGE_SIZE, cursor: x.page + 1}; },
-  async search(req) { const q = String(req?.keyword || '').trim(), x = await this.page(req, q), items = this.cardsOrEmpty(x.doc); return {items, page: x.page, hasNext: items.length >= this.PAGE_SIZE}; },
+  more(doc, page, count) {
+    const pager = doc.querySelector('#paginator');
+    if (!pager) return count >= this.PAGE_SIZE;
+    return [...pager.querySelectorAll('a[href]')].some(a => {
+      const u = this.siteUrl(a.getAttribute('href'));
+      return u?.searchParams.get('page') === 'post' && u.searchParams.get('s') === 'list' &&
+        Number(u.searchParams.get('pid')) === page * this.PAGE_SIZE;
+    });
+  },
+  async feed(key, req) {
+    if (key !== 'popular') throw Park.error('CONFIG', '未知列表');
+    const {doc, page} = await this.page(req), items = this.cards(doc);
+    // 热门页为空说明页面结构变了，不能当作空结果。
+    if (!items.length && !/Nobody here/i.test(Park.html.text(doc.querySelector('body')))) throw Park.error('PARSE', '媒体数据无效');
+    const hasNext = this.more(doc, page, items.length);
+    return {items, page, hasNext, ...(hasNext ? {cursor: String(page + 1)} : {})};
+  },
+  async search(req = {}) {
+    const text = String(req.keyword || '').trim();
+    const phrase = /^[a-z0-9][a-z0-9-]*(?:\s+[a-z0-9][a-z0-9-]*)+$/i.test(text) &&
+      !/\b(?:or|and|not)\b/i.test(text) ? text.replace(/\s+/g, '_') : '';
+    let joined = !!phrase && Number(req.page) > 1 && req.cursor === 'joined:' + Number(req.page);
+    const load = async keyword => {
+      const {doc, page} = await this.page(req, keyword);
+      const items = this.cards(doc);
+      if (!items.length && !/Nobody here|No (?:posts|results) found/i.test(Park.html.text(doc.querySelector('body')))) {
+        throw Park.error('PARSE', '媒体数据无效');
+      }
+      return {items, page, hasNext: this.more(doc, page, items.length)};
+    };
+    let result = await load(joined ? phrase : text);
+    if (phrase && result.page === 1 && !result.items.length) {
+      result = await load(phrase);
+      joined = true;
+    }
+    if (joined && result.hasNext) result.cursor = 'joined:' + (result.page + 1);
+    return result;
+  },
   async detail(value) { const id = this.validId(value), u = 'https://gelbooru.com/index.php?page=post&s=view&id=' + id, r = this.http.ensureOk(await this.http.get(u)); const doc = Park.html.parse(r.body), image = doc.querySelector('#image'); let original = ''; for (const a of doc.querySelectorAll('a[href]')) if (/original image/i.test(Park.html.text(a))) { original = a.getAttribute('href'); break; } const pageTitle = Park.html.text(doc.querySelector('title')) || ''; const title = (pageTitle.split(' - Image View')[0].trim() || Park.html.text(image) || 'Gelbooru #' + id); const cover = this.siteUrl(original) || this.siteUrl(image?.getAttribute('src')) || this.siteUrl(image?.getAttribute('data-src')); if (!cover) throw Park.error('NOT_FOUND', '图片不存在'); const rating = Park.html.text(doc.querySelector('#tag-sidebar, .tag-list')) || ''; return {id, title, cover: cover.href, url: u, pages: 1, description: rating, tags: [], chapters: [{id: '_', title: '原图', count: 1}]}; },
   async comments(value, req = {}) {
     const id = this.validId(value), url = 'https://gelbooru.com/index.php?page=post&s=view&id=' + id;

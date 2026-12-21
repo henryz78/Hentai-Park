@@ -1,6 +1,8 @@
+mod author_lists;
 mod browse;
 mod categories;
 mod collections;
+pub(crate) use collections::download_imports;
 mod extras;
 mod folders;
 mod reader;
@@ -1166,6 +1168,76 @@ pub fn open(application: &gtk::Application, state: Rc<App>) {
     window.add_controller(controller);
 
     let app = shell.app.clone();
+    // A single in-flight check per window. The store owns due dates and leases.
+    let checks = Scope::default();
+    let close = checks.clone();
+    window.connect_unrealize(move |_| close.cancel());
+    let weak = window.downgrade();
+    let state = app.clone();
+    let running = Rc::new(Cell::new(false));
+    glib::timeout_add_local(Duration::from_secs(60), move || {
+        let Some(w) = weak.upgrade().filter(|w| w.is_realized()) else {
+            return glib::ControlFlow::Break;
+        };
+        if !lock_state.get()
+            && !state.incognito()
+            && state.pref_i64("subscriptionUpdateHours") != Some(0)
+            && !running.replace(true)
+        {
+            let (service, store, busy) =
+                (state.service.clone(), state.store.clone(), running.clone());
+            let target = w.downgrade();
+            let a = state.clone();
+            checks.run(
+                move |request| {
+                    service
+                        .check_subscriptions(store.clone(), false, request)
+                        .map_err(source_error)?;
+                    Ok(store)
+                },
+                move |result| {
+                    busy.set(false);
+                    if let (Ok(store), Some(window)) = (result, target.upgrade()) {
+                        if !a.incognito() && a.pref_bool("subscriptionNotifications") {
+                            let title = a.tr("订阅内容有更新");
+                            let body = a.tr("打开应用查看更新");
+                            let target = window.downgrade();
+                            glib::spawn_future_local(async move {
+                                let db = store.clone();
+                                let Ok(Ok(Some(msg))) = gio::spawn_blocking(move || {
+                                    db.claim_subscription_notification()
+                                })
+                                .await
+                                else {
+                                    return;
+                                };
+                                let Ok(event) = parse(&msg) else { return };
+                                let (Some(id), Some(at)) =
+                                    (event["key"].as_str(), event["claim"].as_i64())
+                                else {
+                                    return;
+                                };
+                                let delivered = if let Some(win) = target.upgrade().filter(|_| {
+                                    !a.incognito() && a.pref_bool("subscriptionNotifications")
+                                }) {
+                                    show_system_notification(&win, &title, &body);
+                                    true
+                                } else {
+                                    false
+                                };
+                                let id = id.to_owned();
+                                let _ = gio::spawn_blocking(move || {
+                                    store.finish_subscription_notification(id, at, delivered)
+                                })
+                                .await;
+                            });
+                        }
+                    }
+                },
+            );
+        }
+        glib::ControlFlow::Continue
+    });
     let previous = Cell::new(None::<std::time::Instant>);
     window.connect_is_active_notify(move |w| {
         if w.is_active()
@@ -1431,10 +1503,19 @@ fn shelf(
                 list.append(&header);
             }
             if entries.is_empty() {
-                let empty = dim_label(&shell.tr("暂无内容"));
+                let empty = dim_label(&shell.tr(if favorites {
+                    "还没有收藏"
+                } else {
+                    "暂无浏览记录"
+                }));
                 empty.set_halign(gtk::Align::Center);
                 empty.set_margin_top(32);
                 list.append(&empty);
+                if favorites {
+                    let hint = dim_label(&shell.tr("在作品详情页点“收藏”，作品就会出现在这里"));
+                    hint.set_halign(gtk::Align::Center);
+                    list.append(&hint);
+                }
                 return;
             }
             let grid = gtk::FlowBox::builder()

@@ -19,7 +19,7 @@
 ## Download and platforms
 
 - **Stable**: [v0.15.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.15.6)
-- **Preview**: [v0.17.4](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.4)
+- **Preview**: [v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
 
 HentaiPark started as an app just for Android phones. **The Android phone app is still the only version I recommend for everyday use.** It’s the only one whose layout and interactions I’ve tested and fine-tuned on real devices. The Android tablet experience and every other client are still prototypes.
 
@@ -67,7 +67,11 @@ Configure sign-in under More → Sites and proxies under More → Network when n
 
 [View all sites, rankings and reverse image search services](SITES.md)
 
-**Third-party plugins** are published and maintained independently by their authors. Repository recommendations in this README are for reference only. Before installing a plugin or an update, decide for yourself whether it is safe to use.
+## Recommended third-party plugin repositories
+
+> **Disclaimer**: The third-party plugin repositories listed below are published and maintained independently by their respective authors and are not affiliated with HentaiPark. They are listed for reference only and are not audited, guaranteed, or endorsed by HentaiPark. HentaiPark assumes no responsibility for the security, legality, availability, or risks of using third-party plugins. Verify the source and decide for yourself whether a plugin is safe before installing or updating it.
+
+- [sucipnoto5-bit/hentaipark-thirdparty](https://github.com/sucipnoto5-bit/hentaipark-thirdparty)
 
 <a id="faq"></a>
 

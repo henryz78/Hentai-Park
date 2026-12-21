@@ -46,43 +46,122 @@ impl ResolvedImage {
         })
     }
 }
-struct ImageCipher {
-    key: Vec<u8>,
-    iv: Vec<u8>,
+enum ImageCipher {
+    AesCbc { key: Vec<u8>, iv: Vec<u8> },
+    Xor { key: Vec<u8> },
+    BaseEnvelope,
 }
 impl ImageCipher {
     fn parse(value: &serde_json::Value) -> Result<Option<Self>, Error> {
         if value.is_null() || value.as_object().is_some_and(|v| v.is_empty()) {
             return Ok(None);
         }
-        let key = value["key"].as_str().ok_or(Error::Unavailable)?.as_bytes();
-        let iv = value["iv"].as_str().ok_or(Error::Unavailable)?.as_bytes();
-        if value["type"] != "aes-cbc" || !matches!(key.len(), 16 | 24 | 32) || iv.len() != 16 {
-            return Err(Error::Unavailable);
+        match value["type"].as_str() {
+            Some("aes-cbc") => {
+                let key = value["key"].as_str().ok_or(Error::Unavailable)?.as_bytes();
+                let iv = value["iv"].as_str().ok_or(Error::Unavailable)?.as_bytes();
+                if !matches!(key.len(), 16 | 24 | 32) || iv.len() != 16 {
+                    return Err(Error::Unavailable);
+                }
+                Ok(Some(Self::AesCbc {
+                    key: key.to_vec(),
+                    iv: iv.to_vec(),
+                }))
+            }
+            Some("xor") => {
+                let key = value["key"].as_str().ok_or(Error::Unavailable)?.as_bytes();
+                if key.is_empty() || key.len() > 256 {
+                    return Err(Error::Unavailable);
+                }
+                Ok(Some(Self::Xor { key: key.to_vec() }))
+            }
+            Some("base-envelope") => Ok(Some(Self::BaseEnvelope)),
+            _ => Err(Error::Unavailable),
         }
-        Ok(Some(Self {
-            key: key.to_vec(),
-            iv: iv.to_vec(),
-        }))
     }
-    fn decode<'a>(&self, bytes: &'a mut [u8]) -> Result<&'a [u8], Error> {
-        use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    fn decode(&self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        use base64::{
+            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+            Engine,
+        };
+        use cbc::cipher::{block_padding::Pkcs7, BlockDecrypt, BlockDecryptMut, KeyInit, KeyIvInit};
+        use sha2::{Digest, Sha256};
+
         if image::guess_format(bytes).is_ok() {
-            return Ok(bytes);
+            return Ok(bytes.to_vec());
         }
-        macro_rules! decrypt {
-            ($aes:ty) => {
-                cbc::Decryptor::<$aes>::new_from_slices(&self.key, &self.iv)
+        match self {
+            Self::AesCbc { key, iv } => {
+                let mut buf = bytes.to_vec();
+                macro_rules! decrypt {
+                    ($aes:ty) => {
+                        cbc::Decryptor::<$aes>::new_from_slices(key, iv)
+                            .map_err(|_| Error::InvalidImage)?
+                            .decrypt_padded_mut::<Pkcs7>(&mut buf)
+                            .map_err(|_| Error::InvalidImage)
+                    };
+                }
+                let plain_len = match key.len() {
+                    16 => decrypt!(aes::Aes128)?.len(),
+                    24 => decrypt!(aes::Aes192)?.len(),
+                    32 => decrypt!(aes::Aes256)?.len(),
+                    _ => return Err(Error::InvalidImage),
+                };
+                buf.truncate(plain_len);
+                Ok(buf)
+            }
+            Self::Xor { key } => {
+                let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidImage)?;
+                let clean: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+                if clean.is_empty() {
+                    return Err(Error::InvalidImage);
+                }
+                let mut out = STANDARD.decode(clean).map_err(|_| Error::InvalidImage)?;
+                for (i, b) in out.iter_mut().enumerate() {
+                    *b ^= key[i % key.len()];
+                }
+                Ok(out)
+            }
+            Self::BaseEnvelope => {
+                let text = std::str::from_utf8(bytes)
                     .map_err(|_| Error::InvalidImage)?
-                    .decrypt_padded_mut::<Pkcs7>(bytes)
-                    .map_err(|_| Error::InvalidImage)
-            };
-        }
-        match self.key.len() {
-            16 => decrypt!(aes::Aes128),
-            24 => decrypt!(aes::Aes192),
-            32 => decrypt!(aes::Aes256),
-            _ => Err(Error::InvalidImage),
+                    .trim_ascii();
+                let mut parts = text.split(':');
+                let (Some("base"), Some(key_text), Some(_mime), Some(ct_text), None) = (
+                    parts.next(),
+                    parts.next(),
+                    parts.next(),
+                    parts.next(),
+                    parts.next(),
+                ) else {
+                    return Err(Error::InvalidImage);
+                };
+                if key_text.is_empty() || ct_text.is_empty() {
+                    return Err(Error::InvalidImage);
+                }
+                let digest = Sha256::digest(key_text.as_bytes());
+                let mut out = URL_SAFE_NO_PAD
+                    .decode(ct_text.trim_end_matches('='))
+                    .map_err(|_| Error::InvalidImage)?;
+                if out.is_empty() || !out.len().is_multiple_of(16) {
+                    return Err(Error::InvalidImage);
+                }
+                let cipher =
+                    aes::Aes256::new_from_slice(&digest).map_err(|_| Error::InvalidImage)?;
+                for block in out.chunks_exact_mut(16) {
+                    cipher.decrypt_block(block.into());
+                }
+                let len = out.len();
+                let pad = out[len - 1] as usize;
+                if pad == 0 || pad > 16 || pad > len {
+                    return Err(Error::InvalidImage);
+                }
+                if out[len - pad..].iter().any(|&b| b as usize != pad) {
+                    return Err(Error::InvalidImage);
+                }
+                out.truncate(len - pad);
+                Ok(out)
+            }
         }
     }
 }
@@ -317,6 +396,7 @@ impl RemoteImages {
                     Ok(v) => v,
                     Err(
                         e @ (Error::Cancelled
+                        | Error::AccessDenied
                         | Error::ConfirmationRequired
                         | Error::FirewallBlocked
                         | Error::Limit
@@ -451,6 +531,10 @@ impl RemoteImages {
         ));
         let response = match result {
             Ok(r) if r.status.is_success() => r,
+            Ok(r) if matches!(r.status.as_u16(), 401 | 403 | 404 | 410 | 509) => {
+                return Err(Error::AccessDenied)
+            }
+            Ok(r) if r.status.as_u16() == 429 => return Err(Error::Limit),
             Err(park_net::Error::Cancelled) => return Err(Error::Cancelled),
             _ => return Err(Error::Unavailable),
         };
@@ -505,10 +589,10 @@ impl RemoteImages {
     ) -> Result<ImageAsset, Error> {
         let mut file =
             tempfile::NamedTempFile::new_in(&loader.cache).map_err(|_| Error::Storage)?;
-        let mut decrypted;
+        let decrypted;
         let data = if let Some(cipher) = &loader.cipher {
-            decrypted = raw.to_vec();
-            cipher.decode(&mut decrypted)?
+            decrypted = cipher.decode(raw)?;
+            decrypted.as_slice()
         } else {
             raw
         };
@@ -706,5 +790,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(*browser.last_credentials.lock().unwrap(), Some(false));
+    }
+
+    #[test]
+    fn image_cipher_decodes_xor_and_base_envelope() {
+        use base64::{
+            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+            Engine,
+        };
+        use cbc::cipher::{BlockEncrypt, KeyInit};
+        use sha2::{Digest, Sha256};
+
+        let sample = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x02\x03\x04\x05\x06\x07";
+        // XOR round-trip with cyclic key and whitespace tolerance.
+        let xor_key = b"site-xor-key";
+        let xored: Vec<u8> = sample
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b ^ xor_key[i % xor_key.len()])
+            .collect();
+        let xor_payload = format!(" {}\n ", STANDARD.encode(xored));
+        let xor_cipher = ImageCipher::parse(&serde_json::json!({
+            "type": "xor",
+            "key": "site-xor-key"
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(xor_cipher.decode(xor_payload.as_bytes()).unwrap(), sample);
+        assert!(ImageCipher::parse(&serde_json::json!({"type": "xor", "key": ""})).is_err());
+
+        // base: envelope with SHA-256 derived AES-256-ECB + PKCS7.
+        let env_key = "5y61x9w7c5ufwiqe";
+        let digest = Sha256::digest(env_key.as_bytes());
+        let aes = aes::Aes256::new_from_slice(&digest).unwrap();
+        let pad = 16 - (sample.len() % 16);
+        let mut plain = sample.to_vec();
+        plain.extend(std::iter::repeat(pad as u8).take(pad));
+        for block in plain.chunks_exact_mut(16) {
+            aes.encrypt_block(block.into());
+        }
+        let envelope = format!("base:{env_key}::{}", URL_SAFE_NO_PAD.encode(&plain));
+        let env_cipher = ImageCipher::parse(&serde_json::json!({"type": "base-envelope"}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(env_cipher.decode(envelope.as_bytes()).unwrap(), sample);
+        assert!(env_cipher.decode(b"base:k:jpg:not-valid:extra").is_err());
+        assert!(env_cipher.decode(b"other:k:jpg:AAAA").is_err());
+        assert!(env_cipher.decode(b"base::jpg:AAAA").is_err());
     }
 }

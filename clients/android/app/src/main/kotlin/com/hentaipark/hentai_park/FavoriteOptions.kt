@@ -101,7 +101,7 @@ internal fun FavoriteOptions(prefs: ReaderPreferences, rows: List<LibraryWork>, 
     var sites by remember { mutableStateOf(emptyMap<String,String>()) }
     LaunchedEffect(retry) {
         try {
-            sites=sourceCall(context,prefs.proxy) { service,r ->
+            sites=sourceCall(context) { service,r ->
                 JSONArray(service.discoverySources(r)).objects().associate {
                     it.getString("key") to it.optString("name").ifBlank { it.getString("key") }
                 }

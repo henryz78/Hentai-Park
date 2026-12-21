@@ -100,6 +100,13 @@ public sealed class AppHost
             },Sources.WaitForWritesAsync);
 
         Downloads.ExecuteAdapter = ExecuteComicDownloadAsync;
+        Downloads.ExecuteNative = (work,token) => Sources.NativeOperationAsync(work.Source,(service,request) =>
+        {
+            var settings = AppSettings.Instance;
+            using var store = Park.Native.Bindings.ProgressStore.OpenWindowsDatabase(AppPaths.DatabaseFile);
+            return service.RunDownload(store,work.Source,work.Id,(uint)settings.DownloadSiteConcurrency,
+                (uint)settings.DownloadTaskConcurrency,(uint)settings.DownloadConcurrency,request);
+        },token);
         Downloads.ResolveGame = async (key, token) =>
         {
             using var menu = await Sources.GameMenuAsync(key.Source,key.Work,token);
@@ -153,7 +160,11 @@ public sealed class AppHost
     private void RebuildBlockEngine()
     {
         var settings = AppSettings.Instance;
-        CurrentBlockEngine = new BlockRuleEngine(settings.BlockedTags, works: settings.BlockedIdentities(false), authors: settings.BlockedIdentities(true));
+        var rules = new Park.Native.Bindings.ContentFilter(System.Text.Json.JsonSerializer.Serialize(new {blockPresets=settings.BlockPresets}));
+        CurrentBlockEngine = new BlockRuleEngine(settings.BlockedTags, works: settings.BlockedIdentities(false), authors: settings.BlockedIdentities(true))
+        {
+            PresetMatch = (title,tags) => rules.FirstMatch(title,tags) is not null
+        };
     }
 
     private async Task ExecuteComicDownloadAsync(DownloadTaskItem task, int pageConcurrency, CancellationToken ct)

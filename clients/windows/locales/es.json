@@ -1,5 +1,4 @@
 {
-  "更改代理后，请重启应用以更新内置浏览器的连接。": "Tras cambiar el proxy, reinicia la aplicación para aplicar el cambio al navegador integrado.",
   "无法打开本地数据或加密密钥。请使用原设备上的 Windows 账户，检查数据目录权限后重试。请勿删除密钥文件。": "No se pudieron abrir los datos locales o la clave de cifrado. Usa la cuenta de Windows y el dispositivo originales, comprueba los permisos de la carpeta de datos y vuelve a intentarlo. No elimines el archivo de la clave.",
   "密码加密": "Cifrar con contraseña",
   "备份密码": "Contraseña de la copia",
@@ -112,5 +111,8 @@
   "使用 Windows Hello 验证身份后解锁。": "Verifica tu identidad con Windows Hello para desbloquear la aplicación.",
   "请至少选择一个分类，或跳过此步。": "Elige al menos una categoría u omite este paso.",
   "复制图片": "Copiar imagen",
-  "批量复制": "Copiar varias"
+  "批量复制": "Copiar varias",
+  "可订阅站点": "Sitios disponibles para suscribirte",
+  "暂无搜索历史": "No hay búsquedas recientes",
+  "尚无浏览历史": "Aún no hay historial de navegación"
 }

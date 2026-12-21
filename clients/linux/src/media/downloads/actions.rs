@@ -8,11 +8,12 @@ fn control(label: &str, action: impl Fn() + 'static) -> gtk::Button {
     button
 }
 
-pub(super) fn toolbar(body: &gtk::Box, window: &gtk::ApplicationWindow, app: &Rc<App>) {
+pub(super) fn toolbar(body: &gtk::Box, window: &gtk::ApplicationWindow, app: &Rc<App>) -> gtk::Box {
+    let batch = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     for resume in [false, true] {
         let (weak, a) = (window.downgrade(), app.clone());
-        line.append(&control(
+        batch.append(&control(
             &app.tr(if resume {
                 "全部继续"
             } else {
@@ -26,6 +27,7 @@ pub(super) fn toolbar(body: &gtk::Box, window: &gtk::ApplicationWindow, app: &Rc
         ));
     }
     let (weak, a) = (window.downgrade(), app.clone());
+    body.append(&batch);
     line.append(&control(&app.tr("下载并发设置"), move || {
         if let Some(window) = weak.upgrade() {
             limits(&window, a.clone());
@@ -61,7 +63,9 @@ pub(super) fn toolbar(body: &gtk::Box, window: &gtk::ApplicationWindow, app: &Rc
         });
     });
     cleanup.set_halign(gtk::Align::Start);
-    body.append(&cleanup);
+    batch.append(&cleanup);
+    batch.set_visible(false);
+    batch
 }
 
 fn bulk(window: &gtk::ApplicationWindow, app: Rc<App>, resume: bool) {

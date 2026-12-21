@@ -28,8 +28,10 @@ for (const {site, i18n, version} of sites) {
     random() { return htmlRandom(this); },
     comments(value, req) { return pixiComments(this, value, req); },
 ` : null;
+  const popular = site.key === 'xiuren' ? await readTemplate('xiuren-public.js') : null;
   const output = template.replace(/\/\/ BEGIN READS\n([\s\S]*?)\/\/ END READS\n/, (_, rest) => reads ?? rest)
     .replace(/\/\/ BEGIN BROWSE\n([\s\S]*?)\/\/ END BROWSE\n/, (_, rest) => browse ?? rest)
+    .replace(/\/\/ BEGIN POPULAR\n([\s\S]*?)\/\/ END POPULAR\n/, (_, rest) => popular ?? rest)
     .replace('__ITEM_ID__', publicPages ? 'post.workID' : 'post.id')
     .replace('__TAG_HINT__', publicPages ? ", ...(taxonomy === 'post_tag' && term.slug ? {tagSlug: term.slug} : {})" : '')
     .replace('__LINKS__', () => publicPages

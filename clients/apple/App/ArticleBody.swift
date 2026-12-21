@@ -21,8 +21,34 @@ import ParkCore
         if let preview, !preview.isEmpty {
           ArticlePicture(session: session, library: library, site: site, address: preview,
             title: title, maximum: 1200, tr: tr, open: { select(index) })
+          .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+          .overlay {
+            Image(systemName: "play.fill")
+              .font(.title2.weight(.semibold))
+              .foregroundColor(.white)
+              .frame(width: 56, height: 56)
+              .background(Circle().fill(.ultraThinMaterial))
+              .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+              .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+              .allowsHitTesting(false)
+          }
+        } else {
+          Button { select(index) } label: {
+            ZStack {
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.black.opacity(0.25))
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+              Image(systemName: "play.fill")
+                .font(.title2.weight(.semibold))
+                .foregroundColor(.white)
+                .frame(width: 56, height: 56)
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+            }
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(Text(tr("播放")))
         }
-        Button { select(index) } label: { Label(tr("播放"), systemImage: "play.fill") }
       }
     }
   }
@@ -41,17 +67,26 @@ import ParkCore
 
   var body: some View {
     VStack {
-      HStack {
-        Button(tr("返回")) { select(nil) }
+      HStack(spacing: 10) {
+        Button { select(nil) } label: {
+          Image(systemName: "arrow.left")
+        }
+        .buttonStyle(ParkCircleGlassButtonStyle())
+        .accessibilityLabel(Text(tr("返回")))
         if let position = media.firstIndex(of: selection) {
-          Text("\(position + 1)/\(media.count)").monospacedDigit()
+          Text("\(position + 1)/\(media.count)")
+            .font(.subheadline.weight(.medium).monospacedDigit())
           Spacer()
           Button { select(media[position - 1]) } label: { Image(systemName: "chevron.backward") }
+            .buttonStyle(ParkCircleGlassButtonStyle(size: 34))
             .accessibilityLabel(tr("上一页")).disabled(position == 0)
           Button { select(media[position + 1]) } label: { Image(systemName: "chevron.forward") }
+            .buttonStyle(ParkCircleGlassButtonStyle(size: 34))
             .accessibilityLabel(tr("下一页")).disabled(position + 1 == media.count)
         }
-      }.padding(.horizontal)
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
       #if os(iOS)
         TabView(selection: Binding(get: { selection }, set: { select($0) })) {
           ForEach(media, id: \.self) { index in

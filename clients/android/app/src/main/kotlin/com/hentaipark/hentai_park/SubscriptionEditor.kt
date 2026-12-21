@@ -33,7 +33,7 @@ internal fun SubscriptionEditor(
         if (original != null) return@LaunchedEffect
         error = null
         try {
-            val found = sourceCall(context, prefs.proxy) { service, request ->
+            val found = sourceCall(context) { service, request ->
                 service.subscriptionSites(prefs.copy.locale(), request)
             }
             sites = found
@@ -77,7 +77,7 @@ internal fun SubscriptionEditor(
                 error = null
                 scope.launch {
                     try {
-                        val accepted = sourceCall(context, prefs.proxy) { service, request ->
+                        val accepted = sourceCall(context) { service, request ->
                             service.saveSubscription(store, original?.getString("id"), source, dimension, input, label, request)
                         }
                         if (accepted) saved() else error = "该订阅目标已存在"

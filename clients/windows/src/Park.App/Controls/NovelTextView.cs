@@ -21,7 +21,7 @@ internal sealed class NovelTextView : UserControl
     private double restoredPixels;
     private bool restoring = true;
 
-    internal NovelTextView(TextChapterData chapter, bool twoColumns, int savedOffset, Action<int> save)
+    internal NovelTextView(TextChapterData chapter, bool twoColumns, int savedOffset, Action<int> save, string[]? translations = null)
     {
         this.save = save;
         offset = Math.Clamp(savedOffset, 0, chapter.FullText.Length);
@@ -67,6 +67,9 @@ internal sealed class NovelTextView : UserControl
             block.Inlines.Add(run);
             var index = columns == 2 && i >= half ? 1 : 0;
             stacks[index].Children.Add(block);
+            if (translations != null)
+                stacks[index].Children.Add(new TextBlock { Text = translations[i], FontSize = settings.NovelFontSize,
+                    Foreground = ParkTheme.Current.OnSurface, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
             paragraphs.Add(new Paragraph(block, run, start, text.Length, index));
             start += text.Length + 2;
         }
@@ -76,6 +79,13 @@ internal sealed class NovelTextView : UserControl
         Loaded += (_, _) => Restore();
         SizeChanged += (_, _) => { if (IsLoaded) Restore(); };
         viewer.ViewChanged += (_, args) => { if (!args.IsIntermediate) SavePosition(); };
+    }
+
+    internal bool Advance(double pixels)
+    {
+        if (restoring) return true;
+        if (viewer.ScrollableHeight <= viewer.VerticalOffset + .5) return false;
+        return viewer.ChangeView(null, viewer.VerticalOffset + pixels, null, true);
     }
 
     internal (int Start, string Quote)? SelectedRange()

@@ -47,7 +47,7 @@ internal data class DownloadKey(val source: String, val work: String, val editio
     fun parts() = listOf(source, work, checkNotNull(edition), checkNotNull(channel))
 }
 internal data class QueuePlan(
-    val keys: Set<DownloadKey>, val wifiOnly: Boolean, val proxy: String,
+    val keys: Set<DownloadKey>, val wifiOnly: Boolean,
     val sites: UInt, val works: UInt, val pages: UInt, val title: String, val notice: String
 )
 
@@ -86,8 +86,8 @@ internal fun DownloadQueue(prefs: ReaderPreferences, catalog: List<LibraryWork>?
     val keys = remember(workKeys, games) {
         if (games.isEmpty()) workKeys else workKeys + games.asSequence().filter { it.isActiveDownload() }.map { it.gameKey() }
     }
-    val plan = remember(keys, wifiOnly, prefs, prefs.proxy, prefs.downloadSites, prefs.downloadWorks, prefs.downloadPages) {
-        QueuePlan(keys, wifiOnly, prefs.proxy, prefs.downloadSites, prefs.downloadWorks, prefs.downloadPages,
+    val plan = remember(keys, wifiOnly, prefs, prefs.downloadSites, prefs.downloadWorks, prefs.downloadPages) {
+        QueuePlan(keys, wifiOnly, prefs.downloadSites, prefs.downloadWorks, prefs.downloadPages,
             prefs.tr("下载、录制与翻译"), prefs.tr("任务进行中，切到后台后继续"))
     }
     LaunchedEffect(plan, online, stage) {
@@ -225,9 +225,9 @@ class DownloadService : Service() {
                     grant.use {
                         withContext(Dispatchers.IO) {
                             openLibrary(this@DownloadService).use { store ->
-                                if (key.edition != null) sourceCall(this@DownloadService, next.proxy) { service, request ->
+                                if (key.edition != null) sourceCall(this@DownloadService) { service, request ->
                                     service.runGameDownload(store, key.parts(), grant, request)
-                                } else while (!sourceCall(this@DownloadService, next.proxy) { service, request ->
+                                } else while (!sourceCall(this@DownloadService) { service, request ->
                                     service.runDownload(store, key.source, key.work, next.sites, next.works, next.pages, request)
                                 }) delay(700)
                             }

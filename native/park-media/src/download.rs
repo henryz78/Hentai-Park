@@ -545,6 +545,9 @@ async fn track(
     let mut elapsed = 0.;
     let mut epoch = 0.;
     let mut initialization = None;
+    let mut sidx_track: Option<hls::sidx::TrackInfo> = None;
+    let mut sidx_entries: Vec<hls::sidx::FragmentEntry> = Vec::new();
+    let mut sidx_ok = true;
     let mut transferred = 0u64;
     for (i, seg) in segments.iter().enumerate() {
         if cancel.is_cancelled() {
@@ -607,14 +610,28 @@ async fn track(
                     .as_ref()
                     .is_some_and(|init| init != &window.initialization)
                 {
-                    return Err(Error::Unavailable);
+                    // Incompatible init parameters across #EXT-X-DISCONTINUITY cannot share one
+                    // fMP4 moov box; fall back to saving the decrypted local HLS playlist and TS pieces.
+                    movie = None;
+                    sidx_ok = false;
+                } else {
+                    if initialization.is_none() {
+                        sidx_track = hls::sidx::TrackInfo::from_init(&window.initialization);
+                        initialization = Some(window.initialization);
+                    }
+                    if sidx_ok {
+                        if let Some(entry) = sidx_track
+                            .and_then(|track| hls::sidx::fragment_entry(&window.media, &track))
+                        {
+                            sidx_entries.push(entry);
+                        } else {
+                            sidx_ok = false;
+                        }
+                    }
+                    io(out.write_all(&window.media))?;
                 }
-                if initialization.is_none() {
-                    io(out.write_all(&window.initialization))?;
-                    initialization = Some(window.initialization);
-                }
-                io(out.write_all(&window.media))?;
             } else {
+                sidx_ok = false;
                 io(out.write_all(&bytes))?;
             }
         }
@@ -625,15 +642,47 @@ async fn track(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let partial = format!("{name}.part");
-    if let Some(out) = movie {
+    let partial = if let Some(mut body) = movie {
+        use std::io::{Seek, SeekFrom};
+        let partial = format!("{name}.part");
+        let mut out = io(tempfile::NamedTempFile::new_in(dir))?;
+        if let Some(init) = initialization.as_ref() {
+            io(out.write_all(init))?;
+            if sidx_ok {
+                if let Some(track) = sidx_track {
+                    if let Ok(sidx) = hls::sidx::build_sidx(&track, &sidx_entries) {
+                        io(out.write_all(&sidx))?;
+                    }
+                }
+            }
+        }
+        io(body.as_file_mut().seek(SeekFrom::Start(0)))?;
+        io(std::io::copy(body.as_file_mut(), out.as_file_mut()))?;
         io(out.as_file().sync_all())?;
         out.persist(file(dir, &partial)?)
             .map_err(|_| Error::Storage)?;
+        partial
     } else {
+        let partial = if keep {
+            format!("{name}.part")
+        } else {
+            let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+            let playlist_name = format!("{stem}.m3u8");
+            let new_base = format!("{playlist_name}.part.hls");
+            if new_base != base {
+                let target_dir = file(dir, &new_base)?;
+                if target_dir.exists() {
+                    io(fs::remove_dir_all(&target_dir))?;
+                }
+                io(fs::rename(&pieces, &target_dir))?;
+                local = local.replace(&format!("{base}/"), &format!("{new_base}/"));
+            }
+            format!("{playlist_name}.part")
+        };
         local.push_str("#EXT-X-ENDLIST\n");
         atomic(dir, &partial, local.as_bytes())?;
-    }
+        partial
+    };
     file(dir, &partial)
 }
 pub async fn save(

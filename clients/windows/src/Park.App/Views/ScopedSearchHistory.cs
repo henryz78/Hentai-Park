@@ -44,7 +44,11 @@ internal sealed class ScopedSearchHistory:StackPanel
                 Children.Add(ParkKit.TonalButton(L.Tr("最近搜索"),onClick:()=>owner.SearchAcrossSources("",category)));
                 return;
             }
-            if(words.Length==0)return;
+            if (words.Length == 0) {
+                Children.Add(new TextBlock { Text = L.Tr("暂无搜索历史"), TextWrapping = TextWrapping.Wrap });
+                Children.Add(new TextBlock { Text = L.Tr("全局搜索、粘贴链接或输入番号 (Ctrl+K)"), TextWrapping = TextWrapping.Wrap });
+                return;
+            }
             var clear=ParkKit.TonalButton(L.Tr("清空"),onClick:()=>_=Refresh(new KeywordHistoryEdit.Clear(),settings.BeginPlaybackHistory()));
             Children.Add(clear);
             foreach(var word in words){

@@ -70,11 +70,20 @@ impl ImageCacheEntry {
         cipher: &serde_json::Value,
         limit: u64,
     ) -> Self {
-        let identity = if cipher["type"] == "aes-cbc" {
-            let key = serde_json::json!(["aes-cbc", cipher["key"], cipher["iv"]]);
-            format!("{address}:decrypt:{:x}", Sha256::digest(key.to_string()))
-        } else {
-            address.to_owned()
+        let identity = match cipher["type"].as_str() {
+            Some("aes-cbc") => {
+                let key = serde_json::json!(["aes-cbc", cipher["key"], cipher["iv"]]);
+                format!("{address}:decrypt:{:x}", Sha256::digest(key.to_string()))
+            }
+            Some("xor") => {
+                let key = serde_json::json!(["xor", cipher["key"]]);
+                format!("{address}:decrypt:{:x}", Sha256::digest(key.to_string()))
+            }
+            Some("base-envelope") => {
+                let key = serde_json::json!(["base-envelope"]);
+                format!("{address}:decrypt:{:x}", Sha256::digest(key.to_string()))
+            }
+            _ => address.to_owned(),
         };
         let key = format!(
             "{:x}",

@@ -186,7 +186,7 @@ impl Import {
         };
         if !data["settings"].is_null() {
             let mut incoming = object(Some(data["settings"].take()))?;
-            super::desktop::portable_theme(&mut incoming)?;
+            super::desktop::normalize_imported_settings(&mut incoming)?;
             if !incoming
                 .iter()
                 .all(|(k, v)| park_domain::settings::valid(k, v))

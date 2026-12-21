@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 点播视频画面与控制层。控制层显隐由 VideoGestures 整层淡入淡出：关闭 Media3 自带动画和闲置计时，
+     避免它只隐藏进度条、按钮稍后才消失。 -->
+<com.hentaipark.hentai_park.VideoPlayerView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black"
+    app:use_controller="true"
+    app:controller_layout_id="@layout/video_controls"
+    app:resize_mode="fit"
+    app:show_buffering="when_playing"
+    app:hide_on_touch="true"
+    app:auto_show="true"
+    app:show_timeout="0"
+    app:animation_enabled="false" />

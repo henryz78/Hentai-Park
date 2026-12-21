@@ -72,10 +72,8 @@ public extension ProgressSession {
         }
         let resolved: ReverseQuery
         if query.browserUrl() != nil {
-            let settings = try await privacySettings()
-            guard let proxy = SiteBrowserProxy(settings.proxy ?? "") else { throw SourceFailure.Configuration }
             let page = try await runSessionTask {
-                try await AppleReversePage.read(query: query, domains: domains, image: png, proxy: proxy)
+                try await AppleReversePage.read(query: query, domains: domains, image: png)
             }
             resolved = try await run { _, request in
                 try query.browserResult(url: page.0, html: page.1, request: request)

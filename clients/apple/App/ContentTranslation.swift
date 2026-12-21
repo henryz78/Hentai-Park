@@ -29,7 +29,11 @@ extension EnvironmentValues {
         Menu {
             Button(tr((page.override ?? automatic) ? "显示原文（仅当前页面）" : "翻译当前页面")) { page.toggle(automatic: automatic) }
             if page.failed { Button(tr("翻译失败，请重试")) { page.retry() } }
-        } label: { Label(tr("内容翻译"), systemImage: "character.bubble") }
+        } label: {
+            Image(systemName: (page.override ?? automatic) ? "character.bubble.fill" : "character.bubble")
+        }
+        .buttonStyle(ParkCircleGlassButtonStyle())
+        .accessibilityLabel(Text(tr("内容翻译")))
     }
 }
 

@@ -40,13 +40,13 @@ internal fun JSONObject.postDetail(scope: JSONObject): JSONObject {
     return post.put("blocks",blocks).put("downloadScope",scope)
 }
 
-internal suspend fun readSubscriptionPost(reader: ManualSiteReader, context: Context, proxy: String, source: String,
+internal suspend fun readSubscriptionPost(reader: ManualSiteReader, context: Context, source: String,
                                           target: String, id: String): JSONObject? {
     val visited = mutableSetOf<String>()
     var cursor: String? = null
     do {
         val args = JSONArray().put(target).put(JSONObject().put("cursor", cursor ?: JSONObject.NULL))
-        val batch = JSONObject(reader.read(context,proxy) { service, request ->
+        val batch = JSONObject(reader.read(context) { service, request ->
             service.browse(source, BrowseMethod.SUBSCRIPTION_POSTS, args.toString(), request)
         })
         val post = batch.getJSONArray("items").objects().find { it.optString("id") == id }
@@ -85,7 +85,7 @@ internal fun SubscriptionEvents(store: ProgressStore, prefs: ReaderPreferences, 
                 val args = JSONArray().put(target.work)
                 val saved = withContext(Dispatchers.IO) { store.storedWork(target.source, target.work) }
                 if (saved != null) args.put(JSONObject(saved))
-                val detail = JSONObject(reader.read(context, prefs.proxy) { service, request ->
+                val detail = JSONObject(reader.read(context) { service, request ->
                     service.browse(target.source, BrowseMethod.DETAIL, args.toString(), request)
                 })
                 require(detail.optString("id",target.work)==target.work && detail.optString("title").isNotBlank())

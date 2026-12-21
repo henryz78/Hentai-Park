@@ -164,7 +164,7 @@ private fun NovelChapter(store: ProgressStore, work: LibraryWork, chapter: Offli
             val (body, last) = withContext(Dispatchers.IO) {
                 val locale = prefs.copy.locale()
                 val body = if (work.downloaded) store.offlineNovel(key, locale, prefs.translateEngine)
-                    else AndroidSources.get(context, prefs.proxy).novelChapter(store, key, locale, prefs.translateEngine, request)
+                    else AndroidSources.get(context).novelChapter(store, key, locale, prefs.translateEngine, request)
                 body to store.read(key)
             }
             document = body
@@ -272,7 +272,7 @@ private fun NovelChapter(store: ProgressStore, work: LibraryWork, chapter: Offli
                     val item = withContext(Dispatchers.IO) { store.storedWork(work.source,work.workId) }
                     val stored = item?.let { org.json.JSONObject(it).optString("language") }.orEmpty()
                     if (stored.isNotBlank()) stored else if (work.source == "local") "en" else {
-                        val manifest = sourceCall(context,prefs.proxy) { service,request -> service.sourceManifest(work.source,request) }
+                        val manifest = sourceCall(context) { service,request -> service.sourceManifest(work.source,request) }
                         org.json.JSONObject(manifest).optString("language").ifBlank { "en" }
                     }
                 }

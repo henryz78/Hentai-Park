@@ -24,6 +24,7 @@ pub(super) struct Sequence {
     pub frames: RefCell<Vec<Frame>>,
     pub next: RefCell<Option<Value>>,
     pub automatic: bool,
+    pub changed: Option<Box<dyn Fn(&str)>>,
 }
 
 pub fn paged_short_videos(
@@ -39,6 +40,7 @@ pub fn paged_short_videos(
         return;
     }
     Rc::new(Sequence {
+        changed: None,
         app,
         frames: RefCell::new(frames),
         next: RefCell::new(next),
@@ -160,6 +162,9 @@ impl Cursor {
             return;
         };
         self.index.set(index);
+        if let Some(changed) = &seq.changed {
+            changed(&frame.key.work_id)
+        }
         let more = index + 1 < entries.len() || seq.next.borrow().is_some();
         // Removing the previous page releases its pipeline and cancels pending decoding.
         let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -192,6 +197,7 @@ impl Cursor {
                 frame.origin.clone(),
                 Vec::new(),
                 next,
+                None,
             );
         }
         if entries.len() > 1 || more {
@@ -387,4 +393,31 @@ impl Cursor {
             }
         });
     }
+}
+
+pub fn author_list(
+    parent: &gtk::ApplicationWindow,
+    app: Rc<App>,
+    source: &str,
+    items: &[Value],
+    current: &str,
+    changed: impl Fn(&str) + 'static,
+) {
+    let frames = clips(&app, source, items);
+    let index = frames
+        .iter()
+        .position(|f| f.key.work_id == current)
+        .unwrap_or_default();
+    if frames.is_empty() {
+        notice(parent, &app, "没有播放列表");
+        return;
+    }
+    Rc::new(Sequence {
+        app,
+        frames: RefCell::new(frames),
+        next: RefCell::new(None),
+        automatic: true,
+        changed: Some(Box::new(changed)),
+    })
+    .show(parent, index);
 }

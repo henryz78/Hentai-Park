@@ -1,29 +1,56 @@
 Park.register({
-  key: 'google_lens', name: '谷歌智能镜头', version: '0.0.13', minAppVersion: '0.9.2', apiVersion: 2,
+  key: 'google_lens', name: '谷歌智能镜头', version: '0.0.14', minAppVersion: '0.9.2', apiVersion: 2,
   type: 'comic', category: 'other', reverseSearchCategory: 'general', homepage: 'https://lens.google.com/',
-  description: '综合图片反搜；在应用内浏览器上传并查找完全匹配出处',
+  description: '综合图片反搜，使用整张图片查找出处',
   domains: ['google.com'], network: { vpnHint: true },
   i18n: {
-    'zh-Hant': {"谷歌智能镜头":"Google 智慧鏡頭", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': '綜合圖片反搜；在應用程式內瀏覽器上傳並查找完全相符出處' },
-    en: {"谷歌智能镜头":"Google Lens", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': 'General reverse image search; upload in the in-app browser and find exact sources' },
-    ja: {"谷歌智能镜头":"Google レンズ", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': '総合画像検索。アプリ内ブラウザでアップロードし、完全一致の出典を検索' },
-    ko: {"谷歌智能镜头":"Google 렌즈", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': '종합 이미지 역검색, 앱 내 브라우저에서 업로드하여 정확한 출처 검색' },
-    es: {"谷歌智能镜头":"Google Lens", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': 'Búsqueda inversa general; sube la imagen en el navegador integrado y busca fuentes exactas' },
-    ru: {"谷歌智能镜头":"Google Объектив", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': 'Обратный поиск изображений: загрузка во встроенном браузере и поиск точных источников' },
-    ar: {"谷歌智能镜头":"عدسة Google", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': 'بحث عكسي شامل؛ ارفع الصورة في المتصفح المدمج للعثور على مصادر مطابقة' },
+    'zh-Hant': {"谷歌智能镜头":"Google 智慧鏡頭", '综合图片反搜，使用整张图片查找出处': '綜合圖片反搜，使用整張圖片尋找出處' },
+    en: {"谷歌智能镜头":"Google Lens", '综合图片反搜，使用整张图片查找出处': 'Find sources using the entire image' },
+    ja: {"谷歌智能镜头":"Google レンズ", '综合图片反搜，使用整张图片查找出处': '画像全体を使って出典を検索' },
+    ko: {"谷歌智能镜头":"Google 렌즈", '综合图片反搜，使用整张图片查找出处': '이미지 전체로 출처 검색' },
+    es: {"谷歌智能镜头":"Google Lens", '综合图片反搜，使用整张图片查找出处': 'Busca fuentes con la imagen completa' },
+    ru: {"谷歌智能镜头":"Google Объектив", '综合图片反搜，使用整张图片查找出处': 'Поиск источников по всему изображению' },
+    ar: {"谷歌智能镜头":"عدسة Google", '综合图片反搜，使用整张图片查找出处': 'البحث عن المصادر باستخدام الصورة كاملة' },
   },
-  reverseSearch() {
-    return { browser: {
-      url: 'https://www.google.com/?hl=en',
-      uploadUrl: 'https://lens.google.com/v3/upload?hl=en&re=df&stcs=' + Date.now() + '&vpw=1920&vph=1080&ep=subb',
-      fileField: 'encoded_image', resultPath: '/search', resultQuery: 'vsrid',
-      // Keep the mode selected by the upload response.  Replacing it with a
-      // fixed udm value turns the Lens result into an ordinary Google search
-      // on current Google endpoints.  Only pin the language parameter.
-      resultParams: { hl: 'en' },
-      resultSelector: '#rso a[href], #search a[href^="/goto?"], #search a[href^="/url?"], #search a[href^="/imgres?"], #search a[href^="http"]',
-      emptySelector: 'body', emptyText: 'No matches for your search',
-    } };
+  // Lens encodes the normalized center and size in the selection field of vsint.
+  // Keep the server's search mode, session, image dimensions and other fields.
+  fullImageUrl(location) {
+    const invalid = () => Park.error('PARSE', '反搜服务返回无效数据');
+    let url;
+    try { url = new URL(location); } catch (_) { throw invalid(); }
+    if (url.origin !== 'https://www.google.com' || url.pathname !== '/search' ||
+        url.username || url.password || url.hash || !url.searchParams.get('vsrid')) throw invalid();
+    const selection = url.searchParams.get('vsint') || '';
+    if (!/^[\w-]{1,2048}={0,2}$/.test(selection)) throw invalid();
+    let bytes;
+    try { bytes = atob(selection.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(selection.length / 4) * 4, '=')); }
+    catch (_) { throw invalid(); }
+    // Four little-endian float32 fields: (0.5, 0.5, 1, 1). The final enum selects normalized units.
+    const box = /\x0a\x16\x0d[\s\S]{4}\x15[\s\S]{4}\x1d[\s\S]{4}\x25[\s\S]{4}\x30\x01/;
+    if (!box.test(bytes)) throw invalid();
+    const full = bytes.replace(box, '\x0a\x16\x0d\0\0\0\x3f\x15\0\0\0\x3f\x1d\0\0\x80\x3f\x25\0\0\x80\x3f\x30\x01');
+    url.searchParams.set('vsint', btoa(full).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+    return url.href;
+  },
+  async reverseSearch(image) {
+    const upload = await this.http.post('https://lens.google.com/v3/upload?hl=en&re=df&stcs=' + Date.now() + '&ep=subb', {
+      multipart: { file: { name: 'encoded_image', filename: 'image.png', mimeType: image.mimeType, base64: image.base64 } },
+      mode: 'native', followRedirects: false, timeout: 60000,
+    });
+    if (![302, 303].includes(upload.status)) throw Park.error('PARSE', '反搜服务返回无效数据');
+    const url = this.fullImageUrl(upload.headers.location);
+    let response = await this.http.get(url, { mode: 'native', followRedirects: false });
+    // Some sessions only return a JS bootstrap. Render the GET in the isolated
+    // document reader without opening a search UI or replaying the upload.
+    if (response.ok && !/id=["'](?:rso|search)["']/i.test(response.body) &&
+        /enablejs|enable javascript|window\.google\.|\/httpservice\/retry/i.test(response.body)) {
+      response = await this.http.get(url, {
+        mode: 'browser', document: true, timeout: 35000,
+        resultSelector: '#rso a[href], #search a[href]',
+      });
+    }
+    if (!response.ok) throw Park.error('PARSE', '反搜服务返回无效数据');
+    return this.reverseSearchResult({ url: response.url, html: response.body });
   },
   async reverseSearchResult(page) {
     const parsed = Park.html.parse(page.html);

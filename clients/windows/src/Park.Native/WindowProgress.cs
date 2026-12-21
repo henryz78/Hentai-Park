@@ -45,6 +45,14 @@ public sealed class WindowProgress : IAsyncDisposable
     public Task<bool> DeleteRecordingAsync(string id,Func<string,bool> accepts,CancellationToken ct)=>
         Run(_=>{if(!accepts(store.LiveRecordings()))return false;ct.ThrowIfCancellationRequested();store.DeleteRecording(id);return true;},ct);
     public Task<string> DictionaryInventoryAsync(CancellationToken ct) => Run(_ => store.DictionaryInventory(), ct);
+    public Task<TavernTextRevision[]> TavernVersionsAsync(string uid,CancellationToken ct) =>
+        Run(_ => store.TavernTextRevisions(uid),ct);
+    public Task<TavernChat> OpenSavedChatAsync(string id,Action<Action> authorize,CancellationToken ct) =>
+        Run(_ => {
+            TavernChat? chat=null;
+            authorize(()=> {ct.ThrowIfCancellationRequested(); chat=store.OpenTavernChat(id,false);});
+            return chat??throw new InvalidOperationException("session_privacy_changed");
+        },ct);
     public Task<TavernEntry[]> TavernCatalogAsync(CancellationToken ct) => Run(_ => store.TavernCatalog(), ct);
     public Task<string> SavedTavernBookAsync(string id,CancellationToken ct) =>
         Run(_ => store.TavernEditor(id,"lorebook",true).Content,ct);

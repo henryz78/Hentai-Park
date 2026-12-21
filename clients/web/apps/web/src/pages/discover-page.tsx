@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, StatusMessage, confirmAction, showToast } from '@hentai-park/design-system';
 import { api, historyScopeKey, type ApiWork, type Source } from '../api.js';
 import { SourceCatalog, navigateClick } from '../app/app-context.js';
-import { FeatureIcon, categoryInScope, categoryLabels, domainHref, domainOrder } from '../browse-ui.js';
+import { FeatureIcon, NavigationIcon, categoryInScope, categoryLabels, domainHref, domainOrder } from '../browse-ui.js';
 import { refreshBrowseSessions } from '../browse-session-cache.js';
 import { clearCoverImages } from '../cover-image.js';
 import { HomeSourcePicker, useHomePreferences } from '../home-preferences.js';
@@ -44,6 +44,27 @@ export function DiscoverPage({
     : ['image', 'video', 'voice', 'other'].includes(savedMedia)
       ? savedMedia
       : 'all';
+
+  const [mobilePanel, setMobilePanel] = useState<'tools' | 'search'>();
+  const filters = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const area = filters.current;
+    if (!area) return;
+    const reveal = () => {
+      for (const item of area.querySelectorAll<HTMLElement>('.segmented-tab.active')) {
+        const strip = item.parentElement!;
+        const box = strip.getBoundingClientRect();
+        const current = item.getBoundingClientRect();
+        if (current.left < box.left || current.right > box.right) {
+          strip.scrollBy({ left: current.left + current.width / 2 - box.left - box.width / 2 });
+        }
+      }
+    };
+    const observer = new ResizeObserver(reveal);
+    for (const strip of area.querySelectorAll('.segmented-tabs')) observer.observe(strip);
+    reveal();
+    return () => observer.disconnect();
+  }, [dimension, media, prefs.ready]);
 
   const ordered = Array.isArray(prefs.settings.domainOrder) ? (prefs.settings.domainOrder as string[]) : [];
   const selected = Array.isArray(prefs.settings.homeCategories) ? (prefs.settings.homeCategories as string[]) : [];
@@ -283,8 +304,22 @@ export function DiscoverPage({
     (item) => (item.manifest?.capabilities as Record<string, unknown> | undefined)?.reverseSearch === true,
   );
 
+  const domainStrip = useRef<HTMLElement>(null);
   const domainNav = (
-    <nav className="domain-nav" aria-label={t('内容领域')}>
+    <nav ref={domainStrip} className="domain-nav" aria-label={t('内容领域')}>
+      {!category && !sitesOnly ? (
+        <a className="mobile-browse-only active" aria-current="page" href={destination()}
+          onClick={(event) => navigateClick(event, navigate, destination())}>{t('全部')}</a>
+      ) : null}
+      {!category && !sitesOnly ? (
+        <a
+          className="all-sites-entry"
+          href={destination(undefined, true)}
+          onClick={(event) => navigateClick(event, navigate, destination(undefined, true))}
+        >
+          {t('全部站点')} <span>{selectedSources.length} {t('个站点')}</span>
+        </a>
+      ) : null}
       {!category ? (
         <a href="/subscriptions" onClick={(event) => navigateClick(event, navigate, '/subscriptions')}>
           {t('订阅')}
@@ -314,8 +349,9 @@ export function DiscoverPage({
   );
 
   useEffect(() => {
-    document
-      .querySelector<HTMLElement>('.domain-nav [aria-current="page"]')
+    if (!category) return;
+    domainStrip.current
+      ?.querySelector<HTMLElement>('[aria-current="page"]')
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [category, dimension, media]);
 
@@ -349,8 +385,19 @@ export function DiscoverPage({
     <DiscoveryTranslation.Provider value={sitesOnly ? null : translation}>
       <PageHeader
         title={sitesOnly ? t('全部站点') : category ? t(categoryLabels[category] ?? category) : t('发现')}
-        description={category ? undefined : t('按内容领域发现，前往喜欢的站点继续浏览。')}
       >
+        {!sitesOnly && searchable.length > 0 ? (
+          <button type="button" className="mobile-browse-only" aria-label={t('搜索')}
+            aria-expanded={mobilePanel === 'search'}
+            onClick={() => setMobilePanel(mobilePanel === 'search' ? undefined : 'search')}>
+            <NavigationIcon name="/search" />
+          </button>
+        ) : null}
+        <button type="button" className="mobile-browse-only" aria-label={t('内容范围与媒体筛选') + ' · ' + t('更多')}
+          aria-expanded={mobilePanel === 'tools'} data-filtered={dimension !== 'all' || media !== 'all'}
+          onClick={() => setMobilePanel(mobilePanel === 'tools' ? undefined : 'tools')}>
+          <NavigationIcon name="scope" />
+        </button>
         {!sitesOnly ? (
           <button type="button" className="chip" disabled={refreshing || !prefs.ready || prefs.settings.dataSavingMode !== 'off'} onClick={() => void refreshHome()}>
             {refreshing ? t('正在刷新…') : t('刷新推荐')}
@@ -382,7 +429,16 @@ export function DiscoverPage({
         ) : null}
       </PageHeader>
 
-      <div className="filter-row" style={{ marginBottom: 14 }} role="toolbar" aria-label={t('内容范围与媒体筛选')}>
+      <div ref={filters} data-panel={mobilePanel} className="filter-row discovery-filters" role="toolbar" aria-label={t('内容范围与媒体筛选')}>
+        {(dimension !== 'all' || media !== 'all') && (
+          <button type="button" className="chip" onClick={() => {
+            void prefs.save({ homeDimension: 'all', homeMedia: 'all' });
+            const query = new URLSearchParams(window.location.search);
+            query.delete('dimension');
+            query.delete('media');
+            navigate((sitesOnly ? '/sites' : category ? domainHref(category) : '/discover') + (query.size ? '?' + query : ''));
+          }}>{t('重置')}</button>
+        )}
         <div className="segmented-tabs" style={{ marginBottom: 0 }}>
           {(
             [
@@ -425,10 +481,18 @@ export function DiscoverPage({
         </div>
       </div>
 
+      {!sources.loading && !sources.error && !selectedSources.length ? (
+        <>
+          <EmptyState title={t('当前范围没有启用的站点')} detail={t('前往站点管理，安装或启用内容来源')} />
+          <a className="primary-link" href="/sources" onClick={(event) => navigateClick(event, navigate, '/sources')}>
+            {t('管理站点')}
+          </a>
+        </>
+      ) : null}
       {category ? domainNav : null}
 
       {!sitesOnly && searchable.length ? (
-        <div className="discovery-search">
+        <div className="discovery-search" data-expanded={mobilePanel === 'search'}>
           <SearchBox navigate={navigate} historyCategory={category} onSearch={search} />
           <p className="muted">
             {category
@@ -573,29 +637,7 @@ export function DiscoverPage({
         </section>
       ) : null}
 
-      {!category ? (
-        <>
-          {!sitesOnly ? (
-            <div className="section-header all-sites-entry">
-              <h2>
-                <a
-                  href={destination(undefined, true)}
-                  onClick={(event) => navigateClick(event, navigate, destination(undefined, true))}
-                >
-                  {t('全部站点')}
-                </a>
-              </h2>
-              <a
-                href={destination(undefined, true)}
-                onClick={(event) => navigateClick(event, navigate, destination(undefined, true))}
-              >
-                {selectedSources.length} {t('个站点')}
-              </a>
-            </div>
-          ) : null}
-          {domainNav}
-        </>
-      ) : null}
+      {!category ? domainNav : null}
 
       {(category || sitesOnly) && metadataSources.length ? (
         <section className="source-role-section" aria-label={t('作品资料')}>
@@ -717,14 +759,6 @@ export function DiscoverPage({
         );
       })}
 
-      {!sources.loading && !sources.error && !selectedSources.length ? (
-        <>
-          <EmptyState title={t('当前范围没有启用的站点')} detail={t('前往站点管理，安装或启用内容来源')} />
-          <a className="primary-link" href="/sources" onClick={(event) => navigateClick(event, navigate, '/sources')}>
-            {t('管理站点')}
-          </a>
-        </>
-      ) : null}
     </DiscoveryTranslation.Provider>
   );
 }

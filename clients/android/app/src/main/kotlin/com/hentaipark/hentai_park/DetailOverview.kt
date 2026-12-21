@@ -32,7 +32,7 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
         for(k in listOf("language","uploaded","size")) (item.opt(k) as? String)?.takeIf(String::isNotBlank)?.let(::add)
     }
     val info: @Composable ()->Unit = {
-        Column(verticalArrangement=Arrangement.spacedBy(if(phone) 8.dp else 4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
             val heading = if (phone) MaterialTheme.typography.titleLarge.copy(lineHeight=1.3.em) else MaterialTheme.typography.headlineSmall
             RemoteText(title,translating,prefs,heading.copy(fontFamily=FontFamily.Serif,fontWeight=FontWeight.SemiBold))
             val subtitle=item.optString("subtitle").ifBlank { preview?.optString("subtitle").orEmpty() }
@@ -72,9 +72,14 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
         val stacked=(!wide && aspect>1) || scaledWidth<300.dp
         val hasCover=kind!="novel"
         if(wide && hasCover) {
-            Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                cover(Modifier.width((available * if(aspect>1).36f else .24f).coerceIn(176.dp,if(aspect>1)420.dp else 260.dp)))
-                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) { info();actions() }
+            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                val coverWidth = if (aspect > 1) (available * .36f).coerceIn(220.dp, 380.dp)
+                    else (available * .22f).coerceIn(160.dp, 216.dp)
+                cover(Modifier.width(coverWidth))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ParkGap.l)) {
+                    info()
+                    actions()
+                }
             }
         } else Column(verticalArrangement=Arrangement.spacedBy(if(phone) 16.dp else 8.dp)) {
             if(hasCover && !stacked) Row(horizontalArrangement=Arrangement.spacedBy(if(phone) 16.dp else 12.dp)) {

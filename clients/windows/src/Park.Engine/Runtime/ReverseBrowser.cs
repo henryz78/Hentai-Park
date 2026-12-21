@@ -27,14 +27,16 @@ internal static class ReverseBrowser
     }
 
     internal static async Task<JsonObject> ReadAsync(CoreWebView2Environment env, nint parent,
-        SourceManifest source, JsonObject spec, byte[] image, CancellationToken ct)
+        SourceManifest source, JsonObject spec, byte[]? image, CancellationToken ct, SourceCookieStore? cookies = null)
     {
+        // A protocol upload may return a script-rendered results page. In that case
+        // this isolated controller only reads the document, with no upload grant.
         var start = Field(spec, "url", 8192);
-        var upload = Field(spec, "uploadUrl", 8192);
+        var upload = image == null ? start : Field(spec, "uploadUrl", 8192);
         if (!Allowed(source, start) || !Allowed(source, upload) || start.Contains('#') || upload.Contains('#')) throw Blocked();
-        var field = Field(spec, "fileField", 128);
-        var path = Field(spec, "resultPath", 256);
-        var query = Field(spec, "resultQuery", 128);
+        var field = Field(spec, "fileField", 128, optional: image == null);
+        var path = image == null ? new Uri(start).AbsolutePath : Field(spec, "resultPath", 256);
+        var query = Field(spec, "resultQuery", 128, optional: image == null);
         if (!path.StartsWith('/') || path.Contains('?') || path.Contains('#') ||
             field.Contains('"') || field.Contains('\\')) throw Invalid();
         var parameters = spec["resultParams"] == null ? new JsonObject() : spec["resultParams"] as JsonObject;
@@ -84,6 +86,12 @@ internal static class ReverseBrowser
             var uploadDone = false;
             var requestId = Guid.NewGuid().ToString("N");
             var uploadUri = new Uri(upload);
+            if (image == null && cookies != null)
+            {
+                // Only seed cookies that apply to this result origin in the uploading source's partition.
+                var initial = cookies.VerificationCookies(source.Key, uploadUri, source.Domains);
+                await BrowserCookieSession.StartAsync(web.CookieManager, initial, token);
+            }
             var completed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             ulong navigation = 0;
             web.WebResourceResponseReceived += (_, e) =>
@@ -92,7 +100,8 @@ internal static class ReverseBrowser
             };
             web.NavigationStarting += (_, e) =>
             {
-                if (token.IsCancellationRequested || !Allowed(source, e.Uri))
+                if (token.IsCancellationRequested || !Allowed(source, e.Uri) ||
+                    image == null && !BrowserRead.IsSameOrigin(uploadUri, e.Uri))
                 {
                     e.Cancel = true;
                     completed.TrySetException(Blocked());
@@ -154,20 +163,23 @@ internal static class ReverseBrowser
                 new Uri(start).GetLeftPart(UriPartial.Authority)) throw Blocked();
             if (SiteVerification.IsVerificationTitle(web.DocumentTitle, "")) throw Blocked();
 
-            using var form = new MultipartFormDataContent();
-            using var file = new ByteArrayContent(image);
-            file.Headers.ContentType = new("image/png");
-            form.Add(file, field, "image.png");
-            using var stream = new MemoryStream(await form.ReadAsByteArrayAsync(token));
-            var headers = $"X-Park-Upload: {requestId}\r\nContent-Type: {form.Headers.ContentType}\r\nOrigin: {new Uri(start).GetLeftPart(UriPartial.Authority)}\r\n";
-            var request = env.CreateWebResourceRequest(upload, "POST", stream, headers);
-            token.ThrowIfCancellationRequested();
-            completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            posting = true;
-            web.NavigateWithWebResourceRequest(request);
-            await completed.Task.WaitAsync(token);
-            posting = false;
-            if (!sent) throw Blocked();
+            if (image != null)
+            {
+                using var form = new MultipartFormDataContent();
+                using var file = new ByteArrayContent(image);
+                file.Headers.ContentType = new("image/png");
+                form.Add(file, field, "image.png");
+                using var stream = new MemoryStream(await form.ReadAsByteArrayAsync(token));
+                var headers = $"X-Park-Upload: {requestId}\r\nContent-Type: {form.Headers.ContentType}\r\nOrigin: {new Uri(start).GetLeftPart(UriPartial.Authority)}\r\n";
+                var request = env.CreateWebResourceRequest(upload, "POST", stream, headers);
+                token.ThrowIfCancellationRequested();
+                completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                posting = true;
+                web.NavigateWithWebResourceRequest(request);
+                await completed.Task.WaitAsync(token);
+                posting = false;
+                if (!sent) throw Blocked();
+            }
 
             bool adjusted = false;
             string? session = null;
@@ -181,9 +193,16 @@ internal static class ReverseBrowser
                 if (!Allowed(source, current) || SiteVerification.IsVerificationTitle(web.DocumentTitle, "")) throw Blocked();
                 var result = new Uri(current);
                 var args = System.Web.HttpUtility.ParseQueryString(result.Query, Encoding.UTF8);
-                if (result.AbsolutePath != path || string.IsNullOrWhiteSpace(args[query])) { previous = null; continue; }
-                if (args.GetValues(query)?.Length != 1 || session != null && args[query] != session) throw Invalid();
-                session = args[query];
+                if (image == null)
+                {
+                    if (result.AbsolutePath != path) throw Invalid();
+                }
+                else
+                {
+                    if (result.AbsolutePath != path || string.IsNullOrWhiteSpace(args[query])) { previous = null; continue; }
+                    if (args.GetValues(query)?.Length != 1 || session != null && args[query] != session) throw Invalid();
+                    session = args[query];
+                }
                 if (parameters.Any(p => args.GetValues(p.Key)?.Length != 1 || args[p.Key] != p.Value!.GetValue<string>()))
                 {
                     if (adjusted) throw Invalid();

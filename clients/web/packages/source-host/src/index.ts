@@ -1477,7 +1477,7 @@ export class SourceHost {
 
   constructor(
     private readonly runnerPath: string,
-    private readonly appVersion = '0.17.4',
+    private readonly appVersion = '0.17.6',
     private readonly options: SourceHostOptions = {},
   ) {
     this.browserExecutor = options.browserExecutor;

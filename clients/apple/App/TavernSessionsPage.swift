@@ -274,10 +274,20 @@ private struct SessionFile: FileDocument {
                 List {
                     Section(header: Text(model.title)) {
                         ForEach(Array(model.messages.enumerated()),id:\.offset) { i,msg in
-                            VStack(alignment:.leading) {
-                                Text(msg.name?.isEmpty == false ? (msg.name ?? "") : msg.role).font(.caption)
+                            let isUser = msg.role == "user"
+                            let fallback = isUser ? tr("你") : (msg.role == "assistant" ? tr("角色") : msg.role)
+                            let sender = msg.name.flatMap { $0.isEmpty ? nil : $0 } ?? fallback
+                            VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
+                                Label(sender, systemImage: isUser ? "person.crop.circle.fill" : "person.crop.square")
+                                    .font(.subheadline.weight(.semibold))
                                 Text(msg.content).textSelection(.enabled)
-                                Menu(tr("编辑")) {
+                                    .font(.body)
+                                    .lineSpacing(3)
+                                    .padding(.horizontal, isUser ? ParkGap.m : 0)
+                                    .padding(.vertical, isUser ? ParkGap.s : 0)
+                                    .background(Color.secondary.opacity(isUser ? 0.12 : 0),
+                                                in: RoundedRectangle(cornerRadius: ParkRadii.medium, style: .continuous))
+                                Menu(tr("更多")) {
                                     Button(tr("编辑消息")) { choose(.edit(""),i,model) }
                                     if !(model.alternatives?[String(i)]?.isEmpty ?? true) {
                                         Button(tr("切换候选回复")) { perform {
@@ -288,13 +298,16 @@ private struct SessionFile: FileDocument {
                                     }
                                     Button(tr("删除"),role:.destructive) { choose(.deleteFromHere,i,model) }
                                     if i+1<model.messages.count { Button(tr("回滚到此处")) { choose(.rollbackHere,i,model) } }
+                                    Button(tr("从此处分支")) { perform {
+                                        try await save()
+                                        let branch=try await session.branchTavernSession(handle,at:i)
+                                        let next=try branch.document();selected=branch;apply(next);editor=false;lastPlan=""
+                                    } }
                                 }
-                                Button(tr("从此处分支")) { perform {
-                                    try await save()
-                                    let branch=try await session.branchTavernSession(handle,at:i)
-                                    let next=try branch.document();selected=branch;apply(next);editor=false;lastPlan=""
-                                } }
                             }
+                            .frame(maxWidth: 640, alignment: isUser ? .trailing : .leading)
+                            .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+                            .padding(.vertical, ParkGap.xs)
                             .id(model.id+":"+String(i))
                             .onAppear{if i==model.messages.count-1{visibleMessage=model.id+":"+String(i)}}
                             .onDisappear{if visibleMessage==model.id+":"+String(i){visibleMessage=nil}}

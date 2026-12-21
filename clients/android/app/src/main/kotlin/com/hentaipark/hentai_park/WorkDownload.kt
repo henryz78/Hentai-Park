@@ -106,7 +106,7 @@ internal fun WorkDownload(
             try {
                 failure = null
                 val chapter = requested.first()
-                val choices = sourceCall(context, prefs.proxy) { service, request ->
+                val choices = sourceCall(context) { service, request ->
                     service.videoLines(book.source, book.work, chapter.id, request).also { handle = it }.options()
                 }
                 lines = handle

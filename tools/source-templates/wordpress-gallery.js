@@ -184,6 +184,7 @@
     if (!slugs.length) throw Park.error('PARSE', '未找到图片推荐或热门列表');
     return slugs.slice(0, 100);
   }
+// BEGIN POPULAR
   async function popular(source, req, path) {
     const filters = req.options || {}, params = filtersFor(source, filters);
     const cacheKey = path + JSON.stringify(params), cached = popularCache.get(cacheKey);
@@ -205,6 +206,7 @@
     const page = pageNumber(req.page), totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
     return {items: ordered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), page, total: ordered.length, totalPages, hasNext: page < totalPages};
   }
+// END POPULAR
   async function getPost(source, value) {
     const id = idValue(value), cached = cache.get(id);
     if (cached && Date.now() - cached.time < 5 * 60 * 1000) {

@@ -177,7 +177,7 @@ private fun ComicChapterContent(store: ProgressStore, work: LibraryWork, chapter
                         store.chapterImages(key, context.cacheDir.path).also { local=true }
                     } catch (missing: StorageException.UnavailableDownload) {
                         if (work.downloaded) throw missing
-                        AndroidSources.get(context, prefs.proxy).comicChapter(store, key, request)
+                        AndroidSources.get(context).comicChapter(store, key, request)
                     }
                 }
                 checkNotNull(pendingHandle).also { pages = ComicPages(it, null); pendingHandle = null }

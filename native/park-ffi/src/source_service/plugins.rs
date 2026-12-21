@@ -208,10 +208,12 @@ impl SourceService {
     }
     pub fn plugin_description(&self, key: String, request: Arc<Request>) -> Result<String> {
         let manifest = self.catalog.management_manifest(&key, budget(&request))?;
-        Ok(
-            serde_json::json!({"name":manifest["name"], "category":manifest["category"]})
-                .to_string(),
-        )
+        Ok(serde_json::json!({
+            "name": manifest["name"],
+            "category": manifest["category"],
+            "description": manifest["description"]
+        })
+        .to_string())
     }
     pub fn clear_site_cookies(
         &self,
@@ -337,7 +339,9 @@ impl SourceService {
                 "name":row["name"].as_str().or(row["key"].as_str()).unwrap_or(path),
                 "repositoryUrl":address, "url":url.as_str(), "sha256":row["sha256"],
                 "key":row["key"], "version":row["version"], "apiVersion":row["apiVersion"],
-                "minAppVersion":row["minAppVersion"], "maxAppVersion":row["maxAppVersion"]
+                "minAppVersion":row["minAppVersion"], "maxAppVersion":row["maxAppVersion"],
+                "category":row["category"].as_str(), "type":row["type"].as_str(),
+                "description":row["description"].as_str()
             }));
         }
         Ok(result)

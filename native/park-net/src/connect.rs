@@ -1,5 +1,5 @@
 mod fallback;
-use crate::{policy::public_address, Error};
+use crate::{policy::public_address, Error, Transport};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use percent_encoding::percent_decode_str;
 use rustls::{pki_types::ServerName, ClientConfig};
@@ -213,8 +213,8 @@ async fn connect_addr(
 
 /// 仅原生用户配置的 AI 服务可使用本机地址，插件始终走公共地址检查。
 pub(crate) async fn connect_model(
+    transport: &Transport,
     url: &Url,
-    proxy: Option<&Url>,
     config: Arc<ClientConfig>,
 ) -> Result<(Socket, bool), Error> {
     let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
@@ -227,15 +227,17 @@ pub(crate) async fn connect_model(
         _ => None,
     };
     connect(
+        transport,
         url,
         pinned,
-        if local { None } else { proxy },
+        transport.proxy_for(url).await?.as_ref(),
         config,
         AddressPolicy::Model,
     )
     .await
 }
 pub(crate) async fn connect(
+    transport: &Transport,
     url: &Url,
     pinned: Option<IpAddr>,
     proxy: Option<&Url>,
@@ -249,13 +251,16 @@ pub(crate) async fn connect(
     let port = url.port_or_known_default().ok_or(Error::Blocked)?;
     let https = url.scheme() == "https";
 
-    // User-configured model endpoints keep their proxy DNS policy. Plugins only
-    // hand the proxy an address that passed the same filtering as direct traffic.
+    // Reject loopback, private IP literals, and internal hostnames before connecting or tunneling.
     if !proxy_host_allowed(host, &policy) {
         return Err(Error::Blocked);
     }
     if let Some(proxy) = proxy {
-        if matches!(policy, AddressPolicy::Model) {
+        let domain = matches!(url.host(), Some(url::Host::Domain(_)));
+        if matches!(policy, AddressPolicy::Model) || (pinned.is_none() && domain) {
+            // Send the validated hostname over CONNECT so domain-based proxy rules work
+            // and local DNS pollution or TUN Fake-IP answers do not break proxy tunnels.
+            // HTTPS still verifies the original hostname's SNI and certificate inside the tunnel.
             let target = match pinned {
                 Some(ip) => SocketAddr::new(ip, port).to_string(),
                 None if host.contains(':') => format!("[{host}]:{port}"),
@@ -299,7 +304,7 @@ pub(crate) async fn connect(
                         && https
                         && port == 443 =>
                 {
-                    answers = fallback::resolve(host, proxy, &config).await?;
+                    answers = fallback::resolve(host, transport, &config).await?;
                 }
                 result => result?,
             }

@@ -80,7 +80,7 @@ internal fun AuthorVideos(store: ProgressStore, prefs: ReaderPreferences, source
                 while (!collector.complete) {
                     val options = JSONObject().put("page", collector.page).put("cursor", collector.cursor)
                         .put("options", JSONObject()).put("common", JSONObject())
-                    val data = reader.read(context, prefs.proxy) { service, request ->
+                    val data = reader.read(context) { service, request ->
                         service.browse(source, BrowseMethod.SEARCH_LINK, JSONArray().put(url).put(options).toString(), request)
                     }
                     collector.append(JSONObject(data))
@@ -266,13 +266,13 @@ private fun AuthorPlaylistPlayer(store: ProgressStore, prefs: ReaderPreferences,
         value = null
         try {
             val args = JSONArray().put(id).put(item).toString()
-            val detail = JSONObject(reader.read(context, prefs.proxy) { service, request ->
+            val detail = JSONObject(reader.read(context) { service, request ->
                 service.browse(playlist.source, BrowseMethod.DETAIL, args, request)
             })
             val title = detail.getString("title")
             require(detail.optString("id", id) == id && title.isNotBlank())
             require(prefs.contentFilter().use { it.matchItem(playlist.source, detail) } == null)
-            val manifest = JSONObject(sourceCall(context, prefs.proxy) { service, request -> service.sourceManifest(playlist.source, request) })
+            val manifest = JSONObject(sourceCall(context) { service, request -> service.sourceManifest(playlist.source, request) })
             val chapters = detail.optJSONArray("chapters").objects().mapNotNull { chapter ->
                 chapter.optString("id").takeIf(String::isNotBlank)?.let { OfflineChapter(it, chapter.optString("title").ifBlank { title }) }
             }.ifEmpty { listOf(OfflineChapter(detail.optString("singleChapterId").ifBlank { "_" }, title)) }

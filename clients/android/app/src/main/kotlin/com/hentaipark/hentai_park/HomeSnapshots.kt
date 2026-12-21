@@ -42,14 +42,14 @@ internal object HomeSnapshots {
     data class Ticket(val source: String, val version: Long, val generation: Long, val identity: String)
     private fun current(ticket: Ticket) = ticket.generation == generation && versions[ticket.source] == ticket.version
 
-    suspend fun ticket(context: Context, store: ProgressStore, source: String, proxy: String, args: String): Ticket? {
+    suspend fun ticket(context: Context, store: ProgressStore, source: String, args: String): Ticket? {
         val (epoch, version) = synchronized(lock) {
             generation to (++serial).also { versions[source] = it }
         }
         return try {
-            sourceCall(context, proxy) { service, request ->
+            sourceCall(context) { service, request ->
                 service.homeFeedIdentity(store, source, request)?.let {
-                    Ticket(source, version, epoch, digest(JSONArray(listOf(1, it, proxy, args)).toString()))
+                    Ticket(source, version, epoch, digest(JSONArray(listOf(1, it, args)).toString()))
                 }
             }
         } catch (cancel: CancellationException) { throw cancel }

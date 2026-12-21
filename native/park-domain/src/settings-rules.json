@@ -78,6 +78,7 @@
   "onboarded": "bool",
   "pdfPagesPerFile": {"range": [0, 5000], "integer": true},
   "preloadPages": {"range": [0, 10], "integer": true},
+  "previewColumns": {"choices": [0, 2, 3, 4, 5, 6]},
   "readerAnimate": "bool",
   "readerBackground": {"choices": ["black", "gray", "white"]},
   "readerCoverSingle": "bool",
@@ -109,10 +110,12 @@
   "tagDownloadReminders": "bool",
   "tapToPage": "bool",
   "themeMode": {"choices": [0, 1, 2]},
-  "translateEngine": {"choices": ["google"]},
+  "translateEngine": {"choices": ["google", "custom"]},
   "updateOnlyMultiChapter": "bool",
   "updateSkipNotStarted": "bool",
   "updateSkipUnread": "bool",
+  "videoDoubleTapSeekSeconds": {"choices": [5, 10, 15, 30]},
+  "videoLongPressSpeed": {"choices": [2, 3, 4]},
   "voiceBackgroundPlayback": "bool",
   "volumeKeyPaging": "bool"
 }

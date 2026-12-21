@@ -515,19 +515,20 @@ fn show_image(reader: Rc<Reader>, index: i32) {
     reader.picture.set_paintable(gdk::Paintable::NONE);
     loading(&reader.message, &reader.app);
     let images = reader.images.clone();
+    let crop = reader.app.pref_bool("readerCrop");
     let dual = reader.dual.get();
     reader.scope.clone().run(
         move |r| {
             let first = Pixels::decode(
                 images
-                    .image(index, false, false, r.clone())
+                    .image(index, crop, false, r.clone())
                     .map_err(|_| "加载失败")?,
                 false,
             )?;
             let second = if dual && index + 1 < count {
                 Some(Pixels::decode(
                     images
-                        .image(index + 1, false, false, r)
+                        .image(index + 1, crop, false, r)
                         .map_err(|_| "加载失败")?,
                     false,
                 )?)

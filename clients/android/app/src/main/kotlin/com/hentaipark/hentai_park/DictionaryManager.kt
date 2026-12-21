@@ -31,7 +31,7 @@ internal object DictionaryRepository {
     var revision by mutableIntStateOf(0)
         private set
     suspend fun index(context: Context, prefs: ReaderPreferences): DictionaryIndex {
-        val index = sourceCall(context,prefs.proxy) { service, request -> service.officialDictionaries(request) }
+        val index = sourceCall(context) { service, request -> service.officialDictionaries(request) }
         try {
             versions = JSONArray(index.packages()).objects().associate {
                 (it.getString("source") to it.getString("locale")) to it.getString("version")
@@ -41,7 +41,7 @@ internal object DictionaryRepository {
     }
     suspend fun install(context: Context, prefs: ReaderPreferences, site: String, locale: String, index: DictionaryIndex?) {
         val bytes = index?.let {
-            sourceCall(context,prefs.proxy) { service, request -> service.officialDictionary(it,site,locale,request) }
+            sourceCall(context) { service, request -> service.officialDictionary(it,site,locale,request) }
         }
         withContext(Dispatchers.IO) { Dictionaries.install(context,prefs.store,site,locale,bytes) }
         revision++
@@ -217,7 +217,7 @@ internal fun DictionaryManager(prefs: ReaderPreferences, initial: String? = null
             if (site != null) {
                 val displayName by produceState(names[site] ?: site,site,names) {
                     value = names[site] ?: site
-                    try { value = org.json.JSONObject(sourceCall(context,prefs.proxy) { service, request ->
+                    try { value = org.json.JSONObject(sourceCall(context) { service, request ->
                         service.pluginDescription(site,request)
                     }).optString("name",value) }
                     catch (e: CancellationException) { throw e } catch (_: Exception) { /* 未安装的站点使用内置名称。 */ }

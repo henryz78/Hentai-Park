@@ -19,7 +19,7 @@
 ## 다운로드 및 플랫폼
 
 - **안정 버전**: [v0.15.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.15.6)
-- **체험 버전**: [v0.17.4](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.4)
+- **체험 버전**: [v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
 
 HentaiPark는 처음에 Android 휴대폰만을 위해 만들었습니다. **지금도 일상용으로 추천하는 버전은 Android 휴대폰용뿐입니다.** 화면 배치와 조작감을 실기기에서 직접 확인하고 세세하게 다듬은 버전은 휴대폰용이 유일합니다. Android 태블릿과 나머지 플랫폼은 모두 시제품을 검증하는 단계입니다.
 
@@ -67,7 +67,11 @@ https://github.com/user-attachments/assets/d648927a-e4d6-48e8-b8c0-b77349ffd607
 
 [전체 사이트, 순위 및 이미지 역검색 서비스 보기](SITES.md)
 
-**서드파티 플러그인**은 각 작성자가 독립적으로 배포하고 관리합니다. 이 README에서 추천하는 저장소는 참고용입니다. 플러그인을 설치하거나 업데이트하기 전에 안전성을 직접 판단하세요.
+## 추천 서드파티 플러그인 저장소
+
+> **면책 조항**: 아래의 서드파티 플러그인 저장소는 각 작성자가 독립적으로 배포하고 관리하며 HentaiPark와 관련이 없습니다. 이 목록은 참고용으로만 제공되며, HentaiPark가 콘텐츠나 코드를 감사, 보증 또는 공식 추천하는 것을 의미하지 않습니다. HentaiPark는 서드파티 플러그인의 안전성, 적법성, 가용성 및 사용에 따른 위험에 대해 어떠한 책임도 지지 않습니다. 설치하거나 업데이트하기 전에 출처와 안전성을 직접 확인하고 판단하세요.
+
+- [sucipnoto5-bit/hentaipark-thirdparty](https://github.com/sucipnoto5-bit/hentaipark-thirdparty)
 
 <a id="faq"></a>
 

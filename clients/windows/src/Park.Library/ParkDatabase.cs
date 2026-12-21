@@ -6,6 +6,8 @@ namespace Park.Library;
 
 public sealed class ParkDatabase : IAsyncDisposable, IDisposable
 {
+    public Task<Park.Native.Bindings.TavernTextRevision[]> TavernVersionsAsync(string uid,CancellationToken ct) =>
+        Progress.TavernVersionsAsync(uid,ct);
     public const int CurrentSchemaVersion = 10;
     internal WindowProgress Progress { get; private set; } = null!;
     public Task<Park.Native.Bindings.NovelNote[]> NovelWorkNotesAsync(string source, string work, CancellationToken ct) =>

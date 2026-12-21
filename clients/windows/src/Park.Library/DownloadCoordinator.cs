@@ -87,6 +87,7 @@ public sealed partial class DownloadCoordinator
             _movies = _movies.Select(m => m == movie && m.Status != DownloadStatus.Running
                 ? m with { Status = DownloadStatus.Queued } : m).ToArray();
         TasksChanged?.Invoke();
+        PumpQueue();
     }
 
     public IReadOnlyList<KeyValuePair<string, string>> InvalidRecords()
@@ -105,11 +106,11 @@ public sealed partial class DownloadCoordinator
             var source = row.GetString(1);
             using var doc = JsonDocument.Parse(row.GetString(2));
             var root = doc.RootElement;
-            if (root.TryGetProperty("media", out var media) && media.GetString() == "video" &&
+            if (root.TryGetProperty("media", out var media) && media.GetString() is "video" or "novel" or "bundle" &&
                 root.TryGetProperty("item", out var item) && item.Deserialize<JsonObject>() is { } metadata &&
                 metadata["source"]?.ToString() == source)
             {
-                var stored = WorkItem.FromJson(source, metadata, "video");
+                var stored = WorkItem.FromJson(source, metadata, media.GetString()!) with { MediaKind = media.GetString()! };
                 if (stored.Id.Length == 0 || uid != $"{source}:{stored.Id}") return null;
                 var movieStatus = root.GetProperty("status").GetInt32();
                 if (movieStatus is < 0 or > 4) return null;
@@ -171,7 +172,7 @@ public sealed partial class DownloadCoordinator
         }, ct).ConfigureAwait(false);
         lock (_lock)
         {
-            _movies = movies.AsReadOnly();
+            _movies = movies.Select(m => m.Status == DownloadStatus.Running ? m with { Status = DownloadStatus.Queued } : m).ToArray();
             _tasks.Clear();
             _tasks.AddRange(loaded);
             _invalid.Clear();
@@ -226,8 +227,15 @@ public sealed partial class DownloadCoordinator
         finally { _recovering.Release(); }
     }
 
-    public Task AdoptFavoriteChaptersAsync(WorkItem work, IReadOnlyList<string> chapters) =>
-        AdoptChaptersAsync(work.Source, work.Id, chapters, DownloadStatus.Queued);
+    public async Task AdoptFavoriteChaptersAsync(WorkItem work, IReadOnlyList<string> chapters, string? sourceType = null)
+    {
+        if ((sourceType ?? work.MediaKind) is "novel" or "video" or "voice")
+        {
+            await RefreshNativeAsync(work);
+            PumpQueue();
+        }
+        else await AdoptChaptersAsync(work.Source, work.Id, chapters, DownloadStatus.Queued);
+    }
 
     public async Task ImportComicAsync(string path, string chapterTitle)
     {
@@ -422,7 +430,7 @@ public sealed partial class DownloadCoordinator
             foreach (var item in _tasks.Where(t => t.Status == DownloadStatus.Running))
                 _interrupted.Add(item.Uid);
             pending = _tasks.Where(t => t.ActiveCts is not null)
-                .SelectMany(t => new[] { t.Settled!.Task, t.ActiveCts!.CancelAsync() }).Concat(SuspendGameJobs()).ToArray();
+                .SelectMany(t => new[] { t.Settled!.Task, t.ActiveCts!.CancelAsync() }).Concat(SuspendGameJobs()).Concat(_native.Values.SelectMany(job => new[] { job.Settled.Task, job.Cancel.CancelAsync() })).ToArray();
         }
         await Task.WhenAll(pending).ConfigureAwait(false);
     }
@@ -448,6 +456,7 @@ public sealed partial class DownloadCoordinator
 
         var toStart = new List<(DownloadTaskItem Task, CancellationTokenSource Cts)>();
         var games = new List<GameJob>();
+        var transfers = new List<NativeTransfer>();
         lock (_lock)
         {
             if (_suspended || ExecuteAdapter is null) return;
@@ -461,6 +470,14 @@ public sealed partial class DownloadCoordinator
                 candidate.ActiveCts = cts;
                 candidate.Settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 toStart.Add((candidate, cts));
+            }
+            foreach (var item in _movies)
+            {
+                if (item.Status != DownloadStatus.Queued || item.Next == null || _native.ContainsKey(item.Work.Uid) || _changingNative.Contains(item.Work.Uid) ||
+                    !ReserveSite(item.Work.Source,maxSites,maxTasksPerSite)) continue;
+                var transfer = new NativeTransfer(item.Work);
+                _native.Add(item.Work.Uid,transfer);
+                transfers.Add(transfer);
             }
             foreach (var job in _games.Values)
             {
@@ -476,6 +493,7 @@ public sealed partial class DownloadCoordinator
             _ = RunSingleTaskAsync(task, pageConcurrency, cts);
         }
         foreach (var game in games) _ = Task.Run(() => RunGameAsync(game));
+        foreach (var transfer in transfers) _ = Task.Run(() => RunNativeAsync(transfer));
     }
 
     private bool ReserveSite(string site,int maxSites,int perSite)

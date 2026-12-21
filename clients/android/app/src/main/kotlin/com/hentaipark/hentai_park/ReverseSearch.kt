@@ -21,7 +21,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -155,12 +153,6 @@ internal fun BrowserReversePage(
     var failed by remember(pending){mutableStateOf(false)}
     var sent by remember(pending){mutableStateOf(false)}
     var profile by remember(pending){mutableStateOf<String?>(null)}
-    var proxyReady by remember(pending, prefs.proxy) { mutableStateOf(false) }
-    LaunchedEffect(pending, prefs.proxy) {
-        val proxy = prefs.proxy
-        proxyReady = withContext(Dispatchers.IO) { WebViewProxy.apply(proxy) }
-        if (!proxyReady) failed = true
-    }
     val pageUrl=pending.query.browserUrl() ?: return
     val uploadUrl=pending.query.browserUploadUrl() ?: return
     val field=pending.query.browserFileField() ?: return
@@ -188,7 +180,7 @@ internal fun BrowserReversePage(
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().systemBarsPadding()){
                 Text(prefs.tr("图片反搜上传"),Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium)
-                if (!failed && proxyReady) AndroidView(factory={ctx->
+                if (!failed) AndroidView(factory={ctx->
                     WebView(ctx).apply{
                         try{
                             profile=PlayerProfiles.open(this)
@@ -322,7 +314,7 @@ private fun ReverseMatchImage(store: ProgressStore, prefs: ReaderPreferences, so
     var failure by remember(source, url) { mutableStateOf(false) }
     var retry by remember(source, url) { mutableIntStateOf(0) }
     var preview by remember(source, url) { mutableStateOf(false) }
-    LaunchedEffect(source, url, prefs.proxy, retry) {
+    LaunchedEffect(source, url, retry) {
         failure = false
         image = null
         try {
@@ -330,7 +322,7 @@ private fun ReverseMatchImage(store: ProgressStore, prefs: ReaderPreferences, so
                 require(url.length <= 524288)
                 val bytes = android.util.Base64.decode(url.substringAfter(','), android.util.Base64.DEFAULT)
                 sampledBitmap(bytes, 2048)
-            } else sourceCall(context, prefs.proxy) { service, request ->
+            } else sourceCall(context) { service, request ->
                 service.sourceImages(source, store, request).use { images ->
                     images.load(url, request).use { asset ->
                         readPreviewBitmap(asset.path(), null) ?: run { asset.invalidate(); throw java.io.IOException() }
@@ -518,7 +510,7 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
             var fresh:ReverseQuery?=null
             try{
                 val (json,hasMore)=permits.withPermit{
-                    sourceCall(context,prefs.proxy){service,request->
+                    sourceCall(context){service,request->
                         if(more){
                             val previous=requireNotNull(continuation)
                             if(previous.hasContinuation()){
@@ -565,7 +557,7 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
                     var parsed:ReverseQuery?=null
                     try {
                         var fallback=false
-                        sourceCall(context,prefs.proxy){_,request->
+                        sourceCall(context){_,request->
                             val (query,usedInitial)=parseReverseDocuments(active.query,document,initial,request)
                             parsed=query
                             fallback=usedInitial
@@ -607,7 +599,7 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
             Column{
                 picture?.let{Image(it.bitmap.asImageBitmap(),tr("待反搜图片"),Modifier.fillMaxWidth().heightIn(max=220.dp)
                     .clickable{picker.launch("image/*")})}
-                FlowRow {
+                FlowRow(verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(ParkGap.xs)) {
                     ParkTool(tr("选择图片"), R.drawable.album_action) { picker.launch("image/*") }
                     TextButton(enabled = !preparing, onClick = {
                         val manager = context.getSystemService(android.content.ClipboardManager::class.java)
@@ -628,7 +620,7 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
                 if(historyError)Text(tr("保存失败，请重试"))
             }
         }
-        item{Row(verticalAlignment=Alignment.CenterVertically){
+        item{Row(Modifier.widthIn(max = 480.dp).fillMaxWidth(), verticalAlignment=Alignment.CenterVertically){
             Text(tr("选择服务（可多选）"),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
             val all=services.map{it.getString("key")}.toSet()
             TextButton(onClick={select(if(selected.containsAll(all))emptySet() else all)}){Text(tr(if(selected.containsAll(all))"取消全选" else "全选"))}
@@ -637,22 +629,29 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
             val members=services.filter{it.optString("reverseCategory","general")==group}
             if(members.isEmpty())continue
             val keys=members.map{it.getString("key")}.toSet()
-            item{Row(verticalAlignment=Alignment.CenterVertically){
+            item{Row(Modifier.widthIn(max = 480.dp).fillMaxWidth(), verticalAlignment=Alignment.CenterVertically){
                 Text(tr(name),Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
                 TextButton(onClick={select(if(selected.containsAll(keys))selected-keys else selected+keys)}){Text(tr(if(selected.containsAll(keys))"取消全选" else "全选"))}
             }}
-            items(members){site->
-                val key=site.getString("key")
-                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(key in selected,role=Role.Checkbox,
-                    onValueChange={select(if(it)selected+key else selected-key)}),verticalAlignment=Alignment.CenterVertically){
-                    Checkbox(key in selected,null);Text(site.optString("name",key),Modifier.padding(start=12.dp))
+            item(key = "engines/$group") {
+                FlowRow(Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+                    for (site in members) {
+                        val key = site.getString("key")
+                        val enabled = key in selected
+                        ParkFilterChip(
+                            selected = enabled,
+                            onClick = { select(if (enabled) selected - key else selected + key) },
+                            label = { Text(site.optString("name", key)) },
+                        )
+                    }
                 }
             }
         }
         item{
-            Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"))
-            Row{
-                Button(enabled=picture!=null && selected.isNotEmpty() && !preparing && pages.values.none{it.busy},
+            Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ParkGap.s)){
+                Button(modifier = Modifier.weight(1f), enabled=picture!=null && selected.isNotEmpty() && !preparing && pages.values.none{it.busy},
                     onClick={
                         val image = picture ?: return@Button
                         val keys = selected.toList()

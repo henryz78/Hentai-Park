@@ -447,6 +447,7 @@ impl NativeHost {
             "cookies": cookies,
             "timeoutMs": timeout.as_millis().min(u128::from(u32::MAX)),
             "responseType": args["responseType"],
+            "document": args["document"] == true,
         });
         let replay = call
             .read_scope

@@ -2,64 +2,62 @@
 
 ### 新功能
 
-- 反向搜图支持在隔离浏览器中完成上传和验证，并可继续加载更多候选结果。
-- Web、Windows、Linux 和 Apple 客户端完善站点浏览、动态筛选与反向搜图流程。
+- Apple、Windows 和 Web 可只读导入漫画父文件夹，每个子文件夹作为一本书，重开时回到上次阅读的图片。
+- Windows、Linux 和 Web 支持按音声类型和语言筛选作品，合并多曲字幕时间轴并跨曲跳转。
+- Windows 支持工作区缩放、离线阅读小说和音声目录下载。Linux 支持直播录制、分卷回看和漫画白边裁剪。
+- Windows 和 Linux 可预览酒馆会话摘要，查看角色卡和世界书的历史文本。
 
 ### 改进
 
-- 支持按应用版本范围安装和运行站点插件，超出范围的插件会暂停运行并保留用户数据。
-- 应用更新检查可查看另一个候选版本，并在正式版低于当前版本时提示版本回退。
-- 改进站点验证、资源访问、翻译响应和 Web 文本处理，减少验证卡住及内容读取失败。
-- 动态筛选支持多选、选项搜索，并保留旧版本保存的筛选值。
+- Android、Apple、Windows 和 Linux 现在按目标地址跟随系统代理和绕过规则。Apple 和 Linux 新增备用 DNS 开关。
+- Android 优化首页加载和点播手势，手机 Web 调整发现页、站点主页和作品详情页的布局。
+- Web 回滚插件前显示当前版本和目标版本。确认期间版本发生变化时会停止回滚。
 
 ### 修复
 
-- 修复反向搜图上传后结果地址校验不严格、重复加载和分页续载异常。
-- 修复 E-Hentai 切换站点设置后列表项目可能打开错误画廊的问题。
-- 修复 PixiBB 标签请求重复和标签较多时加载缓慢的问题。
-- 修复百度验证码结果未被明确提示，以及 Google Lens 结果模式失效的问题。
+- 修复 Android 从作品详情返回时可能打开其他发现页的问题。
+- 修复 Android 批量替换站点时可能误选内置或官方站点的问题。
 
 ### 插件更新
 
-- 谷歌智能镜头 0.0.13 修复当前结果页参数。
-- 百度 0.0.9 增加验证码提示。
-- E-Hentai 0.0.26 保留原站画廊地址。
-- PixiBB 0.0.10 改进标签解析和并发加载。
+- 禁漫天堂 0.0.22、哔咔漫画 0.0.17 支持原站收藏。禁漫天堂优先使用缓存和最近可用线路加载首页。
+- E-Hentai 0.0.27 修正切换站点后的登录、收藏与详情请求。谷歌智能镜头 0.0.14 使用整张图片反搜。
+- Danbooru 0.0.10、Gelbooru 0.0.13、yande.re 0.0.12 改进多词搜索和翻页。
+- 秀人网 0.0.10、123AV 0.0.16 修复榜单翻页和分类列表截断问题。
+- 91视频 0.0.17、KoreanBJ.club 录播 0.0.11 修正搜索结果和翻页判断。
 
 ### 注意事项
 
-- 站点验证、反向搜图和部分翻译功能仍取决于第三方站点的可用性。
-- 超出当前应用版本范围的已安装插件会暂停运行，不会删除设置、Cookie 或其他站点数据。
+- 升级后会移除原生客户端内保存的代理地址。原先在应用内填写代理的用户，请先在系统中配置代理。
 
 ## English
 
 ### New
 
-- Reverse image search can complete uploads and verification in an isolated browser, then load more candidates.
-- Web, Windows, Linux and Apple clients improve site browsing, dynamic filters and reverse image search.
+- Apple, Windows and Web can open a parent folder in read-only mode. Each subfolder becomes a comic, and reopening it resumes at the last image you read.
+- Windows, Linux and Web let you filter audio works by format and language, combine subtitles across tracks and jump between tracks on one timeline.
+- Windows adds workspace zoom, offline novel reading and audio folder downloads. Linux adds live recording, playback of recorded segments and automatic trimming of comic margins.
+- On Windows and Linux, preview Tavern conversation summaries and read older versions of character cards and lorebooks.
 
 ### Improvements
 
-- Plugins can declare an application version range. Out-of-range plugins are paused while their user data is kept.
-- App update checks can show an alternate candidate and warn when the stable release would be a downgrade.
-- Site verification, resource loading, translation responses and Web text handling are more reliable.
-- Dynamic filters support multiple selections and option search while preserving values saved by older versions.
+- Android, Apple, Windows and Linux now follow system proxy and bypass rules for each destination. Apple and Linux also offer optional fallback DNS.
+- Android improves home screen loading and gestures for on-demand video. Mobile Web updates the layouts for discovery, site home pages and work details.
+- Web shows both versions before a plugin rollback and stops if either version changes while you confirm.
 
 ### Fixes
 
-- Fixed loose result URL checks, duplicate loads and continuation errors after reverse image uploads.
-- Fixed E-Hentai list items opening the wrong gallery after changing the site setting.
-- Fixed duplicate PixiBB tag requests and slow loading with many tags.
-- Fixed unclear Baidu verification results and Google Lens result mode handling.
+- Fixed Android sometimes returning to the wrong discovery page after viewing a work.
+- Fixed Android bulk site replacement including built-in or official sites by mistake.
 
 ### Plugin updates
 
-- Google Lens 0.0.13 fixes current result page parameters.
-- Baidu 0.0.9 adds a verification message.
-- E-Hentai 0.0.26 keeps the gallery origin in list items.
-- PixiBB 0.0.10 improves tag parsing and concurrent loading.
+- JM 0.0.22 and PicACG 0.0.17 support favorites on the original site. JM also prioritizes cached content and the last working route on its home page.
+- E-Hentai 0.0.27 fixes login, favorites and details after switching sites. Google Lens 0.0.14 searches with the full image.
+- Danbooru 0.0.10, Gelbooru 0.0.13 and yande.re 0.0.12 improve multiword searches and pagination.
+- Xiuren 0.0.10 and 123AV 0.0.16 fix ranking pagination and truncated category lists.
+- 91porn 0.0.17 and KoreanBJ.club Recordings 0.0.11 improve search results and page detection.
 
 ### Notes
 
-- Site verification, reverse image search and some translation features still depend on third-party service availability.
-- Installed plugins outside the current application version range are paused. Their settings, cookies and other site data are kept.
+- The upgrade removes proxy addresses stored in native apps. If you previously entered a proxy in the app, configure it in your system settings before upgrading.

@@ -23,10 +23,9 @@ import WebKit
     private var generation = 0
     private var previous: (url: URL, state: String, since: DispatchTime)?
 
-    static func read(query: ReverseQuery, domains: [String], image: Data,
-                     proxy: SiteBrowserProxy) async throws -> (String, String) {
+    static func read(query: ReverseQuery, domains: [String], image: Data) async throws -> (String, String) {
         try Task.checkCancellation()
-        let page = try AppleReversePage(query, domains: domains, proxy: proxy)
+        let page = try AppleReversePage(query, domains: domains)
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
@@ -39,7 +38,7 @@ import WebKit
         }
     }
 
-    private init(_ descriptor: ReverseQuery, domains: [String], proxy: SiteBrowserProxy) throws {
+    private init(_ descriptor: ReverseQuery, domains: [String]) throws {
         guard let home = descriptor.browserUrl().flatMap(URL.init(string:)),
               let upload = descriptor.browserUploadUrl().flatMap(URL.init(string:)),
               let field = descriptor.browserFileField(), !field.isEmpty,
@@ -68,7 +67,6 @@ import WebKit
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = .all
-        proxy.apply(to: config)
         view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
         super.init()
         guard allowed(home), allowed(upload) else { throw SourceFailure.AccessDenied }

@@ -19,7 +19,7 @@
 ## ダウンロードと対応環境
 
 - **安定版**：[v0.15.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.15.6)
-- **プレビュー版**：[v0.17.4](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.4)
+- **プレビュー版**：[v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
 
 HentaiPark はもともと Android スマートフォン専用に作ったアプリです。**今のところ、普段使いにおすすめできるのは Android スマートフォン版だけです。** 画面の配置や操作感を実機で確かめ、細かく調整したのはこの版だけです。Android タブレットを含め、それ以外はすべて試作・検証段階です。
 
@@ -67,7 +67,11 @@ https://github.com/user-attachments/assets/d648927a-e4d6-48e8-b8c0-b77349ffd607
 
 [対応サイト一覧・ランキング・画像検索サービスを見る](SITES.md)
 
-**サードパーティ製プラグイン**は、各作者が独自に公開・保守しています。この README で紹介するリポジトリは参考情報です。プラグインのインストールや更新の前に、安全性をご自身で判断してください。
+## おすすめのサードパーティ製プラグインリポジトリ
+
+> **免責事項**：以下に掲載するサードパーティ製プラグインリポジトリは、各作者が独自に公開・保守しているものであり、HentaiPark とは無関係です。ここでの紹介は参考情報であり、HentaiPark が内容やコードを監査・保証・推奨するものではありません。サードパーティ製プラグインの安全性、適法性、可用性、および利用に伴うリスクについて、HentaiPark は一切の責任を負いません。インストールや更新の前に、配布元と安全性をご自身で確認・判断してください。
+
+- [sucipnoto5-bit/hentaipark-thirdparty](https://github.com/sucipnoto5-bit/hentaipark-thirdparty)
 
 <a id="faq"></a>
 

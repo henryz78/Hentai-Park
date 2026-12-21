@@ -82,7 +82,7 @@ internal fun LibraryUpdates(store:ProgressStore,prefs:ReaderPreferences,changed:
                 editError=false
                 if (read==null) {
                     val missing=rows.filter { it.isNull("media") || it.optString("media").isBlank() }.map { it.getString("source") }.distinct()
-                    val kinds=if(missing.isEmpty()) emptyMap() else sourceCall(context,prefs.proxy) { service, request ->
+                    val kinds=if(missing.isEmpty()) emptyMap() else sourceCall(context) { service, request ->
                         service.librarySourceKinds(missing,request)
                     }
                     withContext(Dispatchers.IO) {
@@ -117,7 +117,7 @@ internal fun LibraryUpdates(store:ProgressStore,prefs:ReaderPreferences,changed:
         job=scope.launch {
             error=false;result=null
             try{
-                result=JSONObject(sourceCall(context,prefs.proxy){s,r->s.checkFavorites(store,category,downloadDirectory(context,prefs.downloadDirectory),true,r)})
+                result=JSONObject(sourceCall(context){s,r->s.checkFavorites(store,category,downloadDirectory(context,prefs.downloadDirectory),true,r)})
                 result?.let { deliverLibraryUpdates(context,it) }
             }catch(e:CancellationException){throw e}catch(_:Exception){error=true}
             finally{job=null;revision++;changed()}

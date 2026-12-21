@@ -107,12 +107,53 @@ public static partial class LibraryAndSettingsViews
                 return;
             }
             var items = new ListView { MaxHeight = 360, SelectionMode = ListViewSelectionMode.Multiple };
+            static string TypeLabel(string? type) => type switch
+            {
+                "video" => L.Tr("视频"),
+                "comic" => L.Tr("漫画"),
+                "novel" => L.Tr("小说"),
+                "voice" => L.Tr("音频"),
+                "game" => L.Tr("游戏"),
+                "tavern" => L.Tr("酒馆"),
+                "article" => L.Tr("文章"),
+                _ => type ?? ""
+            };
             foreach (var item in entries)
-                items.Items.Add($"{item.Name} · {item.Key} · {item.Version} ({item.RepositoryUrl.Host})");
+            {
+                var box = new StackPanel { Spacing = 2, Padding = new Thickness(0, 4, 0, 4) };
+                box.Children.Add(new TextBlock { Text = $"{item.Name} · {item.Key}", TextWrapping = TextWrapping.Wrap });
+                var meta = string.Join(" · ", new[]
+                {
+                    string.IsNullOrWhiteSpace(item.Category) ? null : L.DomainDisplayName(item.Category),
+                    string.IsNullOrWhiteSpace(item.Version) ? null : $"v{item.Version}",
+                    string.IsNullOrWhiteSpace(item.Type) ? null : TypeLabel(item.Type),
+                    item.RepositoryUrl.Host
+                }.Where(part => !string.IsNullOrWhiteSpace(part)));
+                box.Children.Add(new TextBlock
+                {
+                    Text = meta,
+                    FontSize = 12,
+                    Foreground = ParkTheme.Current.OnSurfaceVariant,
+                    TextWrapping = TextWrapping.Wrap
+                });
+                if (!string.IsNullOrWhiteSpace(item.Description))
+                {
+                    box.Children.Add(new TextBlock
+                    {
+                        Text = item.Description,
+                        FontSize = 12,
+                        Foreground = ParkTheme.Current.OnSurfaceVariant,
+                        TextWrapping = TextWrapping.Wrap,
+                        MaxLines = 2,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                }
+                items.Items.Add(new ListViewItem { Content = box, Tag = item });
+            }
             if (newIndex == null)
                 foreach (var row in items.Items) items.SelectedItems.Add(row);
             if (!await Confirm("第三方站点", items, newIndex == null ? "更新全部" : "安装")) return;
-            var selected = items.SelectedItems.Select(row => entries[items.Items.IndexOf(row)]).ToList();
+            var selected = items.SelectedItems.OfType<ListViewItem>().Select(row => (RepositoryItem)row.Tag).ToList();
             foreach (var item in selected)
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);

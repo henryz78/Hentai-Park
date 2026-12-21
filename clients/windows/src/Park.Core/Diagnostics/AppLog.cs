@@ -444,11 +444,10 @@ public sealed class AppLog
         }).ToList();
     }
 
-    public string ExportReport(bool redacted, bool hasProxy, IReadOnlyDictionary<string, string> pluginVersions)
+    public string ExportReport(bool redacted, IReadOnlyDictionary<string, string> pluginVersions)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"HentaiPark Windows v{PublicContract.AppVersion}+{PublicContract.BuildNumber}");
-        sb.AppendLine($"ProxyConfigured: {hasProxy}");
         if (!redacted)
         {
             sb.AppendLine($"OS: Windows {Environment.OSVersion.Version}");

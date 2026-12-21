@@ -27,11 +27,12 @@ impl Tile {
         loading(&self.status, &app);
         let tile = self.clone();
         let index = self.position;
+        let crop = app.pref_bool("readerCrop");
         self.scope.run(
             move |r| {
                 Pixels::decode(
                     images
-                        .image(index, false, false, r)
+                        .image(index, crop, false, r)
                         .map_err(|_| "加载失败")?,
                     false,
                 )

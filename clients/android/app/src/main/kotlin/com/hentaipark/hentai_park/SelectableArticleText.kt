@@ -72,9 +72,9 @@ internal fun SelectableArticleText(body:String,prefs:ReaderPreferences,style:Tex
     var result by remember(text){mutableStateOf<String?>(null)}
     var failed by remember(text){mutableStateOf(false)}
     var attempt by remember {mutableIntStateOf(0)}
-    LaunchedEffect(text,attempt,prefs.proxy,prefs.copy.locale()){
+    LaunchedEffect(text,attempt,prefs.copy.locale()){
         failed=false;result=null
-        try{result=translate(context,prefs.proxy,text,translationCode(prefs.copy.locale()))}
+        try{result=translate(context,text,translationCode(prefs.copy.locale()))}
         catch(e:CancellationException){throw e}
         catch(_:Exception){failed=true}
     }

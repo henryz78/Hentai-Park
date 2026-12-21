@@ -39,7 +39,7 @@ cargo test --locked --profile desktop -p hentai-park -p park-domain -p park-runt
 - [入口](../../clients/linux/src/app.rs)从可执行文件所在前缀的 `share/hentai-park` 读取内置清单、脚本和构建生成的 polyfills。仅复制二进制或直接 `cargo run` 会缺资源。共享运行时、语言和公开契约由核心编入程序，随包一并安装原文件。Linux 的系统依赖只在 Linux target 启用。
 - `$XDG_DATA_HOME/hentai-park` 默认位于 `~/.local/share/hentai-park`，包含 park 子目录中的数据库、偏好和已安装源，以及浏览器状态、自动备份与默认下载。窗口几何位于 `$XDG_CONFIG_HOME/hentai-park/window.json`，缓存位于 `$XDG_CACHE_HOME/hentai-park`。下载位置可选。“更多”中的添加文件夹将第一层图片复制到离线库。“书库 → 只读文件夹”直接读取所选父目录中的子文件夹，每个子文件夹为一本漫画。页面可见时监视变更并核对目录修改时间，进度按文件名保存在本机，移除引用不改原文件。
 - GTK 主线程持有页面与 WebKit 对象。主窗口持有服务和书库，页面切换取消共享请求并丢弃迟到结果。网络、存储、归档和核心调用交给后台线程。浏览器回调切回 GLib 主上下文。不同源各有 NetworkSession 和存储目录，无痕浏览器使用临时会话。播放器持有受控媒体会话，退出关闭管线。关闭主窗口停止队列，未完成任务下次运行时恢复。没有常驻下载服务。
-- 首次启动需确认成年。设置中的保存会退出，下次启动应用新设置。认证代理地址与其他本地偏好保存在用户目录，请保护账户和目录权限。代理认证失败后可清空或改回原地址并保存重启。HTTPS 代理的证书须能被系统信任并匹配连接目标。人工验证请在原站窗口完成，再返回重读。登录与验证以实际业务读取结果为准。
+- 首次启动需确认成年。设置中的保存会退出，下次启动应用新设置。网络请求通过 GIO 查询系统代理和绕过规则，WebKitGTK 沿用系统默认设置。可用的桌面设置和环境变量由系统安装的 GIO 代理解析模块决定。HTTPS 代理的证书须能被系统信任并匹配连接目标。人工验证请在原站窗口完成，再返回重读。登录与验证以实际业务读取结果为准。
 - 共享核心先恢复未完成的文件、Cookie 与数据库事务，再读取配置和装载插件。手动备份默认排除凭据，可勾选站点登录与确认状态。自动备份在前台检查，不含凭据。书库、进度、标注、订阅目标、全局及站点设置、酒馆资源与会话按共享契约迁移。离线正文、下载媒体、缓存、成年确认、酒馆模型配置和密钥不进入备份。备份未加密。恢复会合并书库、覆盖设置并退出，缺少的第三方插件需手动安装。
 - 设置支持长效日志和仅本次、仅下次调试。日志异步写入数据目录的 diagnostics 子目录，调试追加用时和结果。页面显示本次进程最近 2000 条，导出会校验并合并轮转文件。原站正文、主机、路径和凭据均不作为诊断输入。翻译按钮会向翻译服务发送所选标题或小说段落。小说随滚动翻译需手动开启，关闭时取消正在进行的请求。酒馆生成会向用户选择的模型服务发送对话与角色信息，可能产生费用。
 
@@ -55,7 +55,7 @@ cargo test --locked --profile desktop -p hentai-park -p park-domain -p park-runt
 | Android ParkPlayer.kt、Apple LiveChat.swift | media/ | 公网 MP4 和 HLS、真实短视频、暂停拖动、全屏换线、音声字幕、演示直播与 SSE、WebSocket 弹幕、跨页连播、单曲字幕下载、帖子与相册离线重开 | 实际站点编码和弹幕协议未遍历。相册按本地日期和图片、视频类型筛选，已加载各页按帖子和附件 ID 合并 |
 | Android ParkKit.kt、Apple SourceLibrary.swift | ui/extras.rs、ui/tavern.rs、browser/game.rs | 创建并置顶角色卡、本地模型对话、HTML 游戏键鼠与存档、Ruffle 渲染演示 SWF、附件连续浏览 | 资源直链、角色导入导出未全验。Flash 需站点声明可用的同源 Ruffle 播放器，复杂游戏兼容性未验 |
 | Windows Views/LibraryAndSettingsViews.cs、Android FolderBooks.kt | ui/mod.rs、ui/categories.rs、ui/folders.rs、ui/collections/、settings.rs | 书库恢复、历史备份、CBZ 和图片目录导入、导出后离线阅读、只读文件夹刷新与进度恢复 | 分类、订阅和收藏更新未逐项回归。关闭应用后不检查更新 |
-| Android BrowserConfirmation.kt、Windows AppLog.cs | browser/、settings.rs、diagnostics.rs | 双站同名 Cookie、冷启动、单站退出、代理认证和手动回滚、长效日志跨进程保留 | 八语言来自共享词表，未逐页验证排版。标题翻译、屏蔽和省流量的全部组合未遍历。真实翻译服务在本次网络环境中失败，仍可读取原文 |
+| Android BrowserConfirmation.kt、Windows AppLog.cs | browser/、settings.rs、diagnostics.rs | 双站同名 Cookie、冷启动、单站退出、系统代理和绕过规则、长效日志跨进程保留 | 八语言来自共享词表，未逐页验证排版。标题翻译、屏蔽和省流量的全部组合未遍历。真实翻译服务在本次网络环境中失败，仍可读取原文 |
 | Windows Shell/MainWindow.cs、Apple App/ParkApp.swift | app.rs、ui/mod.rs、media/player.rs | 从桌面启动、窗口大小恢复、窄宽窗、键鼠、文件对话框、播放和下载时关窗。Wayland 双输出与缩放已用 headless sway 验证 | 主要在 WSL2 的 X11 和 headless Wayland 验收。硬件解码和独立物理桌面仍待测试 |
 
 现有工程说明中的旧 Flutter 文件用于核对历史行为。Linux 直接链接 park-ffi 的 Rust 库，下载、站点发现、媒体和备份不依赖 Flutter 或 Windows 服务。

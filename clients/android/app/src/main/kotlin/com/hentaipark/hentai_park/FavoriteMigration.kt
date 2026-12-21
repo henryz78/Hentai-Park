@@ -71,7 +71,7 @@ internal fun FavoriteMigration(store: ProgressStore, prefs: ReaderPreferences, w
                     value=null
                     value=try {
                         val options=JSONObject().put("keyword",term).put("page",1).put("filters",JSONObject()).put("common",JSONObject())
-                        val response=reader.read(context,prefs.proxy){s,r -> s.browse(source,BrowseMethod.SEARCH,JSONArray().put(options).toString(),r)}
+                        val response=reader.read(context){s,r -> s.browse(source,BrowseMethod.SEARCH,JSONArray().put(options).toString(),r)}
                         Result.success(JSONObject(response).getJSONArray("items").objects().filter{it.optString("id").isNotBlank()})
                     } catch(e:CancellationException){throw e} catch(e:Exception){Result.failure(e)}
                 }
@@ -103,7 +103,7 @@ internal fun FavoriteMigration(store: ProgressStore, prefs: ReaderPreferences, w
                 scope.launch {
                     try {
                         val id=candidate.getString("id")
-                        val raw=reader.read(context,prefs.proxy){service,r ->
+                        val raw=reader.read(context){service,r ->
                             service.browse(source,BrowseMethod.DETAIL,JSONArray().put(id).put(candidate).toString(),r)}
                         val detail=JSONObject(raw)
                         require(detail.optString("id",id)==id && detail.optString("title").isNotBlank())

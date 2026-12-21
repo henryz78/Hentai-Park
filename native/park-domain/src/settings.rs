@@ -125,7 +125,8 @@ pub fn valid(k: &str, v: &Value) -> bool {
     match k {
         "ignoredAppUpdate" => v == "" || release(v),
         "ignoredSourceUpdates" => entries(v, |k, v| !k.is_empty() && release(v)),
-        "proxy" | "downloadDirectory" => v.is_string(),
+        "proxy" => false,
+        "downloadDirectory" => v.is_string(),
         "domainOrder" => v.is_array(),
         "translateTargets" => v.as_array().is_some_and(|a| {
             a.iter().all(|s| {

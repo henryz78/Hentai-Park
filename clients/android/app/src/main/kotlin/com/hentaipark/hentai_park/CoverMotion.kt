@@ -187,7 +187,7 @@ internal fun rememberDetailCover(source: String, id: String, preview: JSONObject
 internal fun CoverMotionHost(enabled: Boolean, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     val prefs = LocalParkPreferences.current
-    val motion = remember(enabled, prefs.incognito, prefs.proxy) { if (enabled) CoverMotion(scope) else null }
+    val motion = remember(enabled, prefs.incognito) { if (enabled) CoverMotion(scope) else null }
     val covers = remember(motion, prefs.dataSavingMode) {
         if (motion == null || prefs.incognito) null else DecodedCovers()
     }

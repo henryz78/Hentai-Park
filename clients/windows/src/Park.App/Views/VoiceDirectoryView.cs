@@ -11,6 +11,23 @@ namespace Park.App.Views;
 
 internal static class VoiceDirectoryView
 {
+    private static readonly string[] Forms = ["all", "audioOnly", "videoOnly", "mixed", "unknown"];
+    private static readonly string[] Languages = ["all", "chineseSpoken", "chineseSubtitled", "foreignOriginal", "unknown"];
+    internal static bool Matches(string selected, string? value, bool language) =>
+        selected == "all" || selected == ((language ? Languages : Forms).Skip(1).Contains(value) ? value : "unknown");
+
+    internal static ComboBox Filter(bool language, string value, Action<string> changed)
+    {
+        var keys = language ? Languages : Forms;
+        string[] labels = language ? ["全部", "中文配音", "中文字幕", "外语原版", "未标注"] : ["全部", "纯音频", "带视频", "音画混合", "未标注"];
+        var box = new ComboBox();
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, L.Tr(language ? "语言" : "媒体类型"));
+        foreach (var label in labels) box.Items.Add(L.Tr(label));
+        box.SelectedIndex = Array.IndexOf(keys, value);
+        box.SelectionChanged += (_, _) => { if (box.SelectedIndex >= 0) changed(keys[box.SelectedIndex]); };
+        return box;
+    }
+
     // 每次只读取当前目录的一页。上一级保留加载进度，切换作品时取消未完成的读取。
     internal static FrameworkElement Create(WorkDetail detail, string rootId, string script,
         ReviewSitePage review, Action<WorkDetail, ChapterInfo> play)
@@ -19,6 +36,7 @@ internal static class VoiceDirectoryView
         var parents = new Stack<(VoiceFolder Folder, string Name)>();
         var folder = VoiceFolder.Open(rootId);
         var name = L.Tr("目录");
+        string form = "all", language = "all";
         CancellationTokenSource? pending = null;
         panel.Unloaded += (_, _) => { pending?.Cancel(); pending = null; };
         panel.Loaded += (_, _) =>
@@ -66,11 +84,31 @@ internal static class VoiceDirectoryView
                 panel.Children.Add(back);
             }
             panel.Children.Add(new TextBlock { Text = name, TextWrapping = TextWrapping.Wrap });
-            var tracks = folder.Entries.Where(x => x.Type is "audio" or "video")
-                .Select(x => new ChapterInfo(x.Id, x.Name)).ToList();
+            var controls = new StackPanel { Spacing = 8, Orientation = Orientation.Horizontal };
+            controls.Children.Add(Filter(false, form, v => { form = v; Render(); }));
+            controls.Children.Add(Filter(true, language, v => { language = v; Render(); }));
+            panel.Children.Add(controls);
+            var captions = folder.Entries.Where(x => x.Type == "subtitle" && x.SubtitleLanguage == "zh").ToArray();
+            var mixed = folder.Entries.Any(x => x.Type == "audio") && folder.Entries.Any(x => x.Type == "video");
+            bool Match(VoiceEntry x)
+            {
+                if (x.Type == "directory") return true;
+                var status = captions.Any(t => x.SubtitleIds.Contains(t.Id) ||
+                    Path.GetFileNameWithoutExtension(t.Name) == Path.GetFileNameWithoutExtension(x.Name))
+                    ? "chineseSubtitled" : x.Language is null or "" or "unknown"
+                        ? detail.Item.RawJson["voiceLanguageStatus"]?.ToString() : x.Language;
+                return (form == "all" || form == "mixed" && mixed || form == x.Type + "Only") && Matches(language, status, true);
+            }
+            var tracks = folder.Entries.Where(x => (x.Type is "audio" or "video") && Match(x))
+                .Select(x => new ChapterInfo(x.Id, x.Name) {
+                    Subtitles=folder.Entries.Where(t=>t.Type=="subtitle" && (x.SubtitleIds.Contains(t.Id) ||
+                        Path.GetFileNameWithoutExtension(t.Name)==Path.GetFileNameWithoutExtension(x.Name)))
+                        .OrderByDescending(t=>t.SubtitleLanguage=="zh").Select(t=>(t.Id,t.Name))
+                        .Concat(x.SubtitleIds.Where(id=>!folder.Entries.Any(t=>t.Id==id)).Select(id=>(id,id))).ToList()
+                }).ToList();
             var album = detail with { Chapters = tracks };
             var rows = new List<UIElement>();
-            foreach (var node in folder.Entries)
+            foreach (var node in folder.Entries.Where(Match))
             {
                 var directory = node.Type == "directory";
                 if (!directory && node.Type is not ("audio" or "video")) continue;

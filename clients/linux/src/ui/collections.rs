@@ -2,6 +2,7 @@ use super::*;
 use park_ffi::BrowseMethod;
 use std::collections::VecDeque;
 mod files;
+pub(crate) use files::download_imports;
 
 pub(super) fn open(shell: Rc<Shell>) {
     let page = shell.page(&shell.tr("更多"), true);
@@ -79,6 +80,10 @@ pub(super) fn open(shell: Rc<Shell>) {
     let next = shell.clone();
     actions.append(&button(&shell.tr("书库更新"), move || {
         updates(next.clone())
+    }));
+    let next = shell.clone();
+    actions.append(&button(&shell.tr("播放列表"), move || {
+        author_lists::saved(next.clone())
     }));
     page.body.append(&actions);
     files::controls(shell.clone(), page.clone());

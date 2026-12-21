@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Park.Core.Configuration;
 using Park.Core.Models;
+using Park.Engine.Network;
 using Park.Engine.Runtime;
 using Park.Native;
 using Park.Native.Bindings;
@@ -22,7 +23,7 @@ public sealed partial class SourceManager
         var entries = await InvokeRawAsync(installed, "gameResources", [work], token, value => manifest = value, review, digest);
         if (entries is not JsonArray || manifest is null) throw new SourceError("PARSE", "资源列表无效");
         var offers = await Task.Run(() => ParkFfiMethods.OpenHostGameOffers(source, work, manifest.RawManifest.ToJsonString(),
-            entries.ToJsonString(), AppPaths.CacheDir, AppSettings.Instance.Proxy, WindowsTrust.Roots(), AppSettings.Instance.SiteDnsFallback), token);
+            entries.ToJsonString(), AppPaths.CacheDir, HttpProxy.Instance, WindowsTrust.Roots(), AppSettings.Instance.SiteDnsFallback), token);
         return new GameMenu(source, work, digest, offers);
     }
 

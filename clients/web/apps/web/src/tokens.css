@@ -1,6 +1,6 @@
 @layer reset, tokens, base, components, utilities;
 
-/* Shared visual language. Breakpoints only change layout and density. */
+/* Shared semantic roles with separate phone and desktop surfaces. */
 @layer tokens {
   :root {
     --safe-top: env(safe-area-inset-top, 0px);
@@ -85,6 +85,34 @@
     --success: #257749;
     --warning: #8a5c10;
     --danger: #b43248;
+  }
+}
+
+@layer tokens {
+  @media (max-width: 839px) {
+    :root {
+      --mobile-canvas: #f5f3ef;
+      --browse-text: #1f1e1c;
+      --browse-muted: #625e57;
+      --browse-border: #e0dcd4;
+      --control-surface: #e4e1da;
+      --control-text: var(--browse-text);
+      --mobile-nav-surface: #efede8;
+      background: var(--mobile-canvas);
+      color: var(--browse-text);
+    }
+    :root[data-theme='dark'] {
+      --mobile-canvas: #11100f;
+      --browse-surface: #1e1d1a;
+      --browse-text: #ece9e3;
+      --browse-muted: #a39e94;
+      --browse-border: #34322e;
+      --control-surface: #312f2b;
+      --control-text: var(--browse-text);
+      --mobile-nav-surface: #181715;
+      background: var(--mobile-canvas);
+      color: var(--browse-text);
+    }
   }
 }
 

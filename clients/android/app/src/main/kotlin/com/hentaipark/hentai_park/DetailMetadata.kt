@@ -218,7 +218,7 @@ internal fun DetailTags(store: ProgressStore, source: String, site: JSONObject, 
                     TextButton(enabled=!saving,onClick={
                         val target = JSONObject().put("keyword",tag.keyword).put("filters",tag.filters ?: JSONObject()).toString()
                         save(prefs.tr("已添加更新订阅")) {
-                            sourceCall(context,prefs.proxy) { service,request ->
+                            sourceCall(context) { service,request ->
                                 service.saveSubscription(store,null,source,"filter",target,tag.name,request)
                             }
                             scheduleSubscriptionCheck(context)
@@ -244,7 +244,7 @@ internal fun DetailTags(store: ProgressStore, source: String, site: JSONObject, 
             try {
                 val local=withContext(Dispatchers.IO){Dictionaries.translation(context,source,prefs.copy.locale(),tag.name,tag.namespace)}
                 dictionary=local!=null
-                result=local ?: translate(context,prefs.proxy,tag.name,translationCode(prefs.copy.locale()))
+                result=local ?: translate(context,tag.name,translationCode(prefs.copy.locale()))
             } catch(e:CancellationException){throw e} catch(_:Exception){failed=true}
             finally{busy=false}
         }
@@ -285,7 +285,7 @@ internal fun translatedTagName(source: String, name: String, namespace: String, 
             value = local
         } else if (translateRemotely) {
             try {
-                val translated = translate(context, prefs.proxy, name, translationCode(locale))
+                val translated = translate(context, name, translationCode(locale))
                 cached = translated
                 value = translated
             } catch (cancel: CancellationException) {
@@ -324,16 +324,16 @@ internal fun DetailDestination(store: ProgressStore, prefs: ReaderPreferences, s
         error=null
         try {
             if (sites.isEmpty() && route.getString("type") in setOf("link","domain","allSites"))
-                sites=JSONArray(sourceCall(context,prefs.proxy){s,r->s.discoverySources(r)}).objects()
+                sites=JSONArray(sourceCall(context){s,r->s.discoverySources(r)}).objects()
             if (route.getString("type")!="link") { target=route; return@LaunchedEffect }
             val raw=route.getString("url")
             val uri=requireNotNull(webAddress(raw))
             for (key in (listOf(source)+sites.map { it.getString("key") }).distinct()) {
-                val manifest=if(key==source) site else JSONObject(sourceCall(context,prefs.proxy){s,r->s.sourceManifest(key,r)})
+                val manifest=if(key==source) site else JSONObject(sourceCall(context){s,r->s.sourceManifest(key,r)})
                 if (!manifest.includesLinkHost(uri.host)) continue
                 val caps=manifest.optJSONObject("capabilities") ?: continue
                 if (caps.optBoolean("resolveContentLink")) {
-                    val value=reader.read(context,prefs.proxy){s,r->s.browse(key,BrowseMethod.RESOLVE_CONTENT_LINK,JSONArray().put(raw).toString(),r)}
+                    val value=reader.read(context){s,r->s.browse(key,BrowseMethod.RESOLVE_CONTENT_LINK,JSONArray().put(raw).toString(),r)}
                     val result=org.json.JSONTokener(value).nextValue() as? JSONObject ?: continue
                     val link=webAddress(result.optString("url"))
                     when(result.optString("type")) {

@@ -23,7 +23,7 @@ export class SourceOperations {
       }
     }
   }
-  available() { const values=this.packages.map((value,defaultOrder)=>{const installed=this.host.registry.get(value.source);return {source:value.source,defaultOrder,manifest:installed?.manifest??value.manifest,installed:Boolean(installed),enabled:installed?.enabled??false,version:installed?.version,availableVersion:value.version,candidate:{manifest:value.manifest,version:value.version,sha256:value.sha256,permissions:permissionChanges(installed?.manifest,value.manifest)}};});for(const installed of this.host.registry.list())if(!values.some(value=>value.source===installed.source))values.push({source:installed.source,defaultOrder:Number.MAX_SAFE_INTEGER,manifest:installed.manifest,installed:true,enabled:installed.enabled,version:installed.version,availableVersion:installed.version,candidate:{manifest:installed.manifest,version:installed.version,sha256:installed.sha256??'',permissions:permissionChanges(installed.manifest,installed.manifest)}});return values; }
+  available() { const values=this.packages.map((value,defaultOrder)=>{const installed=this.host.registry.get(value.source);return {source:value.source,defaultOrder,manifest:installed?.manifest??value.manifest,installed:Boolean(installed),enabled:installed?.enabled??false,version:installed?.version,rollbackVersion:this.host.registry.previous(value.source)?.version,availableVersion:value.version,candidate:{manifest:value.manifest,version:value.version,sha256:value.sha256,permissions:permissionChanges(installed?.manifest,value.manifest)}};});for(const installed of this.host.registry.list())if(!values.some(value=>value.source===installed.source))values.push({source:installed.source,defaultOrder:Number.MAX_SAFE_INTEGER,manifest:installed.manifest,installed:true,enabled:installed.enabled,version:installed.version,rollbackVersion:this.host.registry.previous(installed.source)?.version,availableVersion:installed.version,candidate:{manifest:installed.manifest,version:installed.version,sha256:installed.sha256??'',permissions:permissionChanges(installed.manifest,installed.manifest)}});return values; }
   private visibleSettings(result: Awaited<ReturnType<SourceHost['getSettings']>>) {
     const { siteRequestHeaders, ...settings } = result.settings;
     return { ...result, settings, hasRequestHeaders: Boolean(siteRequestHeaders) };
@@ -76,7 +76,14 @@ export class SourceOperations {
     if (operation === 'update') {
       if(this.active.has(source))throw fail('CONFLICT',409);
       const pending = (async()=>{
-        if(body.action==='rollback'){await this.host.rollback(source);return {source,status:'completed',action:'rollback'};}
+        if (body.action === 'rollback') {
+          const current = this.host.registry.get(source)?.version ?? null;
+          const target = this.host.registry.previous(source)?.version ?? null;
+          if ((Object.hasOwn(body, 'expectedCurrentVersion') && body.expectedCurrentVersion !== current) ||
+              (Object.hasOwn(body, 'expectedVersion') && body.expectedVersion !== target)) throw fail('CONFLICT', 409);
+          await this.host.rollback(source);
+          return { source, status: 'completed', action: 'rollback' };
+        }
         if(body.action!==undefined && !['install','update'].includes(String(body.action)))throw fail('BAD_REQUEST');
         const item=this.packages.find(value=>value.source===source);if(!item)throw fail('NOT_FOUND',404);
         if((body.expectedSha256!==undefined&&body.expectedSha256!==item.sha256)||(body.expectedVersion!==undefined&&body.expectedVersion!==item.version)||(Object.hasOwn(body,'expectedCurrentVersion')&&body.expectedCurrentVersion!==(this.host.registry.get(source)?.version??null)))throw fail('CONFLICT',409);

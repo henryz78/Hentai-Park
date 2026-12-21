@@ -293,7 +293,11 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
     };
     const blockPreferences=()=>({blockedWords:readSetting('blockedWords'),blockedAuthors:readSetting('blockedAuthors'),blockedWorks:readSetting('blockedWorks'),hidePreviews:readSetting('hidePreviews'),blockedTagAliases:readSetting('blockedTagAliases'),blockPresets:readSetting('blockPresets'),blockedAuthorWorks:readSetting('blockedAuthorWorks')});
     const isBlocked=(work:Row)=>isWorkBlocked(work,blockPreferences());
-    const visible=(items:Row[])=>{if(!items.length)return [];const prefs=blockPreferences();return items.map(item=>({...item,blocked:isWorkBlocked(item,prefs)}));};
+    const visible=(items:Row[])=>{if(!items.length)return [];const prefs=blockPreferences();return items.map(item=>{
+      const blocked=isWorkBlocked(item,prefs);
+      const previewBlocked=blocked && prefs.hidePreviews===true && item.previewOnly===true && !isWorkBlocked(item,{...prefs,hidePreviews:false});
+      return {...item,blocked,previewBlocked};
+    });};
     const catalog = options.catalog;if(catalog)app.addHook('onClose',()=>catalog.close());if(catalog?.webPlayers)registerWebPlayerRoutes(app,catalog.webPlayers,sessions);
     const validateSubscription=(source:string,dimension:string)=>{ensureSource(db,source);if(catalog){const manifest=catalog.manifest(source);if(!manifest.capabilities?.subscriptionUpdates)throw new HttpError(422,'UNSUPPORTED','Source does not support update subscriptions','source');if(!manifest.updateSubscriptions?.dimensions?.some(value=>value.key===dimension))throw bad('dimension is not declared by source');}}; catalog?.syncRegistry();
     const normalizeSubscriptionTarget=async(source:string,dimension:string,input:unknown,active?:AbortSignal)=>{validateSubscription(source,dimension);if(!catalog)throw unavailable('source host unavailable');const raw=await catalog.invoke(source,'updateSubscriptions.normalize',{dimension,input},active);const value=bodyObject(raw);return stringValue(value.id,'target',16384);};

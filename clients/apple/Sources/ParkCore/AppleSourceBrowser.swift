@@ -1,5 +1,5 @@
 import Foundation
-import Network
+import CFNetwork
 import WebKit
 #if canImport(UIKit)
 import UIKit
@@ -33,31 +33,63 @@ public enum SiteWindowCookies {
   }
 }
 
-/// 后台读取和前台确认必须使用相同的代理规则，空配置沿用系统网络。
-public struct SiteBrowserProxy: Sendable {
-  private let proxy: URL?
-
-  public init?(_ address: String) {
-    let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
-    if raw.isEmpty { proxy = nil; return }
-    guard #available(iOS 17.0, macOS 14.0, *),
-          let url = URL(string: raw.contains("://") ? raw : "http://" + raw),
-          let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-          url.host?.isEmpty == false, url.user == nil, url.password == nil,
-          (url.path.isEmpty || url.path == "/"), url.query == nil, url.fragment == nil,
-          (1...65535).contains(url.port ?? 80) else { return nil }
-    proxy = url
+final class AppleSystemProxy: SystemProxyResolver {
+  func resolve(origin: String) -> String? {
+    guard let url = URL(string: origin),
+          let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() else { return nil }
+    let routes = CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as NSArray
+    guard var route = routes.firstObject as? NSDictionary else { return nil }
+    if route[kCFProxyAutoConfigurationURLKey] != nil || route[kCFProxyAutoConfigurationJavaScriptKey] != nil {
+      guard let resolved = evaluate(route, for: url) else { return nil }
+      route = resolved
+    }
+    guard let type = route[kCFProxyTypeKey] as? String else { return nil }
+    if type == kCFProxyTypeNone as String { return "" }
+    // CFNetwork's HTTPS type denotes a CONNECT tunnel for an HTTPS destination.
+    guard type == kCFProxyTypeHTTP as String || type == kCFProxyTypeHTTPS as String,
+          let host = route[kCFProxyHostNameKey] as? String, !host.isEmpty,
+          let port = route[kCFProxyPortNumberKey] as? Int, (1...65535).contains(port)
+    else { return nil }
+    var address = URLComponents()
+    address.scheme = "http"
+    address.host = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+    address.port = port
+    address.user = route[kCFProxyUsernameKey] as? String
+    address.password = route[kCFProxyPasswordKey] as? String
+    return address.string
   }
 
-  @MainActor public func apply(to configuration: WKWebViewConfiguration) {
-    if #available(iOS 17.0, macOS 14.0, *), let proxy, let host = proxy.host {
-      let secure = proxy.scheme?.lowercased() == "https"
-      let port = NWEndpoint.Port(rawValue: UInt16(proxy.port ?? (secure ? 443 : 80)))!
-      let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
-      configuration.websiteDataStore.proxyConfigurations = [
-        ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: secure ? NWProtocolTLS.Options() : nil)
-      ]
+  private final class Reply {
+    var route: NSDictionary?
+    var done = false
+  }
+
+  // Run PAC on the calling worker's run loop, with a deadline shorter than the transport timeout.
+  private func evaluate(_ route: NSDictionary, for url: URL) -> NSDictionary? {
+    let reply = Reply()
+    var context = CFStreamClientContext(version: 0, info: Unmanaged.passUnretained(reply).toOpaque(),
+                                        retain: nil, release: nil, copyDescription: nil)
+    let callback: CFProxyAutoConfigurationResultCallback = { info, list, error in
+      let result = Unmanaged<Reply>.fromOpaque(info).takeUnretainedValue()
+      if error == nil { result.route = (list as NSArray).firstObject as? NSDictionary }
+      result.done = true
     }
+    let source: CFRunLoopSource
+    if let pac = route[kCFProxyAutoConfigurationURLKey] as? URL {
+      source = CFNetworkExecuteProxyAutoConfigurationURL(pac as CFURL, url as CFURL, callback, &context)
+    } else if let script = route[kCFProxyAutoConfigurationJavaScriptKey] as? String {
+      source = CFNetworkExecuteProxyAutoConfigurationScript(script as CFString, url as CFURL, callback, &context)
+    } else { return nil }
+    let loop = CFRunLoopGetCurrent()
+    CFRunLoopAddSource(loop, source, .defaultMode)
+    defer { CFRunLoopSourceInvalidate(source) }
+    let deadline = ProcessInfo.processInfo.systemUptime + 8
+    while !reply.done {
+      let remaining = deadline - ProcessInfo.processInfo.systemUptime
+      guard remaining > 0, CFRunLoopRunInMode(.defaultMode, remaining, true) == .handledSource
+      else { return nil }
+    }
+    return reply.route
   }
 }
 
@@ -138,11 +170,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     admission.broadcast()
     admission.unlock()
   }
-  private let proxy: SiteBrowserProxy
 
-  init?(proxy address: String) {
-    guard let proxy = SiteBrowserProxy(address) else { return nil }
-    self.proxy = proxy
+  init() {
     observeLifecycle()
   }
 
@@ -241,7 +270,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           page = previous
         } else {
           previous?.close(#"{"error":"CANCELLED"}"#)
-          page = BrowserPage(origin: url, domains: domains, media: session != nil, proxy: self.proxy)
+          page = BrowserPage(origin: url, domains: domains, media: session != nil)
         }
         if let session { self.mediaPages[session] = page }
         page.start(input: input, deadline: deadline)
@@ -318,10 +347,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       seed == (input["cookies"] as? [[String: String]] ?? [])
   }
 
-  init(origin: URL, domains: [String], media: Bool, proxy: SiteBrowserProxy) {
+  init(origin: URL, domains: [String], media: Bool) {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
-    proxy.apply(to: configuration)
     view = WKWebView(frame: .zero, configuration: configuration)
     self.origin = origin
     self.domains = domains

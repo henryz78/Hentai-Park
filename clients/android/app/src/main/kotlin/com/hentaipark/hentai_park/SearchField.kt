@@ -161,8 +161,8 @@ internal fun SearchField(
             try {
                 val found = concurrent.withPermit {
                     suspend fun readSuggestions(load: (SourceService, Request) -> BrowseResult): String {
-                        return if (reader != null) reader.read(context, prefs.proxy, load)
-                        else sourceCall(context, prefs.proxy) { service, request -> load(service, request) }.content.orEmpty()
+                        return if (reader != null) reader.read(context, load)
+                        else sourceCall(context) { service, request -> load(service, request) }.content.orEmpty()
                     }
                     val raw = readSuggestions { service, request ->
                         val dictionary = Dictionaries.suggestions(context, site.key, prefs.copy.locale(), keyword)

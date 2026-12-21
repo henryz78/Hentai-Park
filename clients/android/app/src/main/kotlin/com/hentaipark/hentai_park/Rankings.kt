@@ -9,6 +9,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -56,13 +60,24 @@ private val kindNames = mapOf("work" to "作品榜","actress" to "女优榜","ge
 private val sectionNames = mapOf("market" to "市场排行榜","site" to "站点排行榜")
 
 @Composable
-private fun RankingChoice(value: String, choices: Map<String,String>, choose: (String)->Unit) {
+private fun RankingChoice(title: String, value: String, choices: Map<String,String>, choose: (String)->Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        ParkMenuChip(choices[value].orEmpty(), false, { expanded = true })
+        val current = choices[value]?.takeIf { it.isNotBlank() } ?: title
+        ParkMenuChip(current, false, { expanded = true }, Modifier.semantics {
+            contentDescription = if (current == title) title else "$title · $current"
+            if (expanded) collapse { expanded = false; true }
+            else expand { expanded = true; true }
+        })
         DropdownMenu(expanded, { expanded=false }) {
             choices.forEach { (id,label) ->
-                DropdownMenuItem(text={Text(label)},onClick={expanded=false;choose(id)})
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    trailingIcon = if (id == value) {{
+                        Icon(androidx.compose.ui.res.painterResource(R.drawable.check_action), null)
+                    }} else null,
+                    onClick = { expanded = false; choose(id) },
+                )
             }
         }
     }
@@ -94,7 +109,7 @@ internal fun Rankings(store: ProgressStore, prefs: ReaderPreferences, sites: Lis
         loadFailure=false
         val locale=prefs.copy.locale()
         try {
-            boards=sourceCall(context,prefs.proxy) { service,request ->
+            boards=sourceCall(context) { service,request ->
                 sites.filter { it.optBoolean("rankings") }.flatMap { site ->
                     val manifest=JSONObject(service.sourceManifest(site.getString("key"),request))
                     CopyCatalog(locale,manifest.optJSONObject("i18n")?.toString()).use { copy ->
@@ -160,7 +175,7 @@ internal fun Rankings(store: ProgressStore, prefs: ReaderPreferences, sites: Lis
     if(settings){
         Text(prefs.tr("详情站点"),Modifier.padding(horizontal = ParkGap.page, vertical = ParkGap.m))
         val details=mapOf("" to prefs.tr("源站优先"))+detailSites.associate { it.getString("key") to it.getString("name") }
-        RankingChoice(detailPreference.takeIf { it in details }.orEmpty(),details) { choice ->
+        RankingChoice(prefs.tr("详情站点"), detailPreference.takeIf { it in details }.orEmpty(),details) { choice ->
             edit({ state ->
                 val values=state.group("detailSources")
                 if(choice.isBlank())values.remove(active.category) else values.put(active.category,choice)
@@ -169,7 +184,7 @@ internal fun Rankings(store: ProgressStore, prefs: ReaderPreferences, sites: Lis
         Text(prefs.tr("搜索站点"),Modifier.padding(horizontal = ParkGap.page, vertical = ParkGap.m))
         val choices=mapOf("" to prefs.tr("全部"),"preferred" to prefs.tr("域首选项")) +
             searches.associate { it.getString("key") to it.getString("name") }
-        RankingChoice(searchPreference.takeIf { it in choices }.orEmpty(),choices) { choice ->
+        RankingChoice(prefs.tr("搜索站点"), searchPreference.takeIf { it in choices }.orEmpty(),choices) { choice ->
             edit({ it.group("searchSources").put(active.category,choice) }) { settings=false }
         }
         return
@@ -177,19 +192,19 @@ internal fun Rankings(store: ProgressStore, prefs: ReaderPreferences, sites: Lis
     key(active.id) {
         if(work==null) {
             Row(Modifier.pageGutter().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                RankingChoice(active.category,categories.associateWith { prefs.tr(domainNames[it] ?: it) }) {
+                RankingChoice(prefs.tr("分类"), active.category,categories.associateWith { prefs.tr(domainNames[it] ?: it) }) {
                     select(chooseBoard(all,saved,it))
                 }
                 val rows=all.filter { it.category==active.category }
-                RankingChoice(active.section,sectionNames.filterKeys { s -> rows.any { it.section==s } }.mapValues { prefs.tr(it.value) }) {
+                RankingChoice(prefs.tr("来源"), active.section,sectionNames.filterKeys { s -> rows.any { it.section==s } }.mapValues { prefs.tr(it.value) }) {
                     select(chooseBoard(all,saved,active.category,section=it))
                 }
                 val inSection=rows.filter { it.section==active.section }
-                RankingChoice(active.kind,kindNames.filterKeys { k -> inSection.any { it.kind==k } }.mapValues { prefs.tr(it.value) }) {
+                RankingChoice(prefs.tr("类型"), active.kind,kindNames.filterKeys { k -> inSection.any { it.kind==k } }.mapValues { prefs.tr(it.value) }) {
                     select(chooseBoard(all,saved,active.category,active.section,it))
                 }
                 val available=inSection.filter { it.kind==active.kind }
-                RankingChoice(active.id,available.associate { it.id to (it.manifest.getString("name")+" · "+it.label) }) { id ->
+                RankingChoice(prefs.tr("榜单"), active.id,available.associate { it.id to (it.manifest.getString("name")+" · "+it.label) }) { id ->
                     select(available.first{it.id==id})
                 }
                 SearchVisibilityOptions(prefs,showBlocked,false,{ showBlocked=it })
@@ -225,7 +240,7 @@ private fun RankingResults(store:ProgressStore,prefs:ReaderPreferences,board:Ran
         val declared=board.definition.optJSONArray("options").objects()
         try {
             definitions=if(declared.none { it.optBoolean("dynamic") }) declared else
-                JSONArray(reader.read(context,prefs.proxy){s,r->s.browse(board.source,BrowseMethod.RANKING_OPTIONS,JSONArray().put(board.key).toString(),r)}).objects()
+                JSONArray(reader.read(context){s,r->s.browse(board.source,BrowseMethod.RANKING_OPTIONS,JSONArray().put(board.key).toString(),r)}).objects()
         } catch(e:CancellationException){throw e} catch(_:Exception){failure=true}
     }
     if(failure){Failure("站点加载失败，请重试",prefs::tr){attempt++};return}

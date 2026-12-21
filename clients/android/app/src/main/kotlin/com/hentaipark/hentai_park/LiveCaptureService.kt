@@ -58,8 +58,7 @@ class LiveCaptureService:Service(){
             try{
                 withContext(Dispatchers.IO){
                     openLibrary(this@LiveCaptureService).use{db->
-                        val proxy=updateSettings(this@LiveCaptureService).optString("proxy")
-                        val service=AndroidSources.get(this@LiveCaptureService,proxy)
+                        val service=AndroidSources.get(this@LiveCaptureService)
                         service.createRecording(db,source,work,intent.getStringExtra("title").orEmpty(),defaultDownloadDirectory(this@LiveCaptureService).path,request).use{
                             it.capture(service,request)
                         }

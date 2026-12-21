@@ -5,6 +5,8 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Park.Core.Models;
+using Park.Core.Localization;
+using Park.App.Theme;
 using Park.Core.Configuration;
 
 namespace Park.App.Controls;
@@ -16,6 +18,8 @@ internal sealed class ComicStrip : ListView
     private readonly Func<ChapterPage,Image,TextBlock,Task> show;
     private readonly Func<ChapterPage, MenuFlyout> pageMenu;
     private ScrollViewer? scroller;
+    private double? wheelTarget;
+    private readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
     private int requested;
     private bool reachedRequested;
     private double lastExtent = -1;
@@ -33,7 +37,7 @@ internal sealed class ComicStrip : ListView
         ItemTemplate=(DataTemplate)XamlReader.Load("""
             <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
                 <Grid MinHeight="320" MaxWidth="980"><Image Stretch="Uniform" HorizontalAlignment="Stretch" />
-                    <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" />
                 </Grid>
             </DataTemplate>
             """);
@@ -43,12 +47,14 @@ internal sealed class ComicStrip : ListView
         {
             for (var element = args.OriginalSource as DependencyObject; element != null && element != this; element = VisualTreeHelper.GetParent(element))
             {
-                if (element is ScrollBar) { requested = -1; break; }
+                if (element is ScrollBar) { CancelAnchor(); break; }
             }
         }), true);
         ItemsSource=pages;
         Loaded+=(_,_)=>{
             scroller=FindScroll(this);
+            // Handle the wheel on the items panel before it bubbles to the ListView's ScrollViewer.
+            if (ItemsPanelRoot is { } panel) panel.PointerWheelChanged += OnWheel;
             if(scroller!=null) {
                 scroller.ViewChanged+=OnScrolled;
                 scroller.DirectManipulationStarted+=OnManipulationStarted;
@@ -60,6 +66,8 @@ internal sealed class ComicStrip : ListView
                 scroller.ViewChanged-=OnScrolled;
                 scroller.DirectManipulationStarted-=OnManipulationStarted;
             }
+            if (ItemsPanelRoot is { } panel) panel.PointerWheelChanged -= OnWheel;
+            wheelTarget = null;
             scroller=null;
         };
     }
@@ -82,8 +90,8 @@ internal sealed class ComicStrip : ListView
         }
         var img=(Image)panel.Children[0];
         panel.Margin = new Thickness(0, 0, 0, AppSettings.Instance.ReaderGap);
-        var error=(TextBlock)panel.Children[1];
-        error.Text=string.Empty;
+        var status=(StackPanel)panel.Children[1];
+        status.Children.Clear();
         img.Source=null;
         img.Tag=args.InRecycleQueue ? null : args.Item;
         panel.ContextFlyout?.Hide();
@@ -91,23 +99,36 @@ internal sealed class ComicStrip : ListView
         if(args.InRecycleQueue || args.Item is not ChapterPage page)return;
         panel.ContextFlyout=pageMenu(page);
         // 解码请求拥有独立的 Image。复用容器后，晚到的页面不能替换新图片。
-        _=LoadPage(page,img,error);
+        _=LoadPage(page,img,status);
         args.Handled=true;
     }
 
-    private async Task LoadPage(ChapterPage page,Image target,TextBlock error)
+    private async Task LoadPage(ChapterPage page,Image target,StackPanel status)
     {
         var buffer=new Image();
         var message=new TextBlock();
         await show(page,buffer,message);
         if(ReferenceEquals(target.Tag,page)) {
             target.Source=buffer.Source;
-            error.Text=message.Text;
+            if (!string.IsNullOrEmpty(message.Text))
+            {
+                message.TextWrapping = TextWrapping.Wrap;
+                status.Children.Add(message);
+                var retry = ParkKit.TonalButton(L.Tr("重试"), onClick: () =>
+                {
+                    if (!ReferenceEquals(target.Tag, page)) return;
+                    status.Children.Clear();
+                    _ = LoadPage(page, target, status);
+                });
+                retry.HorizontalAlignment = HorizontalAlignment.Center;
+                status.Children.Add(retry);
+            }
         }
     }
 
     internal void MoveTo(int page)
     {
+        wheelTarget = null;
         requested=page;
         reachedRequested=false;
         ScrollIntoView(pages[page],ScrollIntoViewAlignment.Leading);
@@ -116,16 +137,41 @@ internal sealed class ComicStrip : ListView
     internal void ScrollViewport(int direction)
     {
         if (scroller is null || scroller.ViewportHeight <= 0) return;
-        requested = -1;
+        CancelAnchor();
         var offset = scroller.VerticalOffset + direction * scroller.ViewportHeight * 0.8;
-        var animate = AppSettings.Instance.ReaderAnimate && new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+        var animate = AppSettings.Instance.ReaderAnimate && uiSettings.AnimationsEnabled;
         scroller.ChangeView(null, Math.Clamp(offset, 0, scroller.ScrollableHeight), null, !animate);
     }
 
-    private void OnManipulationStarted(object? sender, object args) => requested = -1;
+    private void CancelAnchor()
+    {
+        requested = -1;
+        wheelTarget = null;
+    }
+
+    private void OnManipulationStarted(object? sender, object args) => CancelAnchor();
+
+    private void OnWheel(object sender, PointerRoutedEventArgs args)
+    {
+        if (scroller is null || scroller.ScrollableHeight <= 0 ||
+            args.KeyModifiers != Windows.System.VirtualKeyModifiers.None) return;
+        var wheel = args.GetCurrentPoint(this).Properties;
+        if (wheel.IsHorizontalMouseWheel || wheel.MouseWheelDelta == 0) return;
+        requested = -1;
+        var step = Math.Min(96, scroller.ViewportHeight * 0.16) * wheel.MouseWheelDelta / 120.0;
+        var offset = scroller.VerticalOffset;
+        var target = wheelTarget ?? offset;
+        if ((target - offset) * step > 0) target = offset;
+        target = Math.Clamp(target - step, 0, scroller.ScrollableHeight);
+        args.Handled = true;
+        var animate = AppSettings.Instance.ReaderAnimate && uiSettings.AnimationsEnabled;
+        wheelTarget = animate ? target : null;
+        if (!scroller.ChangeView(null, target, null, !animate)) wheelTarget = null;
+    }
 
     private void OnScrolled(object? sender,ScrollViewerViewChangedEventArgs args)
     {
+        if (!args.IsIntermediate) wheelTarget = null;
         if(args.IsIntermediate || ItemsPanelRoot is not ItemsStackPanel panel || panel.FirstVisibleIndex<0)return;
         int index=panel.FirstVisibleIndex;
         double extent = scroller?.ScrollableHeight ?? 0;

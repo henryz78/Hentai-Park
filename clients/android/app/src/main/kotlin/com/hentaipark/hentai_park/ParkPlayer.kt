@@ -1,6 +1,8 @@
 package com.hentaipark.hentai_park
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -30,4 +32,10 @@ internal suspend fun ExoPlayer.awaitVideoSurface() {
             removeListener(listener)
         }
     }
+}
+
+internal tailrec fun Context.activity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.activity()
+    else -> null
 }

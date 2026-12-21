@@ -13,6 +13,7 @@ using Park.App.Services;
 using Park.App.Shell;
 using Park.App.Theme;
 using Park.Core;
+using Park.Core.Configuration;
 using Park.Core.Localization;
 using Park.Core.Models;
 using Park.Engine.Images;
@@ -49,7 +50,7 @@ internal sealed class ReverseImageSearchView : UserControl
     public ReverseImageSearchView(MainWindow host)
     {
         _host = host;
-        var body = new StackPanel { Spacing = 14, Padding = new Thickness(24, 18, 24, 36) };
+        var body = new StackPanel { MaxWidth = 840, Spacing = 14, Padding = new Thickness(24, 18, 24, 36) };
         body.Children.Add(ParkKit.SerifHeader(L.Tr("图片反搜"), 26));
         var input = new StackPanel { Spacing = 6, AllowDrop = true, Background = ParkTheme.Current.Card, Padding = new Thickness(16) };
         input.Children.Add(Label(L.Tr("拖入图片或使用粘贴快捷键，也可点击选择")));
@@ -95,6 +96,9 @@ internal sealed class ReverseImageSearchView : UserControl
         body.Children.Add(Label(L.Tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片")));
         _search = ParkKit.PrimaryButton(L.Tr("开始反搜"), onClick: async () => await SearchAsync());
         _cancel = ParkKit.TonalButton(L.Tr("取消"), onClick: InvalidateQuery);
+        var history = ParkKit.TonalButton(L.Tr("反搜历史"), onClick: async () => await HistoryAsync());
+        history.Visibility = AppSettings.Instance.Incognito ? Visibility.Collapsed : Visibility.Visible;
+        body.Children.Add(history);
         body.Children.Add(_search);
         body.Children.Add(_cancel);
         body.Children.Add(_status);
@@ -288,6 +292,61 @@ internal sealed class ReverseImageSearchView : UserControl
         catch { if (revision == _imageRevision) _status.Text = L.Tr("图片无法处理"); }
     }
 
+    private async Task HistoryAsync()
+    {
+        if (_busy || AppSettings.Instance.Incognito) return;
+        try
+        {
+            using var store = ProgressStore.OpenWindowsDatabase(AppPaths.DatabaseFile);
+            using var history = await Task.Run(store.ReverseHistory);
+            var rows = JsonNode.Parse(history.Entries())!.AsArray().OfType<JsonObject>().ToList();
+            if (!IsLoaded || AppSettings.Instance.Incognito) return;
+            var list = new ListView { MaxHeight = 420 };
+            foreach (var entry in rows)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                var bytes = history.Picture(entry["id"]!.ToString());
+                using var stream = new InMemoryRandomAccessStream();
+                await stream.WriteAsync(bytes.AsBuffer());
+                stream.Seek(0);
+                var image = new BitmapImage { DecodePixelWidth = 88 };
+                await image.SetSourceAsync(stream);
+                row.Children.Add(new Image { Source = image, Width = 88, Height = 72 });
+                row.Children.Add(Label(entry["time"]?.ToString() ?? ""));
+                list.Items.Add(row);
+            }
+            if (!IsLoaded || AppSettings.Instance.Incognito) return;
+            var dlg = new ContentDialog { XamlRoot = XamlRoot, Title = L.Tr("反搜历史"), Content = rows.Count > 0 ? list : Label(L.Tr("暂无反搜历史")),
+                PrimaryButtonText = L.Tr("确定"), IsPrimaryButtonEnabled = false, SecondaryButtonText = L.Tr("清空反搜历史"),
+                IsSecondaryButtonEnabled = rows.Count > 0, CloseButtonText = L.Tr("取消") };
+            list.SelectionChanged += (_,_) => dlg.IsPrimaryButtonEnabled = list.SelectedIndex >= 0;
+            var action = await dlg.ShowAsync();
+            if (!IsLoaded || AppSettings.Instance.Incognito) return;
+            if (action == ContentDialogResult.Secondary)
+            {
+                var confirm = new ContentDialog { XamlRoot = XamlRoot, Title = L.Tr("清空反搜历史"),
+                    PrimaryButtonText = L.Tr("清空"), CloseButtonText = L.Tr("取消") };
+                if (await confirm.ShowAsync() == ContentDialogResult.Primary)
+                    await Task.Run(() => store.RemoveReverseImages(rows.Select(row => row["id"]!.ToString()).ToArray()));
+            }
+            else if (action == ContentDialogResult.Primary && list.SelectedIndex >= 0)
+            {
+                var row = rows[list.SelectedIndex];
+                var bytes = history.Picture(row["id"]!.ToString());
+                foreach (var (source,choice) in _services)
+                    choice.IsChecked = row["sources"]!.AsArray().Any(s => s?.ToString() == source.Key);
+                await SetImageAsync(async () =>
+                {
+                    var stream = new InMemoryRandomAccessStream();
+                    await stream.WriteAsync(bytes.AsBuffer());
+                    stream.Seek(0);
+                    return stream;
+                });
+            }
+        }
+        catch { _status.Text = L.Tr("加载失败"); }
+    }
+
     private async Task SearchAsync()
     {
         if (!_search.IsEnabled || _png is not { } image) return;
@@ -300,6 +359,18 @@ internal sealed class ReverseImageSearchView : UserControl
         _status.Text = L.Tr("正在识别，服务繁忙时可能需要排队");
         try
         {
+            if (!AppSettings.Instance.Incognito)
+            {
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        using var store = ProgressStore.OpenWindowsDatabase(AppPaths.DatabaseFile);
+                        if (!AppSettings.Instance.Incognito) store.RememberReverseImage(image,services.Select(s => s.Key).ToArray(),DateTimeOffset.Now.ToString("g"));
+                    },token);
+                }
+                catch (Exception) when (!token.IsCancellationRequested) { _status.Text = L.Tr("保存失败，请重试"); }
+            }
             foreach (var service in services)
             {
                 token.ThrowIfCancellationRequested();

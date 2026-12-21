@@ -70,7 +70,7 @@ internal fun ClientUpdates(prefs:ReaderPreferences,manual:Int,check:AppUpdateChe
         check.loading = true
         check.notice = null
         try {
-            val found = sourceCall(context, prefs.proxy) { service, request -> service.checkAppRelease(current, explicit, request) }
+            val found = sourceCall(context) { service, request -> service.checkAppRelease(current, explicit, request) }
             if (found == null) {
                 if (explicit && canShowResult()) check.notice = "软件已是最新版本"
             } else {
@@ -92,7 +92,7 @@ internal fun ClientUpdates(prefs:ReaderPreferences,manual:Int,check:AppUpdateChe
     LaunchedEffect(Unit) {
         if (prefs.incognito || !prefs.autoSourceUpdates) return@LaunchedEffect
         try {
-            sourceCall(context, prefs.proxy) { service, request -> service.checkAllPluginUpdates(current,request) }.use { changes ->
+            sourceCall(context) { service, request -> service.checkAllPluginUpdates(current,request) }.use { changes ->
                 clearPending()
                 pending = changes.items().filter { change ->
                     val entry = JSONObject(change.description()).optJSONObject("entry")
@@ -240,7 +240,7 @@ private fun ReleaseDialog(release:AppRelease,current:String,prefs:ReaderPreferen
                     fraction = 0f
                     downloadFailed = false
                     message = null
-                    val path=sourceCall(context,prefs.proxy){_,r->selected.prepareApk(abis,object:UpdateProgress{
+                    val path=sourceCall(context){_,r->selected.prepareApk(abis,object:UpdateProgress{
                         override fun received(bytes:ULong,total:ULong){scope.launch{fraction=bytes.toFloat()/total.toFloat()}}
                     },r).also { pendingFile.set(File(it)) }}
                     prepared=path;install(path)

@@ -95,6 +95,14 @@ impl Captions {
         caption
     }
 
+    pub(super) fn lines(&self) -> Vec<(u64, String)> {
+        self.cues
+            .borrow()
+            .iter()
+            .map(|cue| ((cue.start_ms.max(0) as u64) / 1000, cue.text.clone()))
+            .collect()
+    }
+
     fn cancel(&self) {
         if let Some(request) = self.pending.take() {
             request.cancel();
@@ -379,6 +387,47 @@ fn render(
     origin: Origin,
     album: Option<Rc<Value>>,
 ) {
+    let filters = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let form = gtk::DropDown::from_strings(&[
+        &app.tr("全部类型"),
+        &app.tr("音频"),
+        &app.tr("视频"),
+        &app.tr("音画混合"),
+    ]);
+    let language = gtk::DropDown::from_strings(&[
+        &app.tr("语言"),
+        &app.tr("中文配音"),
+        &app.tr("中文字幕"),
+        &app.tr("外语原版"),
+        &app.tr("未标注"),
+    ]);
+    filters.append(&form);
+    filters.append(&language);
+    list.append(&filters);
+    let album_tracks = Rc::new(
+        rows.iter()
+            .filter(|v| matches!(v["type"].as_str(), Some("audio" | "video")))
+            .map(|v| {
+                (
+                    ChapterKey {
+                        source: source.clone(),
+                        work_id: work.clone(),
+                        chapter_id: text(v, "id"),
+                    },
+                    text(v, "name"),
+                    captions(v, &rows),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    let mut entries = Vec::new();
+    let mixed =
+        rows.iter().any(|n| n["type"] == "video") && rows.iter().any(|n| n["type"] == "audio");
+    let zh: HashSet<_> = rows
+        .iter()
+        .filter(|n| n["type"] == "subtitle" && n["subtitleLanguage"] == "zh")
+        .map(|n| text(n, "id"))
+        .collect();
     for row in &rows {
         let title = text(row, "name");
         let id = text(row, "id");
@@ -407,9 +456,24 @@ fn render(
                 });
             }
             Some("audio" | "video") => {
+                let tracks = album_tracks.clone();
                 let subs = captions(row, &rows);
                 button.connect_clicked(move |_| {
                     if let Some(w) = target.upgrade() {
+                        if let Some(index) = tracks
+                            .iter()
+                            .position(|t| t.0.chapter_id == key.chapter_id)
+                            .filter(|_| tracks.len() > 1)
+                        {
+                            player::open_album(
+                                &w,
+                                a.clone(),
+                                origin.clone(),
+                                tracks.clone(),
+                                index,
+                            );
+                            return;
+                        }
                         player::open(
                             &w,
                             a.clone(),
@@ -463,6 +527,50 @@ fn render(
         } else {
             list.append(&button);
         }
+        let mut status = text(row, "voiceLanguageStatus");
+        if status.is_empty() || status == "unknown" {
+            if let Some(a) = album.as_ref() {
+                status = text(a, "voiceLanguageStatus");
+            }
+        }
+        if captions(row, &rows).iter().any(|(id, _)| zh.contains(id)) {
+            status = "chineseSubtitled".into();
+        }
+        let lang = match status.as_str() {
+            "chineseSpoken" => 1,
+            "chineseSubtitled" => 2,
+            "foreignOriginal" => 3,
+            _ => 4,
+        };
+        entries.push((list.last_child().unwrap(), text(row, "type"), lang));
+    }
+    let empty = gtk::Label::new(Some(&app.tr("暂无内容")));
+    empty.set_visible(entries.is_empty());
+    list.append(&empty);
+    let entries = Rc::new(entries);
+    for (select, other, first) in [(&form, &language, true), (&language, &form, false)] {
+        let (entries, second, empty) = (entries.clone(), other.downgrade(), empty.clone());
+        select.connect_selected_notify(move |s| {
+            let Some(t) = second.upgrade() else { return };
+            let (f, l) = if first {
+                (s.selected(), t.selected())
+            } else {
+                (t.selected(), s.selected())
+            };
+            let mut any = false;
+            for (widget, kind, lang) in entries.iter() {
+                let playable = kind == "audio" || kind == "video";
+                let visible = kind == "directory"
+                    || ((f == 0
+                        || f == 1 && kind == "audio"
+                        || f == 2 && kind == "video"
+                        || f == 3 && mixed && playable)
+                        && (l == 0 || playable && l == *lang));
+                widget.set_visible(visible);
+                any |= visible;
+            }
+            empty.set_visible(!any);
+        });
     }
     if list.first_child().is_none() {
         list.append(&gtk::Label::new(Some(&app.tr("暂无内容"))));
@@ -607,6 +715,7 @@ fn connect_frames(
     buttons: Vec<gtk::Button>,
 ) {
     let sequence = Rc::new(Sequence {
+        changed: None,
         app,
         frames: RefCell::new(frames),
         next: RefCell::new(None),

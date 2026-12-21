@@ -36,11 +36,16 @@ pub(super) fn detail(shell: Rc<Shell>, page: &Page, manifest: Rc<Value>, item: R
                 s.app.service.clone(),
             );
             p.scope.clone().run(
-                move |r| service.online_game(site, id, r).map_err(source_error),
+                {
+                    let site = site.clone();
+                    move |r| service.online_game(site, id, r).map_err(source_error)
+                },
                 move |game| match game {
                     Ok(game) => crate::browser::open_game(
                         &s.window,
                         &s.app.browser,
+                        s.app.clone(),
+                        site,
                         game,
                         &s.tr("在线游戏"),
                         &s.tr("加载失败"),

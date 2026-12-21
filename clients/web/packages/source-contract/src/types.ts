@@ -140,11 +140,10 @@ export interface ImageNetworkPermissions {
   origin?: string;
   domains?: string[];
 }
-export interface ImageDecrypt {
-  type: 'aes-cbc';
-  key: string;
-  iv: string;
-}
+export type ImageDecrypt =
+  | { type: 'aes-cbc'; key: string; iv: string }
+  | { type: 'xor'; key: string }
+  | { type: 'base-envelope' };
 export interface AccountField {
   key: string;
   label: string;

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {DatabaseSync} from 'node:sqlite';
 import {fetchBrowserResource} from '@hentai-park/browser-worker';
@@ -7,6 +9,36 @@ import {languages} from '@hentai-park/domain-model';
 type Row=Record<string,unknown>;
 const locales=tagLocales;
 const targetCode=(locale:string)=>languages[locale as keyof typeof languages]?.translationId??locale;
+let tsMapCache:Map<string,string>|undefined;
+function traditionalToSimplified(text:string):string{
+  if(!tsMapCache){
+    const map=new Map<string,string>();
+    const candidates=[
+      new URL('../../../../assets/search/TSCharacters.txt',import.meta.url),
+      new URL('../../../../../assets/search/TSCharacters.txt',import.meta.url),
+      new URL('../../../assets/search/TSCharacters.txt',import.meta.url),
+    ];
+    for(const candidate of candidates){
+      try{
+        const raw=readFileSync(fileURLToPath(candidate),'utf8');
+        for(const line of raw.split(/\r?\n/)){
+          if(!line||line.startsWith('#'))continue;
+          const tab=line.indexOf('\t');
+          if(tab<=0)continue;
+          const key=line.slice(0,tab);
+          const value=line.slice(tab+1).trim().split(/\s+/)[0];
+          if(key&&value)map.set(key,value);
+        }
+        break;
+      }catch{}
+    }
+    tsMapCache=map;
+  }
+  if(!tsMapCache.size)return text;
+  let out='';
+  for(const ch of text)out+=tsMapCache.get(ch)??ch;
+  return out;
+}
 const fail=(code:string,statusCode=400)=>Object.assign(new Error(code),{code,statusCode,publicError:true,causeCategory:['NETWORK','RATE_LIMITED'].includes(code)?'network':'validation',retryable:['NETWORK','RATE_LIMITED'].includes(code)});
 type TranslationWaiter={resolve:(text:string)=>void;reject:(error:unknown)=>void;cleanup:()=>void};
 type TranslationJob={key:string;text:string;locale:string;controller:AbortController;waiters:Set<TranslationWaiter>};
@@ -32,14 +64,16 @@ export class ContentTranslator {
       this.finish(job,undefined,error);
     }).finally(()=>{this.active--;this.pump();});}}
   private async load(text:string,locale:string,signal?:AbortSignal){
-    const target=new URL('https://translate.googleapis.com/translate_a/t');for(const [key,value]of Object.entries({client:'gtx',sl:'auto',tl:targetCode(locale),dt:'t',q:text}))target.searchParams.set(key,value);
+    const tl = targetCode(locale);
+    const target=new URL('https://translate.googleapis.com/translate_a/t');for(const [key,value]of Object.entries({client:'gtx',sl:'auto',tl,dt:'t',q:text}))target.searchParams.set(key,value);
     const response=await this.transfer(target.href,['translate.googleapis.com'],{signal:AbortSignal.any([AbortSignal.timeout(12000),...(signal?[signal]:[])])});if(!response.ok){await response.body?.cancel();throw Object.assign(fail(response.status===429?'RATE_LIMITED':'NETWORK',response.status===429?429:502),{details:{upstreamStatus:response.status,reason:response.status===429?'UPSTREAM_RATE_LIMITED':'UPSTREAM_HTTP'}});}
     const reader=response.body?.getReader(),chunks:Uint8Array[]=[];let size=0;try{if(reader)for(;;){const result=await reader.read();if(result.done)break;size+=result.value.length;if(size>512000)throw fail('PARSE',502);chunks.push(result.value);}}finally{await reader?.cancel().catch(()=>{});}
     let data:unknown;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw fail('PARSE',502);}if(!Array.isArray(data)||!Array.isArray(data[0]))throw fail('PARSE',502);
     const rows = data[0];
-    const translated = (typeof rows[0] === 'string' ? rows[0] :
+    let translated = (typeof rows[0] === 'string' ? rows[0] :
       rows.map(part => Array.isArray(part) && typeof part[0] === 'string' ? part[0] : '').join('')).trim();
     if (!translated) throw fail('PARSE', 502);
+    if (tl === 'zh-CN' || locale === 'zh-Hans') translated = traditionalToSimplified(translated);
     return translated;
   }
 }

@@ -101,7 +101,7 @@ internal fun GameScreen(source:String,work:String,prefs:ReaderPreferences,leave:
         failure=null
         var owned:OnlineGame?=null
         try{
-            sourceCall(context,prefs.proxy){s,r->owned=s.onlineGame(source,work,r)}
+            sourceCall(context){s,r->owned=s.onlineGame(source,work,r)}
             target=owned;awaitCancellation()
         }catch(e:CancellationException){throw e}
         catch(e:Exception){failure=sourceMessage(e)}
@@ -187,7 +187,6 @@ private fun GameBrowser(source:String,game:OnlineGame,prefs:ReaderPreferences,le
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer);keys.release()}
     }
-    LaunchedEffect(prefs.proxy) { withContext(Dispatchers.IO) { WebViewProxy.apply(prefs.proxy) } }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).safeDrawingPadding()){
         AndroidView(modifier=Modifier.fillMaxSize(),factory={ctx->
             WebView(ctx).apply{

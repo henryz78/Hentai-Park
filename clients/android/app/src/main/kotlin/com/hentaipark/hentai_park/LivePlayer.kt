@@ -77,7 +77,7 @@ internal fun LivePlayer(source:String,work:String,title:String,manifest:JSONObje
         try{
             original=null;problem=null;failed=false;ready=false
             val (choices,address)=withContext(Dispatchers.IO){
-                AndroidSources.get(context,prefs.proxy).videoLines(source,work,"_",request).use{media->
+                AndroidSources.get(context).videoLines(source,work,"_",request).use{media->
                     val choices=media.options();require(choices.isNotEmpty())
                     route=media.play(line.takeIf{it in choices.indices} ?: choices.indexOfFirst{it.preferred}.coerceAtLeast(0),request)
                     choices to requireNotNull(route).localUrl()

@@ -203,7 +203,12 @@ export const WorkCard = memo(function WorkCard({
             <DiscoveryTitle text={work.title} />
           </a>
         </h3>
-        {subtitleLine ? <p className="browse-card-subtitle">{subtitleLine}</p> : null}
+        {subtitleLine ? (
+          <p className="browse-card-subtitle">
+            <span className="desktop-card-meta">{subtitleLine}</span>
+            {layout === 'grid' && work.subtitle ? <span className="mobile-browse-only">{work.subtitle}</span> : null}
+          </p>
+        ) : null}
         {work.summary?.trim() ? <p className="work-excerpt">{work.summary}</p> : null}
         {categories.length ? (
           <div className="collection-tags" role="group" aria-label={t('分类')}>

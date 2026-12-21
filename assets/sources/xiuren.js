@@ -209,26 +209,57 @@
     if (!slugs.length) throw Park.error('PARSE', '未找到图片推荐或热门列表');
     return slugs.slice(0, 100);
   }
+  // The site's public JNews next/previous widget serves 30 ranked posts
+  // per page. Keep its order and hydrate only the current page through REST.
   async function popular(source, req, path) {
-    const filters = req.options || {}, params = filtersFor(source, filters);
-    const cacheKey = path + JSON.stringify(params), cached = popularCache.get(cacheKey);
-    let ordered;
-    if (cached && Date.now() - cached.time < 60 * 1000) ordered = cached.items;
-    else {
-      const html = await source.http.text(SITE.home + path), slugs = popularSlugs(html), data = [];
-      // Bounded REST batches avoid fetching dozens of full gallery bodies in one response.
-      for (let offset = 0; offset < slugs.length; offset += PAGE_SIZE) {
-        const batch = await posts(source, {per_page: PAGE_SIZE, slug: slugs.slice(offset, offset + PAGE_SIZE).join(','), ...params});
-        data.push(...batch.data);
+    const page = pageNumber(req.page), filters = req.options || {};
+    const sort = path === SITE.week ? 'popular_post_week' :
+      path === SITE.month ? 'popular_post_month' : 'popular_post';
+    let doc, hasNext;
+    if (page === 1) {
+      const root = Park.html.parse(await source.http.text(SITE.home + path));
+      doc = root.querySelector('.jeg_main_content .jeg_pagination_nextprev');
+      if (!doc) throw Park.error('PARSE','未找到图片推荐或热门列表');
+      hasNext = !!doc.querySelector('.jeg_block_nav .next:not(.disabled)');
+    } else {
+      const fields = {
+        action:'jnews_module_ajax_jnews_block_15', module:'true',
+        'data[filter]':0, 'data[filter_type]':'all', 'data[current_page]':page,
+        'data[attribute][pagination_number_post][size]':30,
+      };
+      for (const [k, v] of Object.entries({post_type:'post', content_type:'all',
+        number_post:30, post_offset:0, unique_content:'disable', sort_by:sort,
+        pagination_mode:'nextprev', paged:1, column_class:'jeg_col_3o3', class:'jnews_block_15'})) {
+        fields['data[attribute][' + k + ']'] = v;
       }
-      ordered = slugs.map(slug => data.find(p => {
-        try { return decodeURIComponent(p.slug) === slug; } catch (_) { return false; }
-      })).filter(p => allowed(source, p, filters)).map(item).filter(Boolean);
-      popularCache.delete(cacheKey); popularCache.set(cacheKey, {time: Date.now(), items: ordered});
-      while (popularCache.size > 12) popularCache.delete(popularCache.keys().next().value);
+      const body = Object.entries(fields).map(([k,v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&');
+      const response = source.http.ensureOk(await source.http.post(SITE.home + '/?ajax-request=jnews', {
+        readOnly:true, headers:{'Content-Type':'application/x-www-form-urlencoded', 'X-Requested-With':'XMLHttpRequest', Referer:SITE.home + path}, body,
+      }));
+      const result = response.json();
+      if (typeof result?.content !== 'string' || typeof result.next !== 'boolean') throw Park.error('PARSE','图集数据格式无效');
+      if (!result.next && !result.content.trim()) return {items:[], page, hasNext:false};
+      doc = Park.html.parse(result.content);
+      hasNext = result.next;
     }
-    const page = pageNumber(req.page), totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
-    return {items: ordered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), page, total: ordered.length, totalPages, hasNext: page < totalPages};
+    const slugs = [];
+    for (const link of doc.querySelectorAll('article .jeg_post_title a[href]')) {
+      const href = link.getAttribute('href');
+      if (!hostAllowed(href)) continue;
+      const match = /^\/([^/]+)\/$/.exec(new URL(href).pathname);
+      if (!match) continue;
+      try { const slug = idValue(match[1]); if (!slugs.includes(slug)) slugs.push(slug); } catch (_) { /* Not an album. */ }
+    }
+    if (!slugs.length || slugs.length > 30) throw Park.error('PARSE','未找到图片推荐或热门列表');
+    const params = filtersFor(source, filters), bySlug = new Map();
+    for (let i = 0; i < slugs.length; i += PAGE_SIZE) {
+      const {data} = await posts(source, {per_page:PAGE_SIZE, slug:slugs.slice(i,i+PAGE_SIZE).join(','), ...params});
+      for (const post of data) {
+        if (allowed(source, post, filters)) bySlug.set(idValue(post.slug), post);
+      }
+    }
+    const items = slugs.map(slug=>bySlug.get(slug)).filter(Boolean).map(item).filter(Boolean);
+    return {items, page, hasNext};
   }
   async function getPost(source, value) {
     const id = idValue(value), cached = cache.get(id);
@@ -281,7 +312,7 @@
     "秀人网": "XiuRen"
   }
 },
-    key: SITE.key, name: SITE.name, version: '0.0.10', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
+    key: SITE.key, name: SITE.name, version: '0.0.11', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
     color: SITE.color, description: SITE.description, homepage: SITE.home, domains: [SITE.domain], language: SITE.language,
     network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: SITE.home + '/'},
     linkPatterns: [SITE.domain.replace(/\./g, '\\.') + '/([^/?#]+)(?:/|[?#]|$)'], idPattern: '^[1-9]\\d{0,14}$',

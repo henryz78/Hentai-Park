@@ -75,7 +75,39 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     let index: Int
     let label: String
   }
-  @Published private(set) var player: AVPlayer?
+  private final class Reaper {
+    var player: AVPlayer?
+    var route: PlaybackSession?
+    var session: ProgressSession?
+    var preparingAsset: AVURLAsset?
+    var preparingPlayer: AVPlayer?
+    var statusObservation: NSKeyValueObservation?
+    var pending: Task<Bool, Never>?
+    var draining: Task<Void, Never>?
+
+    deinit {
+      statusObservation?.invalidate()
+      preparingPlayer?.currentItem?.cancelPendingSeeks()
+      preparingPlayer?.replaceCurrentItem(with: nil)
+      preparingAsset?.cancelLoading()
+      player?.pause()
+      player?.replaceCurrentItem(with: nil)
+      route?.revoke()
+      let opened = session
+      let saved = pending
+      let earlier = draining
+      if saved != nil || opened != nil {
+        Task {
+          await earlier?.value
+          _ = await saved?.value
+          await opened?.close()
+        }
+      }
+    }
+  }
+
+  private let reaper = Reaper()
+  @Published private(set) var player: AVPlayer? { didSet { reaper.player = player } }
   @Published private(set) var web: WebPlayback?
   @Published private(set) var webPaused = true
   @Published private(set) var failed = false
@@ -85,11 +117,11 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
   @Published private(set) var saveFailed = false
   @Published private(set) var options: [VideoLine] = []
   @Published private(set) var selectedLine: Int?
-  private(set) var session: ProgressSession?
-  private var route: PlaybackSession?
-  private var preparingAsset: AVURLAsset?
-  private var preparingPlayer: AVPlayer?
-  private var statusObservation: NSKeyValueObservation?
+  private(set) var session: ProgressSession? { didSet { reaper.session = session } }
+  private var route: PlaybackSession? { didSet { reaper.route = route } }
+  private var preparingAsset: AVURLAsset? { didSet { reaper.preparingAsset = preparingAsset } }
+  private var preparingPlayer: AVPlayer? { didSet { reaper.preparingPlayer = preparingPlayer } }
+  private var statusObservation: NSKeyValueObservation? { didSet { reaper.statusObservation = statusObservation } }
   private var identity = UUID()
   private var bundleKey: ChapterKey?
   private var key: ChapterKey?
@@ -102,8 +134,8 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
   private var lastPosition: Int64?
   private var duration: Int64?
   private var savedDuration: Int64?
-  private var pending: Task<Bool, Never>?
-  private var draining: Task<Void, Never>?
+  private var pending: Task<Bool, Never>? { didSet { reaper.pending = pending } }
+  private var draining: Task<Void, Never>? { didSet { reaper.draining = draining } }
 
   func load(key: ChapterKey, title: String, incognito: Bool, library: SourceLibrary?, bundle: ChapterKey?,
             recording: RecordingVolume?, line: Line?, playlistPermission: AuthorPlaylistPermission?, initialOffsetMS:Int64?=nil)
@@ -785,9 +817,13 @@ enum ShortCachePlan {
         if chat.saveFailed { Text(tr("保存失败，请重试")) }
       }
     } label: {
-      if enabled && chat.status == .connecting { ProgressView().controlSize(.small) }
-      else if enabled && (chat.status == .failed || chat.saveFailed) { Image(systemName: "exclamationmark.bubble") }
-      else { Image(systemName: enabled ? "bubble.left.fill" : "bubble.left") }
+      if enabled && chat.status == .connecting {
+        HStack(spacing: 4) { ProgressView().controlSize(.small); Text(tr("直播弹幕")) }
+      } else if enabled && (chat.status == .failed || chat.saveFailed) {
+        Label(tr("重试弹幕"), systemImage: "exclamationmark.bubble")
+      } else {
+        Label(tr(enabled ? "关闭弹幕" : "直播弹幕"), systemImage: enabled ? "bubble.left.fill" : "bubble.left")
+      }
     }
     .accessibilityLabel(Text(tr("直播弹幕")))
     .accessibilityValue(Text(tr(!enabled ? "开启弹幕" : chat.status == .failed ? "弹幕连接失败" : "关闭弹幕")))
@@ -872,6 +908,7 @@ struct MovieReader: View {
   var library: SourceLibrary? = nil
   var bundle: ChapterKey? = nil
   var recording: RecordingVolume? = nil
+  var isLive: Bool = false
   var captions: [VoiceNode] = []
   var tracks: [VoiceNode] = []
   var playOnOpen = true
@@ -896,6 +933,8 @@ struct MovieReader: View {
   @State private var chatEnabled = true
   @State private var chatRetry = 0
   @State private var retry = 0
+  @State private var loadedRetry: Int?
+  @State private var liveFullScreen = false
   @State private var line: MoviePlayback.Line?
   @State private var changing = false
   @State private var webReady = false
@@ -931,19 +970,36 @@ struct MovieReader: View {
     }
   }
   var body: some View {
-    VStack {
-      HStack {
+    VStack(spacing: liveFullScreen ? 0 : nil) {
+      if !liveFullScreen {
+      HStack(spacing: 10) {
         if showBack {
-          Button(tr("返回")) {
+          Button {
             playback.interrupt()
             Task { if await playback.checkpoint()?.value != false { back() } }
+          } label: {
+            Image(systemName: "arrow.left")
           }
+          .buttonStyle(ParkCircleGlassButtonStyle())
+          .accessibilityLabel(Text(tr("返回")))
         }
-        Text(title).lineLimit(2)
+        Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
         Spacer()
         if chat.area != nil, chat.configuredKey == key, let session = playback.session, playback.player != nil, !playback.failed {
           MovieChatControls(chat: chat, session: session, enabled: $chatEnabled, tr: tr, retry: { chatRetry += 1 })
+            .buttonStyle(ParkGlassPillButtonStyle())
         }
+        #if os(iOS)
+        if isLive, playback.player != nil, !playback.failed {
+          Button {
+            withAnimation(.easeInOut(duration: 0.2)) { liveFullScreen = true }
+          } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+          }
+          .buttonStyle(ParkCircleGlassButtonStyle(size: 34))
+          .accessibilityLabel(Text(tr("全屏")))
+        }
+        #endif
         if playlistPermission != nil {
           Menu {
             ForEach(playlistItems) { item in
@@ -960,9 +1016,9 @@ struct MovieReader: View {
             .accessibilityLabel(Text(tr("下一集"))).disabled(playlistNext == nil || transitioned)
         }
         if playback.options.count > 1, let selected = playback.selectedLine {
-          Menu(playback.options[selected].label) {
+          Menu {
             ForEach(playback.options.indices, id: \.self) { index in
-              Button(playback.options[index].label) {
+              Button {
                 guard selected != index, !changing else { return }
                 let choice = MoviePlayback.Line(index: index, label: playback.options[index].label)
                 changing = true
@@ -974,11 +1030,28 @@ struct MovieReader: View {
                     retry += 1
                   }
                 }
+              } label: {
+                if selected == index {
+                  Label(playback.options[index].label, systemImage: "checkmark")
+                } else {
+                  Text(playback.options[index].label)
+                }
               }
             }
-          }.disabled(changing)
+          } label: {
+            Label(playback.options[selected].label, systemImage: "slider.horizontal.3")
+              .lineLimit(1)
+          }
+          .buttonStyle(ParkGlassPillButtonStyle())
+          .disabled(changing)
         }
-      }.padding()
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .parkGlassCard(cornerRadius: 18)
+      .padding(.horizontal, 10)
+      .padding(.top, 6)
+      }
       if playback.failed {
         if let page = playback.confirmation {
           Text(tr("站点需要在浏览器中确认后访问"))
@@ -1074,29 +1147,36 @@ struct MovieReader: View {
       }
     }
     .task(id: retry) {
-      webReady = false
-      webFailed = false
-      let requestedMS=tracks.isEmpty ? nil : voiceTimeline?.requestedOffset(key.chapterId)
-      await playback.load(
-        key: key, title: title, incognito: incognito, library: library, bundle: bundle, recording: recording, line: line,
-        playlistPermission: playlistPermission,initialOffsetMS:requestedMS)
-      guard !Task.isCancelled else{return}
-      if let state=voiceTimeline, !tracks.isEmpty, let player=playback.player {
-        if let seconds=player.currentItem?.duration.seconds {state.length(key.chapterId,seconds)}
-        if let requestedMS {state.acknowledge(key.chapterId,ms:requestedMS)}
-      }
-      if voiceAudio, let opened=playback.session {
-        let value=(try? await opened.voiceBackgroundEnabled()) ?? false
-        guard !Task.isCancelled, playback.session === opened else{return}
-        voiceBackground=value;syncVoiceControls()
+      let needsLoad = loadedRetry != retry || (playback.player == nil && playback.web == nil)
+      if needsLoad {
+        loadedRetry = retry
+        webReady = false
+        webFailed = false
+        let requestedMS=tracks.isEmpty ? nil : voiceTimeline?.requestedOffset(key.chapterId)
+        await playback.load(
+          key: key, title: title, incognito: incognito, library: library, bundle: bundle, recording: recording, line: line,
+          playlistPermission: playlistPermission, initialOffsetMS: requestedMS)
+        guard !Task.isCancelled else{return}
+        if let state=voiceTimeline, !tracks.isEmpty, let player=playback.player {
+          if let seconds=player.currentItem?.duration.seconds {state.length(key.chapterId,seconds)}
+          if let requestedMS {state.acknowledge(key.chapterId,ms:requestedMS)}
+        }
+        if voiceAudio, let opened=playback.session {
+          let value=(try? await opened.voiceBackgroundEnabled()) ?? false
+          guard !Task.isCancelled, playback.session === opened else{return}
+          voiceBackground=value;syncVoiceControls()
+        }
       }
       while !Task.isCancelled && playback.player != nil && !playback.failed {
         do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
         playback.tick()
       }
     }
+    .onChange(of: playback.failed) { failed in
+      if failed { liveFullScreen = false }
+    }
     .onChange(of: playback.player) { player in
-      if (!tracks.isEmpty || playlistPermission != nil) && playOnOpen && !obscured && phase == .active { player?.play() }
+      if playOnOpen && !obscured && phase == .active { player?.play() }
     }
     .onChange(of: phase) { if $0 != .active { leavingForeground() } else {syncVoiceControls()} }
     .onReceive(NotificationCenter.default.publisher(for:.parkPlaybackFocusClaimed)) { event in
@@ -1123,6 +1203,8 @@ struct MovieReader: View {
       if enabled && VoiceRemoteControls.shared.owns(playback) { playback.interrupt() } else {syncVoiceControls()}
     }
     #if os(iOS)
+      .background(liveFullScreen ? Color.black.ignoresSafeArea() : Color.clear.ignoresSafeArea())
+      .statusBarHidden(liveFullScreen)
       .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification))
       { event in
         if (event.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
@@ -1132,14 +1214,40 @@ struct MovieReader: View {
         }
       }
     #endif
-    .onDisappear { chat.stop(); playback.close() }
   }
   @ViewBuilder private func movieSurface(_ player: AVPlayer) -> some View {
     #if os(iOS)
-      MovieTouchPlayer(player: player, holdEnabled: phase == .active && !obscured,
-        automaticNowPlaying: !voiceAudio && !incognito && !obscured, change: playback.holdSpeed,
-        chat: chatActive ? chat : nil)
+      if isLive {
+        VideoPlayer(player: player) {
+          if chatActive { MovieChatCanvas(chat: chat).allowsHitTesting(false) }
+        }
+        .ignoresSafeArea(liveFullScreen ? .all : [])
+        .overlay(alignment: .top) {
+          if liveFullScreen {
+            HStack(spacing: 10) {
+              Button {
+                withAnimation(.easeInOut(duration: 0.2)) { liveFullScreen = false }
+              } label: {
+                Label(tr("退出全屏"), systemImage: "arrow.down.right.and.arrow.up.left")
+                  .font(.caption.weight(.semibold))
+              }
+              .buttonStyle(ParkGlassPillButtonStyle())
+              if chat.area != nil, chat.configuredKey == key, let session = playback.session {
+                MovieChatControls(chat: chat, session: session, enabled: $chatEnabled, tr: tr, retry: { chatRetry += 1 })
+                  .buttonStyle(ParkGlassPillButtonStyle())
+              }
+            }
+            .padding(.top, 14)
+            .zIndex(10)
+          }
+        }
         .accessibilityIdentifier("movie-player")
+      } else {
+        MovieTouchPlayer(player: player, holdEnabled: phase == .active && !obscured,
+          automaticNowPlaying: !voiceAudio && !incognito && !obscured, isLive: false, change: playback.holdSpeed,
+          chat: chatActive ? chat : nil)
+          .accessibilityIdentifier("movie-player")
+      }
     #else
       VideoPlayer(player: player)
         .overlay { if chatActive { MovieChatCanvas(chat: chat).allowsHitTesting(false) } }
@@ -1175,15 +1283,138 @@ struct MovieReader: View {
 }
 
 #if os(iOS)
+/// 纯 UIView 弹幕层：避免向 AVPlayerViewController 挂载子 UIViewController，
+/// 彻底防止全屏/缩放过渡时 AVKit 迁移 contentOverlayView 引发的层级冲突闪退。
+@MainActor private final class MovieChatOverlayView: UIView {
+  @MainActor private final class LinkProxy: NSObject {
+    weak var target: MovieChatOverlayView?
+    init(_ target: MovieChatOverlayView) { self.target = target }
+    @objc func tick() { target?.step() }
+  }
+
+  private struct LayoutKey: Equatable {
+    let width: CGFloat
+    let height: CGFloat
+    let area: DanmakuArea
+    let fontSize: CGFloat
+    let reduceMotion: Bool
+  }
+
+  weak var chat: MovieChat?
+  private var displayLink: CADisplayLink?
+  private var labels: [UUID: UILabel] = [:]
+  private var lastLayout: LayoutKey?
+
+  init(chat: MovieChat) {
+    self.chat = chat
+    super.init(frame: .zero)
+    backgroundColor = .clear
+    isUserInteractionEnabled = false
+    clipsToBounds = true
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil { start() } else { stop() }
+  }
+
+  func start() {
+    guard displayLink == nil else { return }
+    let link = CADisplayLink(target: LinkProxy(self), selector: #selector(LinkProxy.tick))
+    link.preferredFramesPerSecond = 30
+    link.add(to: .main, forMode: .common)
+    displayLink = link
+  }
+
+  func stop() {
+    displayLink?.invalidate()
+    displayLink = nil
+  }
+
+  func clearLabels() {
+    for label in labels.values { label.removeFromSuperview() }
+    labels.removeAll()
+  }
+
+  private func step() {
+    guard let chat, let area = chat.area, bounds.width > 1, bounds.height > 1 else {
+      if !labels.isEmpty { clearLabels() }
+      return
+    }
+    let fontSize = UIFontMetrics.default.scaledValue(for: 15)
+    let reduceMotion = UIAccessibility.isReduceMotionEnabled
+    let width = bounds.width
+    let height = bounds.height * area.fraction
+    let stepHeight = fontSize * 1.5
+    let topOffset = area == .bottomHalf ? bounds.height - height : 0
+    let layout = LayoutKey(width: width.rounded(), height: height.rounded(), area: area,
+                           fontSize: fontSize.rounded(), reduceMotion: reduceMotion)
+    if lastLayout != layout {
+      lastLayout = layout
+      chat.queue.resetLanes()
+      clearLabels()
+    }
+    let now = ProcessInfo.processInfo.systemUptime
+    let font = UIFont.systemFont(ofSize: fontSize)
+    chat.queue.advance(at: now, viewport: Double(width),
+                       lanes: max(1, Int(height / stepHeight)),
+                       gap: Double(fontSize * 2), reduceMotion: reduceMotion) { text in
+      Double((text as NSString).size(withAttributes: [.font: font]).width.rounded(.up))
+    }
+    let flights = chat.queue.flights
+    let activeIDs = Set(flights.map(\.id))
+    for (id, label) in labels where !activeIDs.contains(id) {
+      label.removeFromSuperview()
+      labels.removeValue(forKey: id)
+    }
+    for flight in flights {
+      let label: UILabel
+      if let existing = labels[flight.id] {
+        label = existing
+      } else {
+        let created = UILabel()
+        created.text = flight.text
+        created.font = font
+        created.textColor = .white
+        created.numberOfLines = 1
+        created.layer.shadowColor = UIColor.black.cgColor
+        created.layer.shadowOpacity = 1
+        created.layer.shadowRadius = 2
+        created.layer.shadowOffset = CGSize(width: 1, height: 1)
+        if reduceMotion {
+          created.lineBreakMode = .byTruncatingTail
+          let size = created.sizeThatFits(CGSize(width: width, height: stepHeight))
+          created.frame.size = CGSize(width: min(width, size.width), height: size.height)
+        } else {
+          created.sizeToFit()
+        }
+        addSubview(created)
+        labels[flight.id] = created
+        label = created
+      }
+      let x = CGFloat(flight.x(at: now, viewport: Double(width), reduceMotion: reduceMotion))
+      let y = topOffset + stepHeight * CGFloat(flight.lane)
+      label.frame.origin = CGPoint(x: x, y: y)
+    }
+  }
+
+  deinit {
+    displayLink?.invalidate()
+  }
+}
+
 @MainActor private struct MovieTouchPlayer: UIViewControllerRepresentable {
   let player: AVPlayer
   let holdEnabled: Bool
   let automaticNowPlaying: Bool
+  let isLive: Bool
   let change: (Bool) -> Void
   let chat: MovieChat?
 
   final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-    var chatView: UIHostingController<MovieChatCanvas>?
+    var chatOverlay: MovieChatOverlayView?
     var change: ((Bool) -> Void)?
     lazy var hold: UILongPressGestureRecognizer = {
       let press = UILongPressGestureRecognizer(target: self, action: #selector(track(_:)))
@@ -1237,27 +1468,31 @@ struct MovieReader: View {
     if controller.player !== player { controller.player = player }
     context.coordinator.change = change
     context.coordinator.hold.isEnabled = holdEnabled
-    if let chat, let surface = controller.contentOverlayView, context.coordinator.chatView == nil {
-      let host = UIHostingController(rootView: MovieChatCanvas(chat: chat))
-      host.view.backgroundColor = .clear
-      host.view.isUserInteractionEnabled = false
-      host.view.frame = surface.bounds
-      host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      controller.addChild(host)
-      surface.addSubview(host.view)
-      host.didMove(toParent: controller)
-      context.coordinator.chatView = host
-    } else if chat == nil {
+    if let chat, let surface = controller.contentOverlayView {
+      if let overlay = context.coordinator.chatOverlay {
+        overlay.chat = chat
+        if overlay.superview !== surface {
+          overlay.frame = surface.bounds
+          surface.addSubview(overlay)
+        }
+      } else {
+        let overlay = MovieChatOverlayView(chat: chat)
+        overlay.frame = surface.bounds
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surface.addSubview(overlay)
+        context.coordinator.chatOverlay = overlay
+      }
+    } else {
       Self.removeChat(context.coordinator)
     }
   }
 
   private static func removeChat(_ coordinator: Coordinator) {
-    guard let host = coordinator.chatView else { return }
-    host.willMove(toParent: nil)
-    host.view.removeFromSuperview()
-    host.removeFromParent()
-    coordinator.chatView = nil
+    guard let overlay = coordinator.chatOverlay else { return }
+    overlay.stop()
+    overlay.clearLabels()
+    overlay.removeFromSuperview()
+    coordinator.chatOverlay = nil
   }
 
   static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {

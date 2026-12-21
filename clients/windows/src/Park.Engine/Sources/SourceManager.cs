@@ -891,9 +891,9 @@ public sealed partial class SourceManager
         SiteVerification? resume = null, bool manualVerification = false)
     {
         var result = await VideoEntriesAsync(source, work, episode, ct, resume, manualVerification).ConfigureAwait(false);
-        if(GetSource(source)?.Manifest is { Category:"live", Capabilities.Videos:true })return await Park.Native.VideoPlayback.OpenLiveAsync(source,work,result.Manifest,result.Entries,AppPaths.CacheDir,AppSettings.Instance.Proxy,AppSettings.Instance.SiteDnsFallback,ct).ConfigureAwait(false);
+        if(GetSource(source)?.Manifest is { Category:"live", Capabilities.Videos:true })return await Park.Native.VideoPlayback.OpenLiveAsync(source,work,result.Manifest,result.Entries,AppPaths.CacheDir,HttpProxy.Instance,AppSettings.Instance.SiteDnsFallback,ct).ConfigureAwait(false);
         return await Park.Native.VideoPlayback.OpenAsync(source, result.Manifest, result.Entries,
-            AppPaths.CacheDir, AppSettings.Instance.Proxy, AppSettings.Instance.SiteDnsFallback, ct).ConfigureAwait(false);
+            AppPaths.CacheDir, HttpProxy.Instance, AppSettings.Instance.SiteDnsFallback, ct).ConfigureAwait(false);
     }
 
     public async Task<Park.Native.Bindings.HostLiveRecording> RenewLiveCaptureAsync(WorkItem work,string directory,CancellationToken ct)
@@ -902,7 +902,7 @@ public sealed partial class SourceManager
         var r=await VideoEntriesAsync(work.Source,work.Id,"_",ct).ConfigureAwait(false);
         return await Task.Run(()=>{
             using var request=new Park.Native.Bindings.Request();using var hook=ct.Register(request.Cancel);ct.ThrowIfCancellationRequested();
-            using var grant=Park.Native.Bindings.ParkFfiMethods.HostLiveLines(new(work.Source,work.Id,"_"),r.Manifest,r.Entries,AppPaths.CacheDir,AppSettings.Instance.Proxy,Park.Native.WindowsTrust.Roots(),AppSettings.Instance.SiteDnsFallback,request);
+            using var grant=Park.Native.Bindings.ParkFfiMethods.HostLiveLines(new(work.Source,work.Id,"_"),r.Manifest,r.Entries,AppPaths.CacheDir,HttpProxy.Instance,Park.Native.WindowsTrust.Roots(),AppSettings.Instance.SiteDnsFallback,request);
             using var store=Park.Native.Bindings.ProgressStore.OpenWindowsDatabase(AppPaths.DatabaseFile);
             return grant.CreateHostRecording(store,grant.PreferredIndex(),work.Title,directory,request);
         },ct).ConfigureAwait(false);
@@ -917,7 +917,7 @@ public sealed partial class SourceManager
             using var registration = ct.Register(request.Cancel);
             ct.ThrowIfCancellationRequested();
             return Park.Native.Bindings.ParkFfiMethods.HostEpisodeLines(new(work.Source, work.Id, episode.Id),
-                result.Manifest, result.Entries, AppPaths.CacheDir, AppSettings.Instance.Proxy, Park.Native.WindowsTrust.Roots(), AppSettings.Instance.SiteDnsFallback, request);
+                result.Manifest, result.Entries, AppPaths.CacheDir, HttpProxy.Instance, Park.Native.WindowsTrust.Roots(), AppSettings.Instance.SiteDnsFallback, request);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1153,7 +1153,7 @@ public sealed partial class SourceManager
             .Any(prefix => kv.Key.Contains(prefix, StringComparison.OrdinalIgnoreCase)))
             .OrderBy(kv => kv.Key, StringComparer.Ordinal)
             .Select(kv => new {key=kv.Key, identity=AccountIdentity(kv.Value)});
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new {source.ScriptSha256, settings = settings ?? new JsonObject(), cookies, account, AppSettings.Instance.Proxy});
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new {source.ScriptSha256, settings = settings ?? new JsonObject(), cookies, account});
         return Convert.ToHexStringLower(SHA256.HashData(bytes));
     }
 

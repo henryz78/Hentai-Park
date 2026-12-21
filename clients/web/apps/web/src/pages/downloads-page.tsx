@@ -1,3 +1,4 @@
+import { FolderBooks } from '../folder-books.js';
 import { uuid } from '../uuid.js';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { AdaptiveSheet, StatusMessage, confirmAction } from '@hentai-park/design-system';
@@ -94,6 +95,7 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
   const grid = prefs.settings.downloadDisplay === 'grid';
   const version = useServerVersion(['download.statusChanged', 'plugin.installed', 'account.updated', 'backup.restored', 'sync.required']);
   const telemetry = useDownloadTelemetry(active);
+  const [gamesEmpty, setGamesEmpty] = useState(false);
   const [reload, setReload] = useState(0);
   const [pdfExport, setPdfExport] = useState<string>();
   const [lineTask, setLineTask] = useState<DownloadTask>();
@@ -283,84 +285,87 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
           </span>
         ) : null}
       </PageHeader>
-      <GameDownloadList active={active} />
-
-      <div className="action-row">
-        <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'pause'))}
-          onClick={() => void batch('pause', items)}>{t('全部暂停')}</button>
-        <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'resume'))}
-          onClick={() => void batch('resume', items)}>{t('全部继续')}</button>
-      </div>
-      {selected.length ? (
-        <div className="selection-toolbar action-row" role="toolbar">
-          <strong>{t('已选 {value0}', { value0: selected.length })}</strong>
-          <button className="chip" disabled={batchBusy || !selected.some(task => eligible(task, 'pause'))} onClick={() => void batch('pause')}>
-            {t('暂停')}
-          </button>
-          <button className="chip" disabled={batchBusy || !selected.some(task => eligible(task, 'resume'))} onClick={() => void batch('resume')}>
-            {t('恢复')}
-          </button>
-          <button className="chip danger-action" disabled={batchBusy} onClick={() => void batch('delete')}>
-            {t('删除')}
-          </button>
-          <button className="chip" disabled={batchBusy} onClick={() => setSelectedTasks([])}>
-            {t('取消选择')}
-          </button>
-        </div>
-      ) : null}
-
-      <div className="filter-row">
-        <label>
-          {t('下载视图')}
-          <select value={grid ? 'grid' : 'list'} disabled={!prefs.ready}
-            onChange={event => void prefs.save({downloadDisplay:event.target.value})}>
-            <option value="list">{t('列表')}</option>
-            <option value="grid">{t('网格')}</option>
-          </select>
-        </label>
-        <label>
-          {t('搜索')}
-          <input aria-label={t('搜索')} value={query} onChange={(event) => filter('q', event.target.value)} />
-        </label>
-        <label>
-          {t('媒体类型')}
-          <select aria-label={t('媒体类型')} value={kind} onChange={(event) => filter('kind', event.target.value)}>
-            <option value="">{t('全部')}</option>
-            {Object.entries(mediaLabels).map(([value, label]) => (
-              <option key={value} value={value}>
-                  {t(label)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          {t('状态')}
-          <select aria-label={t('状态')} value={status} onChange={(event) => filter('status', event.target.value)}>
-            <option value="">{t('全部')}</option>
-            {Object.entries(statusNames).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          {t('站点')}
-          <select aria-label={t('站点')} value={source} onChange={(event) => filter('source', event.target.value)}>
-            <option value="">{t('全部')}</option>
-            {[...new Set(items.map((item) => item.source))].map((value) => (
-              <option key={value} value={value}>
-                {sourceLabel(value)}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
+      <GameDownloadList active={active} onEmpty={setGamesEmpty} />
       <details className="browse-tools">
         <summary>{t('导入本地漫画')}</summary>
         <ImportComic />
+        <FolderBooks />
       </details>
+
+      {items.length > 0 && <>
+        <div className="action-row">
+          <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'pause'))}
+            onClick={() => void batch('pause', items)}>{t('全部暂停')}</button>
+          <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'resume'))}
+            onClick={() => void batch('resume', items)}>{t('全部继续')}</button>
+        </div>
+        {selected.length ? (
+          <div className="selection-toolbar action-row" role="toolbar">
+            <strong>{t('已选 {value0}', { value0: selected.length })}</strong>
+            <button className="chip" disabled={batchBusy || !selected.some(task => eligible(task, 'pause'))} onClick={() => void batch('pause')}>
+              {t('暂停')}
+            </button>
+            <button className="chip" disabled={batchBusy || !selected.some(task => eligible(task, 'resume'))} onClick={() => void batch('resume')}>
+              {t('恢复')}
+            </button>
+            <button className="chip danger-action" disabled={batchBusy} onClick={() => void batch('delete')}>
+              {t('删除')}
+            </button>
+            <button className="chip" disabled={batchBusy} onClick={() => setSelectedTasks([])}>
+              {t('取消选择')}
+            </button>
+          </div>
+        ) : null}
+
+        <div className="filter-row">
+          <label>
+            {t('下载视图')}
+            <select value={grid ? 'grid' : 'list'} disabled={!prefs.ready}
+              onChange={event => void prefs.save({downloadDisplay:event.target.value})}>
+              <option value="list">{t('列表')}</option>
+              <option value="grid">{t('网格')}</option>
+            </select>
+          </label>
+          <label>
+            {t('搜索')}
+            <input aria-label={t('搜索')} value={query} onChange={(event) => filter('q', event.target.value)} />
+          </label>
+          <label>
+            {t('媒体类型')}
+            <select aria-label={t('媒体类型')} value={kind} onChange={(event) => filter('kind', event.target.value)}>
+              <option value="">{t('全部')}</option>
+              {Object.entries(mediaLabels).map(([value, label]) => (
+                <option key={value} value={value}>
+                    {t(label)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            {t('状态')}
+            <select aria-label={t('状态')} value={status} onChange={(event) => filter('status', event.target.value)}>
+              <option value="">{t('全部')}</option>
+              {Object.entries(statusNames).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            {t('站点')}
+            <select aria-label={t('站点')} value={source} onChange={(event) => filter('source', event.target.value)}>
+              <option value="">{t('全部')}</option>
+              {[...new Set(items.map((item) => item.source))].map((value) => (
+                <option key={value} value={value}>
+                  {sourceLabel(value)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {!visible.length && <button type="button" className="chip" onClick={() => navigate('/downloads')}>{t('清除筛选')}</button>}
+      </>}
 
       {exportRetry && (
         <StatusMessage tone="danger" title={t('下载操作失败')}>
@@ -388,7 +393,8 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
       <StateView
         loading={state.loading && !items.length}
         error={items.length ? undefined : state.error}
-        empty={!state.loading && !state.error && !visible.length}
+        empty={!state.loading && !state.error && !visible.length && (items.length > 0 || gamesEmpty)}
+        emptyDetail={items.length ? undefined : t('从作品详情页下载，或导入本地漫画。')}
       >
         {prefs.error && <StatusMessage title={t('更新失败')}>{prefs.error}</StatusMessage>}
         {visible.filter(task => task.damaged).map(task => (

@@ -19,7 +19,7 @@
 ## 下载与平台
 
 - **稳定版**：[v0.15.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.15.6)
-- **体验版**：[v0.17.4](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.4)
+- **体验版**：[v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
 
 HentaiPark 最初只为 Android 手机开发。**目前唯一推荐日常使用的是 Android 手机版。** 只有手机版的界面布局和操作体验经过真机实测与反复微调。Android 平板和其他各端都还处于原型验证阶段。
 
@@ -67,7 +67,11 @@ https://github.com/user-attachments/assets/165f1524-9084-4437-bebb-fa9e23ebd316
 
 [查看完整站点清单、排行榜与图片反搜服务](docs/SITES.md)
 
-**第三方插件**由各自的作者独立发布和维护。README 中的仓库推荐仅供参考，安装插件或更新前，请自行判断其安全性。
+## 推荐的三方插件仓
+
+> **免责声明**：以下第三方插件仓库均由各自作者独立发布和维护，与 HentaiPark 无隶属关系。此处收录仅供参考，不代表 HentaiPark 对其内容或代码提供审核、担保或背书。HentaiPark 不对第三方插件的安全性、合法性、可用性及使用风险承担任何责任；安装或更新前，请自行核实来源并判断安全性。
+
+- [sucipnoto5-bit/hentaipark-thirdparty](https://github.com/sucipnoto5-bit/hentaipark-thirdparty)
 
 <a id="faq"></a>
 

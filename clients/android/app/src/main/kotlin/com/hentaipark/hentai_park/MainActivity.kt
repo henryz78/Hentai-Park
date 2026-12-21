@@ -37,6 +37,9 @@ import uniffi.park_ffi.StorageException
 private val supportedLanguages = languages.keys.filter(String::isNotBlank)
     .map { Locale.forLanguageTag(it).language }.toSet()
 
+internal val videoDoubleTapSeekOptions = listOf(5, 10, 15, 30)
+internal val videoLongPressSpeedOptions = listOf(2, 3, 4)
+
 private fun systemLanguage(locales: android.os.LocaleList): String =
     (0 until locales.size()).asSequence().map { locales[it] }
         .firstOrNull { it.language in supportedLanguages }?.toLanguageTag() ?: "en"
@@ -90,8 +93,6 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         withContext(Dispatchers.IO) { AndroidSources.updateSiteDns(appContext, enabled) }
         siteDnsFallback = enabled
     }
-    var proxy by mutableStateOf(data.optString("proxy"))
-        private set
     var replyWithoutAsking by mutableStateOf(data.optJSONArray("replyWithoutAsking")?.let { rows ->
         (0 until rows.length()).mapNotNull { rows.opt(it) as? String }.toSet()
     }.orEmpty())
@@ -101,22 +102,11 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         save("replyWithoutAsking",org.json.JSONArray(selected))
         replyWithoutAsking = selected
     }
-    suspend fun setNetworkProxy(address: String) = withContext(kotlinx.coroutines.NonCancellable) {
-        val previous = proxy
-        try {
-            check(withContext(Dispatchers.IO) { WebViewProxy.apply(address) })
-            save("proxy", JSONObject.quote(address))
-            proxy = address
-        } catch (error: Exception) {
-            withContext(Dispatchers.IO) { WebViewProxy.apply(previous) }
-            throw error
-        }
-    }
     var autoAppUpdates by mutableStateOf(data.optBoolean("autoAppUpdates",true))
         private set
     var autoSourceUpdates by mutableStateOf(data.optBoolean("autoSourceUpdates",true))
         private set
-    var ignoreAppDowngrade by mutableStateOf(data.optBoolean("ignoreAppDowngrade", false))
+    var ignoreAppDowngrade by mutableStateOf(data.optBoolean("ignoreAppDowngrade", true))
         private set
     var ignoredAppVersion by mutableStateOf(data.optString("ignoredAppUpdate"))
         private set
@@ -152,6 +142,13 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
     var gridColumns by mutableIntStateOf(data.optInt("gridColumns", 0))
         private set
     suspend fun columns(count: Int) { save("gridColumns", count); gridColumns = count }
+    var previewColumns by mutableIntStateOf(data.optInt("previewColumns", 0).let { if (it in 2..6) it else 0 })
+        private set
+    suspend fun changePreviewColumns(count: Int) {
+        val next = if (count in 2..6) count else 0
+        save("previewColumns", next)
+        previewColumns = next
+    }
     var refreshRate by mutableIntStateOf(data.optInt("refreshRate", 0))
         private set
     suspend fun changeRefreshRate(hz: Int) { save("refreshRate", hz); refreshRate = hz }
@@ -217,6 +214,24 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
     suspend fun shortVideoCount(preload: Boolean, value: Int) {
         save(if (preload) "shortVideoPreloadCount" else "shortVideoRetainedCount", value)
         if (preload) shortPreload = value else shortRetain = value
+    }
+    var videoDoubleTapSeekSeconds by mutableIntStateOf(
+        data.optInt("videoDoubleTapSeekSeconds", 5).takeIf { it in videoDoubleTapSeekOptions } ?: 5
+    )
+        private set
+    var videoLongPressSpeed by mutableIntStateOf(
+        data.optInt("videoLongPressSpeed", 2).takeIf { it in videoLongPressSpeedOptions } ?: 2
+    )
+        private set
+    suspend fun setVideoDoubleTapSeekSeconds(seconds: Int) {
+        require(seconds in videoDoubleTapSeekOptions)
+        save("videoDoubleTapSeekSeconds", seconds)
+        videoDoubleTapSeekSeconds = seconds
+    }
+    suspend fun setVideoLongPressSpeed(speed: Int) {
+        require(speed in videoLongPressSpeedOptions)
+        save("videoLongPressSpeed", speed)
+        videoLongPressSpeed = speed
     }
     var readerDual by mutableStateOf(data.optString("readerDual","off"))
         private set
@@ -395,7 +410,13 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         save("pdfPagesPerFile", pages)
         pdfPages=pages
     }
-    val translateEngine = data.optString("translateEngine").ifBlank { "google" }
+    var translateEngine by mutableStateOf(data.optString("translateEngine").takeIf { it in setOf("google", "custom") } ?: "google")
+        private set
+    suspend fun changeTranslateEngine(engine: String) {
+        val next = if (engine == "custom") "custom" else "google"
+        save("translateEngine", next)
+        translateEngine = next
+    }
     var autoTranslate by mutableStateOf(data.optBoolean("autoTranslateContent"))
         private set
     var dictionaryReminders by mutableStateOf(data.optBoolean("tagDownloadReminders",true))
@@ -716,9 +737,7 @@ class MainActivity : ComponentActivity() {
                     val settings = withContext(Dispatchers.IO) {
                         opened = openLibrary(this@MainActivity)
                         stage = "preferences"
-                        ReaderPreferences(this@MainActivity,opened!!).also {
-                            WebViewProxy.apply(it.proxy)
-                        }
+                        ReaderPreferences(this@MainActivity,opened!!)
                     }
                     preferences = settings
                     locked = settings.locked && unlockResult != true

@@ -4,6 +4,10 @@
 
 Web 仍处于 Beta 阶段。一个实例供一人使用，知道实例凭据的人可访问同一份书库、站点会话和下载。请使用支持 Linux 容器的 NAS 或主机，CPU 架构以所选镜像标签的清单为准。**局域网 HTTP 需要包含此功能的新版镜像**，旧版仍要求 HTTPS。
 
+## 选择镜像
+
+Compose 默认从 Docker Hub 拉取稳定版 `drdon1234/hentai-park:latest`。从 0.17.6 起，也可以把 `image` 设为 `ghcr.io/twobirdsfly/hentai-park:0.17.6`，或通过 `WEB_IMAGE` 指定完整地址。Docker Hub 的同版本地址是 `drdon1234/hentai-park:0.17.6`。版本标签不带 `v`。体验版不更新 `latest`，首次稳定版双发布前请在 GHCR 使用明确的版本号。
+
 ## 用一份 Compose 文件启动
 
 1. 在设备上新建一个固定目录，将 [compose.yaml](compose.yaml) 的原始内容保存为 `compose.yaml`，或粘贴到 NAS 的 Compose 项目编辑器。只需这一个文件，无需 Git、源码、构建或 `.env`。
@@ -37,7 +41,7 @@ docker compose ps
 
 - `0.0.0.0` 只用于监听，不能作为访问地址。使用所有 IPv4 接口时，局域网、VPN、本机可各用自己的地址，DHCP 换 IP 后无需修改 Compose。不同地址需分别登录。
 - HTTP 直连时，浏览器使用 `localhost` 或 IP。服务会检查请求目标和直接连接方的地址，允许回环、私网 IPv4（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）、共享地址 `100.64.0.0/10` 及 IPv6 ULA（`fc00::/7`，需另行发布 IPv6 端口）。NAT 或代理可能隐藏真实来源，地址检查不能取代网络隔离。普通主机名（如 `nas.local`）请使用 HTTPS。
-- 要限制为一个直连地址，可将 `WEB_ALLOWED_ORIGIN` 设为例如 `http://192.168.1.50:8787`。指定来源时必须包含协议、地址和非默认端口，不含路径、查询、片段或用户信息。无论是否固定来源，写请求都要与当前访问地址同源。
+- 要限制为一个直连地址，可将 `WEB_ALLOWED_ORIGIN` 设为例如 `http://192.168.1.50:8787`。指定来源时必须包含协议和主机（可选非默认端口），不含路径、查询、片段或用户信息。无论是否固定来源，写请求都要与当前访问地址同源。
 - 普通局域网 HTTP 下浏览器可能限制自动读写剪贴板、Service Worker、离线缓存和 PWA 安装。可直接在输入框内粘贴，需要完整浏览器能力时使用 HTTPS。
 
 ### HTTPS 反向代理
@@ -50,7 +54,7 @@ park.example.org {
 }
 ```
 
-如果代理也是容器，将它接入同一个 Docker 网络，删除 Web 服务的 `ports` 段，使用 `web:8787` 作为上游。只通过 HTTPS 地址访问。服务按配置的外部地址设置 Secure Cookie，即使代理到应用之间使用 HTTP。
+如果代理也是容器，将它接入同一个 Docker 网络，删除 Web 服务的 `ports` 段，使用 `web:8787` 作为上游。只通过 HTTPS 地址访问。服务本身仅监听 HTTP，TLS 由反向代理终结；按配置的外部地址设置 Secure Cookie。若将 `WEB_ALLOWED_ORIGIN` 设为 `https://...` 后直接用 `https://` 访问未套反代的容器端口，浏览器会报 `ERR_SSL_PROTOCOL_ERROR`。
 
 ## 配置、更新和停止
 
@@ -97,7 +101,7 @@ docker compose ps
 docker compose logs --tail 100 web
 ```
 
-- **无法拉取镜像**。检查标签、CPU 架构和 Docker Hub 网络连接。开发者可按[源码构建说明](../../docs/web/DEVELOPMENT.md)构建本地镜像。
+- **无法拉取镜像**。检查标签、CPU 架构和镜像仓库的网络连接及访问权限，也可以切换到另一仓库的同版本镜像。开发者可按[源码构建说明](../../docs/web/DEVELOPMENT.md)构建本地镜像。
 - **启动失败**。`INVALID_AUTH_TOKEN` 表示凭据缺失、过短、超过 4096 字符或仍在使用旧示例值。`INVALID_ALLOWED_ORIGIN` 表示来源格式或网络范围不允许。`INVALID_SESSION_MODE`、`INVALID_HOST` 提示检查模式和监听地址，容器请保留镜像默认值。其他初始化错误先检查数据卷完整性、权限和空间。
 - **健康但无法访问或登录**。`/health` 只检查内部服务。检查防火墙、端口映射、浏览器地址和端口是否正确（指定来源时需完全匹配）、代理和证书是否有效。Safari 本机 HTTP 若无法保持登录，请使用受信的 HTTPS。分享排障信息前请隐藏凭据、Cookie 和私人内容，避免贴出完整的 `docker compose config` 输出。
 - **站点反复要求 Cloudflare 验证**。数据中心或云主机的出口 IP 常被直接判为高风险，此时浏览器设置无济于事。可改在家庭网络部署，或用 `WEB_HTTP_PROXY` 指定住宅出口。

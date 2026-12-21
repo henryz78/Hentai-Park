@@ -421,12 +421,17 @@ impl ChapterJob<'_> {
             if part.parent() != Some(dir) {
                 return Err(queue::Error::Invalid);
             }
-            let file = dir.join(name);
+            let final_name = part
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".part"))
+                .unwrap_or(name);
+            let file = dir.join(final_name);
             io(fs::rename(&part, &file))?;
             let mut size = io(file.metadata())?.len();
-            if name.ends_with(".m3u8") {
-                for asset in
-                    crate::offline::local_playlist(dir, name).map_err(|_| queue::Error::Invalid)?
+            if final_name.ends_with(".m3u8") {
+                for asset in crate::offline::local_playlist(dir, final_name)
+                    .map_err(|_| queue::Error::Invalid)?
                 {
                     size = size
                         .checked_add(io(fs::metadata(asset))?.len())

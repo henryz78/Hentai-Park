@@ -28,7 +28,7 @@ internal static class TavernCatalogView
         var sort=new ComboBox{Header=L.Tr("排序"),ItemsSource=new[]{L.Tr("最近更新"),L.Tr("名称")},SelectedIndex=0};
         var branches=new CheckBox{Content=L.Tr("分支会话")};
         grouping.Children.Add(sort);grouping.Children.Add(branches);top.Children.Add(grouping);
-        var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
+        var actions=new Park.App.Controls.FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
         var upload=ParkKit.TonalButton(L.Tr("导入"));
         var bookItem=new MenuFlyoutItem{Text=L.Tr("JSON 世界书")};
         var cardItem=new MenuFlyoutItem{Text=L.Tr("PNG 或 JSON 角色卡")};
@@ -39,8 +39,10 @@ internal static class TavernCatalogView
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(edit,L.Tr("编辑世界书"));
         var refresh=ParkKit.TonalButton(L.Tr("刷新"));var pin=ParkKit.TonalButton(L.Tr("置顶"));pin.IsEnabled=false;
         var view=ParkKit.TonalButton(L.Tr("查看世界书"));view.IsEnabled=false;
+        var versions=ParkKit.TonalButton(L.Tr("文本版本历史"));
+        actions.Children.Add(versions);
         var remove=ParkKit.TonalButton(L.Tr("删除"));remove.IsEnabled=false;
-        var bookActions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};bookActions.Children.Add(fresh);bookActions.Children.Add(edit);top.Children.Add(bookActions);
+        var bookActions=new Park.App.Controls.FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };bookActions.Children.Add(fresh);bookActions.Children.Add(edit);top.Children.Add(bookActions);
         actions.Children.Add(upload);actions.Children.Add(refresh);actions.Children.Add(pin);actions.Children.Add(view);actions.Children.Add(remove);top.Children.Add(actions);
         var status=new TextBlock{TextWrapping=TextWrapping.Wrap};top.Children.Add(status);layout.Children.Add(top);
         var list=new ListView{DisplayMemberPath=nameof(TavernCatalogRow.Label),SelectionMode=ListViewSelectionMode.Single};
@@ -49,9 +51,15 @@ internal static class TavernCatalogView
         void Update(){
             list.IsEnabled=search.IsEnabled=sort.IsEnabled=branches.IsEnabled=!busy;
             var selected=list.SelectedItem as TavernCatalogRow;
+            grouping.Visibility = search.Visibility = entries.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            edit.Visibility = selected?.Kind == "lorebook" ? Visibility.Visible : Visibility.Collapsed;
+            pin.Visibility = remove.Visibility = selected is null || selected.Kind == "session" ? Visibility.Collapsed : Visibility.Visible;
+            view.Visibility = selected is null ? Visibility.Collapsed : Visibility.Visible;
             fresh.IsEnabled=!busy;edit.IsEnabled=!busy&&selected?.Kind=="lorebook";
             pin.IsEnabled=!busy&&selected is not null&&selected.Kind!="session";
             remove.IsEnabled=pin.IsEnabled;
+            versions.Visibility=remove.Visibility;
+            versions.IsEnabled=pin.IsEnabled;
             view.IsEnabled=!busy&&selected?.Kind is "lorebook" or "session" or "character";
             ParkKit.SetTonalButtonLabel(view,L.Tr(selected?.Kind switch{"session"=>"会话","character"=>"角色卡",_=>"查看世界书"}));
             ParkKit.SetTonalButtonLabel(pin,L.Tr(selected?.Pinned==true?"取消置顶":"置顶"));
@@ -75,6 +83,21 @@ internal static class TavernCatalogView
             finally{busy=false;upload.IsEnabled=refresh.IsEnabled=true;Update();}
         }
         list.SelectionChanged+=(_,_)=>Update();search.TextChanged+=(_,_)=>Filter();sort.SelectionChanged+=(_,_)=>Filter();branches.Click+=(_,_)=>Filter();
+        versions.Click+=async(_,_)=>{
+            if(list.SelectedItem is not TavernCatalogRow e||e.Kind=="session")return;
+            await Act(async ct=>{
+                var revisions=await db.TavernVersionsAsync(e.Id,ct);
+                ct.ThrowIfCancellationRequested();
+                var text=new TextBlock{TextWrapping=TextWrapping.Wrap,IsTextSelectionEnabled=true,Text=L.Tr("没有找到")};
+                var dates=new ComboBox{ItemsSource=revisions.Select(r=>DateTimeOffset.FromUnixTimeMilliseconds(r.SavedAt).ToLocalTime().ToString("G")).ToArray()};
+                dates.SelectionChanged+=(_,_)=>{if(dates.SelectedIndex>=0)text.Text=revisions[dates.SelectedIndex].Content;};
+                if(revisions.Length>0) dates.SelectedIndex=0;
+                else dates.Visibility=Visibility.Collapsed;
+                var pane=new StackPanel{Spacing=8,Children={dates,new ScrollViewer{MaxHeight=380,Content=text}}};
+                await new ContentDialog{XamlRoot=layout.XamlRoot,Title=L.Tr("文本版本历史"),Content=pane,CloseButtonText=L.Tr("完成")}.ShowAsync();
+                return e.Id;
+            });
+        };
         remove.Click+=async(_,_)=>{
             if(list.SelectedItem is not TavernCatalogRow e||e.Kind=="session")return;
             await Act(async ct=>{

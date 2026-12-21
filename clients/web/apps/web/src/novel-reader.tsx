@@ -790,7 +790,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
           )}
         </section>
       ) : null}
-      <details className="settings-panel novel-notes" style={{ marginTop: 32, color: 'inherit', background: 'transparent' }}>
+      <details className="settings-panel novel-notes" style={{ marginTop: 32, color: 'var(--browse-text)', background: 'var(--browse-surface)' }}>
         <summary>
           {t('书签与标注（')}
           {notes.length}）

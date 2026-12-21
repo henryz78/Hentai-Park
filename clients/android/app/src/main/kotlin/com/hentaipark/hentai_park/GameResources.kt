@@ -35,11 +35,11 @@ private data class LinkField(val label: String, val value: String, val kind: Lin
 
 // IO 调用可能在页面退出后才返回。明确交接所有权，避免晚到的临时文件或本机句柄泄漏。
 internal suspend fun <T : AutoCloseable> receiveHandle(
-    context: Context, proxy: String, create: (SourceService, Request) -> T, accept: (T) -> Unit
+    context: Context, create: (SourceService, Request) -> T, accept: (T) -> Unit
 ) {
     var pending: T? = null
     try {
-        sourceCall(context, proxy) { service, request -> pending = create(service, request) }
+        sourceCall(context) { service, request -> pending = create(service, request) }
         accept(checkNotNull(pending))
         pending = null
     } finally {
@@ -64,7 +64,7 @@ internal fun GameResources(store: ProgressStore, source: String, siteName: Strin
     LaunchedEffect(source, work, reload) {
         error = null
         try {
-            receiveHandle(context, prefs.proxy, { service, request -> service.gameOffers(source, work, request) }) {
+            receiveHandle(context, { service, request -> service.gameOffers(source, work, request) }) {
                 rows = JSONArray(it.entries()).objects()
                 offers?.close()
                 offers = it
@@ -82,7 +82,7 @@ internal fun GameResources(store: ProgressStore, source: String, siteName: Strin
         scope.launch {
             try {
                 if(rememberSite) prefs.rememberReplyPermission(source)
-                receiveHandle(context, prefs.proxy, { _, request ->
+                receiveHandle(context, { _, request ->
                     available.resolve(choice.edition, choice.channel.getString("id"), reply, request)
                 }) { resolved = choice to it }
             } catch (e: CancellationException) { throw e }
@@ -282,7 +282,7 @@ private fun GameLinkDialog(links: GameLinks, title: String, prefs: ReaderPrefere
                     busy = true
                     scope.launch {
                         try {
-                            receiveHandle(context, prefs.proxy, { _, request -> links.download(request) }) { staged ->
+                            receiveHandle(context, { _, request -> links.download(request) }) { staged ->
                                 val filename = data.optString("filename").substringAfterLast('/').substringAfterLast('\\')
                                     .filterNot(Char::isISOControl).take(200).trim().trim('.').ifBlank { "game.bin" }
                                 file = staged

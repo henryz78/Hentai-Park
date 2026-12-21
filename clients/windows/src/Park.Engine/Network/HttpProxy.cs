@@ -5,26 +5,30 @@ using System.Text;
 
 namespace Park.Engine.Network;
 
-public static class HttpProxy
+public sealed class HttpProxy : Park.Native.Bindings.SystemProxyResolver
 {
-    public static bool TryParse(string value, out Uri? address)
+    public static HttpProxy Instance { get; } = new();
+    private HttpProxy() { }
+
+    // Keep CONNECT under SiteConnection's control so the origin is still IP-validated.
+    internal static Uri? SystemProxy(Uri destination)
     {
-        var raw = value.Trim();
-        if (!raw.Contains("://", StringComparison.Ordinal)) raw = "http://" + raw;
-        if (!Uri.TryCreate(raw, UriKind.Absolute, out address) ||
-            address.Scheme is not ("http" or "https") || address.HostNameType is not
-                (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6) ||
-            address.AbsolutePath != "/" || address.Query.Length != 0 || address.Fragment.Length != 0 ||
-            !int.TryParse(raw.TrimEnd('/').AsSpan(raw.LastIndexOf(':') + 1), out var port) ||
-            port is <= 0 or > 65535 || address.Port != port)
-            return false;
-        if (address.UserInfo.Length == 0) return true;
-        var user = Uri.UnescapeDataString(address.UserInfo.Split(':', 2)[0]);
-        return user.Length != 0 && !user.Contains(':') && !Uri.UnescapeDataString(address.UserInfo).Any(char.IsControl);
+        var system = HttpClient.DefaultProxy;
+        // Bypass and PAC rules need only the origin. Never pass a signed resource query to PAC.
+        var origin = new UriBuilder(destination.Scheme, destination.IdnHost, destination.Port).Uri;
+        if (system.IsBypassed(origin)) return null;
+        var proxy = system.GetProxy(origin);
+        if (proxy is null || proxy == origin) return null;
+        if (proxy.Scheme is not ("http" or "https") || proxy.Port <= 0)
+            throw new IOException("Unsupported system proxy");
+        return proxy;
     }
 
-    // WebView2 arguments must contain only the proxy endpoint, never the user info.
-    internal static Uri Endpoint(Uri address) => new UriBuilder(address.Scheme, address.IdnHost, address.Port).Uri;
+    public string? Resolve(string origin)
+    {
+        try { return SystemProxy(new Uri(origin))?.AbsoluteUri ?? string.Empty; }
+        catch (Exception) { return null; }
+    }
 
     internal static async Task<Stream> TunnelAsync(Uri address, IPEndPoint target, CancellationToken ct)
     {

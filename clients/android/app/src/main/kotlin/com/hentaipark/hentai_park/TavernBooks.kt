@@ -52,7 +52,7 @@ internal fun TavernBooks(store:ProgressStore,prefs:ReaderPreferences,linked:JSON
     LaunchedEffect(choose,siteAttempt) {
         if(choose) {
             sites=null;siteError=false
-            try {sites=JSONArray(sourceCall(context,prefs.proxy){s,r->s.discoverySources(r)}).objects().filter {it.optString("type")=="tavern" && it.optBoolean("lorebooks")}}
+            try {sites=JSONArray(sourceCall(context){s,r->s.discoverySources(r)}).objects().filter {it.optString("type")=="tavern" && it.optBoolean("lorebooks")}}
             catch(e:CancellationException){throw e}
             catch(_:Exception){siteError=true}
         }

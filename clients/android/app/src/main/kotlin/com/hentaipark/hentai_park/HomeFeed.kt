@@ -10,7 +10,7 @@ import uniffi.park_ffi.SourceFailure
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class HomeFeed(val arguments: String, val proxy: String, private val store: ProgressStore?) {
+internal class HomeFeed(val arguments: String, private val store: ProgressStore?) {
     private var snapshot: HomeSnapshots.Ticket? = null
     var restoring by mutableStateOf(store != null)
         private set
@@ -62,7 +62,7 @@ internal class HomeFeed(val arguments: String, val proxy: String, private val st
         automaticPaused = false
         try {
             if (page == 1 && store != null) {
-                val ticket = HomeSnapshots.ticket(context, store, source, proxy, arguments)
+                val ticket = HomeSnapshots.ticket(context, store, source, arguments)
                 if (previewing && snapshot?.identity != ticket?.identity) discardPreview()
                 snapshot = ticket
                 if (!previewing && ticket != null) {
@@ -79,7 +79,7 @@ internal class HomeFeed(val arguments: String, val proxy: String, private val st
             repeat(3) {
                 val args = JSONArray(arguments)
                 args.getJSONObject(1).put("page", page).put("offset", offset).put("cursor", cursor)
-                val body = reader.homePage(context, proxy, source, args.toString(), interactive = retry)
+                val body = reader.homePage(context, source, args.toString(), interactive = retry)
                 // 页面不可见时允许取消解析结果，去重和游标只在回到主线程后一起推进。
                 val (result, raw) = withContext(Dispatchers.Default) {
                     val doc = JSONObject(body)

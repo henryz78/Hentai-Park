@@ -19,12 +19,12 @@ extension Color {
         )
     }
 
-    init?(parkHex raw: String?) {
+    static func parkRGBValue(_ raw: String?) -> UInt32? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let hex = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
         guard hex.count == 6 || hex.count == 8, let value = UInt32(hex, radix: 16) else { return nil }
-        self.init(parkRGB: value)
+        return value & 0xFFFFFF
     }
 }
 
@@ -83,22 +83,21 @@ enum ParkPalette {
     }
 
     static func defaultAccent(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0xD97757 : 0xC96442)
+        Color(parkRGB: scheme == .dark ? 0xF39A78 : 0x963B21)
     }
 
-    static func brandColor(_ hex: String?, fallback: Color = .accentColor) -> Color {
-        Color(parkHex: hex) ?? fallback
+    static func onAccent(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(parkRGB: 0x1F1E1C) : .white
     }
 
-    static func contrastingForeground(for hex: String?) -> Color {
-        guard let raw = hex?.trimmingCharacters(in: .whitespacesAndNewlines) else { return .white }
-        let cleaned = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
-        guard cleaned.count == 6 || cleaned.count == 8, let value = UInt32(cleaned, radix: 16) else { return .white }
-        let r = Double((value >> 16) & 255) / 255
-        let g = Double((value >> 8) & 255) / 255
-        let b = Double(value & 255) / 255
-        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        return luminance > 0.62 ? Color(parkRGB: 0x1F1E1C) : .white
+    // Compare black and white against the actual sRGB fill, including generated site colors.
+    static func contrastingForeground(for rgb: UInt32) -> Color {
+        func linear(_ component: UInt32) -> Double {
+            let c = Double(component & 255) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+        return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? .black : .white
     }
 
     static let scrim = Color.black.opacity(0.64)
@@ -189,23 +188,37 @@ enum ParkPalette {
     let scheme: ColorScheme
     let dismiss: () -> Void
 
+    private var message: some View {
+        Text(item.message)
+            .font(.subheadline)
+            .foregroundColor(ParkPalette.onSurface(scheme))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     var body: some View {
-        HStack(spacing: ParkGap.m) {
-            Text(item.message)
-                .font(.subheadline)
-                .foregroundColor(ParkPalette.onSurface(scheme))
-                .lineLimit(2)
+        Group {
             if let title = item.actionTitle, let action = item.action {
-                Spacer(minLength: 4)
-                Button {
+                let button = Button {
                     dismiss()
                     action()
                 } label: {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(ParkPalette.defaultAccent(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .buttonStyle(.plain)
+                if #available(iOS 16.0, macOS 13.0, *) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: ParkGap.l) { message; button }
+                            .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .trailing, spacing: ParkGap.s) { message; button }
+                    }
+                } else {
+                    VStack(alignment: .trailing, spacing: ParkGap.s) { message; button }
+                }
+            } else {
+                message
             }
         }
         .padding(.horizontal, ParkGap.l)
@@ -291,7 +304,12 @@ enum ParkAspect {
                 count = max(3, min(7, computed))
             }
         }
-        return Array(repeating: GridItem(.flexible(minimum: 60), spacing: ParkGap.m, alignment: .top), count: count)
+        // A split pane can be narrower than the user's preferred column count.
+        let minimum: CGFloat = accessibility ? 136 : 84
+        let usable = max(0, width - ParkGap.page * 2)
+        let capacity = max(1, Int((usable + ParkGap.m) / (minimum + ParkGap.m)))
+        return Array(repeating: GridItem(.flexible(minimum: 0), spacing: ParkGap.m, alignment: .top),
+                     count: min(count, capacity))
     }
 
     static func shelfCardWidth(viewportWidth: CGFloat, aspect: CGFloat, accessibility: Bool) -> CGFloat {
@@ -402,18 +420,16 @@ enum ParkAspect {
                 ZStack {
                     ParkPalette.surfaceHigh(scheme)
                     if let pixels {
-                        Image(decorative: pixels, scale: 1)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .blur(radius: shouldBlur ? 16 : 0)
-                            .opacity(fromCache || appeared || reduceMotion ? 1 : 0)
-                            .onAppear {
-                                if !fromCache && !appeared {
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
-                                        appeared = true
-                                    }
-                                }
-                            }
+                        if shouldBlur {
+                            Image(decorative: pixels, scale: 1)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .blur(radius: 16)
+                        } else {
+                            Image(decorative: pixels, scale: 1)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                        }
                     } else {
                         Image(systemName: placeholder)
                             .font(.system(size: 22, weight: .regular))
@@ -421,42 +437,45 @@ enum ParkAspect {
                     }
                 }
             }
-            .overlay(alignment: .topLeading) {
+            .overlay(alignment: .top) {
                 if !liveMode {
-                    if let rank {
-                        Text("#\(rank)")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(
-                                RoundedRectangle(cornerRadius: ParkRadii.tiny, style: .continuous)
-                                    .fill(rank <= 3 ? Color.accentColor : ParkPalette.scrim)
-                            )
-                            .padding(6)
-                    } else if let badge, !badge.isEmpty {
-                        Text(badge)
-                            .font(.caption2.weight(.medium))
-                            .foregroundColor(badgeColor != nil ? ParkPalette.contrastingForeground(for: badgeColor) : .white)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                RoundedRectangle(cornerRadius: ParkRadii.tiny, style: .continuous)
-                                    .fill(Color(parkHex: badgeColor) ?? ParkPalette.scrim)
-                            )
-                            .padding(6)
+                    HStack(alignment: .top, spacing: ParkGap.xs) {
+                        if let rank {
+                            Text("#\(rank)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundColor(rank <= 3 ? ParkPalette.onAccent(scheme) : .white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: ParkRadii.tiny, style: .continuous)
+                                        .fill(rank <= 3 ? ParkPalette.defaultAccent(scheme) : ParkPalette.scrim)
+                                )
+                        } else if let badge, !badge.isEmpty {
+                            let rgb = Color.parkRGBValue(badgeColor)
+                            Text(badge)
+                                .font(.caption2.weight(.medium))
+                                .foregroundColor(rgb.map { ParkPalette.contrastingForeground(for: $0) } ?? .white)
+                                .lineLimit(1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: ParkRadii.tiny, style: .continuous)
+                                        .fill(rgb.map { Color(parkRGB: $0) } ?? ParkPalette.scrim)
+                                )
+                        }
+                        Spacer(minLength: 0)
+                        if isFavorite {
+                            Image(systemName: "heart.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(Color(parkRGB: 0xFFB397))
+                                .frame(width: 22, height: 22)
+                                .background(Circle().fill(ParkPalette.scrim))
+                                .layoutPriority(1)
+                        }
                     }
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if !liveMode && isFavorite {
-                    Image(systemName: "heart.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(.accentColor)
-                        .padding(5)
-                        .background(Circle().fill(ParkPalette.scrim))
-                        .padding(6)
+                    .padding(6)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -597,27 +616,17 @@ enum ParkAspect {
     }
 }
 
-// MARK: - Site Brand Avatar & Section Header & Filter Pill & Empty State
+// MARK: - Cover Selection & Filter Pill
 
-@MainActor struct ParkSiteAvatar: View {
-    let name: String
-    let brandColor: String?
-    var size: CGFloat = 26
-
-    private var glyph: String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.first.map { String($0).uppercased() } ?? "?"
-    }
+struct ParkCoverSelection: View {
+    let selected: Bool
 
     var body: some View {
-        Text(glyph)
-            .font(.system(size: size * 0.48, weight: .semibold))
-            .foregroundColor(ParkPalette.contrastingForeground(for: brandColor))
-            .frame(width: size, height: size)
-            .background(
-                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                    .fill(ParkPalette.brandColor(brandColor))
-            )
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundColor(selected ? Color(parkRGB: 0xFFB397) : .white)
+            .frame(width: 26, height: 26)
+            .background(Circle().fill(ParkPalette.scrim))
             .accessibilityHidden(true)
     }
 }
@@ -643,62 +652,18 @@ enum ParkAspect {
                     .font(.subheadline.weight(selected ? .semibold : .regular))
                     .lineLimit(1)
             }
-            .foregroundColor(selected ? .accentColor : ParkPalette.onSurface(scheme))
+            .foregroundColor(selected ? ParkPalette.defaultAccent(scheme) : ParkPalette.onSurface(scheme))
             .padding(.horizontal, 12)
+            .padding(.vertical, 5)
             .frame(minHeight: 34)
             .background(
                 Capsule()
-                    .fill(selected ? Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14) : ParkPalette.surfaceHigh(scheme))
+                    .fill(selected ? ParkPalette.defaultAccent(scheme).opacity(scheme == .dark ? 0.15 : 0.10) : ParkPalette.surfaceHigh(scheme))
             )
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-}
-
-@MainActor struct ParkEmptyState: View {
-    let icon: String
-    let title: String
-    var detail: String? = nil
-    var actionTitle: String? = nil
-    var action: (() -> Void)? = nil
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        VStack(spacing: ParkGap.m) {
-            Image(systemName: icon)
-                .font(.system(size: 28, weight: .regular))
-                .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
-                .frame(width: 60, height: 60)
-                .background(Circle().fill(ParkPalette.surfaceHigh(scheme)))
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.system(.headline, design: .serif).weight(.semibold))
-                .foregroundColor(ParkPalette.onSurface(scheme))
-                .multilineTextAlignment(.center)
-            if let detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.subheadline)
-                    .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
-            }
-            if let actionTitle, let action {
-                Button(action: action) {
-                    Text(actionTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 9)
-                        .background(Capsule().fill(ParkPalette.surfaceHighest(scheme)))
-                        .foregroundColor(ParkPalette.onSurface(scheme))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, ParkGap.xl)
-        .padding(.horizontal, ParkGap.page)
     }
 }
 
@@ -770,6 +735,13 @@ struct ParkNativeFlowLayout: Layout {
     var spacing: CGFloat = 8
     var lineSpacing: CGFloat = 8
 
+    // Use identical constraints for measurement and placement, including long translations.
+    private func measure(_ item: LayoutSubview, width: CGFloat) -> CGSize {
+        let ideal = item.sizeThatFits(.unspecified)
+        guard width.isFinite, ideal.width > width else { return ideal }
+        return item.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
         var x: CGFloat = 0
@@ -778,7 +750,7 @@ struct ParkNativeFlowLayout: Layout {
         var totalWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = measure(subview, width: maxWidth)
             if x > 0 && x + size.width > maxWidth {
                 x = 0
                 y += rowHeight + lineSpacing
@@ -797,7 +769,7 @@ struct ParkNativeFlowLayout: Layout {
         var rowHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = measure(subview, width: bounds.width)
             if x > bounds.minX && x + size.width > bounds.maxX {
                 x = bounds.minX
                 y += rowHeight + lineSpacing
@@ -856,6 +828,74 @@ enum ParkWorkMetadata {
         }
         return Array(parts.prefix(2))
     }
+}
+
+// For selection lists where the enclosing screen owns navigation and actions.
+@MainActor struct ParkResultPreview<Title: View>: View {
+  let session: ProgressSession
+  let site: InstalledSite
+  let item: SiteWork
+  let tr: (String) -> String
+  var gridAspect: CGFloat? = nil
+  @ViewBuilder let title: () -> Title
+  @Environment(\.sizeCategory) private var textSize
+
+  @ViewBuilder var body: some View {
+    let aspect = gridAspect ?? ParkAspect.itemAspect(for: item, mediaType: site.mediaType, category: site.category)
+    if gridAspect != nil {
+      VStack(alignment: .leading, spacing: 6) {
+        cover(item, aspect: aspect)
+        caption(item, grid: true)
+      }
+    } else {
+      HStack(spacing: 12) {
+        if !(item.cover ?? "").isEmpty {
+          cover(item, aspect: aspect).frame(width: aspect >= 1 ? 96 : 56)
+        }
+        caption(item, grid: false)
+      }
+    }
+  }
+
+  private func cover(_ item: SiteWork, aspect: CGFloat) -> some View {
+    ParkCoverImage(session: session, source: site.key, address: item.cover ?? "", aspect: aspect,
+      placeholder: ParkAspect.placeholderSymbol(mediaType: item.mediaKind ?? site.mediaType, category: site.category),
+      coverBlurred: item.coverBlurred == true, duration: item.duration, maxDecodeSize: 360)
+  }
+
+  private func caption(_ item: SiteWork, grid: Bool) -> some View {
+    let meta = ParkWorkMetadata.items(for: item, mediaType: item.mediaKind ?? site.mediaType, tr: tr)
+    return VStack(alignment: .leading, spacing: 4) {
+      title().font(grid ? .subheadline.weight(.medium) : .body)
+        .foregroundStyle(.primary).lineLimit(textSize.isAccessibilityCategory ? nil : 2)
+      if !meta.isEmpty {
+        Text(meta.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+      }
+    }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+@MainActor struct ParkResultLink: View {
+  let title: String
+  var subtitle: String? = nil
+  let icon: String
+  let action: () -> Void
+  @Environment(\.sizeCategory) private var textSize
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 12) {
+        Image(systemName: icon).foregroundStyle(.secondary).frame(width: 22).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(title).font(.body).lineLimit(textSize.isAccessibilityCategory ? nil : 2)
+          if let subtitle, !subtitle.isEmpty {
+            Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+          }
+        }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+      }.frame(minHeight: 44).contentShape(Rectangle())
+    }.buttonStyle(.plain)
+  }
 }
 
 @MainActor struct ParkWorkContextMenu: ViewModifier {
@@ -1004,6 +1044,8 @@ enum ParkWorkMetadata {
     var extraShortVideo: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.sizeCategory) private var textSize
+    @ScaledMetric(relativeTo: .subheadline) private var titleHeight: CGFloat = 36
     @State private var localFavorite: Bool?
 
     private var favoriteActive: Bool { localFavorite ?? status?.favorite ?? false }
@@ -1044,16 +1086,16 @@ enum ParkWorkMetadata {
                         }
                         .font(.system(.subheadline, design: .serif).weight(.medium))
                         .foregroundColor(ParkPalette.onSurface(scheme))
-                        .lineLimit(2)
+                        .lineLimit(textSize.isAccessibilityCategory ? nil : 2)
                         .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: titleHeight, alignment: .topLeading)
 
                         let meta = ParkWorkMetadata.items(for: work, mediaType: work.mediaKind ?? site.mediaType, tr: tr)
                         if !meta.isEmpty {
                             Text(meta.joined(separator: " · "))
                                 .font(.caption)
                                 .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
-                                .lineLimit(1)
+                                .lineLimit(textSize.isAccessibilityCategory ? 2 : 1)
                         }
                     }
                 }
@@ -1087,6 +1129,7 @@ enum ParkWorkMetadata {
     var extraShortVideo: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.sizeCategory) private var textSize
     @State private var localFavorite: Bool?
 
     private var favoriteActive: Bool { localFavorite ?? status?.favorite ?? false }
@@ -1102,7 +1145,7 @@ enum ParkWorkMetadata {
                 if let rank, !showCover {
                     Text("#\(rank)")
                         .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundColor(rank <= 3 ? .accentColor : ParkPalette.onSurfaceVariant(scheme))
+                        .foregroundColor(rank <= 3 ? ParkPalette.defaultAccent(scheme) : ParkPalette.onSurfaceVariant(scheme))
                         .frame(minWidth: 28, alignment: .leading)
                 }
                 if showCover {
@@ -1139,7 +1182,7 @@ enum ParkWorkMetadata {
                         }
                         .font(.system(.body, design: .serif).weight(.medium))
                         .foregroundColor(ParkPalette.onSurface(scheme))
-                        .lineLimit(2)
+                        .lineLimit(textSize.isAccessibilityCategory ? nil : 2)
                         .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                         if favoriteActive && !showCover {
@@ -1167,7 +1210,7 @@ enum ParkWorkMetadata {
                             Text(meta.joined(separator: " · "))
                                 .font(.caption)
                                 .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
-                                .lineLimit(1)
+                                .lineLimit(textSize.isAccessibilityCategory ? 2 : 1)
                         }
                         if let badge = work.badge, !badge.isEmpty {
                             Text(badge)
@@ -1203,5 +1246,395 @@ enum ParkWorkMetadata {
             onFavoriteChanged: { value in localFavorite = value; onFavoriteChanged?(value) },
             onBlocked: onBlocked, extraShortVideo: extraShortVideo
         ))
+    }
+}
+
+// MARK: - Liquid Glass & Android-Aligned Visual System
+
+struct ParkGlassBackground: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    var cornerRadius: CGFloat = ParkRadii.medium
+
+    func body(content: Content) -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        } else {
+            fallback(content)
+        }
+        #else
+        fallback(content)
+        #endif
+    }
+
+    @ViewBuilder private func fallback(_ content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(ParkPalette.card(scheme).opacity(scheme == .dark ? 0.55 : 0.72))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(ParkPalette.outlineVariant(scheme).opacity(0.65), lineWidth: 0.6)
+            )
+    }
+}
+
+struct ParkSurfaceCardModifier: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    var cornerRadius: CGFloat = ParkRadii.medium
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(ParkPalette.card(scheme))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(ParkPalette.outlineVariant(scheme).opacity(scheme == .dark ? 0.5 : 0.7), lineWidth: 0.5)
+            )
+    }
+}
+
+struct ParkPageSurfaceModifier: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, macOS 13.0, *) {
+            content
+                .scrollContentBackground(.hidden)
+                .background(ParkPalette.surface(scheme).ignoresSafeArea())
+        } else {
+            content
+                .background(ParkPalette.surface(scheme).ignoresSafeArea())
+        }
+    }
+}
+
+extension View {
+    func parkGlassCard(cornerRadius: CGFloat = ParkRadii.medium) -> some View {
+        modifier(ParkGlassBackground(cornerRadius: cornerRadius))
+    }
+
+    func parkSurfaceCard(cornerRadius: CGFloat = ParkRadii.medium) -> some View {
+        modifier(ParkSurfaceCardModifier(cornerRadius: cornerRadius))
+    }
+
+    func parkPageSurface() -> some View {
+        modifier(ParkPageSurfaceModifier())
+    }
+}
+
+struct ParkPrimaryPillButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(ParkPalette.onAccent(scheme))
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(ParkPalette.defaultAccent(scheme))
+            )
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+    }
+}
+
+struct ParkGlassPillButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let base = configuration.label
+            .font(.subheadline.weight(.medium))
+            .foregroundColor(ParkPalette.onSurface(scheme))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            base
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+        } else {
+            fallback(base, pressed: configuration.isPressed)
+        }
+        #else
+        fallback(base, pressed: configuration.isPressed)
+        #endif
+    }
+
+    @ViewBuilder private func fallback<V: View>(_ base: V, pressed: Bool) -> some View {
+        base
+            .background(
+                Capsule(style: .continuous)
+                    .fill(ParkPalette.surfaceHigh(scheme))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(ParkPalette.outlineVariant(scheme).opacity(0.65), lineWidth: 0.6)
+            )
+            .opacity(isEnabled ? (pressed ? 0.78 : 1) : 0.45)
+            .scaleEffect(pressed ? 0.97 : 1)
+    }
+}
+
+struct ParkSettingsIconBadge: View {
+    @Environment(\.colorScheme) private var scheme
+    let systemName: String
+    var size: CGFloat = 34
+
+    var body: some View {
+        let accent = ParkPalette.defaultAccent(scheme)
+        Image(systemName: systemName)
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundColor(accent)
+            .frame(width: size, height: size)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(accent.opacity(scheme == .dark ? 0.16 : 0.12))
+            )
+    }
+}
+
+struct ParkEmptyStateView: View {
+    @Environment(\.colorScheme) private var scheme
+    let icon: String
+    let title: String
+    var subtitle: String? = nil
+
+    var body: some View {
+        VStack(spacing: ParkGap.l) {
+            Image(systemName: icon)
+                .font(.system(size: 26, weight: .regular))
+                .foregroundColor(ParkPalette.defaultAccent(scheme))
+                .frame(width: 60, height: 60)
+                .background(Circle().fill(ParkPalette.surfaceHigh(scheme)))
+                .accessibilityHidden(true)
+            VStack(spacing: ParkGap.s) {
+                Text(title)
+                    .font(.system(.headline, design: .serif).weight(.semibold))
+                    .foregroundColor(ParkPalette.onSurface(scheme))
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                }
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 340)
+        }
+        .padding(.horizontal, ParkGap.page)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, ParkGap.xxl)
+    }
+}
+
+// Keep toolbar actions reachable without a partially clipped last button.
+struct ParkAdaptiveToolbar<Content: View>: View {
+    @ViewBuilder let controls: (Bool) -> Content
+
+    var body: some View {
+        if #available(iOS 16.0, macOS 13.0, *) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { controls(false) }.fixedSize(horizontal: true, vertical: false)
+                ParkFlowLayout { controls(true) }
+            }
+        } else {
+            ParkFlowLayout { controls(true) }
+        }
+    }
+}
+
+struct ParkSearchCapsule: View {
+    @Environment(\.colorScheme) private var scheme
+    @Binding var text: String
+    let placeholder: String
+    var accessibilityID: String? = nil
+    var onSubmit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .onSubmit(onSubmit)
+                .modifier(OptionalAccessibilityID(id: accessibilityID))
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                }.buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .parkSurfaceCard(cornerRadius: 22)
+    }
+}
+
+private struct OptionalAccessibilityID: ViewModifier {
+    let id: String?
+    func body(content: Content) -> some View {
+        if let id { content.accessibilityIdentifier(id) } else { content }
+    }
+}
+
+struct ParkCircleGlassButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+    var size: CGFloat = 38
+
+    func makeBody(configuration: Configuration) -> some View {
+        let base = configuration.label
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(ParkPalette.onSurface(scheme))
+            .frame(width: size, height: size)
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            base
+                .glassEffect(.regular.interactive(), in: Circle())
+                .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+        } else {
+            fallback(base, pressed: configuration.isPressed)
+        }
+        #else
+        fallback(base, pressed: configuration.isPressed)
+        #endif
+    }
+
+    @ViewBuilder private func fallback<V: View>(_ base: V, pressed: Bool) -> some View {
+        base
+            .background(Circle().fill(ParkPalette.surfaceHigh(scheme)))
+            .overlay(Circle().strokeBorder(ParkPalette.outlineVariant(scheme).opacity(0.65), lineWidth: 0.6))
+            .opacity(isEnabled ? (pressed ? 0.78 : 1) : 0.45)
+            .scaleEffect(pressed ? 0.95 : 1)
+    }
+}
+
+@MainActor struct ParkSubpageHeader<Trailing: View>: View {
+    let title: String
+    let backLabel: String
+    let back: () -> Void
+    @ViewBuilder let trailing: () -> Trailing
+
+    init(
+        title: String,
+        backLabel: String,
+        back: @escaping () -> Void,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.title = title
+        self.backLabel = backLabel
+        self.back = back
+        self.trailing = trailing
+    }
+
+    private var backButton: some View {
+        Button(action: back) { Image(systemName: "chevron.backward") }
+            .buttonStyle(ParkCircleGlassButtonStyle())
+            .accessibilityLabel(Text(backLabel))
+    }
+
+    private var heading: some View {
+        Text(title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) { backButton; heading; Spacer(minLength: 0) }
+            ParkFlowLayout { trailing() }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if #available(iOS 16.0, macOS 13.0, *) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        backButton
+                        heading.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        HStack(spacing: 8) { trailing() }.fixedSize(horizontal: true, vertical: false)
+                    }
+                    stacked
+                }
+            } else {
+                stacked
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+}
+
+extension ParkSubpageHeader where Trailing == EmptyView {
+    init(title: String, backLabel: String, back: @escaping () -> Void) {
+        self.init(title: title, backLabel: backLabel, back: back) { EmptyView() }
+    }
+}
+
+struct ParkSiteBadge: View {
+    let name: String
+    var colorHex: String? = nil
+    var size: CGFloat = 28
+
+    private var abbreviation: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "?" }
+        let ascii = trimmed.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        if ascii.count >= 2 { return String(ascii.prefix(2)).uppercased() }
+        return String(trimmed.prefix(1)).uppercased()
+    }
+
+    private var tintRGB: UInt32 {
+        if let rgb = Color.parkRGBValue(colorHex) { return rgb }
+        let palette: [UInt32] = [0xE85D75, 0xF29C7E, 0x5B8DEF, 0x9B6EF3, 0x3FB984, 0xE5A93B, 0xE06C75]
+        let hash = name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        return palette[Int(hash.magnitude % UInt(palette.count))]
+    }
+
+    var body: some View {
+        let rgb = tintRGB
+        Text(abbreviation)
+            .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
+            .foregroundColor(ParkPalette.contrastingForeground(for: rgb))
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .frame(width: size, height: size)
+            .background(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).fill(Color(parkRGB: rgb)))
+    }
+}
+
+enum ParkDomainStyle {
+    static func icon(for domain: String) -> String {
+        switch domain {
+        case "live": return "dot.radiowaves.left.and.right"
+        case "voice": return "waveform"
+        case "aiDrama": return "sparkles.tv"
+        case "anime": return "film"
+        case "jav", "adult", "recording": return "play.rectangle"
+        case "shortvideo": return "play.square.stack"
+        case "comic", "doujin": return "book.closed"
+        case "novel": return "text.book.closed"
+        case "image", "cosplay": return "photo.on.rectangle"
+        case "game", "onlineGame": return "gamecontroller"
+        case "tavern": return "person.2"
+        default: return "square.grid.2x2"
+        }
     }
 }

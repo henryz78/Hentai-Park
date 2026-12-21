@@ -84,7 +84,7 @@ internal fun VoiceDirectory(store:ProgressStore,prefs:ReaderPreferences,source:S
                 else->{
                     val found=entries.orEmpty().associateByTo(linkedMapOf()){it.getString("id")}
                     val args=JSONArray().put(work).put(folder.getString("id")).put(JSONObject().put("page",page))
-                    val value=JSONObject(siteReader.read(context,prefs.proxy){s,r->s.browse(source,BrowseMethod.VOICE_DIRECTORY,args.toString(),r)})
+                    val value=JSONObject(siteReader.read(context){s,r->s.browse(source,BrowseMethod.VOICE_DIRECTORY,args.toString(),r)})
                     val before=found.size
                     val rows=value.getJSONArray("items");require(rows.length()<=1000)
                     for(row in rows.objects()){
@@ -200,9 +200,9 @@ private fun VoiceAttachment(prefs: ReaderPreferences, source: String, work: Stri
         bitmap = null
         try {
             if (kind == "subtitle") {
-                lines = sourceCall(context, prefs.proxy) { s, r -> s.voiceSubtitles(source, work, id, r) }.map { it.text }
+                lines = sourceCall(context) { s, r -> s.voiceSubtitles(source, work, id, r) }.map { it.text }
             } else {
-                val data = sourceCall(context, prefs.proxy) { s, r -> s.voiceAttachment(source, work, id, r) }
+                val data = sourceCall(context) { s, r -> s.voiceAttachment(source, work, id, r) }
                 if (kind == "image") bitmap = withContext(Dispatchers.Default) { sampledBitmap(data, 4096) }
                 else lines = withContext(Dispatchers.Default) { data.decodeToString(throwOnInvalidSequence = true).lines() }
             }

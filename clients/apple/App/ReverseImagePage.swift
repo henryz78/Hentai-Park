@@ -272,7 +272,13 @@ private struct ReverseCropView:View {
         }
         if let key=active,let matches=rows[key]{
           if matches.isEmpty {Text(tr("服务未返回候选结果"))}
-          ForEach(Array(matches.enumerated()),id:\.offset){_,row in Button(row.title){detail = .init(row:row)}}
+          ForEach(Array(matches.enumerated()), id: \.offset) { _, row in
+            ParkResultLink(title: row.title, subtitle: row.similarity.map { score in
+              tr("相似度 {score}%").replacingOccurrences(of: "{score}", with: String(score))
+            }, icon: row.uncertain == true ? "questionmark.circle" : "photo") {
+              detail = .init(row: row)
+            }
+          }
           if let b=batches[key],b.hasMore {Button(tr("加载更多")){expand(key,b)}.disabled(querying)}
         }
       }

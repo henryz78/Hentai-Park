@@ -78,7 +78,6 @@
   .section-header h2 { font-size: 18px; font-weight: 650; }
   .section-header h2 a { text-decoration: none; }
   .section-header h2 a:hover { text-decoration: underline; }
-  .all-sites-entry { margin-block: 24px 8px; }
   .domain-section { margin-block: 24px 32px; }
   .domain-heading { padding-bottom: 10px; border-color: var(--browse-border); }
   .domain-heading h2 { font-size: 20px; }

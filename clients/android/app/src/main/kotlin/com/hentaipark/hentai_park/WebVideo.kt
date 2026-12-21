@@ -138,7 +138,7 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
         val observedDocument = document
         if (!prefs.confirmed || observedDocument == 0) return@LaunchedEffect
         val manifest = try {
-            JSONObject(sourceCall(context, prefs.proxy) { service, request -> service.sourceManifest(source, request) })
+            JSONObject(sourceCall(context) { service, request -> service.sourceManifest(source, request) })
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
           catch (_: Exception) { return@LaunchedEffect }
         val uri = runCatching { android.net.Uri.parse(address) }.getOrNull() ?: return@LaunchedEffect

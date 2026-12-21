@@ -105,7 +105,6 @@ public struct LibraryPrivacy: Decodable, Sendable {
     public var savingMode: DataSavingMode { DataSavingMode(rawValue: dataSavingMode ?? "") ?? .off }
     public let domainOrder: [String]?
     public let autoSourceUpdates: Bool?
-    public let proxy: String?
 
     public var subscriptionHours: Int {
         adultConfirmed == true ? max(0, subscriptionUpdateHours ?? 6) : 0
@@ -559,23 +558,9 @@ public actor ProgressSession {
         try await run { store, _ in try store.savePreference(name: name, json: enabled ? "true" : "false") }
     }
 
-    public static func proxySummary(_ value: String) -> String? {
-        guard !value.contains(where: { $0.isWhitespace || $0 == "\\" }),
-              let url = URLComponents(string: value.contains("://") ? value : "http://" + value),
-              ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.user == nil, url.password == nil,
-              let host = url.host, !host.isEmpty, url.url != nil,
-              let port = url.port, (1...65535).contains(port),
-              url.path.isEmpty || url.path == "/", url.query == nil, url.fragment == nil else { return nil }
-        return host + ":" + String(port)
-    }
-
     public func setPreference(_ name: String, json: String) async throws {
-        guard ["language", "themeMode", "seedColor", "autoTranslateContent", "homeCategories", "domainOrder", "proxy", "appLockAfter", "subscriptionUpdateHours", "onboarded", "dataSavingMode"].contains(name) else {
+        guard ["language", "themeMode", "seedColor", "autoTranslateContent", "homeCategories", "domainOrder", "appLockAfter", "subscriptionUpdateHours", "onboarded", "dataSavingMode"].contains(name) else {
             throw CocoaError(.coderInvalidValue)
-        }
-        if name == "proxy" {
-            let value = try JSONDecoder().decode(String.self, from: Data(json.utf8))
-            guard value.isEmpty || Self.proxySummary(value) != nil else { throw CocoaError(.coderInvalidValue) }
         }
         try await run { store, _ in try store.savePreference(name: name, json: json) }
     }

@@ -1,10 +1,14 @@
 package com.hentaipark.hentai_park
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -14,6 +18,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -33,6 +39,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import uniffi.park_ffi.*
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToLong
 
 internal data class MovieClip(val work:String,val episode:String,val title:String,val item:JSONObject,
                              val attachment:JSONObject?=null,val videoIndex:Int?=null) {
@@ -174,7 +183,7 @@ private suspend fun prepareClip(context:Context,source:String,clip:MovieClip,pre
         suspend fun open() {
             val resume=writer.resume()
             val address=withContext(Dispatchers.IO){
-                val service=AndroidSources.get(context,prefs.proxy)
+                val service=AndroidSources.get(context)
                 if (clip.attachment != null) {
                     service.openPostVideo(source,clip.work,clip.episode,clip.attachment.toString(),request)
                         .also { post=it }.location()
@@ -237,14 +246,22 @@ private fun ClipTimeline(slot: ClipSlot, player: ExoPlayer, duration: Long, fore
             delay(250)
         } while (true)
     }
-    Slider(value=scrubbing.value ?: fraction,onValueChange={scrubbing.value=it},onValueChangeFinished={
-        scrubbing.value?.let { value ->
-            fraction=value
-            player.seekTo((value*duration).toLong().coerceIn(0L,duration))
-            slot.save()
-        }
-        scrubbing.value=null
-    })
+    val displayFraction = scrubbing.value ?: fraction
+    val displayMs = (displayFraction * duration).roundToLong().coerceIn(0L, duration)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(videoTime(displayMs), color = Color.White, style = MaterialTheme.typography.labelMedium)
+        Slider(value = displayFraction, modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+            onValueChange = { scrubbing.value = it }, onValueChangeFinished = {
+                scrubbing.value?.let { value ->
+                    fraction = value
+                    player.seekTo((value * duration).toLong().coerceIn(0L, duration))
+                    slot.save()
+                }
+                scrubbing.value = null
+            })
+        Text(videoTime(duration), color = Color.White.copy(alpha = .7f),
+            style = MaterialTheme.typography.labelMedium)
+    }
     DisposableEffect(player,scrubbing) { onDispose { scrubbing.value=null } }
 }
 
@@ -287,6 +304,13 @@ internal fun VerticalMovies(store:ProgressStore, source:String, clips:List<Movie
     val playbackVisible = foreground && !pager.isScrollInProgress && !dragging
     var expanded by rememberSaveable(current.identity) { mutableStateOf(false) }
     var clean by rememberSaveable {mutableStateOf(false)}
+    val gestureHint = rememberGestureHint()
+    fun togglePlayback() {
+        if (active?.ended == true) {
+            active.player?.seekTo(0)
+            wantsPlay = true
+        } else wantsPlay = !wantsPlay
+    }
     var favorite by remember(current.identity){mutableStateOf(false)}
     var writeFailed by remember(current.identity){mutableStateOf(false)}
     val scope=rememberCoroutineScope()
@@ -363,9 +387,20 @@ internal fun VerticalMovies(store:ProgressStore, source:String, clips:List<Movie
                     if(player!=null)AndroidView(factory={PlayerView(it).apply {useController=false}},update={it.player=player},
                         onRelease={it.player=null},modifier=Modifier.fillMaxSize())
                     if(index==pager.settledPage && active?.ready!=true && active?.failed!=true)CircularProgressIndicator()
-                    Box(Modifier.fillMaxSize().clickable { clean=!clean })
+                    val gesturePlayer = player
+                    Box(Modifier.fillMaxSize().then(
+                        if (gesturePlayer != null && index == pager.settledPage)
+                            Modifier.videoGestures(
+                                gesturePlayer, prefs,
+                                onToggleControls = { clean = !clean },
+                                onTogglePlay = { togglePlayback() },
+                                onHint = { gestureHint.value = it },
+                            )
+                        else Modifier.clickable { clean = !clean }
+                    ))
                 }
             }
+            GestureHintOverlay(gestureHint.value, prefs, Modifier.fillMaxSize().systemBarsPadding())
             if(active?.failed==true) Surface(modifier=Modifier.align(Alignment.Center)){
                 key(current.identity) {
                     SourceRetry(source,prefs,active.problem,"媒体播放失败",active.original){
@@ -383,12 +418,15 @@ internal fun VerticalMovies(store:ProgressStore, source:String, clips:List<Movie
                         DropdownMenuItem(text={Text(prefs.tr(toggleLabel))},onClick={menu=false;toggle()})
                     }
                 }
-                Column(Modifier.align(Alignment.BottomStart).systemBarsPadding().padding(12.dp).background(Color.Black.copy(alpha=.7f)).padding(8.dp)){
+                Column(Modifier.align(Alignment.BottomStart).systemBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)){
                     val subtitle=current.item.optString("subtitle")
+                    val caption = MaterialTheme.typography.bodySmall.copy(
+                        shadow = androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 5f)
+                    )
                     Column(Modifier.heightIn(max=180.dp).verticalScroll(rememberScrollState())) {
-                        Text(current.title,color=Color.White,maxLines=if (expanded || drama) Int.MAX_VALUE else 2,
+                        Text(current.title, style = caption, color=Color.White,maxLines=if (expanded || drama) Int.MAX_VALUE else 2,
                             overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        if (!drama && subtitle.isNotBlank()) Text(subtitle,color=Color.LightGray,
+                        if (!drama && subtitle.isNotBlank()) Text(subtitle, style = caption, color=Color.White,
                             maxLines=if (expanded) Int.MAX_VALUE else 2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
                     if (!drama) {
@@ -400,10 +438,9 @@ internal fun VerticalMovies(store:ProgressStore, source:String, clips:List<Movie
                     }
                     if (pageAction != null) TextButton(onClick=pageClicked) { Text(prefs.tr(pageAction),color=Color.White) }
                     Row{
-                        TextButton(onClick={
-                            if(!wantsPlay && active?.ended==true)active.player?.seekTo(0)
-                            wantsPlay=!wantsPlay
-                        }){Text(prefs.tr(if(wantsPlay)"暂停" else "播放"),color=Color.White)}
+                        TextButton(onClick={togglePlayback()}){
+                            Text(prefs.tr(if(wantsPlay && active?.ended!=true)"暂停" else "播放"),color=Color.White)
+                        }
                         TextButton(onClick={scope.launch {
                             try{favorite=withContext(Dispatchers.IO){store.saveWorkSummary(source,current.item.toString(),!favorite)};writeFailed=false}
                             catch(e:CancellationException){throw e}catch(_:Exception){writeFailed=true}
@@ -413,5 +450,160 @@ internal fun VerticalMovies(store:ProgressStore, source:String, clips:List<Movie
                 }
             }
         }
+    }
+}
+
+private enum class GestureDrag { SEEK, BRIGHTNESS, VOLUME }
+
+internal fun Modifier.videoGestures(
+    player: Player,
+    prefs: ReaderPreferences,
+    horizontalSeek: Boolean = true,
+    getBrightness: (() -> Float)? = null,
+    setBrightness: ((Float) -> Unit)? = null,
+    getVolume: (() -> Float)? = null,
+    setVolume: ((Float) -> Unit)? = null,
+    onToggleControls: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onHint: (GestureHint?) -> Unit,
+): Modifier = pointerInput(player, prefs.videoLongPressSpeed, prefs.videoDoubleTapSeekSeconds, horizontalSeek) {
+    val handler = Handler(Looper.getMainLooper())
+    var lastTap = 0L
+    var tapX = 0f
+    var tapY = 0f
+    var pendingTap: Runnable? = null
+    fun clearPendingTap() {
+        pendingTap?.let(handler::removeCallbacks)
+        pendingTap = null
+    }
+    try {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            clearPendingTap()
+            val width = size.width
+            val height = size.height
+            if (width <= 0 || height <= 0) return@awaitEachGesture
+            val startTime = player.currentPosition
+            val x0 = down.position.x
+            val y0 = down.position.y
+            val slop = viewConfiguration.touchSlop
+            var moved = false
+            var drag: GestureDrag? = null
+            var longPressed = false
+            var previousSpeed: Float? = null
+            var target = startTime
+            var released = false
+            var upTime = 0L
+            val startBrightness = getBrightness?.invoke() ?: 0f
+            val startVolume = getVolume?.invoke() ?: 0f
+            val longPress = Runnable {
+                if (!moved && drag == null && !released &&
+                    player.currentMediaItem != null && !player.isCurrentMediaItemLive) {
+                    val speed = prefs.videoLongPressSpeed.toFloat()
+                    previousSpeed = player.playbackParameters.speed
+                    player.setPlaybackSpeed(speed)
+                    onHint(GestureHint.Speed(speed))
+                    longPressed = true
+                }
+            }
+            handler.postDelayed(longPress, viewConfiguration.longPressTimeoutMillis)
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    // 第二根手指或父级翻页接管时，撤销待触发的点击、长按与进度跳转。
+                    val change = event.changes.singleOrNull()
+                    if (change == null || change.id != down.id || change.isConsumed) {
+                        lastTap = 0L
+                        break
+                    }
+                    if (!change.pressed) {
+                        released = true
+                        upTime = change.uptimeMillis
+                        break
+                    }
+                    val dx = change.position.x - x0
+                    val dy = change.position.y - y0
+                    if (!moved && hypot(dx, dy) >= slop) {
+                        moved = true
+                        lastTap = 0
+                        handler.removeCallbacks(longPress)
+                        if (longPressed) {
+                            change.consume()
+                            continue
+                        }
+                        drag = when {
+                            abs(dx) > abs(dy) -> {
+                                if (!horizontalSeek) break
+                                if (player.isCurrentMediaItemSeekable && player.duration > 0) GestureDrag.SEEK else break
+                            }
+                            setBrightness != null && x0 < width / 3f -> GestureDrag.BRIGHTNESS
+                            setVolume != null && x0 > width * 2 / 3f -> GestureDrag.VOLUME
+                            else -> break
+                        }
+                    }
+                    when (drag) {
+                        GestureDrag.SEEK -> {
+                            change.consume()
+                            val duration = player.duration.coerceAtLeast(0)
+                            target = (startTime + dx.toDouble() / width * minOf(duration, 120000L)).roundToLong().coerceIn(0, duration)
+                            onHint(GestureHint.Seek(target >= startTime, abs(target - startTime), target, duration, true))
+                        }
+                        GestureDrag.BRIGHTNESS -> {
+                            change.consume()
+                            setBrightness?.invoke((startBrightness - dy / height).coerceIn(0f, 1f))
+                        }
+                        GestureDrag.VOLUME -> {
+                            change.consume()
+                            setVolume?.invoke((startVolume - dy / height).coerceIn(0f, 1f))
+                        }
+                        null -> if (longPressed) change.consume()
+                    }
+                }
+            } finally {
+                handler.removeCallbacks(longPress)
+                previousSpeed?.let { player.setPlaybackSpeed(it) }
+                if (previousSpeed != null || drag == GestureDrag.SEEK) onHint(null)
+            }
+            if (!released) return@awaitEachGesture
+            if (drag == GestureDrag.SEEK) {
+                player.seekTo(target)
+                return@awaitEachGesture
+            }
+            if (moved || longPressed) {
+                lastTap = 0L
+                return@awaitEachGesture
+            }
+            val elapsed = upTime - lastTap
+            val doubleTap = elapsed in 1..viewConfiguration.doubleTapTimeoutMillis &&
+                hypot(x0 - tapX, y0 - tapY) < viewConfiguration.touchSlop * 2
+            if (doubleTap) {
+                lastTap = 0
+                val step = prefs.videoDoubleTapSeekSeconds * 1000L
+                val seekable = player.isCurrentMediaItemSeekable && player.duration > 0
+                when {
+                    x0 <= width * .2f && seekable -> {
+                        val target = (startTime - step).coerceAtLeast(0)
+                        player.seekTo(target)
+                        onHint(GestureHint.Seek(false, step, target, player.duration.coerceAtLeast(0), false))
+                    }
+                    x0 >= width * .8f && seekable -> {
+                        val duration = player.duration.coerceAtLeast(0)
+                        val target = minOf(startTime + step, duration)
+                        player.seekTo(target)
+                        onHint(GestureHint.Seek(true, step, target, duration, false))
+                    }
+                    else -> onTogglePlay()
+                }
+            } else {
+                lastTap = upTime
+                tapX = x0
+                tapY = y0
+                val toggle = Runnable { onToggleControls() }
+                pendingTap = toggle
+                handler.postDelayed(toggle, viewConfiguration.doubleTapTimeoutMillis)
+            }
+        }
+    } finally {
+        clearPendingTap()
     }
 }

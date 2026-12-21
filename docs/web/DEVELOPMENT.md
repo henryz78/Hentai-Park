@@ -47,9 +47,11 @@ docker compose -f clients/web/compose.yaml -f clients/web/compose.build.yaml up 
 
 ## 发布流水线
 
-从默认分支手动运行 `web-release.yml`。镜像版本取自 `clients/web/package.json`，与原生客户端独立。工作流先执行 Web 检查并构建 linux/amd64 镜像；启用发布后构建 linux/amd64 与 linux/arm64，并推送到 Docker Hub。可用架构以对应标签的镜像清单为准。
+从默认分支手动运行 `web-release.yml`。镜像版本取自 `clients/web/package.json`，与原生客户端独立。工作流先执行 Web 检查，再分别构建 linux/amd64 和 linux/arm64。关闭 `publish` 时只构建，不登录或推送。全平台发布通过 `release.yml` 调用同一个 `web-docker.yml`，候选阶段只检查，发布阶段使用已验收标签的源码。
 
-构建任务仅需仓库读取权限。发布任务在 `release` 环境中读取 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`，目标镜像由仓库变量 `DOCKERHUB_IMAGE` 指定。稳定版发布版本号和 `latest` 标签，每个构建附源码提交标签；固定部署产物使用镜像 digest。
+每个架构只构建一次，按摘要推送到 Docker Hub 和 GitHub Container Registry（GHCR）。两端各自合并架构清单，发布版本号和 `sha-<完整提交号>` 标签。稳定版同时更新两端的 `latest`，体验版须勾选 `prerelease`。工作流逐个核对同名标签的镜像索引和两种 Linux 架构。任一端失败时，全平台发布不会继续创建 GitHub Release。两个仓库的写入独立，重跑前应检查已推送的标签。
+
+Docker Hub 使用仓库变量 `DOCKERHUB_IMAGE` 和 `release` 环境中的 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`。GHCR 使用小写的 `ghcr.io/<仓库所有者>/<仓库名>`，通过 `GITHUB_TOKEN` 和 `packages: write` 授权。首次推送后检查包的可见性。需要匿名拉取时，将包设为 Public。已有同名包须授予此仓库的 Actions 写权限。
 
 ## Fork 自用镜像（GHCR）
 

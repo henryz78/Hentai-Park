@@ -2,6 +2,7 @@ import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { buildPolyfills } from '../../web/scripts/build-polyfills.mjs';
 import { probeScript } from '../../../tools/publish_sources.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -68,6 +69,8 @@ await mkdir(assetsOut, { recursive: true });
 for (const folder of ['runtime', 'sources', 'i18n', 'tag_translations', 'worldbook_terms']) {
   await cp(join(repoRoot, 'assets', folder), join(assetsOut, folder), { recursive: true });
 }
+await cp(join(repoRoot, 'clients/linux/src/browser/ruffle.html'), join(assetsOut, 'runtime', 'ruffle.html'));
+await buildPolyfills(join(assetsOut, 'runtime', 'polyfills.js'));
 await cp(join(windowsRoot, 'locales'), join(assetsOut, 'windows-locales'), { recursive: true });
 await cp(join(repoRoot, 'LICENSE'), join(assetsOut, 'LICENSE'));
 await cp(join(repoRoot, 'docs/licenses'), join(assetsOut, 'licenses'), { recursive: true });

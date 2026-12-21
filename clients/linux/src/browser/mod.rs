@@ -39,7 +39,6 @@ struct Config {
     id: u64,
     data: PathBuf,
     cache: PathBuf,
-    proxy: Option<Url>,
     private: bool,
     jobs: Mutex<Jobs>,
 }
@@ -59,38 +58,15 @@ thread_local! {
 }
 
 impl Host {
-    pub fn new(data: PathBuf, cache: PathBuf, proxy: &str, private: bool) -> Result<Self> {
+    pub fn new(data: PathBuf, cache: PathBuf, private: bool) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let proxy = match proxy.trim() {
-            "" => None,
-            raw => {
-                let raw = if raw.contains("://") {
-                    raw.to_owned()
-                } else {
-                    format!("http://{raw}")
-                };
-                let url = Url::parse(&raw).map_err(|_| "CONFIG")?;
-                if !matches!(url.scheme(), "http" | "https")
-                    || url.host().is_none()
-                    || url.port() == Some(0)
-                    || url.path() != "/"
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                {
-                    return Err("CONFIG");
-                }
-                proxy_credentials(&url)?;
-                Some(url)
-            }
-        };
-        Ok(Self(Arc::new(Config {
+        Self(Arc::new(Config {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             data,
             cache,
-            proxy,
             private,
             jobs: Mutex::default(),
-        })))
+        }))
     }
 
     fn profile(&self, source: &str) -> Result<NetworkSession> {
@@ -126,18 +102,6 @@ impl Host {
             };
             session.set_persistent_credential_storage_enabled(false);
             session.set_tls_errors_policy(webkit6::TLSErrorsPolicy::Fail);
-            if let Some(mut proxy) = self.0.proxy.clone() {
-                // libsoup handles HTTP proxy challenges. GIO's TLS proxy transport
-                // takes its credentials directly from its private proxy resolver.
-                if proxy.scheme() == "http" {
-                    proxy.set_username("").map_err(|_| "CONFIG")?;
-                    proxy.set_password(None).map_err(|_| "CONFIG")?;
-                }
-                let settings = webkit6::NetworkProxySettings::new(Some(proxy.as_str()), &[]);
-                session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&settings));
-            } else {
-                session.set_proxy_settings(webkit6::NetworkProxyMode::NoProxy, None);
-            }
             session.connect_download_started(|_, download| download.cancel());
             profiles.sessions.insert(key, session.clone());
             Ok(session)
@@ -151,25 +115,7 @@ impl Host {
             settings.set_javascript_can_access_clipboard(false);
             settings.set_javascript_can_open_windows_automatically(false);
         }
-        let proxy = self.0.proxy.clone();
         view.connect_authenticate(move |_, challenge| {
-            if let Some(proxy) = &proxy {
-                if challenge.is_for_proxy()
-                    && !challenge.is_retry()
-                    && challenge.host().as_deref() == proxy.host_str()
-                    && proxy.port_or_known_default().map(u32::from) == Some(challenge.port())
-                {
-                    if let Ok(Some((user, password))) = proxy_credentials(proxy) {
-                        let credential = webkit6::Credential::new(
-                            &user,
-                            &password,
-                            webkit6::CredentialPersistence::None,
-                        );
-                        challenge.authenticate(Some(&credential));
-                        return true;
-                    }
-                }
-            }
             challenge.cancel();
             true
         });
@@ -389,26 +335,6 @@ fn url_field(input: &Value, key: &str) -> Result<Url> {
         .ok()
         .filter(park_net::public_https)
         .ok_or("BLOCKED")
-}
-
-fn proxy_credentials(proxy: &Url) -> Result<Option<(String, String)>> {
-    if proxy.username().is_empty() && proxy.password().is_none() {
-        return Ok(None);
-    }
-    let decode = |raw| {
-        glib::Uri::unescape_string(raw, None::<&str>)
-            .map(|s| s.to_string())
-            .ok_or("CONFIG")
-    };
-    let user = decode(proxy.username())?;
-    let password = decode(proxy.password().unwrap_or_default())?;
-    if user.is_empty()
-        || user.contains(':')
-        || user.chars().chain(password.chars()).any(char::is_control)
-    {
-        return Err("CONFIG");
-    }
-    Ok(Some((user, password)))
 }
 
 async fn fetch(view: &WebView, input: &Value) -> Result<Value> {

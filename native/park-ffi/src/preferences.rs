@@ -67,6 +67,11 @@ pub fn normalized_search_text(text: String) -> String {
     park_domain::normalized_search_text(&text)
 }
 
+#[uniffi::export]
+pub fn traditional_to_simplified(text: String) -> String {
+    park_domain::traditional_to_simplified(&text)
+}
+
 #[derive(uniffi::Object)]
 pub struct CopyCatalog(park_domain::LocalizedCopy);
 

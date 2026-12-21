@@ -360,6 +360,7 @@ fn confirm_delete(
 }
 
 struct DownloadView {
+    batch: gtk::Box,
     app: Rc<App>,
     window: glib::WeakRef<gtk::ApplicationWindow>,
     list: gtk::Box,
@@ -402,6 +403,8 @@ impl DownloadView {
                 return;
             }
             view.previous.replace(Some(fingerprint));
+            view.batch
+                .set_visible(!items.is_empty() || games.as_ref().is_ok_and(|v| !v.is_empty()));
             view.clear();
             if let Ok(games) = &games {
                 for row in games {
@@ -552,11 +555,14 @@ pub fn open_downloads(parent: &gtk::ApplicationWindow, app: Rc<App>) {
         .child(&list)
         .build();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    actions::toolbar(&body, &window, &app);
+    crate::ui::download_imports(&window, &app, &body);
+    super::live::library(&window, &app, &body);
+    let batch = actions::toolbar(&body, &window, &app);
     scroll.set_vexpand(true);
     body.append(&scroll);
     window.set_child(Some(&body));
     let view = Rc::new(DownloadView {
+        batch,
         window: window.downgrade(),
         app,
         list,

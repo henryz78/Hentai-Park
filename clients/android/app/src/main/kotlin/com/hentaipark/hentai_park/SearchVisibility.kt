@@ -3,6 +3,10 @@ package com.hentaipark.hentai_park
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.semantics
 import org.json.JSONObject
 
 internal fun JSONObject.onlyPreviews(): Boolean {
@@ -21,6 +25,10 @@ internal fun SearchVisibilityOptions(
         ParkMenuChip(
             label = prefs.tr("内容过滤"),
             active = showBlocked || hidePreviews,
+            modifier = Modifier.semantics {
+                if (open) collapse { open = false; true }
+                else expand { open = true; true }
+            },
             onClick = { open = true },
         )
         DropdownMenu(expanded=open,onDismissRequest={ open=false }) {

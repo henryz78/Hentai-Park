@@ -49,7 +49,7 @@ internal fun RankingWorkInfo(store:ProgressStore,prefs:ReaderPreferences,board:R
         try {
             val args=if(metadata) JSONArray().put(query).put(JSONObject().put("category",board.category))
                 else JSONArray().put(JSONObject().put("keyword",query).put("page",1))
-            val raw=reader.read(context,prefs.proxy){s,r->s.browse(source,
+            val raw=reader.read(context){s,r->s.browse(source,
                 if(metadata) BrowseMethod.METADATA_SEARCH else BrowseMethod.SEARCH,args.toString(),r)}
             val rows=if(metadata) JSONArray(raw).objects() else JSONObject(raw).optJSONArray("items").objects()
             results=rows

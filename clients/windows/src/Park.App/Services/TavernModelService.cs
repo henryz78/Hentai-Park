@@ -1,5 +1,6 @@
 using Park.Core.Configuration;
 using Park.Native.Bindings;
+using Park.Engine.Network;
 
 namespace Park.App.Services;
 
@@ -15,12 +16,8 @@ public sealed class TavernModelService : IDisposable
         {
             var polyfillsPath = Path.Combine(AppPaths.AssetsRoot, "runtime", "polyfills.js");
             var polyfills = File.Exists(polyfillsPath) ? File.ReadAllText(polyfillsPath) : string.Empty;
-            _service = new SourceService(
-                AppPaths.DataRoot,
-                AppPaths.CacheDir,
-                polyfills,
-                AppSettings.Instance.Proxy,
-                Park.Native.WindowsTrust.Roots());
+            _service = new SourceService(AppPaths.DataRoot, AppPaths.CacheDir, polyfills,
+                HttpProxy.Instance, Park.Native.WindowsTrust.Roots());
         }
         catch
         {
@@ -33,6 +30,7 @@ public sealed class TavernModelService : IDisposable
     public Task<string[]> ModelsAsync(string endpoint, string key, CancellationToken ct = default) =>
         Task.Run(() =>
         {
+            ct.ThrowIfCancellationRequested();
             var service = _service ?? throw new InvalidOperationException("model_service_unavailable");
             using var request = new Request();
             using var registration = ct.Register(request.Cancel);
@@ -44,6 +42,7 @@ public sealed class TavernModelService : IDisposable
         double temperature, uint maxTokens, Action<string> delta, CancellationToken ct = default) =>
         Task.Run(() =>
         {
+            ct.ThrowIfCancellationRequested();
             var service = _service ?? throw new InvalidOperationException("model_service_unavailable");
             using var request = new Request();
             using var registration = ct.Register(request.Cancel);

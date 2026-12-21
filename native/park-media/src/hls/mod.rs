@@ -8,6 +8,7 @@ mod playback;
 mod playlist;
 pub mod recording;
 pub mod remux;
+pub(crate) mod sidx;
 mod windows;
 use crate::Error;
 pub use payload::{decode, unwrap, Kind};

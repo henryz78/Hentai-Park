@@ -1004,9 +1004,9 @@ async function hlsEntries(host: SourceHostInvoker, url: string, context: Downloa
             if (key.length !== 16)
                 throw permanent('HLS_KEY_INVALID');
             const encoded = /IV=0x([a-fA-F0-9]+)/.exec(line)?.[1];
-            if (encoded && encoded.length !== 32)
+            if (encoded && encoded.length > 32)
                 throw permanent('HLS_IV_INVALID');
-            iv = encoded ? Buffer.from(encoded, 'hex') : undefined;
+            iv = encoded ? Buffer.from(encoded.padStart(32, '0'), 'hex') : undefined;
             continue;
         }
         const map = line.startsWith('#EXT-X-MAP:') ? /URI="([^"]+)"/.exec(line)?.[1] : undefined;

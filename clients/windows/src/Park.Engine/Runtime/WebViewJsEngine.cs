@@ -182,12 +182,6 @@ public sealed class WebViewJsEngine : IAsyncDisposable
             {
                 AreBrowserExtensionsEnabled = false,
             };
-            var proxy = AppSettings.Instance.Proxy;
-            if (!string.IsNullOrWhiteSpace(proxy))
-            {
-                if (!HttpProxy.TryParse(proxy, out var address)) throw new SourceError("CONFIG", "代理地址格式无效，请填写主机:端口");
-                opts.AdditionalBrowserArguments = $"--proxy-server=\"{HttpProxy.Endpoint(address!).GetLeftPart(UriPartial.Authority)}\"";
-            }
             _environment = await CoreWebView2Environment.CreateAsync(
                 browserExecutableFolder: null,
                 userDataFolder: AppPaths.WebViewProfilesDir,
@@ -972,6 +966,22 @@ internal sealed class IsolatedSourceRuntime : IAsyncDisposable
                 allowChallenge: inspect && scope is { Replaying: false, Resume: null, ReadMethod: "GET" });
         }
         ParkHttpResponse resp;
+        if (scope is { Operation: "reverseSearch", ReadMethod: "GET" } && !chat &&
+            browserTarget != null && Manifest.Capabilities.ReverseSearch &&
+            payload.TryGetProperty("document", out var documentFlag) && documentFlag.ValueKind == JsonValueKind.True &&
+            BrowserRead.IsPublicPage(Manifest, browserTarget, payload) &&
+            _http.SiteRequestHeaders?.Invoke(_sourceKey).Count is not > 0)
+        {
+            var spec = new JsonObject { ["url"] = browserTarget.AbsoluteUri };
+            if (payload.TryGetProperty("resultSelector", out var selector) && selector.ValueKind == JsonValueKind.String)
+                spec["resultSelector"] = selector.GetString();
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            limit.CancelAfter(payload.TryGetProperty("timeout", out var timeout) && timeout.TryGetInt32(out var ms)
+                ? Math.Clamp(ms, 1000, 120_000) : 20_000);
+            var page = await ReverseBrowser.ReadAsync(_env, _controller!.ParentWindow, Manifest, spec, null, limit.Token, _cookies);
+            return new { status = 200, headers = new Dictionary<string, string> { ["content-type"] = "text/html" },
+                body = page["html"]!.GetValue<string>(), url = page["url"]!.GetValue<string>() };
+        }
         if (scope?.Resume?.BrowserFallback == true)
         {
             // 保留验证时的浏览器身份。声明或请求已变化时禁止改走另一种传输。

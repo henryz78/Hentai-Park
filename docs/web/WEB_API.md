@@ -76,7 +76,7 @@
 
 插件当次 `videos().headers` 中经 manifest `media.requestHeaders` 声明的 `playback-origin` 专用头，绑定该次返回节点的独立内存 `mediaContext`。该内部上下文不下发网页、不写数据库、checkpoint、备份或普通日志，也不以来源加 URL 的全局槽位共享凭据。API 的授权闭包和 worker 持有各自上下文，HLS 主/子清单、分片、MAP 与密钥仅在与初始媒体相同 origin 时继承专用头，跨 origin 不传；新播放或刷新返回新上下文，不能覆盖并发播放的凭据。未声明头被过滤，未声明域仍然拒绝，即使 URL 出现在插件结果中也不扩大域权限；停用来源、释放宿主或上下文过期后撤销该授权。无专用头的字符串图片页不需要额外上下文授权，仍受相同域名和公网边界约束。
 
-图片统一在宿主校验格式与 20 MiB 上限；声明 `imageDecrypt` 时先识别明文，否则按 UTF-8 密钥执行 AES-CBC 和严格 PKCS7 解密。解密失败不能作为有效图片返回。原生视频、音声和 HLS 使用媒体代理；只声明 `webVideo` 的站点使用独立受限网页播放器，不伪装原生媒体或下载能力。`reader` 在该分支返回 `webPlayer:{playerId,frameUrl,audioUrl,controlUrl,statusUrl,expiresAt}`，地址全部是当前实例下不透明播放器资源，不下发原站脚本或远程控制对象。
+图片统一在宿主校验格式与 20 MiB 上限；声明 `imageDecrypt` 时先识别明文，否则按声明执行固定 UTF-8 密钥 AES-CBC（严格 PKCS7）、Base64 文本循环 XOR（`type: 'xor'`），或 `base:<key>:<mime>:<urlsafe-base64-ct>` 文本信封解密（`type: 'base-envelope'`，SHA-256 派生 AES-256-ECB/PKCS7 密钥）。解密失败不能作为有效图片返回。原生视频、音声和 HLS 使用媒体代理；只声明 `webVideo` 的站点使用独立受限网页播放器，不伪装原生媒体或下载能力。`reader` 在该分支返回 `webPlayer:{playerId,frameUrl,audioUrl,controlUrl,statusUrl,expiresAt}`，地址全部是当前实例下不透明播放器资源，不下发原站脚本或远程控制对象。
 
 受限播放器使用 `/api/v1/web-player/:id/status`、`/frames`、`/audio` 和 POST `/control`。控制 action 仅为 `play | pause | seek | rate | click | key | close`，请求携带 requestKey 并检查会话身份。导航与 frame 域须是 manifest 已声明集合的子集；空闲过期、源停用/版本变化、会话撤销、关闭或连接中断释放浏览器资源。普通 worker 导航测试仍不能单独作为这条实际播放、音轨、交互与释放路径的验收证据；真实站点挑战与凭据条件须另行说明。
 

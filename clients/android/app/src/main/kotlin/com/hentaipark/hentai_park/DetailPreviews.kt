@@ -13,6 +13,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.park_ffi.BrowseMethod
@@ -44,6 +45,8 @@ internal fun DetailPreviews(source:String,id:String,detail:JSONObject,remote:Boo
     var page by remember(detail) {mutableIntStateOf(0)}
     var loading by remember {mutableStateOf(false)}
     var failure by remember {mutableStateOf<String?>(null)}
+    var columnsMenu by remember {mutableStateOf(false)}
+    val scope = rememberCoroutineScope()
     LaunchedEffect(detail,requested){
         if(requested==0)return@LaunchedEffect
         loading=true;failure=null
@@ -53,7 +56,7 @@ internal fun DetailPreviews(source:String,id:String,detail:JSONObject,remote:Boo
                 more=local.size>rows.size || remote && (total==null || total>rows.size)
             } else {
                 val args=JSONArray().put(id).put(page+1)
-                val result=JSONObject(reader.read(context,prefs.proxy){s,r->s.browse(source,BrowseMethod.THUMBNAILS,args.toString(),r)})
+                val result=JSONObject(reader.read(context){s,r->s.browse(source,BrowseMethod.THUMBNAILS,args.toString(),r)})
                 val previousSize = rows.size
                 rows=(rows+result.optJSONArray("thumbnails").objects()).distinctBy {
                     if(!it.isNull("index")) "index:"+it.optInt("index")
@@ -72,9 +75,23 @@ internal fun DetailPreviews(source:String,id:String,detail:JSONObject,remote:Boo
     }
     if(rows.isEmpty() && !more)return
     Column {
-        Text(prefs.tr("预览"),style=MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(prefs.tr("预览"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Box {
+                fun columnLabel(n: Int) = if (n == 0) prefs.tr("自动") else prefs.tr("每行 {count} 个", mapOf("count" to n.toString()))
+                ParkMenuChip(columnLabel(prefs.previewColumns), false, { columnsMenu = true })
+                DropdownMenu(columnsMenu, { columnsMenu = false }) {
+                    for (n in listOf(0, 2, 3, 4, 5, 6)) {
+                        DropdownMenuItem({ Text(columnLabel(n)) }, {
+                            columnsMenu = false
+                            scope.launch { prefs.changePreviewColumns(n) }
+                        })
+                    }
+                }
+            }
+        }
         BoxWithConstraints {
-            val columns=(maxWidth.value/100).toInt().coerceIn(2,8)
+            val columns = if (prefs.previewColumns in 2..6) prefs.previewColumns else (maxWidth.value / 100).toInt().coerceIn(2, 8)
             val width=(maxWidth-8.dp*(columns-1))/columns
             FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 for((position,thumb) in rows.withIndex()){

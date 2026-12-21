@@ -117,10 +117,10 @@ internal fun MetadataMagnets(source:String,id:String,prefs:ReaderPreferences,rea
     var attempt by remember(source,id) {mutableIntStateOf(0)}
     var rows by remember(source,id) {mutableStateOf<List<MetadataMagnet>?>(null)}
     var error by remember(source,id) {mutableStateOf<String?>(null)}
-    LaunchedEffect(source,id,prefs.proxy,attempt) {
+    LaunchedEffect(source,id,attempt) {
         rows=null;error=null
         try {
-            rows=readMagnets(reader.read(context,prefs.proxy){s,r->s.browse(source,BrowseMethod.METADATA_MAGNETS,JSONArray().put(id).toString(),r)})
+            rows=readMagnets(reader.read(context){s,r->s.browse(source,BrowseMethod.METADATA_MAGNETS,JSONArray().put(id).toString(),r)})
         } catch(e:CancellationException){throw e}
         catch(e:Exception){error=sourceMessage(e)}
     }
@@ -213,14 +213,14 @@ internal fun MetadataPage(store:ProgressStore,prefs:ReaderPreferences,initialSou
     var images by remember(source){mutableStateOf<SourceImages?>(null)}
     var setupError by remember(source){mutableStateOf<String?>(null)}
     var baseAttempt by remember {mutableIntStateOf(0)}
-    LaunchedEffect(source,baseAttempt,prefs.proxy){
+    LaunchedEffect(source,baseAttempt){
         var acquired:SourceImages?=null
         setupError=null
         try {
-            if(sites.isEmpty()) sites=JSONArray(sourceCall(context,prefs.proxy){s,r->s.discoverySources(r)}).objects()
+            if(sites.isEmpty()) sites=JSONArray(sourceCall(context){s,r->s.discoverySources(r)}).objects()
             if(source!=initialSource){
-                site=JSONObject(sourceCall(context,prefs.proxy){s,r->s.sourceManifest(source,r)})
-                sourceCall(context,prefs.proxy){s,r->acquired=s.sourceImages(source,store,r)}
+                site=JSONObject(sourceCall(context){s,r->s.sourceManifest(source,r)})
+                sourceCall(context){s,r->acquired=s.sourceImages(source,store,r)}
                 images=acquired
             }
             awaitCancellation()
@@ -229,12 +229,12 @@ internal fun MetadataPage(store:ProgressStore,prefs:ReaderPreferences,initialSou
         finally{images=null;acquired?.close()}
     }
     val current=site
-    LaunchedEffect(source,term,attempt,current,prefs.proxy){
+    LaunchedEffect(source,term,attempt,current){
         if(current==null || term.isBlank() || id!=null) return@LaunchedEffect
         error=null;results=null
         try {
             val args=JSONArray().put(term).put(JSONObject().put("category",category))
-            val raw=reader.read(context,prefs.proxy){s,r->s.browse(source,BrowseMethod.METADATA_SEARCH,args.toString(),r)}
+            val raw=reader.read(context){s,r->s.browse(source,BrowseMethod.METADATA_SEARCH,args.toString(),r)}
             val rows=JSONArray(raw)
             require(rows.length()<=100)
             val records=List(rows.length()) {rows.getJSONObject(it).also {row->validateMetadata(row,current,false)}}

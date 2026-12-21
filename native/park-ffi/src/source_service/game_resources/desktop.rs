@@ -32,7 +32,7 @@ pub fn open_host_game_offers(
     manifest: String,
     entries: String,
     cache_directory: String,
-    proxy: String,
+    proxy: Box<dyn crate::SystemProxyResolver>,
     system_roots: Vec<Vec<u8>>,
     site_dns_fallback: bool,
 ) -> Result<Arc<HostGameOffers>> {

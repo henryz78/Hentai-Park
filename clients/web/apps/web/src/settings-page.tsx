@@ -951,7 +951,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
               </div>
             ) : null}
             <aside className="settings-index" aria-label={t('设置分组')}>
-              {section ? <h2>{t('设置')}</h2> : <PageHeader title={t('我的')} />}
+              {section ? <h2>{t('设置')}</h2> : <PageHeader title={t('设置')} />}
               <label className="settings-toggle settings-incognito">
                 <span>
                   <strong>{t('无痕模式')}</strong>
@@ -990,9 +990,6 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
               ))}
             </aside>
             <div className="settings-section-content">
-              <a className="settings-back" href="/settings" onClick={link}>
-                {t('设置')}
-              </a>
               {section ? <PageHeader title={t(titles[active])} /> : <h2>{t(titles[active])}</h2>}
               {content}
             </div>

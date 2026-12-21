@@ -1,5 +1,4 @@
 {
-  "更改代理后，请重启应用以更新内置浏览器的连接。": "After changing the proxy, restart the app to apply it to the built-in browser.",
   "无法打开本地数据或加密密钥。请使用原设备上的 Windows 账户，检查数据目录权限后重试。请勿删除密钥文件。": "Unable to open local data or the encryption key. Use the original Windows account on the original device, check the data folder permissions, and try again. Do not delete the key file.",
   "密码加密": "Encrypt with a password",
   "备份密码": "Backup password",
@@ -112,5 +111,8 @@
   "使用 Windows Hello 验证身份后解锁。": "Verify your identity with Windows Hello to unlock the app.",
   "请至少选择一个分类，或跳过此步。": "Select at least one category or skip this step.",
   "复制图片": "Copy image",
-  "批量复制": "Copy multiple"
+  "批量复制": "Copy multiple",
+  "可订阅站点": "Sites you can subscribe to",
+  "暂无搜索历史": "No recent searches",
+  "尚无浏览历史": "No browsing history yet"
 }

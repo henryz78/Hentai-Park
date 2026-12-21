@@ -8,11 +8,12 @@ namespace Park.Engine.Network;
 internal static class SiteConnection
 {
     internal static async ValueTask<Stream> OpenAsync(SocketsHttpConnectionContext context,
-        IPAddress? pinned, Uri? proxy, bool fallback, CancellationToken ct)
+        IPAddress? pinned, bool fallback, Uri? proxy, CancellationToken ct)
     {
         var host = context.DnsEndPoint.Host;
         var port = context.DnsEndPoint.Port;
-        var https = context.InitialRequestMessage.RequestUri?.Scheme == "https";
+        var destination = context.InitialRequestMessage.RequestUri!;
+        var https = destination.Scheme == "https";
         if (pinned != null)
             return await ConnectAsync([pinned], port, proxy, ct).ConfigureAwait(false);
 
@@ -25,7 +26,7 @@ internal static class SiteConnection
         catch (SourceError ex) when (fallback && https && port == 443 &&
             ex.Diagnostics.GetValueOrDefault("reason") == "DNS" && PublicAddressValidator.IsRemoteDomain(host))
         {
-            addresses = await ResolveFallbackAsync(host.TrimEnd('.'), proxy, ct).ConfigureAwait(false);
+            addresses = await ResolveFallbackAsync(host.TrimEnd('.'), ct).ConfigureAwait(false);
             if (addresses.Length == 0) throw;
         }
         return await ConnectAsync(addresses, port, proxy, ct).ConfigureAwait(false);
@@ -61,7 +62,7 @@ internal static class SiteConnection
         throw new IOException();
     }
 
-    private static async Task<IPAddress[]> ResolveFallbackAsync(string name, Uri? proxy, CancellationToken ct)
+    private static async Task<IPAddress[]> ResolveFallbackAsync(string name, CancellationToken ct)
     {
         if (name.Length > 253 || name.Split('.').Any(label => label.Length is 0 or > 63 ||
             label[0] == '-' || label[^1] == '-' || label.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-')))
@@ -71,7 +72,9 @@ internal static class SiteConnection
         using var client = new HttpClient(new SocketsHttpHandler
         {
             UseProxy = false, UseCookies = false, AllowAutoRedirect = false,
-            ConnectCallback = (_, token) => ConnectAsync([IPAddress.Parse("8.8.8.8")], 443, proxy, token)
+            // Evaluate the resolver's own bypass rules, keeping its address pinned.
+            ConnectCallback = (context, token) => OpenAsync(context, IPAddress.Parse("8.8.8.8"), false,
+                HttpProxy.SystemProxy(context.InitialRequestMessage.RequestUri!), token)
         }) { MaxResponseContentBufferSize = 16384 };
         try
         {

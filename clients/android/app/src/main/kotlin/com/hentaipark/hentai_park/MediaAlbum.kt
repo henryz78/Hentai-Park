@@ -63,7 +63,7 @@ internal fun MediaAlbum(store: ProgressStore, prefs: ReaderPreferences, source: 
         busy=true;error=null
         try {
             val args=JSONArray().put(scopeData).put(JSONObject().put("page",page+1).put("cursor",cursor ?: JSONObject.NULL))
-            val result=reader.read(context,prefs.proxy){service,r->service.browse(source,BrowseMethod.SUBSCRIPTION_MEDIA,args.toString(),r)}
+            val result=reader.read(context){service,r->service.browse(source,BrowseMethod.SUBSCRIPTION_MEDIA,args.toString(),r)}
             val batch=readAlbumPage(JSONObject(result),scopeData)
             works=mergeAlbumWorks(works,batch.works)
             if(batch.next!=null && !cursors.add(batch.next)) {
@@ -77,9 +77,9 @@ internal fun MediaAlbum(store: ProgressStore, prefs: ReaderPreferences, source: 
         finally { busy=false }
     }
     var images by remember { mutableStateOf<SourceImages?>(null) }
-    LaunchedEffect(source,prefs.proxy) {
+    LaunchedEffect(source) {
         try {
-            receiveHandle(context,prefs.proxy,{ service,r-> service.sourceImages(source,store,r) }) { images=it }
+            receiveHandle(context,{ service,r-> service.sourceImages(source,store,r) }) { images=it }
             awaitCancellation()
         } finally { images?.close();images=null }
     }
@@ -221,7 +221,7 @@ private fun AlbumResourcePreview(store: ProgressStore,prefs: ReaderPreferences,s
     LaunchedEffect(source,resource,attempt) {
         failed=false
         try {
-            bitmap=sourceCall(context,prefs.proxy) { s,r ->
+            bitmap=sourceCall(context) { s,r ->
                 s.albumPreview(source,resource.toString(),store,r).use { asset ->
                     readPreviewBitmap(asset.path(),null) ?: run { asset.invalidate();throw java.io.IOException() }
                 }

@@ -446,8 +446,10 @@ private fun TavernCardEditor(store: ProgressStore, prefs: ReaderPreferences, uid
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState())
         .padding(horizontal = ParkGap.page).padding(bottom = ParkGap.page),
         verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        TavernBar(prefs, prefs.tr(if(kind=="character") "编辑角色卡" else "编辑世界书"), ::back, !saving) {
-            TextButton(enabled=!saving,onClick={save(false)}) {Text(prefs.tr("保存"))}
+        val editorTitle = if (uid == null) prefs.tr("新建") + " " + prefs.tr(if (kind == "character") "角色卡" else "世界书")
+            else prefs.tr(if (kind == "character") "编辑角色卡" else "编辑世界书")
+        TavernBar(prefs, editorTitle, ::back, !saving) {
+            Button(enabled=!saving,onClick={save(false)}) {Text(prefs.tr("保存"))}
             if (uid!=null && beforeRestore==null) Box {
                 IconButton(enabled=!saving,onClick={tools=true}) {Icon(androidx.compose.ui.res.painterResource(R.drawable.more_action),prefs.tr("更多"))}
                 DropdownMenu(expanded=tools,onDismissRequest={tools=false}) {
@@ -485,7 +487,10 @@ private fun TavernCardEditor(store: ProgressStore, prefs: ReaderPreferences, uid
             else listOf("name" to "名称")
         labels.forEach { (field,label)->
             OutlinedTextField(fields.optString(field),{changed(listOf(field),JSONObject.quote(it))},Modifier.fillMaxWidth(),enabled=!saving,label={Text(prefs.tr(label))},
-                trailingIcon=if(field!="name") {{ TextButton(enabled=!saving,onClick={rewriting=listOf(field) to fields.optString(field)}) {Text(prefs.tr("AI 创作"))} }} else null)
+                trailingIcon=if(field!="name") {{ IconButton(enabled=!saving,onClick={rewriting=listOf(field) to fields.optString(field)}) {
+                    Icon(androidx.compose.ui.res.painterResource(R.drawable.edit_action),
+                        prefs.tr("AI 创作") + " · " + prefs.tr(label), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                } }} else null)
         }
         if (kind=="character") {
             Text(prefs.tr("其他开场白"),style=MaterialTheme.typography.titleSmall)

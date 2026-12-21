@@ -508,8 +508,20 @@ import SwiftUI
             else if references.isEmpty && works.isEmpty { Text(tr("未找到作品资料")) }
             else {
               Text(tr("选择作品"))
-              ForEach(references) { item in Button(item.title) { automatic = false; selectedID = item.id; attempt += 1 } }
-              ForEach(works) { item in Button(item.title) { automatic = false; work = item.id } }
+              ForEach(references) { item in
+                ParkResultLink(title: item.title, subtitle: item.code, icon: "doc.text") {
+                  automatic = false; selectedID = item.id; attempt += 1
+                }
+              }
+              if let site {
+                ForEach(works) { item in
+                  Button { automatic = false; work = item.id } label: {
+                    ParkResultPreview(session: session, site: site, item: item, tr: tr) {
+                      Text(item.title)
+                    }.contentShape(Rectangle())
+                  }.buttonStyle(.plain)
+                }
+              }
             }
             if !loading && (error != nil || (references.isEmpty && works.isEmpty) || preferred.flatMap({ key in sites.first { $0.key == key } }) == nil) {
               ForEach(ordered.filter { $0.key != site?.key }) { other in Button(other.name ?? other.key) { switchSite(other) } }

@@ -83,6 +83,7 @@ impl RemoteChapter {
                 .and_then(|(_, reply)| downloads::checked(reply))
                 .map_err(|failure| match failure {
                     SourceFailure::Cancelled => park_media::Error::Cancelled,
+                    SourceFailure::AccessDenied => park_media::Error::AccessDenied,
                     SourceFailure::ConfirmationRequired => park_media::Error::ConfirmationRequired,
                     SourceFailure::FirewallBlocked => park_media::Error::FirewallBlocked,
                     SourceFailure::Limit => park_media::Error::Limit,

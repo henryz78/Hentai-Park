@@ -42,11 +42,11 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
     var confirmManaged by rememberSaveable { mutableStateOf(false) }
     var pendingPrompt by rememberSaveable { mutableStateOf(promptManaged) }
     suspend fun refreshAccount(){
-        options=JSONObject(sourceCall(context,prefs.proxy){s,r->
+        options=JSONObject(sourceCall(context){s,r->
             if(disabled) s.pluginOptions(source,r) else s.sourceOptions(source,r)
         })
         if(!disabled && manifest?.optJSONObject("capabilities")?.optBoolean("status")==true)
-            state=sourceCall(context,prefs.proxy){s,r->s.siteAccount(source,r)}
+            state=sourceCall(context){s,r->s.siteAccount(source,r)}
     }
     fun perform(action:suspend ()->Unit){
         if(busy)return
@@ -62,7 +62,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
         edit=null
         perform{
             val encoded=if(value is String)JSONObject.quote(value) else value.toString()
-            val result=sourceCall(context,prefs.proxy){s,r->
+            val result=sourceCall(context){s,r->
                 (if(disabled) s.setPluginOption(source,key,encoded,r) else s.setSourceOption(source,key,encoded,r))
                     .also { HomeSnapshots.invalidate(context, source) }
             }
@@ -74,7 +74,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
         confirmManaged=false
         perform {
             try {
-                sourceCall(context,prefs.proxy){s,r->s.setManagedAccount(source,enabled,r); HomeSnapshots.invalidate(context, source)}
+                sourceCall(context){s,r->s.setManagedAccount(source,enabled,r); HomeSnapshots.invalidate(context, source)}
                 onSourceChanged()
             }
             finally { refreshAccount() }
@@ -83,7 +83,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
     LaunchedEffect(retry){
         busy=true;error=null
         try{
-            val spec=JSONObject(sourceCall(context,prefs.proxy){s,r->
+            val spec=JSONObject(sourceCall(context){s,r->
                 if(disabled) s.pluginManifest(source,r) else s.sourceManifest(source,r)
             })
             manifest=spec
@@ -153,7 +153,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
                         if(signed){
                             Text(state?.name?.takeIf{it.isNotBlank()} ?: prefs.tr("已登录"))
                             OutlinedButton(enabled=!busy,onClick={perform{
-                                sourceCall(context,prefs.proxy){s,r->s.signOut(source,r); HomeSnapshots.invalidate(context, source)}
+                                sourceCall(context){s,r->s.signOut(source,r); HomeSnapshots.invalidate(context, source)}
                                 onSourceChanged()
                                 state=null
                                 refreshAccount()
@@ -231,7 +231,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
         fun submit() {
             val submitted=input.toMap();input.clear();signing=false
             perform{
-                state=sourceCall(context,prefs.proxy){s,r->s.signIn(source,submitted,r).also { HomeSnapshots.invalidate(context, source) }}
+                state=sourceCall(context){s,r->s.signIn(source,submitted,r).also { HomeSnapshots.invalidate(context, source) }}
                 if(state?.loggedIn==true)onSignedIn?.invoke()
             }
         }
@@ -282,7 +282,7 @@ internal fun SourceReadFailure(source:String,reason:String,prefs:ReaderPreferenc
         Failure(reason,prefs::tr,retry)
         TextButton(onClick={network=true}){Text(prefs.tr("网络设置"))}
         if(network) AlertDialog(onDismissRequest={if(!writing) network=false},title={Text(prefs.tr("网络设置"))},text={Column {
-            NetworkSettingsFields(prefs,!writing,{error="代理地址格式无效，请填写主机:端口"}){write->
+            NetworkSettingsFields(prefs,!writing){write->
                 if(!writing) {
                     writing=true
                     scope.launch {try {write();error=null} catch(e:CancellationException){throw e}

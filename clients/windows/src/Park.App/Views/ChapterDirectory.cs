@@ -36,6 +36,19 @@ internal static class ChapterDirectory
         body.Children.Add(selectAll);
         body.Children.Add(list);
         if (!download) body.Children.Add(action);
+        var linePicker = new ComboBox
+        {
+            Header = L.Tr("选择下载线路"), HorizontalAlignment = HorizontalAlignment.Stretch,
+            Visibility = Visibility.Collapsed
+        };
+        Park.Native.Bindings.VideoLines? grant = null;
+        void ResetLines()
+        {
+            grant?.Dispose();
+            grant = null;
+            linePicker.Visibility = Visibility.Collapsed;
+        }
+        body.Children.Add(linePicker);
         body.Children.Add(status);
         var dialog = new ContentDialog
         {
@@ -53,7 +66,7 @@ internal static class ChapterDirectory
             selectAll.Content = title;
             AutomationProperties.SetName(selectAll, title);
         }
-        list.SelectionChanged += (_, _) => UpdateSelection();
+        list.SelectionChanged += (_, _) => { ResetLines(); UpdateSelection(); };
         action.SelectionChanged += (_, _) => UpdateSelection();
         dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -66,7 +79,28 @@ internal static class ChapterDirectory
                 var chosen = detail.EffectiveChapters.Where(ch => ids.Contains(ch.Id)).ToList();
                 if (download)
                 {
-                    foreach (var ch in chosen)
+                    if (detail.Item.MediaKind == "video" && chosen.Count > 0)
+                    {
+                        if (grant == null)
+                        {
+                            grant = await AppHost.Instance.Sources.DownloadLinesAsync(detail.Item, chosen[0], CancellationToken.None);
+                            var options = grant.Options();
+                            if (options.Length == 0) throw new InvalidDataException();
+                            linePicker.ItemsSource = options.Select(line => line.Label).ToArray();
+                            linePicker.SelectedIndex = Math.Max(0, Array.FindIndex(options, line => line.Preferred));
+                            if (options.Length > 1)
+                            {
+                                status.Text = "";
+                                linePicker.Visibility = Visibility.Visible;
+                                args.Cancel = true;
+                                return;
+                            }
+                        }
+                        await AppHost.Instance.Downloads.EnqueueNativeAsync(detail.Item, chosen, grant, (uint)linePicker.SelectedIndex);
+                    }
+                    else if (detail.Item.MediaKind == "novel")
+                        await AppHost.Instance.Downloads.EnqueueNativeAsync(detail.Item,chosen);
+                    else foreach (var ch in chosen)
                     {
                         await AppHost.Instance.Downloads.EnqueueAsync(detail.Item, ch.Id, ch.Title);
                         list.SelectedItems.Remove(ch);
@@ -82,6 +116,7 @@ internal static class ChapterDirectory
             catch (Exception)
             {
                 args.Cancel = true;
+                ResetLines();
                 status.Text = L.Tr("操作失败，请重试");
             }
             finally
@@ -90,6 +125,7 @@ internal static class ChapterDirectory
             }
         };
         UpdateSelection();
-        await dialog.ShowAsync();
+        try { await dialog.ShowAsync(); }
+        finally { ResetLines(); }
     }
 }

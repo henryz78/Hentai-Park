@@ -10,7 +10,9 @@ pub mod tavern_chat;
 pub mod tavern_proposal;
 pub mod updates;
 pub use filter::{BlockFilter, BLOCK_VOCABULARY};
-pub use language::{normalized_search_text, LocalizedCopy, PUBLIC_CONTRACT};
+pub use language::{
+    normalized_search_text, traditional_to_simplified, LocalizedCopy, PUBLIC_CONTRACT,
+};
 pub use novel::translation_segments;
 pub use novel::{NovelMode, NovelText};
 

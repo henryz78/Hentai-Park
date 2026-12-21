@@ -81,6 +81,8 @@ export type Source = {
   official?: boolean;
   custom?: boolean;
   availableVersion?: string;
+  version?: string;
+  rollbackVersion?: string;
   manifest?: Record<string, unknown>;
   updatedAt?: string;
   defaultOrder?: number;
@@ -98,6 +100,7 @@ export type ApiWork = {
   workId: string;
   blocked?: boolean;
   previewOnly?: boolean;
+  previewBlocked?: boolean;
   title: string;
   presentation?: 'post' | 'work';
   sourceUrl: string;
@@ -143,6 +146,9 @@ export type ApiChapter = {
   chapterId: string;
   title: string;
   nodeType?: VoiceNodeType;
+  subtitleIds?: string[];
+  subtitleLanguage?: string;
+  voiceLanguageStatus?: string;
   readState: ReadState;
   pageProgress: number | null;
   videoPosition: number | null;

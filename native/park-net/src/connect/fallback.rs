@@ -1,5 +1,5 @@
 use super::{connect_addr, http1_tls_config};
-use crate::{public_address, Error};
+use crate::{public_address, Error, Transport};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper_util::rt::TokioIo;
@@ -13,10 +13,10 @@ use std::{
 use url::Url;
 
 // A separate, bounded HTTPS request. Never inherit site headers, redirects,
-// cookies or the site's connection pool. The configured proxy still applies.
+// cookies or the site's connection pool. Apply the resolver's own proxy rules.
 pub(super) async fn resolve(
     host: &str,
-    proxy: Option<&Url>,
+    transport: &Transport,
     config: &ClientConfig,
 ) -> Result<Vec<SocketAddr>, Error> {
     let name = host.trim_end_matches('.');
@@ -34,7 +34,7 @@ pub(super) async fn resolve(
     }
     tokio::time::timeout(
         Duration::from_secs(5),
-        query(name, proxy, http1_tls_config(config)),
+        query(name, transport, http1_tls_config(config)),
     )
     .await
     .map_err(|_| Error::Dns)?
@@ -42,13 +42,18 @@ pub(super) async fn resolve(
 
 async fn query(
     name: &str,
-    proxy: Option<&Url>,
+    transport: &Transport,
     config: Arc<ClientConfig>,
 ) -> Result<Vec<SocketAddr>, Error> {
+    let resolver = Url::parse("https://dns.google/").map_err(|_| Error::Dns)?;
+    let proxy = transport
+        .proxy_for(&resolver)
+        .await
+        .map_err(|_| Error::Dns)?;
     let (socket, _) = connect_addr(
         ([8, 8, 8, 8], 443).into(),
         "dns.google".into(),
-        proxy.cloned(),
+        proxy,
         true,
         config,
     )

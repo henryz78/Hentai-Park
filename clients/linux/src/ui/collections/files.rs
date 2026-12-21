@@ -73,33 +73,49 @@ fn archive_folder(
     Ok(archive)
 }
 
-pub(super) fn controls(shell: Rc<Shell>, page: Page) {
+pub(crate) fn download_imports(window: &gtk::ApplicationWindow, app: &Rc<App>, body: &gtk::Box) {
+    let lifetime = Scope::default();
+    imports(window, app, body, &lifetime);
+    body.connect_unmap(move |_| lifetime.cancel());
+}
+
+fn imports(
+    window: &gtk::ApplicationWindow,
+    app: &Rc<App>,
+    body: &gtk::Box,
+    lifetime: &Scope,
+) -> gtk::Box {
     let line = row(6);
     let status = label("");
+    status.set_visible(false);
     for folder in [false, true] {
         let key = if folder {
             "添加文件夹"
         } else {
             "导入本地漫画"
         };
-        let (s, p, msg) = (shell.clone(), page.clone(), status.clone());
-        line.append(&button(&shell.tr(key), move || {
+        let (s, scope, msg) = (app.clone(), lifetime.clone(), status.clone());
+        let owner = window.downgrade();
+        line.append(&button(&app.tr(key), move || {
+            let Some(parent) = owner.upgrade() else {
+                return;
+            };
             let dlg = gtk::FileDialog::builder()
                 .title(s.tr(key))
                 .modal(true)
                 .build();
-            let (s, p, msg) = (s.clone(), p.clone(), msg.clone());
-            let token = p.scope.token();
+            let (s, scope, msg) = (s.clone(), scope.clone(), msg.clone());
+            let token = scope.token();
             glib::spawn_future_local(async move {
                 let file = if folder {
-                    dlg.select_folder_future(Some(&s.window)).await
+                    dlg.select_folder_future(Some(&parent)).await
                 } else {
-                    dlg.open_future(Some(&s.window)).await
+                    dlg.open_future(Some(&parent)).await
                 };
                 let Some(path) = file.ok().and_then(|file| file.path()) else {
                     return;
                 };
-                if !p.scope.current(&token) {
+                if !scope.current(&token) {
                     return;
                 }
                 let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
@@ -108,18 +124,15 @@ pub(super) fn controls(shell: Rc<Shell>, page: Page) {
                 };
                 let stopped = Arc::new(AtomicBool::new(false));
                 let signal = stopped.clone();
-                let handler = p
-                    .body
-                    .connect_unmap(move |_| signal.store(true, Ordering::Relaxed));
+                let handler = msg.connect_unmap(move |_| signal.store(true, Ordering::Relaxed));
                 let dir = s
-                    .app
                     .pref("downloadDirectory")
                     .as_str()
                     .filter(|v| !v.is_empty())
                     .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| s.app.data.join("downloads"));
-                let (store, cache, chapter) =
-                    (s.app.store.clone(), s.app.cache.clone(), s.tr("章节"));
+                    .unwrap_or_else(|| s.data.join("downloads"));
+                let (store, cache, chapter) = (s.store.clone(), s.cache.clone(), s.tr("章节"));
+                msg.set_visible(true);
                 msg.set_text(&s.tr("加载中…"));
                 let result = gio::spawn_blocking({
                     let r = token.clone();
@@ -143,8 +156,8 @@ pub(super) fn controls(shell: Rc<Shell>, page: Page) {
                     }
                 })
                 .await;
-                p.body.disconnect(handler);
-                if p.scope.current(&token) {
+                msg.disconnect(handler);
+                if scope.current(&token) {
                     msg.set_text(&s.tr(match result {
                         Ok(Ok(_)) => "完成",
                         Ok(Err(e)) => e,
@@ -154,12 +167,17 @@ pub(super) fn controls(shell: Rc<Shell>, page: Page) {
             });
         }));
     }
+    body.append(&line);
+    body.append(&status);
+    line
+}
+
+pub(super) fn controls(shell: Rc<Shell>, page: Page) {
+    let line = imports(&shell.window, &shell.app, &page.body, &page.scope);
     let (s, p) = (shell.clone(), page.clone());
     line.append(&button(&shell.tr("导出"), move || {
         export(s.clone(), p.clone())
     }));
-    page.body.append(&line);
-    page.body.append(&status);
 }
 
 fn export(shell: Rc<Shell>, _: Page) {

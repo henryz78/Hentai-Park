@@ -4,7 +4,10 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,9 +35,9 @@ internal suspend fun <T> nativeRequest(run:(Request)->T):T = coroutineScope {
     finally {withContext(NonCancellable){watcher.cancelAndJoin();request.close()}}
 }
 
-internal suspend fun <T> sourceCall(context:Context,proxy:String,run:(SourceService,Request)->T):T =
+internal suspend fun <T> sourceCall(context:Context,run:(SourceService,Request)->T):T =
     nativeRequest { request ->
-        val service = try { AndroidSources.get(context,proxy) }
+        val service = try { AndroidSources.get(context) }
         catch (e: Exception) { RuntimeJournal.sourceFailure(RuntimeJournal.Event.SourceHost,e); throw e }
         run(service, request)
     }
@@ -48,7 +51,7 @@ internal fun SourceService.applyPluginChange(context: Context, offer: PluginOffe
 }
 
 internal suspend fun checkInstalledPlugins(context: Context, prefs: ReaderPreferences): Pair<List<PluginChange>, String?> =
-    sourceCall(context, prefs.proxy) { service, request ->
+    sourceCall(context) { service, request ->
         val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         service.checkAllPluginUpdates(version, request).use { result ->
             val changes = result.items()
@@ -61,8 +64,9 @@ internal suspend fun checkInstalledPlugins(context: Context, prefs: ReaderPrefer
         }
     }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,checkSoftware:()->Unit,addAtStart:Boolean=false,leave:()->Unit) {
+internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,checkSoftware:()->Unit,leave:()->Unit) {
     val context=LocalContext.current
     val version=remember { context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty() }
     val scope=rememberCoroutineScope()
@@ -74,11 +78,13 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
     val listState=rememberLazyListState()
     LaunchedEffect(changes){if(changes.isNotEmpty())listState.scrollToItem(0)}
     var offer by remember {mutableStateOf<PluginOffer?>(null)}
-    var address by rememberSaveable {mutableStateOf<String?>(if(addAtStart) "" else null)}
-    var repository by remember {mutableStateOf<List<JSONObject>?>(null)}
+    var adding by rememberSaveable {mutableStateOf(false)}
     var selected by rememberSaveable {mutableStateOf<String?>(null)}
     var sorting by rememberSaveable {mutableStateOf(false)}
     var managing by rememberSaveable {mutableStateOf(false)}
+    var batchPicked by rememberSaveable {mutableStateOf(emptyList<String>())}
+    var batchBusy by remember { mutableStateOf(false) }
+    var batchFailures by remember { mutableStateOf(emptyList<String>()) }
     var updating by remember {mutableStateOf(false)}
     DisposableEffect(offer) {val saved=offer;onDispose {saved?.close()}}
     val currentChanges by rememberUpdatedState(changes)
@@ -100,14 +106,14 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
     }
     LaunchedEffect(revision) {
         try {
-            rows=JSONObject(sourceCall(context,prefs.proxy){s,r->s.pluginRegistry(r)})
+            rows=JSONObject(sourceCall(context){s,r->s.pluginRegistry(r)})
                 .getJSONArray("sources").rows().sortedBy { it.optInt("order") }
         } catch(e:CancellationException){throw e}
         catch(_:Exception){message="站点加载失败，请重试"}
     }
     val file=rememberLauncherForActivityResult(OpenDocument()){uri->
         if(uri!=null) work {
-            offer=sourceCall(context,prefs.proxy){s,r->
+            offer=sourceCall(context){s,r->
                 val bytes=requireNotNull(context.contentResolver.openInputStream(uri)).use { input->
                     val out=ByteArrayOutputStream()
                     val buffer=ByteArray(16*1024)
@@ -123,11 +129,7 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
             }
         }
     }
-    if(managing) {
-        BatchSites(prefs,rows) { managing=false; changes=emptyList(); revision++ }
-        return
-    }
-    if(sorting) { SiteOrderPage(prefs, { sorting=false; address="" }, { found -> changes=found; sorting=false }) { sorting=false; revision++ }; return }
+    if(sorting) { SiteOrderPage(prefs, { found -> changes=found; sorting=false }) { sorting=false; revision++ }; return }
     selected?.let { key ->
         val row = rows.firstOrNull { it.getString("key") == key }
         if (row != null) {
@@ -139,27 +141,45 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
         }
         return
     }
-    BackHandler(onBack=leave)
-    SettingsLayout(prefs, prefs.tr("站点管理"), leave, actions = {
-        ParkTool(prefs.tr("软件更新"), enabled = !busy, onClick = checkSoftware)
+    fun closePage() {
+        if (batchBusy) return
+        if (managing) {
+            managing = false
+            batchPicked = emptyList()
+            batchFailures = emptyList()
+        } else leave()
+    }
+    BackHandler(onBack = ::closePage)
+    SettingsLayout(prefs, prefs.tr("站点管理"), ::closePage, backEnabled = !batchBusy, actions = {
+        ParkTool(prefs.tr("软件更新"), enabled = !busy && !managing, onClick = checkSoftware)
     }) {
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            ParkTool(prefs.tr("添加站点"), R.drawable.add_action, !busy) { address = "" }
-            ParkTool(prefs.tr("文件"), R.drawable.folder_action, !busy) { file.launch(arrayOf("*/*")) }
-            ParkTool(prefs.tr("检查更新"), R.drawable.refresh_action, !busy) {
-                work {
-                    val (found, notice) = checkInstalledPlugins(context, prefs)
-                    changes = found
-                    message = notice
+            if (managing) {
+                ParkTool(prefs.tr(if (batchPicked.size == rows.size) "取消全选" else "全选"),
+                    R.drawable.select_action, !batchBusy && rows.isNotEmpty()) {
+                    batchPicked = if (batchPicked.size == rows.size) emptyList() else rows.map { it.getString("key") }
                 }
+                ParkTool(prefs.tr("取消选择"), R.drawable.close_action, !batchBusy) {
+                    managing = false; batchPicked = emptyList(); batchFailures = emptyList()
+                }
+            } else {
+                ParkTool(prefs.tr("添加站点"), R.drawable.add_action, !busy) { adding = true }
+                ParkTool(prefs.tr("文件"), R.drawable.folder_action, !busy) { file.launch(arrayOf("*/*")) }
+                ParkTool(prefs.tr("检查更新"), R.drawable.refresh_action, !busy) {
+                    work {
+                        val (found, notice) = checkInstalledPlugins(context, prefs)
+                        changes = found
+                        message = notice
+                    }
+                }
+                ParkTool(prefs.tr("批量操作"), R.drawable.select_action, !busy && rows.isNotEmpty()) { managing = true }
             }
-            ParkTool(prefs.tr("批量操作"), R.drawable.select_action, !busy && rows.isNotEmpty()) { managing = true }
-            ParkTool(prefs.tr("排序"), R.drawable.swap_vertical, !busy) { sorting = true }
+            ParkTool(prefs.tr("排序"), R.drawable.swap_vertical, !busy && !managing) { sorting = true }
         }
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         message?.let { Text(prefs.tr(it), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium) }
         val updates = remember(changes) { changes.filter { !JSONObject(it.description()).isNull("entry") } }
-        if (updates.isNotEmpty()) {
+        if (!managing && updates.isNotEmpty()) {
             Button(modifier = Modifier.padding(horizontal = 16.dp), enabled=!busy, onClick={ updating=true }) {
                 Text(prefs.tr("更新全部") + " (${updates.size})")
             }
@@ -181,7 +201,7 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
                         val applied = mutableSetOf<PluginChange>()
                         for (change in updates) {
                             try {
-                                sourceCall(context,prefs.proxy) { service,request ->
+                                sourceCall(context) { service,request ->
                                     service.previewPluginChange(change,version,request).use { candidate ->
                                         service.applyPluginChange(context, candidate, request)
                                     }
@@ -196,8 +216,10 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
                     }
                 }){Text(prefs.tr("更新全部"))}})
         }
-        LazyColumn(state=listState) {
-            items(changes){change->
+        if (batchFailures.isNotEmpty()) Text(prefs.tr("保存失败，请重试") + " · " + batchFailures.joinToString(),
+            Modifier.pageGutter(), color = MaterialTheme.colorScheme.error, maxLines = 2)
+        LazyColumn(state=listState, modifier=Modifier.weight(1f)) {
+            if (!managing) items(changes){change->
                 val info=remember(change){JSONObject(change.description())}
                 val old=info.getJSONObject("existing")
                 val next=info.optJSONObject("entry")
@@ -207,84 +229,55 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
                             if(old.optString("origin")=="url") " · "+prefs.tr("第三方站点") else "")
                     },
                     trailingContent={TextButton(enabled=!busy,onClick={work {
-                        offer=sourceCall(context,prefs.proxy){s,r->s.previewPluginChange(change,version,r)}
+                        offer=sourceCall(context){s,r->s.previewPluginChange(change,version,r)}
                     }}){Text(prefs.tr(if(next==null)"移除" else "预览"))}})
             }
             items(rows,key={it.getString("key")}) {row->
-                ListItem(modifier=Modifier.clickable(enabled=!busy){selected=row.getString("key")},headlineContent={Text(row.getString("key"))},supportingContent={
-                    Text(listOfNotNull(row.optString("version"),prefs.tr(when(row.optString("origin","builtin")){
-                        "builtin"->"内置站点";"official"->"官方站点仓库";else->"第三方站点"
-                    }),prefs.tr("已停用").takeIf{!row.optBoolean("enabled",true)}).joinToString(" · "))
-                },trailingContent={Switch(checked=row.optBoolean("enabled",true),enabled=!busy,onCheckedChange={enabled->work {
-                    sourceCall(context, prefs.proxy) { s, r ->
-                        val source = row.getString("key")
-                        s.setPluginEnabled(source, enabled, r)
-                        HomeSnapshots.invalidate(context, source)
-                    }
-                    prefs.displayOrder.clear()
-                    revision++
-                }})})
+                val key=row.getString("key")
+                val checked = key in batchPicked
+                val modifier = if (managing) Modifier.toggleable(checked, !batchBusy, Role.Checkbox) {
+                    batchPicked = if (checked) batchPicked - key else batchPicked + key
+                } else Modifier.combinedClickable(enabled = !busy, onClick = { selected = key },
+                    onLongClick = { managing = true; batchPicked = listOf(key) })
+                ListItem(modifier = modifier,
+                    leadingContent = if (managing) ({ Checkbox(checked, null, enabled = !batchBusy) }) else null,
+                    headlineContent={Text(row.getString("key"))},supportingContent={
+                        Text(listOfNotNull(row.optString("version"),prefs.tr(when(row.optString("origin","builtin")){
+                            "builtin"->"内置站点";"official"->"官方站点仓库";else->"第三方站点"
+                        }),prefs.tr("已停用").takeIf{!row.optBoolean("enabled",true)}).joinToString(" · "))
+                    },trailingContent={if (!managing) Switch(checked=row.optBoolean("enabled",true),enabled=!busy,onCheckedChange={enabled->work {
+                        sourceCall(context) { s, r ->
+                            val source = row.getString("key")
+                            s.setPluginEnabled(source, enabled, r)
+                            HomeSnapshots.invalidate(context, source)
+                        }
+                        prefs.displayOrder.clear()
+                        revision++
+                    }})})
+            }
+        }
+        if (managing) {
+            val chosen = rows.filter { it.getString("key") in batchPicked }
+            SiteBatchBar(prefs, chosen, batchBusy, { batchBusy = it }) { failures ->
+                batchFailures = failures
+                batchPicked = failures
+                managing = failures.isNotEmpty()
+                changes = emptyList()
+                message = null
+                revision++
             }
         }
     }
-    address?.let {url->
-        var pasteFailed by remember { mutableStateOf(false) }
-        AlertDialog(onDismissRequest={address=null},title={Text(prefs.tr("添加站点"))},text={
-            Column {
-                OutlinedTextField(value=url,onValueChange={address=it;pasteFailed=false},singleLine=true,label={Text("HTTPS URL")},
-                    trailingIcon = {
-                        TextButton(onClick = {
-                            try {
-                                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                                val clip = clipboard?.primaryClip
-                                if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.let { address = it.toString().trim() }
-                                pasteFailed = false
-                            } catch (_: SecurityException) { pasteFailed = true }
-                        }) { Text(prefs.tr("粘贴")) }
-                    })
-                if (pasteFailed) Text(prefs.tr("无法读取剪贴板，请重试"), color=MaterialTheme.colorScheme.error)
-            }
-        },dismissButton={TextButton(onClick={address=null}){Text(prefs.tr("取消"))}},confirmButton={
-            TextButton(enabled=url.isNotBlank(),onClick={address=null;work {
-                val target=url.trim()
-                if(android.net.Uri.parse(target).lastPathSegment?.endsWith(".json",true)==true) {
-                    repository=JSONArray(sourceCall(context,prefs.proxy){s,r->s.pluginRepository(target,r)}).rows()
-                } else offer=sourceCall(context,prefs.proxy){s,r->s.previewPluginUrl(target,null,version,r)}
-            }}){Text(prefs.tr("预览"))}
-        })
-    }
-    repository?.let{entries->
-        val linked = entries.filterNot { it.isNull("linkVersion") }.map { it.getString("key") }
-        AlertDialog(onDismissRequest={repository=null},title={Text(prefs.tr("添加站点"))},text={
-            LazyColumn{
-                if (linked.isNotEmpty()) item {
-                    Text(linked.joinToString(" · "))
-                    Button(onClick={
-                        repository=null
-                        work {
-                            sourceCall(context, prefs.proxy) { service, request ->
-                                service.linkPluginRepository(entries.first().getString("repositoryUrl"), linked, request)
-                            }
-                            revision++
-                            val (found,notice) = checkInstalledPlugins(context,prefs)
-                            changes = found
-                            message = notice
-                        }
-                    }) { Text(prefs.tr("关联已安装站点并检查更新")) }
-                }
-                items(entries){entry->
-                TextButton(onClick={repository=null;work {
-                    offer=sourceCall(context,prefs.proxy){s,r->s.previewRepositoryPlugin(entry.getString("url"),
-                        if(entry.isNull("sha256")) null else entry.getString("sha256"),entry.getString("repositoryUrl"),
-                        if(entry.isNull("key")) null else entry.getString("key"),version,r)}
-                }}){Text(entry.getString("name"))}
-            }}
-        },confirmButton={TextButton(onClick={repository=null}){Text(prefs.tr("取消"))}})
+    SiteInstallFlow(prefs, adding, { adding = false }) { found, notice ->
+        adding = false
+        changes = found
+        message = notice
+        revision++
     }
     offer?.let {candidate->
         PluginReview(prefs,candidate,busy,message,{offer=null}) {
             work {
-                sourceCall(context,prefs.proxy){s,r->s.applyPluginChange(context, candidate, r)}
+                sourceCall(context){s,r->s.applyPluginChange(context, candidate, r)}
                 prefs.displayOrder.clear()
                 offer=null;changes=emptyList();revision++
             }
@@ -306,7 +299,13 @@ internal fun PluginReview(prefs: ReaderPreferences, candidate: PluginOffer, busy
                 val key = manifest?.optString("key").orEmpty().ifBlank { old?.optString("key").orEmpty() }
                 if (key.isNotEmpty()) ReviewField(key)
                 if(reset) Text(prefs.tr("无法核实文件来源。替换后将清除该站点的设置、登录信息、Cookie 和私有数据，需重新登录。书库、阅读进度和下载会保留。"),color=MaterialTheme.colorScheme.error)
-                ReviewField(listOfNotNull(old?.optString("version"),manifest?.optString("version")).joinToString(" → "))
+                ReviewField(listOfNotNull(old?.optText("version"),manifest?.optText("version")).joinToString(" → "))
+                val meta = listOfNotNull(
+                    manifest?.optText("category")?.let { prefs.tr(domainNames[it] ?: it) },
+                    manifest?.optText("type")?.let { prefs.tr(typeName(it)) },
+                ).joinToString(" · ")
+                if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                manifest?.optText("description")?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if(withdraw) Text(prefs.tr("这个站点的设置、登录信息与 Cookie 都会被删除。书架中的收藏与下载不受影响。"))
                 else {
                     ReviewField(info.optString("url").ifBlank {prefs.tr("文件")})
@@ -346,7 +345,7 @@ internal fun PluginMaintenance(source:String,prefs:ReaderPreferences,leave:()->U
     LaunchedEffect(source,attempt) {
         error=null
         try {
-            record=JSONObject(sourceCall(context,prefs.proxy){s,r->s.pluginRegistry(r)}).getJSONArray("sources").objects().find {it.optString("key")==source}
+            record=JSONObject(sourceCall(context){s,r->s.pluginRegistry(r)}).getJSONArray("sources").objects().find {it.optString("key")==source}
             file=withContext(Dispatchers.IO){
                 val text=context.assets.open("sources/index.json").bufferedReader().use {it.readText()}
                 JSONObject(text).getJSONArray("sources").objects().find {it.getString("key")==source}?.getString("file")
@@ -367,7 +366,7 @@ internal fun PluginMaintenance(source:String,prefs:ReaderPreferences,leave:()->U
                     require(name==name.substringAfterLast('/') && name==name.substringAfterLast('\\') && name.endsWith(".js"))
                     context.assets.open("sources/"+name).use {it.readBytes()}
                 } else null
-                offer=sourceCall(context,prefs.proxy){s,r->s.previewInstalledPlugin(row.toString(),action,bytes,version,r)}
+                offer=sourceCall(context){s,r->s.previewInstalledPlugin(row.toString(),action,bytes,version,r)}
             } catch(e:CancellationException){throw e}
             catch(_:Exception){error="站点加载失败，请重试"}
             finally{active=false}
@@ -387,7 +386,7 @@ internal fun PluginMaintenance(source:String,prefs:ReaderPreferences,leave:()->U
             scope.launch {
                 try {
                     val removing=JSONObject(chosen.description()).optBoolean("personal")
-                    sourceCall(context,prefs.proxy){s,r->s.applyPluginChange(context, chosen, r)}
+                    sourceCall(context){s,r->s.applyPluginChange(context, chosen, r)}
                     prefs.displayOrder.clear();offer=null
                     if(removing) leave() else {attempt++;updated()}
                 } catch(e:CancellationException){throw e}

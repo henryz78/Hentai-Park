@@ -212,7 +212,7 @@ public static class WorkCardBuilder
         var rootStack = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Spacing = 5,
+            Spacing = 7,
         };
         rootStack.Children.Add(coverHost);
 
@@ -221,13 +221,13 @@ public static class WorkCardBuilder
         if (!isLive)
         {
             var scale = CoverLayoutHelper.TextScaleFactor();
-            var twoLineHeight = Math.Ceiling(36 * scale);
+            var twoLineHeight = Math.Ceiling(40 * scale);
             title = new TextBlock
             {
                 Text = item.Title,
                 FontFamily = ParkTheme.SansFont,
-                FontSize = 13,
-                LineHeight = 18,
+                FontSize = 14,
+                LineHeight = 20,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = c.OnSurface,
                 MaxLines = 2,
@@ -249,7 +249,7 @@ public static class WorkCardBuilder
             {
                 Text = metaParts.Count > 0 ? string.Join(" · ", metaParts) : " ",
                 FontFamily = ParkTheme.SansFont,
-                FontSize = 11.5,
+                FontSize = 12,
                 Foreground = c.OnSurfaceVariant,
                 MaxLines = 1,
                 TextTrimming = TextTrimming.CharacterEllipsis,

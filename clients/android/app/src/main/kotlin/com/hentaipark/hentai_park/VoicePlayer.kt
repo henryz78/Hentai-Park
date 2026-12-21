@@ -159,7 +159,7 @@ internal fun VoicePlayer(store:ProgressStore,prefs:ReaderPreferences,source:Stri
             requestPosition=null
             val local=if(offline==null)null else withContext(Dispatchers.IO){store.bundleFile(offline,track.id)}
             val address=if(local!=null)null else withContext(Dispatchers.IO){
-                AndroidSources.get(context,prefs.proxy).videoLines(source,work,track.id,request).use{lines->
+                AndroidSources.get(context).videoLines(source,work,track.id,request).use{lines->
                     val options=lines.options();require(options.isNotEmpty())
                     route=lines.play(options.indexOfFirst{it.preferred}.coerceAtLeast(0),request)
                     requireNotNull(route).localUrl()
@@ -220,7 +220,7 @@ internal fun VoicePlayer(store:ProgressStore,prefs:ReaderPreferences,source:Stri
         cues=emptyList();captionError=false
         val id=track.captions.getOrNull(caption) ?: return@LaunchedEffect
         try{cues=captions[id] ?: (if(offline!=null)withContext(Dispatchers.IO){store.offlineSubtitles(offline,id)}
-            else sourceCall(context,prefs.proxy){s,r->s.voiceSubtitles(source,work,id,r)}).also{captions[id]=it}}
+            else sourceCall(context){s,r->s.voiceSubtitles(source,work,id,r)}).also{captions[id]=it}}
         catch(e:CancellationException){throw e}catch(_:Exception){captionError=true}
     }
     BackHandler{if(list)list=false else back()}

@@ -118,22 +118,48 @@ import SwiftUI
 
   var body: some View {
     if !work.chapters.isEmpty {
-      LazyVStack(alignment: .leading, spacing: 8) {
-        HStack {
-          Button(tr(descending ? "倒序" : "正序")) { descending.toggle() }
-          Button(tr("管理章节")) { choose([]) }
+      LazyVStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 10) {
+          Text(tr("目录")).font(.headline)
+          Spacer()
+          Button { descending.toggle() } label: {
+            Label(tr(descending ? "倒序" : "正序"), systemImage: "arrow.up.arrow.down")
+          }.buttonStyle(ParkGlassPillButtonStyle())
+          Button { choose([]) } label: {
+            Label(tr("管理章节"), systemImage: "checklist")
+          }.buttonStyle(ParkGlassPillButtonStyle())
         }
-        if loadFailed { Button(tr("重试")) { revision += 1 } }
-        ForEach(rows, id: \.id) { row in
-          Button { open(row) } label: {
-            HStack {
-              Text(row.title)
-              if readIDs.contains(row.id) { Image(systemName: "checkmark").accessibilityLabel(tr("已读")) }
+        if loadFailed { Button(tr("重试")) { revision += 1 }.buttonStyle(ParkGlassPillButtonStyle()) }
+        VStack(spacing: 0) {
+          ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+            Button { open(row) } label: {
+              HStack {
+                Text(row.title)
+                  .font(.subheadline)
+                  .foregroundStyle(readIDs.contains(row.id) ? .secondary : .primary)
+                  .lineLimit(2)
+                Spacer()
+                if readIDs.contains(row.id) {
+                  Image(systemName: "checkmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(tr("已读"))
+                } else {
+                  Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                }
+              }
+              .padding(.horizontal, 14)
+              .padding(.vertical, 11)
+              .contentShape(Rectangle())
             }
-          }.contextMenu {
-            Button(tr("管理章节")) { choose([row.id]) }
+            .buttonStyle(.plain)
+            .contextMenu {
+              Button(tr("管理章节")) { choose([row.id]) }
+            }
+            if idx + 1 < rows.count { Divider().padding(.leading, 14) }
           }
         }
+        .parkSurfaceCard(cornerRadius: 14)
       }
       .task(id: revision) {
         guard work.media != "video" else { return }

@@ -113,7 +113,7 @@ internal fun WorkActions(store: ProgressStore, prefs: ReaderPreferences, source:
                         val post=summary.optString("presentation")!="work" && summary.optJSONArray("media")!=null
                         if(authors.isEmpty() && !post) {
                             val args=JSONArray().put(id).put(summary).toString()
-                            val raw=reader.read(context,prefs.proxy){ service,request->
+                            val raw=reader.read(context){ service,request->
                                 service.browse(source,BrowseMethod.DETAIL,args,request)
                             }
                             val result=JSONObject(raw)

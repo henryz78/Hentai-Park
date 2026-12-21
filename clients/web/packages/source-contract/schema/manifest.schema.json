@@ -647,28 +647,62 @@
       "additionalProperties": false
     },
     "imageDecrypt": {
-      "type": "object",
-      "required": [
-        "type",
-        "key",
-        "iv"
-      ],
-      "properties": {
-        "type": {
-          "const": "aes-cbc"
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "key",
+            "iv"
+          ],
+          "properties": {
+            "type": {
+              "const": "aes-cbc"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 32
+            },
+            "iv": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 16
+            }
+          },
+          "additionalProperties": false
         },
-        "key": {
-          "type": "string",
-          "minLength": 16,
-          "maxLength": 32
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "key"
+          ],
+          "properties": {
+            "type": {
+              "const": "xor"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "additionalProperties": false
         },
-        "iv": {
-          "type": "string",
-          "minLength": 16,
-          "maxLength": 16
+        {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "base-envelope"
+            }
+          },
+          "additionalProperties": false
         }
-      },
-      "additionalProperties": false
+      ]
     },
     "account": {
       "type": "object",

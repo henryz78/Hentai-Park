@@ -1,15 +1,15 @@
 /* 静态解码已验证的媒体元素百分号字符串，不执行远程脚本。 */
 Park.register({
   i18n: {
-    "zh-Hant": {"91视频":"91視頻","成人视频社区，支持推荐、搜索和原画播放": "成人影片社群，支援推薦、搜尋和原畫播放"},
-    "ja": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "おすすめ・検索・元画質再生に対応した成人向け動画コミュニティ"},
-    "ko": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "추천, 검색 및 원본 화질 재생을 지원하는 성인 동영상 커뮤니티"},
-    "en": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "Adult video community with recommendations, search and original-quality playback"},
-    "es": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "Comunidad de vídeos para adultos con recomendaciones, búsqueda y calidad original"},
-    "ru": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "Сообщество видео для взрослых с рекомендациями, поиском и оригинальным качеством"},
-    "ar": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "مجتمع فيديوهات للبالغين مع توصيات وبحث وتشغيل بالجودة الأصلية"},
+    "zh-Hant": {"91视频":"91視頻","成人视频社区，支持推荐、搜索和原画播放": "成人影片社群，支援推薦、搜尋和原畫播放", "请求过于频繁，请稍后重试": "請求過於頻繁，請稍後重試"},
+    "ja": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "おすすめ・検索・元画質再生に対応した成人向け動画コミュニティ", "请求过于频繁，请稍后重试": "リクエストが多すぎます。しばらくしてから再試行してください"},
+    "ko": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "추천, 검색 및 원본 화질 재생을 지원하는 성인 동영상 커뮤니티", "请求过于频繁，请稍后重试": "요청이 너무 많습니다. 잠시 후 다시 시도하세요"},
+    "en": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "Adult video community with recommendations, search and original-quality playback", "请求过于频繁，请稍后重试": "Too many requests. Try again later."},
+    "es": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "Comunidad de vídeos para adultos con recomendaciones, búsqueda y calidad original", "请求过于频繁，请稍后重试": "Demasiadas solicitudes. Inténtalo más tarde."},
+    "ru": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "Сообщество видео для взрослых с рекомендациями, поиском и оригинальным качеством", "请求过于频繁，请稍后重试": "Слишком много запросов. Повторите попытку позже."},
+    "ar": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "مجتمع فيديوهات للبالغين مع توصيات وبحث وتشغيل بالجودة الأصلية", "请求过于频繁，请稍后重试": "طلبات كثيرة جدًا. حاول مرة أخرى لاحقًا."},
   },
-  key: 'porn91', name: '91视频', version: '0.0.17', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#D81B60',
+  key: 'porn91', name: '91视频', version: '0.0.18', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#D81B60',
   description: '成人视频社区，支持推荐、搜索和原画播放', homepage: 'https://91porn.com', domains: ['91porn.com'], language: 'zh',
   network: {mode: 'auto', vpnHint: true}, imageHeaders: {Referer: 'https://91porn.com/'},
   media: {mode: 'native', scope: 'session', origin: 'https://91porn.com'},
@@ -26,7 +26,7 @@ Park.register({
       if (u.searchParams.get('m') === '-1') params.set('m', '-1');
       const value = params.toString(); if (!seen.has(value)) {seen.add(value); values.push({value, label});}
     }
-    if (!values.length) throw Park.error('PARSE', '未找到分类'); return values;
+    if (!values.length) throw Park.error('PARSE', '分类列表解析失败'); return values;
   },
   validId(id) {
     const value = String(id);
@@ -34,10 +34,10 @@ Park.register({
     return value;
   },
   siteUrl(u) { return u.protocol === 'https:' && u.hostname === '91porn.com' && !u.port && !u.username && !u.password && !u.hash; },
-  pageUrl(value, kind) {
-    let u;
-    try { u = new URL(value, this.BASE); } catch (_) { throw Park.error('CONFIG', '视频列表地址无效'); }
-    return u.href;
+  sameListing(u, base, kind) {
+    if (!u || !this.siteUrl(u) || u.pathname !== base.pathname) return false;
+    const keys = kind === 'search' ? ['search_type', 'search_id'] : ['category', 'm'];
+    return keys.every(k => u.searchParams.getAll(k).length <= 1 && u.searchParams.get(k) === base.searchParams.get(k));
   },
   mediaUrl(value) {
     try {
@@ -51,48 +51,79 @@ Park.register({
   async getPage(url) {
     const r = await this.http.get(url, {timeout: 30000});
     if (r.status === 404) throw Park.error('NOT_FOUND', '影片不存在');
-    if (!r.ok) throw Park.error('HTTP', '成人视频请求失败');
+    if (!r.ok) throw Park.error('HTTP', '成人视频请求失败', {status: r.status});
     if (!this.siteUrl(new URL(r.url || url))) throw Park.error('BLOCKED', '站点需要在浏览器中确认后访问');
     if (r.body.length > 4 * 1024 * 1024) throw Park.error('PARSE', '影片页面过大');
     const doc = Park.html.parse(r.body);
-    if (/at least 18 years/.test(r.body) && !doc.querySelector('a[href*="view_video.php"], #videodetails')) throw Park.error('BLOCKED', '站点需要在浏览器中确认后访问');
+    if (!doc.querySelector('a[href*="view_video.php"], #videodetails') &&
+        (/at least 18 years|请确认您已满|請確認您已滿|cf-chl-|challenge-platform\/h\/[bg]\/orchestrate/i.test(r.body) ||
+         doc.querySelector('form#challenge-form, .g-recaptcha, .cf-turnstile')))
+      throw Park.error('CONFIRM_REQUIRED', '站点需要在浏览器中确认后访问', {url});
     return {html: r.body, doc, url: r.url || url};
   },
   cards(doc) {
     const items = [], seen = new Set();
-    for (const c of doc.querySelectorAll('.well')) {
-      const a = c.querySelector('a[href*="view_video.php"]'), img = c.querySelector('img');
-      const m = a && /(?:\?|&)viewkey=([a-zA-Z0-9]{5,64})(?:&|$)/.exec(a.getAttribute('href') || '');
-      const title = Park.html.text(c.querySelector('.video-title')) || img?.getAttribute('title') || img?.getAttribute('alt') || Park.html.text(a), cover = img && (img.getAttribute('data-src') || img.getAttribute('src'));
+    for (const a of doc.querySelectorAll('a[href*="view_video.php"]')) {
+      const link = Park.url.site(this, a.getAttribute('href'), this.BASE);
+      const id = link?.searchParams.get('viewkey');
+      if (link?.pathname !== '/view_video.php' || !/^[a-zA-Z0-9]{5,64}$/.test(id || '') || seen.has(id)) continue;
+      const c = a.closest('.well, .thumbnail, .video-item') || a;
+      const img = a.querySelector('img') || c.querySelector('img');
+      const title = Park.html.text(c.querySelector('.video-title')) || a.getAttribute('title') ||
+        img?.getAttribute('title') || img?.getAttribute('alt') || Park.html.text(a);
+      const cover = ['data-src', 'data-original', 'data-lazy-src', 'src']
+        .map(key => Park.url.parse(img?.getAttribute(key), this.BASE)?.href).find(Boolean);
       // 插入的推广卡会复用真实影片链接，但封面属于另一影片；必须在去重前排除。
       const videoId = /playvthumb_(\d+)/.exec(c.querySelector('[id^="playvthumb_"]')?.getAttribute('id') || '')?.[1];
       const coverId = /\/thumb\/(\d+)\./.exec(cover || '')?.[1];
       if (videoId && coverId && videoId !== coverId) continue;
-      if (!m || !title || !/^https:\/\//.test(cover || '') || seen.has(m[1])) continue;
-      seen.add(m[1]); items.push({id: m[1], title, cover, coverAspect: 16/9, duration: Park.html.text(c.querySelector('.duration'))});
+      if (!title?.trim() || !cover) continue;
+      seen.add(id); items.push({id, title, cover, coverAspect: 16/9, duration: Park.html.text(c.querySelector('.duration'))});
     }
     return items;
   },
   async listing(url, req, kind) {
-    const page = Math.max(1, Math.floor(Number(req.page) || 1));
-    if (req.cursor && kind === 'feed') {
-      const a = new URL(url), b = new URL(this.pageUrl(req.cursor, kind));
-      for (const key of ['category', 'm']) if (a.searchParams.get(key) !== b.searchParams.get(key)) throw Park.error('CONFIG', '分页链接无效');
+    const page = Math.max(1, Math.floor(Number(req.page) || 1)), base = new URL(url);
+    // Rebuild the URL from the validated query; never navigate to a supplied cursor.
+    const target = new URL(url);
+    if (page > 1) target.searchParams.set('page', String(page));
+    if (req.cursor) {
+      const next = Park.url.site(this, req.cursor, this.BASE);
+      if (!this.sameListing(next, base, kind) || next.searchParams.get('page') !== String(page))
+        throw Park.error('CONFIG', '分页链接无效');
     }
-    url = this.pageUrl(req.cursor || url, kind);
-    if (!req.cursor && page > 1) { const u = new URL(url); u.searchParams.set('page', page); url = u.href; }
-    const {doc, url: finalUrl} = await this.getPage(url);
+    const {doc, url: finalUrl} = await this.getPage(target.href);
+    const actual = new URL(finalUrl);
+    if (/\/login(?:\.php)?\/?$/i.test(actual.pathname)) throw Park.error('LOGIN_REQUIRED', '需要登录');
+    if (!this.sameListing(actual, base, kind) || Number(actual.searchParams.get('page') || 1) !== page)
+      throw Park.error('PARSE', '视频列表地址无效');
+    const items = this.cards(doc);
+    if (!items.length) {
+      const text = Park.html.text(doc.querySelector('body'));
+      if (/搜索.{0,12}(?:太快|频繁|頻繁)|请稍后再试|too many requests|try again later/i.test(text))
+        throw Park.error('BLOCKED', '请求过于频繁，请稍后重试');
+      if (/请先登[录陆]|請先登入|please (?:log|sign) in to search/i.test(text))
+        throw Park.error('LOGIN_REQUIRED', '需要登录');
+      if (kind === 'search' && /没有(?:找到|搜索到|搜到|相关视频|结果)|沒有(?:找到|搜尋到|相關影片|結果)|未找到|无搜索结果|no (?:matching )?(?:videos|results) (?:were )?found|(?:找到|共)\s*0\s*(?:个|条|部)/i.test(text))
+        return {items, page, hasNext: false};
+      throw Park.error('PARSE', '站点返回了无效结果');
+    }
     let cursor;
     for (const a of doc.querySelectorAll('a[href]')) {
-      const u = new URL(a.getAttribute('href'), finalUrl);
-      if (this.siteUrl(u) && u.pathname === new URL(url).pathname && Number(u.searchParams.get('page')) === page + 1) { cursor = this.pageUrl(u.href, kind); break; }
+      const u = Park.url.site(this, a.getAttribute('href'), finalUrl);
+      if (!u || !this.siteUrl(u) || u.pathname !== base.pathname || u.searchParams.get('page') !== String(page + 1)) continue;
+      if (this.sameListing(u, base, kind) || [...u.searchParams.keys()].every(k => k === 'page')) {
+        target.searchParams.set('page', String(page + 1));
+        cursor = target.href;
+        break;
+      }
     }
-    return {items: this.cards(doc), page, hasNext: !!cursor, cursor};
+    return {items, page, hasNext: !!cursor, cursor};
   },
   async feed(key, req) {
     if (key === 'categories') {
       const value = String(req.options?.category || 'category=rf&viewtype=basic');
-      if (!/^category=(?:ori|hot|top|long|longer|tf|rf|hd|md|mf)&viewtype=basic(?:&m=-1)?$/.test(value)) throw Park.error('CONFIG', '分类无效');
+      if (!/^category=(?:ori|hot|top|long|longer|tf|rf|hd|md|mf)&viewtype=basic(?:&m=-1)?$/.test(value)) throw Park.error('CONFIG', '筛选参数无效');
       return this.listing(this.BASE + '/v.php?' + value, req, 'feed');
     }
     if (key !== 'recommend') throw Park.error('CONFIG', '未知视频列表');

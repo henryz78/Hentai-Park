@@ -6,7 +6,7 @@
 
 Windows 原生客户端位于 `clients/windows`，采用 **.NET 10（C#）+ Windows App SDK（WinUI 3）** 单解决方案模块化架构，不修改根仓库 Flutter/Android 构建链。
 
-- 工具链：.NET SDK 10.0+、Windows 10 SDK（10.0.19041.0+）、Node.js 22+（用于契约生成与资产同步）、Rust、Python、目标架构的 MSVC C++ 工具、Microsoft Edge WebView2 Evergreen Runtime。生成安装程序还需要 Inno Setup 6。
+- 工具链：.NET SDK 10.0+、Windows 10 SDK（10.0.19041.0+）、Node.js 24（至少 24.22.3）、pnpm 10.33.2（用于契约生成与资产同步）、Rust、Python、目标架构的 MSVC C++ 工具、Microsoft Edge WebView2 Evergreen Runtime。生成安装程序还需要 Inno Setup 6。
 - Windows 按不区分大小写的文件名规则检查插件标识，防止不同站点共用 Cookie 文件。安装时保留已卸载站点的标识归属。加载旧注册表时跳过有歧义的第三方记录，并保留原文件。
 - 唯一共享事实源：`assets/public-contract.json`、`assets/runtime/park_runtime.js`、`assets/sources/*.js`、`assets/i18n/*.json`、`assets/tag_translations/`、`assets/worldbook_terms/` 与根 `pubspec.yaml` 版本号。`clients/windows/assets/` 为构建期同步副本，已在 `.gitignore` 中忽略，不纳入版本控制。
 
@@ -25,6 +25,7 @@ Windows 原生客户端位于 `clients/windows`，采用 **.NET 10（C#）+ Wind
 在仓库根目录执行以下命令（PowerShell）：
 
 ```powershell
+pnpm --dir clients/web --filter '@hentai-park/source-runner...' install --frozen-lockfile
 node 'clients/windows/scripts/sync-assets.mjs'
 node 'clients/windows/scripts/check-localizations.mjs'
 dotnet build 'clients/windows/src/Park.App/Park.App.csproj' -c Release
@@ -54,7 +55,7 @@ node 'clients/windows/scripts/package-release.mjs' package x64
 
 - **插件沙箱与多 Profile 隔离：** 每个插件运行于独立的离屏 InPrivate WebView2 实例与虚拟来源 `https://<source>.source.park.invalid/`，启用 `default-src 'none'` CSP 并拦截全部浏览器网络请求，仅通过受控 `postMessage` 访问归属锁定的 `Park.__native` 桥。站点人工验证和网页视频分别使用一次性无痕 Profile，在线游戏使用加载前强校验名称的 `park_game_<sha256>` 持久 Profile。
 - **站点验证：** WinUI 的目录与详情请求经过插件桥和托管 HTTP 客户端。需要交互时由用户操作原站页面，见[人工验证与读取恢复](#人工验证与读取恢复)。
-- **网络、媒体代理与隐私：** 原生请求与 `127.0.0.1` 随机令牌媒体代理均强制校验公网 DNS 地址与原域名 TLS 证书。系统 DNS、Fake-IP、应用内代理及可选的备用 DNS 遵循[原生网络规则](../DEVELOPMENT.md#页面与媒体资源)。直接输入的 IP 不享受 fake-ip 例外，跨源重定向自动剥离认证头且停止注入源 Cookie。酒馆 API 密钥经 Windows DPAPI 加密保存；防截屏使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`；自动诊断严格执行字段与文案键白名单。
+- **网络、媒体代理与隐私：** Windows 客户端统一跟随系统代理，不提供应用内代理设置。启动和恢复设置时移除旧版代理字段。站点请求按目标来源查询 .NET 默认 HTTP/HTTPS 代理和绕过规则，WebView2 使用系统默认网络设置。原生播放、录制、视频下载和模型请求按实际目标查询系统代理，线路切换后重新选路。站点连接校验公网地址，通过代理时向代理提交已校验的 IP，并保留原域名的 TLS 证书校验。系统 DNS、Fake-IP 及可选的备用 DNS 遵循[原生网络规则](../DEVELOPMENT.md#页面与媒体资源)。直接输入的 IP 不享受 fake-ip 例外，跨源重定向自动剥离认证头且停止注入源 Cookie。酒馆 API 密钥经 Windows DPAPI 加密保存；防截屏使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`；自动诊断严格执行字段与文案键白名单。
 - 站点管理可从用户指定的 HTTPS 清单选装第三方插件并检查已装插件的更新。安装时检查脚本标识、版本和最低客户端版本。仅从原清单更新同名插件，批量卸载前列出受影响的第三方站点。
 - **数据与备份互通：** 默认数据位于 `%LOCALAPPDATA%\HentaiPark`（可执行文件同级存在 `portable.flag` 时使用 `./data`）。`park.db` 与 `.parkbak`（`version: 1`）保持与 Android 双向兼容合并；跨平台未知设置键原样保留，本机导出目录登记 `export_directories.json` 不进入备份。
 
@@ -97,6 +98,8 @@ Windows 站内搜索框支持插件声明的 `searchSuggestions`。在线联想�
 
 从发现页选择图片和服务后，WinUI 在内存中解码并重编码为不超过 1,800,000 字节的 PNG。点击开始反搜才调用所选插件。共享核心校验候选格式，展开时读取缓存候选或调用同一插件的续载方法。
 
+协议上传后，如果结果需要脚本加载，插件可以用同源的浏览器 GET 读取结果文档。反搜调用中的 `document: true` 会使用离屏无痕 WebView2，仅读入该插件分区中适用于目标来源的 Cookie。可用 `resultSelector` 等待候选元素。此时宿主禁止再次上传，也不打开原站窗口。
+
 返回浏览器上传声明的服务使用单次独立的无痕 WebView2 会话。宿主只向声明域内的 HTTPS 上传地址提交这份 PNG，禁止插件注入脚本、跨域外跳与重新提交。结果地址、参数和选择器满足声明后，将最多 4 MiB 的文档交回同版插件解析。取消查询、清除会话或关闭窗口会终止读取。若原站要求额外验证，本次反搜可能无法完成。
 
 每次插件调用为 HTTP 桥传入独立的调用标识。换图、换服务、取消或离开页面会撤销该次查询并丢弃晚到结果。清除某个源的会话会撤销该源在途的旧请求，其他源可以继续读取；Cookie 文件按变更顺序写入。
@@ -105,7 +108,7 @@ Windows 站内搜索框支持插件声明的 `searchSuggestions`。在线联想�
 
 ## 视频播放
 
-打开原生视频时，WebView2 从同一插件实例取出运行时清单和一次 `videos` 调用的返回值。Park.Native 把两者、站点标识、代理和系统信任根交给核心。核心校验授权域和请求头，选择线路，为系统播放器提供只在回环生效的会话地址。长 TS 点播按窗转封装为 fMP4。退出播放页会撤销回环地址并取消在途传输，画中画转交沿用原播放会话。
+打开原生视频时，WebView2 从同一插件实例取出运行时清单和一次 `videos` 调用的返回值。Park.Native 把两者、站点标识、系统代理解析回调和系统信任根交给核心。核心校验授权域和请求头，选择线路，为系统播放器提供只在回环生效的会话地址。长 TS 点播按窗转封装为 fMP4。退出播放页会撤销回环地址并取消在途传输，画中画转交沿用原播放会话。
 
 ## 既有数据目录
 

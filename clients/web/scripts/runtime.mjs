@@ -316,6 +316,12 @@ export async function createRuntime(config = {}) {
       const application = isApplicationRoute(pathname);
       const body = webAssets.get(application ? 'index.html' : normalizedRel);
       if (!body) {
+        const navigation = request.headers['sec-fetch-mode'] === 'navigate' ||
+          (!request.headers['sec-fetch-mode'] && request.headers.accept?.includes('text/html'));
+        if (navigation && !extname(file) && !/^\/(?:api|assets)(?:\/|$)/.test(pathname)) {
+          return reply.code(404).type('text/html; charset=utf-8').header('cache-control', 'no-store')
+            .send(webAssets.get('index.html'));
+        }
         return reply.code(404).send({ error: { code: 'NOT_FOUND', requestId: request.id } });
       }
       const uncached =

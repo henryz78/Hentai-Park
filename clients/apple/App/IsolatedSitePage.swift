@@ -9,7 +9,6 @@ import WebKit
 #endif
 
 @MainActor struct IsolatedSitePage: PlatformWebView {
-  @Environment(\.siteProxyAddress) private var proxyAddress
   let policy: SitePagePolicy
   var originalSite: String? = nil
   var verification: VerificationWindow? = nil
@@ -24,7 +23,7 @@ import WebKit
     }
   }
   #if os(iOS)
-    func makeUIView(context: Context) -> WKWebView { context.coordinator.open(proxyAddress: proxyAddress) }
+    func makeUIView(context: Context) -> WKWebView { context.coordinator.open() }
     func updateUIView(_ view: WKWebView, context: Context) {
       context.coordinator.setSuspended(suspended, view)
     }
@@ -32,7 +31,7 @@ import WebKit
       coordinator.close(view)
     }
   #else
-    func makeNSView(context: Context) -> WKWebView { context.coordinator.open(proxyAddress: proxyAddress) }
+    func makeNSView(context: Context) -> WKWebView { context.coordinator.open() }
     func updateNSView(_ view: WKWebView, context: Context) {
       context.coordinator.setSuspended(suspended, view)
     }
@@ -65,7 +64,7 @@ import WebKit
       self.controls = controls
       self.state = state
     }
-    func open(proxyAddress: String) -> WKWebView {
+    func open() -> WKWebView {
       let config = WKWebViewConfiguration()
       if case .game(let game) = policy, #available(iOS 17, macOS 14, *),
         let id = game.websiteDataIdentifier
@@ -77,13 +76,6 @@ import WebKit
       } else {
         config.websiteDataStore = .nonPersistent()
       }
-      if case .verification = policy {
-        guard let proxy = SiteBrowserProxy(proxyAddress) else {
-          Task { @MainActor in if active { state(false, true) } }
-          return WKWebView(frame: .zero, configuration: config)
-        }
-        proxy.apply(to: config)
-      }
       #if os(iOS)
         config.allowsInlineMediaPlayback = true
       #endif
@@ -93,6 +85,13 @@ import WebKit
       view.navigationDelegate = self
       Task { await prepare(view) }
       return view
+    }
+    private func isGameResource(_ address: String, on origin: URL) -> Bool {
+      guard let resource = URL(string: address), resource.scheme == "https" else { return false }
+      guard resource.user == nil, resource.password == nil else { return false }
+      guard let host = origin.host, resource.host == host else { return false }
+      let port: Int = resource.port ?? 443
+      return port == (origin.port ?? 443)
     }
     private func prepare(_ view: WKWebView) async {
       guard active else { return }
@@ -128,7 +127,26 @@ import WebKit
         view.configuration.userContentController.add(compiled)
         let request = try await verification?.prepare(view, url: url) ?? URLRequest(url: url)
         guard active else { return }
-        view.load(request)
+        if case .game(let game) = policy, let player = game.player() {
+          let movie = game.movie()
+          guard isGameResource(player, on: url), isGameResource(movie, on: url),
+            game.allowsResource(address: player), game.allowsResource(address: movie)
+          else { throw SiteReadError.malformed }
+          let data = try JSONEncoder().encode([player, movie])
+          let args = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")
+          view.loadHTMLString("""
+            <!doctype html><meta name="viewport" content="width=device-width">
+            <style>html,body,ruffle-player{margin:0;width:100%;height:100%;overflow:hidden}</style>
+            <body><script>
+            const [src,movie]=\(args);
+            window.RufflePlayer={config:{polyfills:false,allowScriptAccess:false,openUrlMode:"deny"}};
+            const script=document.createElement("script");
+            script.onload=async()=>{const player=window.RufflePlayer.newest().createPlayer();
+              document.body.replaceChildren(player);await player.load(movie);player.focus()};
+            script.src=src;document.head.appendChild(script);
+            </script>
+            """, baseURL: url)
+        } else { view.load(request) }
       } catch { if active { state(false, true) } }
     }
     func close(_ view: WKWebView) {
@@ -159,6 +177,15 @@ import WebKit
       if !response.isForMainFrame, response.response.url?.absoluteString == "about:blank",
         policy.permits(response.response.url, subframe: true)
       {
+        decisionHandler(.allow)
+        return
+      }
+      if response.isForMainFrame, !(response.response is HTTPURLResponse),
+        case .game(let game) = policy, game.player() != nil,
+        let url = policy.url, response.response.url == url, policy.permits(url),
+        response.response.mimeType == "text/html", response.canShowMIMEType
+      {
+        // The local Ruffle wrapper has no HTTP status.
         decisionHandler(.allow)
         return
       }

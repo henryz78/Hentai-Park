@@ -54,6 +54,33 @@ public sealed class MainWindow : Window
     private WorkspaceTab _activeTab = null!;
 
     private Grid _rootGrid = null!;
+    private readonly WorkspacePanel _workspace = new();
+
+    // Leave the native title bar and its caption hit rectangles in window coordinates.
+    private sealed class WorkspacePanel : Panel
+    {
+        private readonly ScaleTransform transform = new();
+
+        public void ApplyScale()
+        {
+            transform.ScaleX = transform.ScaleY = AppSettings.Instance.DesktopScale / 100.0;
+            Children[0].RenderTransform = transform;
+            InvalidateMeasure();
+        }
+
+        protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size size)
+        {
+            var child = Children[0];
+            child.Measure(new(size.Width / transform.ScaleX, size.Height / transform.ScaleY));
+            return new(child.DesiredSize.Width * transform.ScaleX, child.DesiredSize.Height * transform.ScaleY);
+        }
+
+        protected override Windows.Foundation.Size ArrangeOverride(Windows.Foundation.Size size)
+        {
+            Children[0].Arrange(new(0, 0, size.Width / transform.ScaleX, size.Height / transform.ScaleY));
+            return size;
+        }
+    }
     private Grid _titleBarDragRegion = null!;
     private Button _backButton = null!;
     private Button _forwardButton = null!;
@@ -227,6 +254,38 @@ public sealed class MainWindow : Window
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
+        _rootGrid.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+        void ScaleShortcut(VirtualKey key, int step, VirtualKeyModifiers modifiers = VirtualKeyModifiers.Control)
+        {
+            var shortcut = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
+            shortcut.Invoked += (_, e) =>
+            {
+                if (IsGated || CurrentActiveView is ReaderSurface) return;
+                e.Handled = true;
+                AppSettings.Instance.DesktopScale = step == 0 ? 100 : AppSettings.Instance.DesktopScale + step;
+            };
+            _rootGrid.KeyboardAccelerators.Add(shortcut);
+        }
+        ScaleShortcut((VirtualKey)0xBB, 5); // OEM plus
+        ScaleShortcut((VirtualKey)0xBB, 5, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift);
+        ScaleShortcut((VirtualKey)0xBD, -5); // OEM minus
+        ScaleShortcut(VirtualKey.Add, 5);
+        ScaleShortcut(VirtualKey.Subtract, -5);
+        ScaleShortcut(VirtualKey.Number0, 0);
+        ScaleShortcut(VirtualKey.NumberPad0, 0);
+        int scaleWheel = 0;
+        _workspace.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (IsGated || CurrentActiveView is ReaderSurface || e.KeyModifiers != VirtualKeyModifiers.Control) return;
+            var props = e.GetCurrentPoint(_workspace).Properties;
+            if (props.IsHorizontalMouseWheel) return;
+            e.Handled = true;
+            scaleWheel += props.MouseWheelDelta;
+            if (Math.Abs(scaleWheel) < 120) return;
+            AppSettings.Instance.DesktopScale += 5 * (scaleWheel / 120);
+            scaleWheel %= 120;
+        }), true);
+
         // Global Ctrl+K, Alt+Left, Alt+Right, Ctrl+W keyboard accelerators
         var ctrlK = new KeyboardAccelerator { Key = VirtualKey.K, Modifiers = VirtualKeyModifiers.Control };
         ctrlK.Invoked += (_, e) =>
@@ -309,15 +368,16 @@ public sealed class MainWindow : Window
             _tabs.Add(primaryTab);
             _activeTab = primaryTab;
 
-            Grid.SetRow(_primaryStageHost, 1);
-            _rootGrid.Children.Add(_primaryStageHost);
+            _workspace.Children.Add(_primaryStageHost);
         }
         else
         {
             _navView = BuildNavigationView(c);
-            Grid.SetRow(_navView, 1);
-            _rootGrid.Children.Add(_navView);
+            _workspace.Children.Add(_navView);
         }
+        _workspace.ApplyScale();
+        Grid.SetRow(_workspace, 1);
+        _rootGrid.Children.Add(_workspace);
 
         // Non-blocking Toast / InfoBar host (above workspace, below lock/onboarding overlays)
         _toastHost = new Border
@@ -1267,6 +1327,7 @@ public sealed class MainWindow : Window
             if (_incognitoPill is not null)
                 _incognitoPill.Visibility = AppSettings.Instance.Incognito ? Visibility.Visible : Visibility.Collapsed;
 
+            if (key == "desktopScale") _workspace.ApplyScale();
             if (key is "secureScreen" or "appLock")
                 ApplySecurityAndTheme();
             if (key == "appLock" && !AppSettings.Instance.AppLock) SetLocked(false);

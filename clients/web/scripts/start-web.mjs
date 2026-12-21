@@ -8,8 +8,9 @@ function fatal() {
 process.once('uncaughtException', fatal);
 process.once('unhandledRejection', fatal);
 
-function startFailed(code) {
+function startFailed(code, detail) {
   writeSync(2, `event=runtime.startFailed code=${code}\n`);
+  if (detail) writeSync(2, `${detail}\n`);
   process.exitCode = 1;
 }
 
@@ -20,7 +21,7 @@ async function start() {
   try {
     runtime = await createRuntime();
   } catch (error) {
-    if (error instanceof SessionConfigError) return startFailed(error.code);
+    if (error instanceof SessionConfigError) return startFailed(error.code, error.detail);
     throw error;
   }
   let address;

@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected as semanticsSelected
@@ -21,6 +22,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -42,6 +44,7 @@ import org.json.JSONObject
 import uniffi.park_ffi.*
 import java.io.IOException
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 @Composable
 internal fun OnlinePicture(images:SourceImages?,url:String,title:String,prefs:ReaderPreferences,cover:Boolean=false,sourceBlurred:Boolean=false,
@@ -107,6 +110,13 @@ internal fun LoadedCover(bitmap: Bitmap, title: String, prefs: ReaderPreferences
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }) {
             CoverPicture(bitmap, title, blur)
         }
+    }
+}
+
+@Composable
+internal fun DetailLoading() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(Modifier.size(36.dp), strokeWidth = 3.dp)
     }
 }
 
@@ -183,7 +193,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
                     error="内容不存在或已被删除"
                     return@LaunchedEffect
                 }
-                val found = readSubscriptionPost(siteReader,context,prefs.proxy,source,target,id)
+                val found = readSubscriptionPost(siteReader,context,source,target,id)
                 if (found == null) {
                     error="内容不存在或已被删除"
                     return@LaunchedEffect
@@ -192,7 +202,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
             } else if(!metadata && preview?.optString("presentation")=="post" && preview.has("downloadScope")) {
                 preview.postDetail(preview.getJSONObject("downloadScope"))
             } else {
-                val raw = siteReader.read(context,prefs.proxy) { s, r ->
+                val raw = siteReader.read(context) { s, r ->
                     s.browse(source, if(metadata) BrowseMethod.METADATA_DETAIL else BrowseMethod.DETAIL, args.toString(), r)
                 }
                 withContext(Dispatchers.Default) { JSONObject(raw) }
@@ -267,12 +277,12 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
     val detailPadding = PaddingValues(start=16.dp,end=16.dp,top=if(phoneLayout) 12.dp else 16.dp,bottom=16.dp)
     val item=detail ?: run {
         if (preview != null && coverOrigin != null) {
-            Box(Modifier.padding(detailPadding)) {
+            Box(Modifier.fillMaxWidth().wrapContentWidth().widthIn(max = 1040.dp).padding(detailPadding)) {
                 DetailOverview(preview, null, site, images, prefs, false, openSite, coverOrigin) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
-        } else CircularProgressIndicator()
+        } else DetailLoading()
         return
     }
     val title=item.optString("title")
@@ -412,7 +422,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
             subscribing=true
             scope.launch {
                 val message=try {
-                    val added=sourceCall(context,prefs.proxy){s,r->s.saveSubscription(store,null,source,"work",id,title,r)}
+                    val added=sourceCall(context){s,r->s.saveSubscription(store,null,source,"work",id,title,r)}
                     scheduleSubscriptionCheck(context)
                     if(added) "已添加更新订阅" else "该订阅目标已存在"
                 } catch(e:CancellationException){throw e}
@@ -425,7 +435,12 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
         }
         PageTranslationAction(prefs,translationOverride,true) { translationOverride=it }
     }
-    LazyColumn(state=list,contentPadding=detailPadding,verticalArrangement=Arrangement.spacedBy(12.dp)){
+    LazyColumn(
+        state = list,
+        modifier = Modifier.fillMaxWidth().wrapContentWidth().widthIn(max = 1040.dp),
+        contentPadding = detailPadding,
+        verticalArrangement = Arrangement.spacedBy(ParkGap.m),
+    ) {
         item { DetailOverview(item,preview,site,images,prefs,translating,openSite,coverOrigin) {
         if (hasResources) {
             Button(onClick = {
@@ -692,7 +707,7 @@ private fun LoadRelatedPage(
         try {
             val options = JSONObject().put("page", page).put("cursor", state.cursor)
             val args = JSONArray().put(workId).put(options).toString()
-            val result = JSONObject(reader.read(context, prefs.proxy) { service, request ->
+            val result = JSONObject(reader.read(context) { service, request ->
                 service.browse(source, BrowseMethod.RELATED, args, request)
             })
             val previous = if (result.optBoolean("reset")) emptyList()
@@ -746,10 +761,10 @@ internal fun PostPicture(source:String,images:SourceImages?,block:JSONObject,tit
     var attempt by remember(source,block){mutableIntStateOf(0)}
     var bitmap by remember(source,block){mutableStateOf<Bitmap?>(null)}
     var failure by remember(source,block){mutableStateOf<String?>(null)}
-    LaunchedEffect(source,block,prefs.proxy,attempt){
+    LaunchedEffect(source,block,attempt){
         failure=null
         try {
-            bitmap=sourceCall(context,prefs.proxy){s,r->s.postImage(source,resource.toString(),r).use{readPreviewBitmap(it.path(),null) ?: throw IOException()}}
+            bitmap=sourceCall(context){s,r->s.postImage(source,resource.toString(),r).use{readPreviewBitmap(it.path(),null) ?: throw IOException()}}
         } catch(e:CancellationException){throw e}
         catch(e:Exception){failure=sourceMessage(e)}
     }
@@ -769,13 +784,59 @@ private fun ArticleVideo(source:String,work:String,block:JSONObject,page:Int,pre
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val player=remember{createParkPlayer(context)}
+    val audio=remember(context){context.getSystemService(android.media.AudioManager::class.java)}
+    val stream=android.media.AudioManager.STREAM_MUSIC
+    fun currentVolume()=audio.getStreamVolume(stream).toFloat()/audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+    fun changeVolume(level:Float) {
+        val max=audio.getStreamMaxVolume(stream)
+        runCatching { audio.setStreamVolume(stream,Math.round(level.coerceIn(0f,1f)*max),0) }
+    }
+    val window=remember(context){context.activity()?.window}
+    val initialBrightness=remember{window?.attributes?.screenBrightness ?: -1f}
+    var requestedBrightness by remember{mutableStateOf<Float?>(null)}
+    fun currentBrightness():Float=window?.attributes?.screenBrightness?.takeIf{it>=0}
+        ?: (android.provider.Settings.System.getInt(context.contentResolver,android.provider.Settings.System.SCREEN_BRIGHTNESS,128)/255f)
+    fun applyBrightness(level:Float) {
+        requestedBrightness=level
+        window?.let { w -> w.attributes=w.attributes.apply { screenBrightness=level } }
+    }
     var failed by remember{mutableStateOf(false)}
     var retry by remember{mutableIntStateOf(0)}
+    var controlsVisible by remember{mutableStateOf(true)}
+    var positionMs by remember{mutableLongStateOf(0L)}
+    var durationMs by remember{mutableLongStateOf(0L)}
+    var playing by remember{mutableStateOf(false)}
+    var ended by remember{mutableStateOf(false)}
+    var scrubbing by remember{mutableStateOf<Float?>(null)}
+    val gestureHint = rememberGestureHint()
+    fun togglePlay() {
+        if (player.playbackState==Player.STATE_ENDED) {
+            player.seekTo(0)
+            player.play()
+        } else if (player.playWhenReady) player.pause() else player.play()
+    }
     DisposableEffect(player,lifecycle){
-        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_PAUSE)player.pause()}
+        val observer=LifecycleEventObserver{_,event->when(event){
+            Lifecycle.Event.ON_PAUSE -> player.pause()
+            Lifecycle.Event.ON_STOP -> window?.let { w -> w.attributes=w.attributes.apply { screenBrightness=initialBrightness } }
+            Lifecycle.Event.ON_START -> requestedBrightness?.let { level -> window?.let { w -> w.attributes=w.attributes.apply { screenBrightness=level } } }
+            else -> Unit
+        }}
         val listener=object:Player.Listener{override fun onPlayerError(error:PlaybackException){failed=true}}
         player.addListener(listener);lifecycle.addObserver(observer)
-        onDispose{lifecycle.removeObserver(observer);player.removeListener(listener);player.release()}
+        onDispose{
+            lifecycle.removeObserver(observer);player.removeListener(listener);player.release()
+            window?.let { w -> w.attributes=w.attributes.apply { screenBrightness=initialBrightness } }
+        }
+    }
+    LaunchedEffect(player){
+        while(true){
+            positionMs=player.currentPosition.coerceAtLeast(0L)
+            durationMs=player.duration.takeIf{it>0} ?: 0L
+            playing=player.playWhenReady
+            ended=player.playbackState==Player.STATE_ENDED
+            delay(250)
+        }
     }
     LaunchedEffect(source,work,episode,retry){
         val request=Request()
@@ -786,7 +847,7 @@ private fun ArticleVideo(source:String,work:String,block:JSONObject,page:Int,pre
             val local=withContext(Dispatchers.IO){
                 val attachment=JSONObject(block.toString())
                 if(!attachment.has("episodeId") && !attachment.has("resource") && attachment.optString("url").isBlank()) attachment.put("episodeId",episode)
-                session=AndroidSources.get(context,prefs.proxy).openPostVideo(source,work,episode,attachment.toString(),request)
+                session=AndroidSources.get(context).openPostVideo(source,work,episode,attachment.toString(),request)
                 requireNotNull(session).location()
             }
             player.awaitVideoSurface()
@@ -798,7 +859,49 @@ private fun ArticleVideo(source:String,work:String,block:JSONObject,page:Int,pre
         finally{withContext(NonCancellable){watcher.cancelAndJoin();session?.close();request.close()}}
     }
     if(failed)Failure("媒体播放失败",prefs::tr){retry++}
-    else AndroidView(factory={PlayerView(it).apply{this.player=player}},modifier=Modifier.fillMaxSize())
+    else Box(Modifier.fillMaxSize()) {
+        AndroidView(factory={
+            PlayerView(it).apply { useController=false }
+        }, update={ it.player=player }, onRelease={ it.player=null }, modifier=Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().videoGestures(
+            player, prefs,
+            horizontalSeek = false,
+            getBrightness = ::currentBrightness,
+            setBrightness = ::applyBrightness,
+            getVolume = ::currentVolume,
+            setVolume = ::changeVolume,
+            onToggleControls = { controlsVisible = !controlsVisible },
+            onTogglePlay = { togglePlay() },
+            onHint = { gestureHint.value = it },
+        ))
+        GestureHintOverlay(gestureHint.value, prefs, Modifier.fillMaxSize())
+        if (controlsVisible) {
+            Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Color.Black.copy(alpha=.7f))
+                    .navigationBarsPadding()
+                    .padding(horizontal=12.dp,vertical=6.dp),
+                verticalAlignment=Alignment.CenterVertically,
+            ) {
+                TextButton(onClick={togglePlay()}) {
+                    Text(prefs.tr(if(playing && !ended)"暂停" else "播放"),color=Color.White)
+                }
+                val displayFraction=scrubbing ?: if(durationMs>0)(positionMs.toFloat()/durationMs).coerceIn(0f,1f) else 0f
+                val displayMs=(displayFraction*durationMs).roundToLong().coerceIn(0L,durationMs)
+                Text(videoTime(displayMs),color=Color.White,style=MaterialTheme.typography.labelMedium)
+                Slider(value=displayFraction,modifier=Modifier.weight(1f).padding(horizontal=4.dp),
+                    onValueChange={scrubbing=it},onValueChangeFinished={
+                        scrubbing?.let { value ->
+                            val target=(value*durationMs).toLong().coerceIn(0L,durationMs)
+                            positionMs=target
+                            player.seekTo(target)
+                        }
+                        scrubbing=null
+                    })
+                Text(videoTime(durationMs),color=Color.White.copy(alpha=.7f),style=MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
 }
 
 @Composable
@@ -807,12 +910,12 @@ private fun SingleComicPage(store:ProgressStore,prefs:ReaderPreferences,key:Chap
     var attempt by remember(key){mutableIntStateOf(0)}
     var image by remember(key){mutableStateOf<Bitmap?>(null)}
     var error by remember(key){mutableStateOf<String?>(null)}
-    LaunchedEffect(key,attempt,prefs.proxy){
+    LaunchedEffect(key,attempt){
         error=null
         try {
             image=nativeRequest { request->
                 val pages=try {store.chapterImages(key,context.cacheDir.path)}
-                    catch(_:StorageException.UnavailableDownload){AndroidSources.get(context,prefs.proxy).comicChapter(store,key,request)}
+                    catch(_:StorageException.UnavailableDownload){AndroidSources.get(context).comicChapter(store,key,request)}
                 pages.use {decode(it,0,false,request)}
             }
         } catch(e:CancellationException){throw e}

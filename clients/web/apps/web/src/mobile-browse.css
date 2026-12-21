@@ -1,0 +1,234 @@
+@layer components {
+  .app-shell .mobile-browse-only { display: none; }
+
+  @media (max-width: 839px) {
+    /* Fold the drawer trigger into the page toolbar only when the title is available. */
+    .app-shell[data-browse] .content { width: calc(100% - 32px); padding-top: 8px; }
+    .app-shell[data-browse="home"] { --toolbar-start: 10px; }
+    .app-shell[data-browse] .main-column:has(.discovery-filters, .source-toolbar, .work-overview):not(:has(.skip-link + :not(#page-content), [data-short-video])) .topbar {
+      display: flex;
+      position: relative;
+      inset: auto;
+      margin-block: 8px -48px;
+      margin-inline: var(--toolbar-start, auto) 10px;
+      width: 44px;
+      height: 48px;
+      min-height: 48px;
+      padding: 0;
+      background: transparent;
+      border: none;
+      box-shadow: none;
+      backdrop-filter: none;
+      z-index: 2;
+    }
+    .app-shell[data-browse] .main-column:has(.discovery-filters, .source-toolbar, .work-overview):not(:has(.skip-link + :not(#page-content), [data-short-video]))
+      .topbar :is(.breadcrumbs, .top-actions) { display: none; }
+    .app-shell :is(.page-header, .source-quick-actions, .work-overview-content, .source-heading) .mobile-browse-only,
+    .app-shell .domain-nav a.mobile-browse-only {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .app-shell[data-browse="home"] .page-header:has(+ .discovery-filters) { padding-inline-start: 46px; }
+    .app-shell:is([data-browse="domain"], [data-browse="source"], [data-browse="work"]) .desktop-back {
+      margin: 0;
+      width: 44px;
+      position: relative;
+      z-index: 1;
+    }
+    .app-shell:is([data-browse="domain"], [data-browse="source"], [data-browse="work"]) .desktop-back a {
+      min-width: 44px;
+      min-height: 48px;
+      padding: 0;
+      justify-content: center;
+      gap: 0;
+      font-size: 0;
+      background: transparent;
+    }
+    .app-shell[data-browse="domain"] .desktop-back ~ .page-header,
+    .app-shell[data-browse="source"] .desktop-back ~ .source-toolbar {
+      margin-top: -48px;
+      padding-inline: 48px 44px;
+    }
+    .app-shell[data-browse] .topbar .mobile-menu { background: transparent; border: none; box-shadow: none; }
+    .app-shell[data-browse] .mobile-nav { background: var(--mobile-nav-surface); box-shadow: none; }
+    .app-shell[data-browse] .mobile-nav .nav-link { background: transparent; border: 0; box-shadow: none; }
+    .app-shell[data-browse] .mobile-nav .nav-icon { width: 58px; height: 30px; border-radius: 16px; }
+    .app-shell[data-browse] .mobile-nav .active .nav-icon { background: var(--control-soft); color: var(--control-accent); }
+    .app-shell[data-browse] .mobile-nav .active .nav-label { font-weight: 650; }
+    .app-shell .page-header:has(+ .discovery-filters), .app-shell .source-toolbar {
+      min-height: 48px;
+      margin-bottom: 4px;
+      gap: 4px;
+    }
+    .app-shell .page-header:has(+ .discovery-filters) h1, .app-shell .source-toolbar h1 { font-size: 18px; letter-spacing: 0; }
+    .app-shell .page-header:has(+ .discovery-filters) .page-header-actions { gap: 0; }
+    .app-shell .page-header:has(+ .discovery-filters) .page-header-actions > :is(.mobile-browse-only, .feature-entry),
+    .app-shell .source-toolbar :is(a, button):has(.mobile-browse-only) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0;
+      background: transparent;
+      border: 0;
+      color: var(--browse-text);
+      box-shadow: none;
+    }
+    .app-shell .page-header:has(+ .discovery-filters) .mobile-browse-only:is([aria-expanded="true"], [data-filtered="true"]) {
+      color: var(--control-accent);
+      background: var(--control-soft);
+    }
+    .app-shell .page-header:has(+ .discovery-filters) .feature-entry span,
+    .app-shell .source-toolbar .browse-action-label, .app-shell .work-overview .action-row .browse-action-label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    .app-shell .page-header:has(+ .discovery-filters:not([data-panel="tools"])) .page-header-actions > .chip,
+    .app-shell .discovery-filters:not([data-panel="tools"]), .app-shell .discovery-search[data-expanded="false"] { display: none; }
+    .app-shell .page-header:has(+ .discovery-filters[data-panel="tools"]) { align-items: start; }
+    .app-shell .page-header:has(+ .discovery-filters[data-panel="tools"]) h1 { padding-top: 9px; }
+    .app-shell .page-header:has(+ .discovery-filters[data-panel="tools"]) .page-header-actions {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 4px;
+    }
+    .app-shell .page-header:has(+ .discovery-filters) .chip { order: 1; max-width: 100%; white-space: normal; }
+    .app-shell .domain-nav:has(.all-sites-entry), .app-shell .source-toolbar ~ .feed-tabs {
+      gap: 0;
+      padding: 0;
+      margin: 0 0 6px;
+      border: 0;
+    }
+    .app-shell .domain-nav a, .app-shell .source-toolbar ~ .feed-tabs a {
+      min-height: 48px;
+      padding-inline: 12px;
+      font-size: 14px;
+    }
+    .app-shell .domain-nav .all-sites-entry {
+      order: 1;
+      position: sticky;
+      inset-inline-end: 0;
+      z-index: 1;
+      background: var(--mobile-canvas);
+      font-weight: 500;
+      padding-inline: 12px 2px;
+      max-width: 42%;
+      white-space: normal;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+    .app-shell .domain-nav .all-sites-entry span { display: none; }
+    .app-shell .domain-heading { padding: 0; border: 0; margin: 0; }
+    .app-shell .domain-heading h2 { font-size: 18px; }
+    .app-shell .domain-section { margin-block: 6px 18px; }
+    .app-shell .domain-section .source-shelves { margin-block: 0 14px; }
+    .app-shell .source-shelves .source-heading h2 { font-size: 14px; font-weight: 600; }
+    .app-shell .domain-section .source-shelves .content-shelf { margin-block: 0; }
+    .app-shell .source-shelves .shelf-track { gap: 8px; padding-inline: 0; padding-block: 2px 6px; }
+    .app-shell .source-shelves .shelf-portrait .shelf-item { flex-basis: min(148px, (100% - 16px) / 3); }
+    .app-shell .source-shelves .shelf-landscape .shelf-item { flex-basis: min(236px, (100% - 8px) / 2); }
+
+    /* Keep the search, view switch, filters and site menu within thumb reach. */
+    .app-shell .source-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 0; }
+    .app-shell .source-toolbar .page-header, .app-shell .source-toolbar .page-header-actions { display: contents; }
+    .app-shell .source-toolbar .page-header > div:first-child { flex: 1 1 min-content; min-width: 4rem; }
+    .app-shell .source-toolbar.long-source-title .page-header > div:first-child { flex-basis: 100%; }
+    .app-shell .source-toolbar.long-source-title h1 { padding-block: 10px 2px; }
+    [dir="rtl"] .app-shell[data-browse] .desktop-back svg { transform: scaleX(-1); }
+    .app-shell .source-toolbar .page-header p, .app-shell .source-toolbar .chip[aria-pressed="true"] { display: none; }
+    .app-shell .source-toolbar .source-quick-actions { gap: 0; margin: 0; margin-inline-start: auto; }
+    .app-shell[data-browse] :is(.source-shelves, .work-grid) .browse-card-subtitle:has(.mobile-browse-only) > .desktop-card-meta { display: none; }
+    .app-shell[data-browse] :is(.source-shelves, .work-grid) .browse-card-subtitle .mobile-browse-only { display: inline; }
+    .app-shell .source-toolbar .page-header-actions > button:last-child { order: 2; }
+    .app-shell .source-toolbar .page-header > div:first-child h1 {
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+      text-wrap: balance;
+    }
+    @media (max-width: 359px) {
+      .app-shell .source-toolbar h1 { font-size: 16px; }
+    }
+    .app-shell .domain-nav:has(.all-sites-entry) { scroll-padding-inline-end: 7rem; }
+    .app-shell .source-heading h2 > a { display: inline-flex; align-items: center; gap: 8px; }
+    .app-shell .source-heading .source-initial {
+      width: 24px;
+      height: 24px;
+      flex: none;
+      border-radius: 7px;
+      font-size: 12px;
+      background: var(--control-soft);
+      color: var(--control-accent);
+    }
+    .app-shell .source-toolbar ~ .feed-tabs a.active {
+      background: transparent;
+      color: var(--control-accent);
+      box-shadow: inset 0 -3px var(--control-accent);
+      border-radius: 0;
+    }
+    .app-shell[data-browse="source"] .work-grid:not(.list-view, .grid-landscape, [data-user-cols="true"]) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px 8px;
+    }
+    .app-shell[data-browse] :is(.source-shelves, .work-grid:not(.list-view)) .browse-card-title {
+      font-size: 13px;
+      font-weight: 550;
+    }
+    .app-shell[data-browse] :is(.source-shelves, .work-grid:not(.list-view)) .browse-card-body { padding-inline: 0; }
+    .app-shell[data-browse] :is(.source-shelves, .work-grid:not(.list-view)) .browse-cover-bottom-scrim {
+      justify-content: flex-end;
+      padding-block-start: 0;
+      background: transparent;
+    }
+    .app-shell[data-browse] :is(.source-shelves, .work-grid:not(.list-view)) .browse-cover-bottom-scrim span:first-child {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+    .app-shell[data-browse] :is(.source-shelves, .work-grid:not(.list-view)) .browse-cover-bottom-scrim span + span {
+      background: rgb(12 16 24 / 76%);
+      padding: 2px 5px;
+      border-radius: 6px;
+    }
+    .app-shell[data-browse] :is(.source-shelves, .work-grid:not(.list-view)) .browse-card-menu-btn {
+      inset-block-start: 0;
+      inset-inline-end: 0;
+      width: 44px !important;
+      height: 44px !important;
+      background: radial-gradient(circle, rgb(12 16 24 / 66%) 12px, transparent 13px) !important;
+    }
+
+    /* Primary reading action and compact secondary actions. */
+    .work-overview { margin-block-start: 12px; }
+    .work-overview .cover-kind { display: none; }
+    .app-shell .work-overview-content > .action-row { gap: 8px; }
+    .app-shell .work-overview .work-heading h1 { font-size: 1.22rem; line-height: 1.4; }
+    .app-shell .work-overview .work-heading { align-self: center; }
+    .app-shell .work-overview .collection-editor > .chip { min-height: 44px; }
+    .work-overview-content > .action-row > .primary-link { flex: 1; min-height: 48px; justify-content: center; }
+    .work-overview-content > .action-row > .secondary-link:has(.mobile-browse-only) {
+      display: inline-flex;
+      padding: 0;
+      min-height: 46px;
+      min-width: 46px;
+      justify-content: center;
+      border-radius: 50%;
+    }
+    .work-overview .secondary-link[aria-pressed="true"] svg { fill: currentColor; }
+    .work-heading .chapter-state a { color: inherit; }
+    .work-overview .collection-editor { margin: 0; }
+    .work-overview .collection-editor > .chip, .detail-summary > aside > .chip {
+      justify-self: start;
+      background: transparent;
+      color: var(--browse-muted);
+      padding-inline: 0;
+    }
+    .work-overview ~ .detail-body { margin-top: 6px; }
+    .app-shell .detail-summary > summary { background: transparent; padding-inline: 0; }
+    .app-shell .detail-summary .lead { color: var(--browse-text); margin-block: 0 8px; line-height: 1.65; }
+  }
+}

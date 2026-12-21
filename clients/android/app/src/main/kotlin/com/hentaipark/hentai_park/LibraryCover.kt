@@ -39,17 +39,16 @@ internal fun LibraryCover(store: ProgressStore, row: LibraryWork, prefs: ReaderP
                           subduedPlaceholder: Boolean = false) {
     val context = LocalContext.current
     val memory = LocalDecodedCovers.current
-    val proxy = prefs.proxy
     val saving = prefs.dataSaver
     val source = row.source
     val id = row.workId
     var attempt by remember(source, id) { mutableIntStateOf(0) }
     var pending by remember(source, id, attempt) { mutableStateOf(false) }
     var failed by remember(source, id, attempt) { mutableStateOf(false) }
-    var image by remember(source, id, row.downloaded, proxy, saving, attempt) {
+    var image by remember(source, id, row.downloaded, saving, attempt) {
         mutableStateOf<Pair<CoverLoad, Boolean>?>(null)
     }
-    LaunchedEffect(store, source, id, row.downloaded, proxy, saving, attempt) {
+    LaunchedEffect(store, source, id, row.downloaded, saving, attempt) {
         failed = false
         pending = false
         if (saving && source != "local") return@LaunchedEffect
@@ -70,7 +69,7 @@ internal fun LibraryCover(store: ProgressStore, row: LibraryWork, prefs: ReaderP
             if (saving || !cover.startsWith("https://")) return@LaunchedEffect
             // 每次先按当前站点授权。网络与解码在同一个请求内完成，无需保留每行的原生加载器。
             pending = true
-            val loaded = sourceCall(context, proxy) { service, request ->
+            val loaded = sourceCall(context) { service, request ->
                 service.sourceImages(source, store, request).use { loader ->
                     try {
                         loader.load(cover, request).use { asset ->

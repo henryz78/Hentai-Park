@@ -204,7 +204,9 @@ internal fun ParkMenuChip(
             contentColor = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant,
         ) {
             Row(
+                // Bound weighted text even when the menu sits inside a horizontal scroll row.
                 modifier = Modifier
+                    .widthIn(max = 320.dp)
                     .heightIn(min = 32.dp)
                     .padding(start = 6.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,

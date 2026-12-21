@@ -1,3 +1,4 @@
+import ImageIO
 import Network
 import ParkCore
 import SwiftUI
@@ -276,7 +277,7 @@ import UniformTypeIdentifiers
   }
 }
 
-@MainActor struct DownloadControls: View {
+@MainActor struct DownloadControls<ModeButton: View>: View {
   @ObservedObject var selection: DownloadSelection
   @EnvironmentObject private var queue: DownloadQueue
   let works: [LibraryWork]
@@ -291,69 +292,121 @@ import UniformTypeIdentifiers
   @State private var catalogFailed = false
   @State private var catalogRetry = 0
   @State private var showLimits = false
+  let incognito: Bool
+  @State private var showFolders = false
   @State private var showImport = false
   @State private var importMessage: String?
   let showExports: () -> Void
   let manageCategories: () -> Void
 
+  let recordings: () -> Void
+  @ViewBuilder let modeButton: () -> ModeButton
+  private let kinds = [("comic", "漫画"), ("video", "视频"), ("voice", "音声"), ("novel", "小说"),
+                       ("tavern", "酒馆"), ("game", "游戏"), ("article", "吃瓜"), ("mixed", "混合"), ("unknown", "未知")]
+  private let statuses = ["等待下载", "下载中", "已暂停", "下载完成", "下载失败"]
+
+  private var filters: some View {
+    ParkFlowLayout {
+      Menu {
+        Picker(tr("媒体类型"), selection: $selection.kind) {
+          Text(tr("全部")).tag(nil as String?)
+          ForEach(kinds, id: \.0) { kind, label in Text(tr(label)).tag(Optional(kind)) }
+        }.pickerStyle(.inline)
+      } label: {
+        Label(tr(kinds.first { $0.0 == selection.kind }?.1 ?? "全部类型"), systemImage: "square.stack")
+      }.buttonStyle(ParkGlassPillButtonStyle())
+        .accessibilityLabel(Text(tr("媒体类型")))
+        .accessibilityValue(Text(tr(kinds.first { $0.0 == selection.kind }?.1 ?? "全部")))
+      Menu {
+        Picker(tr("下载状态"), selection: $selection.status) {
+          Text(tr("全部")).tag(nil as Int32?)
+          ForEach(Array(statuses.enumerated()), id: \.offset) { pair in
+            Text(tr(pair.element)).tag(Optional(Int32(pair.offset)))
+          }
+        }.pickerStyle(.inline)
+      } label: {
+        let label = selection.status.flatMap { statuses.indices.contains(Int($0)) ? statuses[Int($0)] : nil }
+        Label(tr(label ?? "下载状态"), systemImage: "line.3.horizontal.decrease")
+      }.buttonStyle(ParkGlassPillButtonStyle())
+      Button { selection.selecting = true } label: {
+        Label(tr("批量选择"), systemImage: "checkmark.circle")
+      }.buttonStyle(ParkGlassPillButtonStyle()).disabled(works.isEmpty)
+    }
+  }
+
+  private var actions: some View {
+    Menu {
+      queueButton(resume: false, selected: false)
+      queueButton(resume: true, selected: false)
+      Divider()
+      Button { showFolders = true } label: { Label(tr("只读文件夹"), systemImage: "folder") }
+      Button { showImport = true } label: { Label(tr("导入本地漫画"), systemImage: "square.and.arrow.down") }
+      Button(action: showExports) { Label(tr("导出任务"), systemImage: "square.and.arrow.up") }
+      Button(action: recordings) { Label(tr("录制分卷"), systemImage: "record.circle") }
+      Button(action: manageCategories) { Label(tr("管理分类"), systemImage: "folder") }
+      Button { showLimits = true } label: { Label(tr("下载并发设置"), systemImage: "slider.horizontal.3") }
+    } label: {
+      Label(tr("更多"), systemImage: "ellipsis").labelStyle(.iconOnly)
+    }.buttonStyle(ParkCircleGlassButtonStyle())
+  }
+
   var body: some View {
-    Section {
-      Picker(tr("媒体类型"), selection: $selection.kind) {
-        Text(tr("全部")).tag(nil as String?)
-        ForEach([("comic", "漫画"), ("video", "视频"), ("voice", "音声"), ("novel", "小说"), ("tavern", "酒馆"),
-                 ("game", "游戏"), ("article", "吃瓜"), ("mixed", "混合"), ("unknown", "未知")], id: \.0) { kind, label in
-          Text(tr(label)).tag(Optional(kind))
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 8) {
+        Text(tr("下载")).font(.title2.bold())
+        Spacer()
+        if busy { ProgressView() }
+        if selection.selecting {
+          Button(tr("取消")) { selection.finish(); failed = false }.buttonStyle(ParkGlassPillButtonStyle())
+        } else {
+          modeButton()
+          actions
         }
-      }.pickerStyle(.menu).onChange(of: selection.kind) { _ in selection.finish() }
-      Picker(tr("下载状态"), selection: $selection.status) {
-        Text(tr("全部")).tag(nil as Int32?)
-        ForEach(Array(["等待下载", "下载中", "已暂停", "下载完成", "下载失败"].enumerated()), id: \.offset) { pair in
-          Text(tr(pair.element)).tag(Optional(Int32(pair.offset)))
-        }
-      }.pickerStyle(.menu).onChange(of: selection.status) { _ in selection.finish() }
-      if selection.selecting {
-        queueButton(resume: false, selected: true)
-        queueButton(resume: true, selected: true)
-        Button(tr("删除下载")) {
-          targets = works.filter { selection.selected.contains($0.libraryID) }
-          confirming = !targets.isEmpty
-        }.disabled(selection.selected.isEmpty)
-        Button(tr("取消")) { selection.finish(); failed = false }
-      } else {
-        Button(tr("批量选择")) { selection.selecting = true }.disabled(works.isEmpty)
-        queueButton(resume: false, selected: false)
-        queueButton(resume: true, selected: false)
-        Button(tr("下载并发设置")) { showLimits = true }
-          .sheet(isPresented: $showLimits) {
-            DownloadLimitSettings(session: session, tr: tr, changed: queue.refresh, wifiChanged: queue.changeWiFiRule)
+      }.padding(.horizontal, 16)
+      Group {
+        if selection.selecting {
+          ParkFlowLayout {
+            queueButton(resume: false, selected: true).buttonStyle(ParkGlassPillButtonStyle())
+            queueButton(resume: true, selected: true).buttonStyle(ParkGlassPillButtonStyle())
+            Button(tr("删除下载"), role: .destructive) {
+              targets = works.filter { selection.selected.contains($0.libraryID) }
+              confirming = !targets.isEmpty
+            }.disabled(selection.selected.isEmpty)
           }
-        Button(tr("导出文件"), action: showExports)
-        Button(tr("导入本地漫画")) { showImport = true }
-          .fileImporter(isPresented: $showImport, allowedContentTypes: [.zip, UTType(filenameExtension: "cbz") ?? .archive]) { result in
-            switch result {
-            case .failure(let error):
-              if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
-                importMessage = "无法读取文件，请重试"
-              }
-            case .success(let url):
-              busy = true
-              importMessage = nil
-              Task {
-                defer { busy = false }
-                do {
-                  try await queue.importComic(url, chapterTitle: tr("全本"), fallback: session)
-                  importMessage = "已导入"
-                } catch { importMessage = "导入失败，请检查文件格式" }
-              }
-            }
-          }
-        if let importMessage { Text(tr(importMessage)) }
-        Button(tr("管理分类"), action: manageCategories)
-      }
-      if failed { Text(tr("操作失败，请重试")) }
+        } else { filters }
+      }.padding(.horizontal, 16).padding(.vertical, 3)
+      if let importMessage { Text(tr(importMessage)).padding(.horizontal) }
+      if failed { Text(tr("操作失败，请重试")).padding(.horizontal) }
       if catalogFailed {
-        Text(tr("站点加载失败，请重试"))
-        Button(tr("重试")) { catalogRetry += 1 }
+        HStack {
+          Text(tr("站点加载失败，请重试"))
+          Button(tr("重试")) { catalogRetry += 1 }
+        }.padding(.horizontal)
+      }
+    }
+    .padding(.top, 10)
+    .onChange(of: selection.kind) { _ in selection.finish() }
+    .onChange(of: selection.status) { _ in selection.finish() }
+    .sheet(isPresented: $showFolders) { FolderBooks(tr: tr, incognito: incognito) }
+    .sheet(isPresented: $showLimits) {
+      DownloadLimitSettings(session: session, tr: tr, changed: queue.refresh, wifiChanged: queue.changeWiFiRule)
+    }
+    .fileImporter(isPresented: $showImport, allowedContentTypes: [.zip, UTType(filenameExtension: "cbz") ?? .archive]) { result in
+      switch result {
+      case .failure(let error):
+        if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
+          importMessage = "无法读取文件，请重试"
+        }
+      case .success(let url):
+        busy = true
+        importMessage = nil
+        Task {
+          defer { busy = false }
+          do {
+            try await queue.importComic(url, chapterTitle: tr("全本"), fallback: session)
+            importMessage = "已导入"
+          } catch { importMessage = "导入失败，请检查文件格式" }
+        }
       }
     }
     .task(id: CatalogRequest(sources: selection.kind == nil ? [] : untypedSources, retry: catalogRetry)) {
@@ -975,6 +1028,181 @@ import UniformTypeIdentifiers
     .task(id: jobs.revision + retry) {
       do { files = try await session.exportedComics(); failed = false }
       catch { if !Task.isCancelled { failed = true } }
+    }
+  }
+}
+
+// References remain device-local. Only decoded pixels are handed to the view.
+private struct FolderReference: Codable, Identifiable, Sendable {
+  let id: UUID
+  var name: String
+  var bookmark: Data
+  var positions: [String: String] = [:]
+
+  static func bookmark(_ url: URL) throws -> Data {
+    #if os(macOS)
+      return try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess], includingResourceValuesForKeys: nil, relativeTo: nil)
+    #else
+      return try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+    #endif
+  }
+
+  func resolve() throws -> (URL, Bool) {
+    var stale = false
+    #if os(macOS)
+      let opts: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI]
+    #else
+      let opts: URL.BookmarkResolutionOptions = []
+    #endif
+    let root = try URL(resolvingBookmarkData: bookmark, options: opts, relativeTo: nil, bookmarkDataIsStale: &stale)
+    return (root, stale)
+  }
+
+  func children(_ book: String?) throws -> ([String], Data?) {
+    let (root, stale) = try resolve()
+    let scoped = root.startAccessingSecurityScopedResource()
+    defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+    let folder = book.map { root.appendingPathComponent($0, isDirectory: true) } ?? root
+    guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw CocoaError(.fileReadNoPermission) }
+    let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+    let urls = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)
+    let names = urls.compactMap { url -> String? in
+      guard let v = try? url.resourceValues(forKeys: keys), v.isSymbolicLink != true else { return nil }
+      if book == nil { return v.isDirectory == true ? url.lastPathComponent : nil }
+      guard v.isRegularFile == true, ["jpg","jpeg","png","webp","avif","gif","heic","bmp"].contains(url.pathExtension.lowercased()) else { return nil }
+      return url.lastPathComponent
+    }
+    return (names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, stale ? try Self.bookmark(root) : nil)
+  }
+
+  func page(_ book: String, _ name: String) throws -> CGImage {
+    let (root, _) = try resolve()
+    let scoped = root.startAccessingSecurityScopedResource()
+    defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+    let folder = root.appendingPathComponent(book, isDirectory: true)
+    let file = folder.appendingPathComponent(name)
+    for url in [folder, file] {
+      guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw CocoaError(.fileReadNoPermission) }
+    }
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceThumbnailMaxPixelSize: 3200
+    ]
+    guard let src = CGImageSourceCreateWithURL(file as CFURL, nil),
+          let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { throw CocoaError(.fileReadCorruptFile) }
+    return image
+  }
+}
+
+@MainActor private struct FolderBooks: View {
+  let tr: (String) -> String
+  let incognito: Bool
+  @Environment(\.dismiss) private var dismiss
+  @AppStorage("localFolderBookmarks") private var saved = Data()
+  @State private var roots: [FolderReference] = []
+  @State private var selected: UUID?
+  @State private var book: String?
+  @State private var names: [String] = []
+  @State private var index = 0
+  @State private var pixels: CGImage?
+  @State private var failed = false
+  @State private var busy = false
+  @State private var picking = false
+  @State private var removing: UUID?
+
+  private func persist() {
+    if !incognito, let data = try? JSONEncoder().encode(roots) { saved = data }
+  }
+
+  private func load(_ id: UUID, book title: String?, at page: Int? = nil) {
+    guard !busy, let pos = roots.firstIndex(where: { $0.id == id }) else { return }
+    let ref = roots[pos]
+    busy = true
+    failed = false
+    pixels = nil
+    selected = id
+    book = title
+    if page == nil { names = [] }
+    Task {
+      defer { busy = false }
+      do {
+        if page == nil {
+          let (list, renewal) = try await Task.detached { try ref.children(title) }.value
+          names = list
+          if let renewal { roots[pos].bookmark = renewal; persist() }
+        }
+        guard let title, !names.isEmpty else { return }
+        index = page ?? names.firstIndex(of: ref.positions[title] ?? "") ?? 0
+        let file = names[index]
+        pixels = try await Task.detached { try ref.page(title, file) }.value
+        roots[pos].positions[title] = file
+        persist()
+      } catch { failed = true }
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 12) {
+      HStack {
+        Button(tr("返回")) {
+          failed = false
+          if let selected, book != nil { load(selected, book: nil) }
+          else if selected != nil { selected = nil; names = [] }
+          else { dismiss() }
+        }
+        Spacer()
+        Text(book ?? tr("只读文件夹")).font(.headline).lineLimit(1)
+        Spacer()
+        if let selected { Button(tr("刷新")) { load(selected, book: book) } }
+      }
+      if busy { ProgressView() }
+      if failed { Text(tr("请重新选择文件夹以授予读取权限")) }
+      if let selected {
+        if names.isEmpty && !busy && !failed { Text(tr("没有找到")) }
+        if book == nil {
+          List(names, id: \.self) { name in Button(name) { load(selected, book: name) } }
+        } else if !names.isEmpty {
+          if let pixels { Image(decorative: pixels, scale: 1).resizable().scaledToFit().accessibilityLabel(names[index]) }
+          HStack {
+            Button(tr("上一页")) { load(selected, book: book, at: index - 1) }.disabled(index == 0)
+            Text("\(index+1) / \(names.count)").monospacedDigit()
+            Button(tr("下一页")) { load(selected, book: book, at: index + 1) }.disabled(index + 1 >= names.count)
+          }
+        }
+      } else {
+        Text(tr("选择漫画所在的父文件夹，每个子文件夹为一本漫画。")).font(.callout)
+        Button(tr("添加文件夹")) { picking = true }
+        List(roots) { root in
+          HStack {
+            Button(root.name) { load(root.id, book: nil) }
+            Spacer()
+            Button(tr("移除"), role: .destructive) { removing = root.id }
+          }.buttonStyle(.borderless)
+        }
+      }
+    }
+    .padding().disabled(busy)
+    .onAppear {
+      if !incognito && !saved.isEmpty { roots = (try? JSONDecoder().decode([FolderReference].self, from: saved)) ?? [] }
+    }
+    .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
+      do {
+        let url = try result.get()
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let bookmark = try FolderReference.bookmark(url)
+        let old = roots.firstIndex { (try? $0.resolve().0.standardizedFileURL) == url.standardizedFileURL }
+        let id = old.map { roots[$0].id } ?? UUID()
+        if let old { roots[old].bookmark = bookmark }
+        else { roots.append(FolderReference(id: id, name: url.lastPathComponent, bookmark: bookmark)) }
+        persist()
+        load(id, book: nil)
+      } catch { failed = true }
+    }
+    .alert(tr("移除文件夹引用和阅读进度？原文件会保留。"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+      Button(tr("移除"), role: .destructive) { roots.removeAll { $0.id == removing }; persist() }
+      Button(tr("取消"), role: .cancel) {}
     }
   }
 }

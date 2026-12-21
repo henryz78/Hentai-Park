@@ -10,7 +10,8 @@ using Park.Core.Models;
 
 namespace Park.Engine.Sources;
 
-public sealed record RepositoryItem(string Key, string Name, string Version, Uri RepositoryUrl, Uri Url, string? Sha256);
+public sealed record RepositoryItem(string Key, string Name, string Version, Uri RepositoryUrl, Uri Url, string? Sha256,
+    string? Category = null, string? Type = null, string? Description = null);
 
 public sealed partial class SourceManager
 {
@@ -41,6 +42,9 @@ public sealed partial class SourceManager
             var digest = row.TryGetProperty("sha256", out var hash) ? hash.GetString() : null;
             var minApp = row.TryGetProperty("minAppVersion", out var minEl) ? minEl.GetString() : null;
             var maxApp = row.TryGetProperty("maxAppVersion", out var maxEl) ? maxEl.GetString() : null;
+            var category = row.TryGetProperty("category", out var cat) && cat.ValueKind == JsonValueKind.String ? cat.GetString() : null;
+            var type = row.TryGetProperty("type", out var kind) && kind.ValueKind == JsonValueKind.String ? kind.GetString() : null;
+            var summary = row.TryGetProperty("description", out var desc) && desc.ValueKind == JsonValueKind.String ? desc.GetString() : null;
             var href = row.TryGetProperty("file", out var file) ? file.GetString() : row.GetProperty("url").GetString();
             if (!Regex.IsMatch(key, @"\A[A-Za-z0-9_-]{1,64}\z") || !keys.Add(key) ||
                 !Version.TryParse(version, out _) || minApp is null || !Version.TryParse(minApp, out var minimum) ||
@@ -51,7 +55,7 @@ public sealed partial class SourceManager
                 !Uri.TryCreate(index, href, out var url) || !ValidUrl(url) ||
                 !string.Equals(index.IdnHost, url.IdnHost, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException();
-            results.Add(new(key, name ?? key, version, index, url, digest));
+            results.Add(new(key, name ?? key, version, index, url, digest, category, type, summary));
         }
         return results;
     }

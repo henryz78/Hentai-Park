@@ -6,10 +6,18 @@ use std::sync::Weak;
 use std::time::Instant;
 use tokio::sync::Mutex;
 
-type TranslationKey = (String, String);
+type TranslationKey = (String, String, String);
+
+#[derive(Clone, PartialEq, Eq)]
+struct CustomTranslation {
+    base: String,
+    model: String,
+    key: String,
+}
 
 #[derive(Default)]
 pub(super) struct TranslationState {
+    custom: Option<CustomTranslation>,
     ready: VecDeque<(TranslationKey, String)>,
     pending: HashMap<TranslationKey, Weak<Mutex<()>>>,
     limited_until: Option<Instant>,
@@ -68,22 +76,25 @@ fn translation_response(
     Err(SourceFailure::Unavailable)
 }
 
-fn translation_text(bytes: &[u8]) -> Result<String> {
+fn translation_text(bytes: &[u8]) -> Result<(String, Option<String>)> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let bytes = bytes.strip_prefix(b")]}'").unwrap_or(bytes);
     let body: Value = serde_json::from_slice(bytes).map_err(|_| SourceFailure::Unavailable)?;
     let mut text = String::new();
+    let mut detected = None;
     if let Some(rows) = body[0].as_array() {
         // /translate_a/t returns [text, detectedLanguage]. The older
         // /single response wraps each sentence in another array.
         if let Some(part) = rows.first().and_then(Value::as_str) {
             text.push_str(part);
+            detected = rows.get(1).and_then(Value::as_str).map(str::to_owned);
         } else {
             for row in rows {
                 if let Some(part) = row[0].as_str() {
                     text.push_str(part);
                 }
             }
+            detected = body.get(2).and_then(Value::as_str).map(str::to_owned);
         }
     } else if let Some(rows) = body["sentences"].as_array() {
         for row in rows {
@@ -91,16 +102,67 @@ fn translation_text(bytes: &[u8]) -> Result<String> {
                 text.push_str(part);
             }
         }
+        detected = body.get("src").and_then(Value::as_str).map(str::to_owned);
     }
     let text = text.trim();
     if text.is_empty() {
         return Err(SourceFailure::Unavailable);
     }
-    Ok(text.to_owned())
+    Ok((text.to_owned(), detected))
+}
+
+fn finalize_translation(target: &str, translated: String) -> String {
+    if target.eq_ignore_ascii_case("zh-CN") || target.eq_ignore_ascii_case("zh-Hans") {
+        park_domain::traditional_to_simplified(&translated)
+    } else {
+        translated
+    }
 }
 
 #[uniffi::export]
 impl SourceService {
+    pub fn configure_custom_translation(
+        &self,
+        enabled: bool,
+        base: String,
+        model: String,
+        key: String,
+    ) -> Result<()> {
+        let mut cache = self
+            .translations
+            .lock()
+            .map_err(|_| SourceFailure::Unavailable)?;
+        let next = if enabled {
+            let base = base.trim().trim_end_matches('/').to_owned();
+            let model = model.trim().to_owned();
+            let key = key.trim().to_owned();
+            let url = Url::parse(&base).map_err(|_| SourceFailure::Configuration)?;
+            let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+            if base.len() > 2048
+                || model.is_empty()
+                || model.len() > 200
+                || key.len() > 4096
+                || key.chars().any(|c| c.is_control())
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || (url.scheme() != "https" && !(url.scheme() == "http" && loopback && key.is_empty()))
+            {
+                return Err(SourceFailure::Configuration);
+            }
+            Some(CustomTranslation { base, model, key })
+        } else {
+            None
+        };
+        if cache.custom != next {
+            cache.custom = next;
+            cache.ready.clear();
+            cache.limited_until = None;
+        }
+        Ok(())
+    }
+
     pub fn translate_text(
         &self,
         text: String,
@@ -116,19 +178,25 @@ impl SourceService {
         if request.cancelled.is_cancelled() {
             return Err(SourceFailure::Cancelled);
         }
-        let key = (target, text);
         let state = || {
             self.translations
                 .lock()
                 .map_err(|_| SourceFailure::Unavailable)
         };
-        let gate = {
+        let (custom, key) = {
             let mut cache = state()?;
+            let custom = cache.custom.clone();
+            let engine_id = match &custom {
+                Some(cfg) => format!("custom:{}:{}", cfg.base, cfg.model),
+                None => "google".to_owned(),
+            };
+            let key = (engine_id, target.clone(), text.clone());
             if let Some(hit) = cache.lookup(&key)? {
                 return Ok(hit);
             }
-            cache.gate(&key)
+            (custom, key)
         };
+        let gate = state()?.gate(&key);
         // The next caller can take over immediately if the one doing the network read is cancelled.
         let _leader = self.routes.runtime.block_on(async {
             tokio::select! {
@@ -140,69 +208,114 @@ impl SourceService {
         if let Some(hit) = state()?.lookup(&key)? {
             return Ok(hit);
         }
-        let (target, text) = &key;
-        let session = self
-            .routes
-            .sessions
-            .partition("_translation", Purpose::Translation)
-            .map_err(|_| SourceFailure::Storage)?;
-        let response = translation_response(|host, remaining| {
-            let mut url = Url::parse(&format!("https://{host}/translate_a/t")).unwrap();
-            url.query_pairs_mut().extend_pairs([
-                ("client", "gtx"),
-                ("sl", "auto"),
-                ("tl", target),
-                ("dt", "t"),
-                ("q", text),
-            ]);
-            self.routes.runtime.block_on(self.routes.transport.execute(
-                &session,
-                &[host.to_owned()],
-                park_net::Request {
-                    url,
-                    method: "GET".parse().unwrap(),
-                    headers: {
-                        let mut headers = http::HeaderMap::new();
-                        headers.insert(USER_AGENT, HeaderValue::from_static("HentaiPark"));
-                        headers.insert(
-                            ACCEPT,
-                            HeaderValue::from_static("application/json,text/plain,*/*"),
-                        );
-                        if let Ok(language) = HeaderValue::from_str(target) {
-                            headers.insert(ACCEPT_LANGUAGE, language);
-                        }
-                        headers
-                    },
-                    body: None,
-                    connect_address: None,
-                    follow_redirects: false,
-                },
-                512_000,
-                remaining,
-                &request.cancelled,
-            ))
-        })?;
-        if response.status.as_u16() == 429 {
-            let wait = response
-                .headers
-                .get("retry-after")
-                .and_then(|header| header.to_str().ok())
-                .and_then(|text| text.trim().parse::<u64>().ok())
-                .unwrap_or(30)
-                .clamp(30, 86_400);
-            let mut cache = state()?;
-            let deadline = Instant::now() + Duration::from_secs(wait);
-            cache.limited_until = Some(
-                cache
-                    .limited_until
-                    .map_or(deadline, |old| old.max(deadline)),
+        let (_, target, text) = &key;
+        let translated = if let Some(cfg) = custom {
+            let prompt = format!(
+                "Translate the user text into {target}. Output only the translation with no quotes, commentary, or extra text."
             );
-            return Err(SourceFailure::Limit);
-        }
-        if !response.status.is_success() {
-            return Err(SourceFailure::Unavailable);
-        }
-        let translated = translation_text(&response.body)?;
+            let payload = serde_json::to_vec(&json!({
+                "model": cfg.model,
+                "messages": [
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": text},
+                ],
+                "temperature": 0.0,
+                "max_tokens": 2048,
+                "stream": true,
+            }))
+            .map_err(|_| SourceFailure::Unsupported)?;
+            let mut output = String::new();
+            self.routes
+                .runtime
+                .block_on(self.routes.transport.model_reply(
+                    &cfg.base,
+                    &cfg.key,
+                    payload,
+                    &request.cancelled,
+                    |delta| {
+                        if output.len() < 16_384 {
+                            output.push_str(&delta);
+                        }
+                    },
+                ))
+                .map_err(|e| match e {
+                    park_net::Error::Cancelled => SourceFailure::Cancelled,
+                    park_net::Error::Timeout => SourceFailure::Timeout,
+                    park_net::Error::Dns => SourceFailure::Dns,
+                    park_net::Error::Connection => SourceFailure::Connection,
+                    park_net::Error::Blocked => SourceFailure::AccessDenied,
+                    _ => SourceFailure::Unavailable,
+                })?;
+            let output = output.trim().to_owned();
+            if output.is_empty() {
+                return Err(SourceFailure::Unavailable);
+            }
+            finalize_translation(target, output)
+        } else {
+            let session = self
+                .routes
+                .sessions
+                .partition("_translation", Purpose::Translation)
+                .map_err(|_| SourceFailure::Storage)?;
+            let response = translation_response(|host, remaining| {
+                let mut url = Url::parse(&format!("https://{host}/translate_a/t")).unwrap();
+                url.query_pairs_mut().extend_pairs([
+                    ("client", "gtx"),
+                    ("sl", "auto"),
+                    ("tl", target),
+                    ("dt", "t"),
+                    ("q", text),
+                ]);
+                self.routes.runtime.block_on(self.routes.transport.execute(
+                    &session,
+                    &[host.to_owned()],
+                    park_net::Request {
+                        url,
+                        method: "GET".parse().unwrap(),
+                        headers: {
+                            let mut headers = http::HeaderMap::new();
+                            headers.insert(USER_AGENT, HeaderValue::from_static("HentaiPark"));
+                            headers.insert(
+                                ACCEPT,
+                                HeaderValue::from_static("application/json,text/plain,*/*"),
+                            );
+                            if let Ok(language) = HeaderValue::from_str(target) {
+                                headers.insert(ACCEPT_LANGUAGE, language);
+                            }
+                            headers
+                        },
+                        body: None,
+                        connect_address: None,
+                        follow_redirects: false,
+                    },
+                    512_000,
+                    remaining,
+                    &request.cancelled,
+                ))
+            })?;
+            if response.status.as_u16() == 429 {
+                let wait = response
+                    .headers
+                    .get("retry-after")
+                    .and_then(|header| header.to_str().ok())
+                    .and_then(|text| text.trim().parse::<u64>().ok())
+                    .unwrap_or(30)
+                    .clamp(30, 86_400);
+                let mut cache = state()?;
+                let deadline = Instant::now() + Duration::from_secs(wait);
+                cache.limited_until = Some(
+                    cache
+                        .limited_until
+                        .map_or(deadline, |old| old.max(deadline)),
+                );
+                return Err(SourceFailure::Limit);
+            }
+            if !response.status.is_success() {
+                return Err(SourceFailure::Unavailable);
+            }
+            let (raw, _detected) = translation_text(&response.body)?;
+            finalize_translation(target, raw)
+        };
         if translated.len() <= 16_384 {
             let mut cache = state()?;
             cache.ready.push_back((key, translated.clone()));
@@ -230,15 +343,26 @@ mod tests {
     #[test]
     fn translation_parses_google_sentences_and_rejects_error_pages() {
         let array = br#"[[["Good ","a"],[null,null],["morning","b"]]]"#;
-        assert_eq!(translation_text(array).unwrap(), "Good morning");
+        assert_eq!(translation_text(array).unwrap().0, "Good morning");
         // The current public /translate_a/t endpoint returns a flat pair.
         let flat = "[[\"你好\",\"en\"]]".as_bytes();
-        assert_eq!(translation_text(flat).unwrap(), "你好");
+        assert_eq!(
+            translation_text(flat).unwrap(),
+            ("你好".to_owned(), Some("en".to_owned()))
+        );
         let object = b"\xef\xbb\xbf)]}'\n{\"sentences\":[{\"trans\":\"Hi\"},{\"trans\":\"!\"}]}";
-        assert_eq!(translation_text(object).unwrap(), "Hi!");
+        assert_eq!(translation_text(object).unwrap().0, "Hi!");
         for invalid in ["", "[]", "{}", "<html>error</html>", "[[[null]]]"] {
             assert!(translation_text(invalid.as_bytes()).is_err());
         }
+        assert_eq!(
+            finalize_translation("zh-CN", "繁體中文小說閱讀".into()),
+            "繁体中文小说阅读"
+        );
+        assert_eq!(
+            finalize_translation("zh-CN", "繁體問候".into()),
+            "繁体问候"
+        );
     }
 
     #[test]

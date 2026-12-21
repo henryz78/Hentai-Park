@@ -13,16 +13,20 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -63,7 +67,6 @@ internal object AndroidSources {
     @Volatile internal var observer: ((String, Event) -> Unit)? = null
     private var service: SourceService? = null
     private var browser: AndroidSourceBrowser? = null
-    private var activeProxy: String? = null
     private var activity: java.lang.ref.WeakReference<android.app.Activity>? = null
 
     fun dnsSettings(context: Context) =
@@ -89,9 +92,8 @@ internal object AndroidSources {
     }
 
     @Synchronized
-    fun get(context: Context, proxy: String): SourceService {
-        check(WebViewProxy.apply(proxy))
-        if (activeProxy == proxy) service?.let { return it }
+    fun get(context: Context): SourceService {
+        service?.let { return it }
         val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         trust.init(null as KeyStore?)
         val certs = trust.trustManagers.filterIsInstance<X509TrustManager>()
@@ -99,11 +101,12 @@ internal object AndroidSources {
         val script = context.assets.open("park_polyfills.js").bufferedReader().use { it.readText() }
         val nextBrowser = AndroidSourceBrowser(context.applicationContext)
         val replacement = SourceService.newWithBrowser(
-            context.filesDir.path, context.cacheDir.path, script, proxy, certs, nextBrowser
+            context.filesDir.path, context.cacheDir.path, script, AndroidSystemProxy, certs, nextBrowser
         )
         replacement.setAppVersion(context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty())
         try {
             replacement.setSiteDnsFallback(siteDnsFallback(context))
+            TranslationService.sync(context, replacement)
             val index = context.assets.open("sources/index.json").bufferedReader().use { it.readText() }
             Request().use { request ->
                 replacement.loadBundledPlugins(index, object : BundledScripts {
@@ -113,12 +116,9 @@ internal object AndroidSources {
                 }, request)
             }
         } catch (error: Exception) { replacement.close(); throw error }
-        service?.close()
-        browser?.close()
         service = replacement
         browser = nextBrowser
         activity?.get()?.let { nextBrowser.attach(it) }
-        activeProxy = proxy
         return replacement
     }
 
@@ -461,6 +461,8 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                     Uri.parse(loadingUrl).host.equals(originUri.host, true)
                 } == true
                 when {
+                    sameOrigin && mediaSession == null && input.optBoolean("document") && canReadDocument(input) ->
+                        navigateForTask(entry, input.getString("url"), task)
                     sameOrigin -> task.run()
                     loadingSameOrigin -> entry.waiting += task
                     else -> navigateForTask(entry, when {
@@ -1460,6 +1462,13 @@ internal class PositionWriter(val context: Context, val key: ChapterKey, val tit
 
 private enum class VideoDisplay { Inline, Portrait, Landscape }
 
+/** 进入全屏前的系统栏可见性：横竖屏全屏互切或全屏中换集时沿用，回到内联时按它恢复。 */
+private class SystemBarMemory {
+    var recorded = false
+    var status = true
+    var navigation = true
+}
+
 internal data class VideoQueueActions(
     val label: String,
     val open: () -> Unit,
@@ -1484,8 +1493,11 @@ internal fun VideoReader(store: ProgressStore, work: LibraryWork, chapter: Offli
         },focused={ current=it.episode })
         return
     }
+    // 倍速跟随作品保留：换集会重建播放器，选好的倍速不应回到 1 倍。
+    var speed by rememberSaveable(work.source,work.workId) { mutableFloatStateOf(1f) }
+    val barMemory = remember(work.source,work.workId) { SystemBarMemory() }
     key(work.source,work.workId,chapter.id) {
-        ChapterVideo(store,work,chapter,prefs,select,back,description,display,{display=it},queue)
+        ChapterVideo(store,work,chapter,prefs,select,back,description,display,{display=it},queue,speed,{ speed=it },barMemory)
     }
 }
 
@@ -1493,7 +1505,8 @@ internal fun VideoReader(store: ProgressStore, work: LibraryWork, chapter: Offli
 @Composable
 private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineChapter,prefs:ReaderPreferences,
                          select:(String)->Unit,back:()->Unit,description:String,displayMode:VideoDisplay,
-                         changeDisplay:(VideoDisplay)->Unit, queue: VideoQueueActions?) {
+                         changeDisplay:(VideoDisplay)->Unit, queue: VideoQueueActions?,
+                         speed: Float, changeSpeed: (Float) -> Unit, barMemory: SystemBarMemory) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -1520,14 +1533,14 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
         val page = requestedPage
         onDispose { page?.session?.close() }
     }
-    var visiting by remember(work.source, chapter.id, prefs.proxy) { mutableStateOf(false) }
+    var visiting by remember(work.source, chapter.id) { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<PlaybackConfirmation?>(null) }
-    LaunchedEffect(visiting, work.source, chapter.id, prefs.proxy) {
+    LaunchedEffect(visiting, work.source, chapter.id) {
         if (!visiting) return@LaunchedEffect
         if (requestedPage != null) return@LaunchedEffect
         var acquired: PlaybackConfirmation? = null
         try {
-            sourceCall(context, prefs.proxy) { service, request ->
+            sourceCall(context) { service, request ->
                 acquired = service.playbackConfirmation(work.source, request)
             }
             confirmation = acquired
@@ -1544,37 +1557,31 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
     }
     var saveError by remember { mutableStateOf(false) }
     var menu by rememberSaveable { mutableStateOf<String?>(null) }
-    var previewSeconds by remember { mutableStateOf<Long?>(null) }
+    // 横滑拖进度时每 120 毫秒预览跳转一次，期间不逐次写进度，松手后保存最终位置。
+    val seeking = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var webPosition by rememberSaveable { mutableStateOf<Double?>(null) }
     var webPaused by rememberSaveable { mutableStateOf(true) }
     val audio=remember(context) { context.getSystemService(android.media.AudioManager::class.java) }
     val stream=android.media.AudioManager.STREAM_MUSIC
     fun streamVolume()=audio.getStreamVolume(stream).toFloat()/audio.getStreamMaxVolume(stream).coerceAtLeast(1)
-    var volume by remember { mutableFloatStateOf(streamVolume()) }
     var unmutedVolume by rememberSaveable { mutableFloatStateOf(1f) }
     fun changeVolume(level:Float) {
         val max=audio.getStreamMaxVolume(stream)
         audio.setStreamVolume(stream,Math.round(level.coerceIn(0f,1f)*max),0)
-        volume=streamVolume()
     }
     fun mute() {
         val actual=streamVolume()
         if (actual>0) { unmutedVolume=actual;changeVolume(0f) } else changeVolume(unmutedVolume)
     }
-    DisposableEffect(audio,context) {
-        val observer=object:android.database.ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange:Boolean) { volume=streamVolume() }
-        }
-        context.contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI,true,observer)
-        onDispose { context.contentResolver.unregisterContentObserver(observer) }
-    }
     val fullscreen = displayMode != VideoDisplay.Inline
-    var controlsVisible by remember { mutableStateOf(false) }
     val activity = LocalContext.current.activity()
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val multiWindow = remember(activity, configuration) { activity?.isInMultiWindowMode == true }
     DisposableEffect(activity, displayMode, multiWindow) {
-        if (!fullscreen || activity == null) return@DisposableEffect onDispose {}
+        if (!fullscreen || activity == null) {
+            barMemory.recorded = false
+            return@DisposableEffect onDispose {}
+        }
         val window = activity.window
         val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
         val portrait = displayMode == VideoDisplay.Portrait
@@ -1583,6 +1590,12 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
         val insets = androidx.core.view.ViewCompat.getRootWindowInsets(window.decorView)
         val status = androidx.core.view.WindowInsetsCompat.Type.statusBars()
         val nav = androidx.core.view.WindowInsetsCompat.Type.navigationBars()
+        // 横竖屏全屏互切时，上一形态刚请求显示的系统栏尚未反映到窗口状态，只能沿用进入全屏前的记录。
+        if (!barMemory.recorded) {
+            barMemory.status = insets?.isVisible(status) != false
+            barMemory.navigation = insets?.isVisible(nav) != false
+            barMemory.recorded = true
+        }
         val behavior = bars.systemBarsBehavior
         val orientation = activity.requestedOrientation
         val rotate = web == null && !multiWindow
@@ -1593,12 +1606,12 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
         onDispose {
             if (rotate) activity.requestedOrientation = orientation
             bars.systemBarsBehavior = behavior
-            if (insets?.isVisible(status) != false) bars.show(status)
-            if (insets?.isVisible(nav) != false) bars.show(nav)
+            if (barMemory.status) bars.show(status)
+            if (barMemory.navigation) bars.show(nav)
         }
     }
     fun save(): Deferred<Boolean>? {
-        if (!ready || prefs.incognito || queueActions?.canSave?.invoke() == false) return null
+        if (!ready || seeking.get() || prefs.incognito || queueActions?.canSave?.invoke() == false) return null
         val end = player.duration.takeIf { it > 0 }?.div(1000)
         val result = writer.save(player.currentPosition.coerceAtLeast(0) / 1000, end)
         scope.launch { saveError = !result.await() }
@@ -1608,6 +1621,18 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
         player.pause()
         val pending = save()
         scope.launch { if (pending?.await() != false) action() }
+    }
+    fun switchLine(index: Int) {
+        if (index == line || index !in options.indices) return
+        error = null
+        needsConfirmation = false
+        requestedPage = null
+        if (ready) resume = player.currentPosition
+        if (player.currentMediaItem != null) wantedPlay = player.playWhenReady
+        save()
+        ready = false
+        player.stop()
+        line = index
     }
     androidx.activity.compose.BackHandler { if (fullscreen) changeDisplay(VideoDisplay.Inline) else leave(back) }
     DisposableEffect(player, lifecycle) {
@@ -1627,9 +1652,9 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                     }
                 }
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { if (!isPlaying) save() }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { if (!isPlaying && !seeking.get()) save() }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK) save()
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && !seeking.get()) save()
             }
             override fun onPlayerError(failure: PlaybackException) {
                 try {
@@ -1680,7 +1705,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                 local = withContext(Dispatchers.IO) { store.videoFile(key) }
             } else {
                 withContext(Dispatchers.IO) {
-                    acquired = AndroidSources.get(context, prefs.proxy).videoLines(work.source, work.workId, chapter.id, request)
+                    acquired = AndroidSources.get(context).videoLines(work.source, work.workId, chapter.id, request)
                 }
                 val available = acquired!!.options()
                 val restored = restoredVideoLine(available, options.getOrNull(line), line)
@@ -1808,31 +1833,76 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                 }
             }
         } else if (error == null) {
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                AndroidView(factory = { VideoStage(it, player, ::streamVolume, ::changeVolume, ::mute, { expanded ->
-                    val size = player.videoSize
-                    changeDisplay(when {
-                        !expanded -> VideoDisplay.Inline
-                        size.width > 0 && size.width * size.pixelWidthHeightRatio < size.height -> VideoDisplay.Portrait
-                        else -> VideoDisplay.Landscape
-                    })
-                }, { controlsVisible = it }) { ms -> previewSeconds = ms?.div(1000L) } },
-                    update = { it.updateFullscreen(fullscreen) }, onRelease = { it.detach() }, modifier = Modifier.fillMaxSize())
-                if (controlsVisible) {
-                    val landscape = displayMode == VideoDisplay.Landscape
-                    FilledTonalButton(
-                        onClick = { changeDisplay(if (landscape) VideoDisplay.Portrait else VideoDisplay.Landscape) },
-                        modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd).displayCutoutPadding().padding(8.dp)
-                    ) { Text(prefs.tr(if (landscape) "竖屏展开" else "横屏播放")) }
-                    if (fullscreen && queue != null) TextButton(onClick = queue.open,
-                        modifier = Modifier.align(androidx.compose.ui.Alignment.TopStart).displayCutoutPadding().padding(8.dp)) {
-                        Text(queue.label)
+            val scheme = MaterialTheme.colorScheme
+            val menuColors = remember(scheme) {
+                VideoMenuColors(
+                    surface = scheme.surfaceContainerHigh.toArgb(),
+                    textPrimary = scheme.onSurface.toArgb(),
+                    textSecondary = scheme.onSurfaceVariant.toArgb(),
+                    textHint = scheme.onSurfaceVariant.copy(alpha = .6f).toArgb(),
+                    divider = scheme.outlineVariant.toArgb(),
+                    accent = scheme.primary.toArgb(),
+                    selection = scheme.secondaryContainer.toArgb(),
+                    onSelection = scheme.onSecondaryContainer.toArgb(),
+                )
+            }
+            val chapterIndex = work.chapters.indexOfFirst { it.id == chapter.id }
+            val chapterTitles = remember(work.chapters) { work.chapters.map { it.title } }
+            val qualityLabels = remember(options) { options.map { it.label } }
+            val hostActivity = requireNotNull(activity)
+            val keyFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+            val keyTarget = remember { java.util.concurrent.atomic.AtomicReference<VideoControls?>() }
+            LaunchedEffect(Unit) { runCatching { keyFocus.requestFocus() } }
+            Box(Modifier.fillMaxWidth().weight(1f)
+                .onKeyEvent { keyTarget.get()?.handleKey(it.nativeKeyEvent) == true }
+                .focusRequester(keyFocus)
+                .focusable()) {
+                AndroidView(factory = { _ ->
+                    VideoControls(
+                        hostActivity, player,
+                        { prefs.tr(it) },
+                        { key, params -> prefs.tr(key, params) },
+                        { prefs.videoLongPressSpeed.toFloat() },
+                        { prefs.videoDoubleTapSeekSeconds * 1000L },
+                        menuColors,
+                    ).apply {
+                        onFullscreen = { expanded ->
+                            val size = player.videoSize
+                            changeDisplay(when {
+                                !expanded -> VideoDisplay.Inline
+                                size.width > 0 && size.width * size.pixelWidthHeightRatio < size.height -> VideoDisplay.Portrait
+                                else -> VideoDisplay.Landscape
+                            })
+                        }
+                        onRotate = { changeDisplay(if (hostActivity.resources.configuration.orientation ==
+                            android.content.res.Configuration.ORIENTATION_LANDSCAPE) VideoDisplay.Portrait else VideoDisplay.Landscape) }
+                        onEpisode = { index -> work.chapters.getOrNull(index)?.let { target -> leave { select(target.id) } } }
+                        onQuality = { index -> switchLine(index) }
+                        onSpeed = { changeSpeed(it) }
+                        onScrub = { active ->
+                            seeking.set(active)
+                            if (!active) save()
+                        }
+                        this.volume = ::streamVolume
+                        this.changeVolume = ::changeVolume
+                        this.mute = ::mute
+                        setOffline(work.downloaded)
+                        keyTarget.set(this)
+                    }.view.apply { onTouchDown = { runCatching { keyFocus.requestFocus() } } }
+                }, update = { view ->
+                    view.controls?.apply {
+                        setTitle(chapter.title)
+                        setEpisodes(chapterTitles, chapterIndex)
+                        setQualities(if (lines != null) qualityLabels else emptyList(), line)
+                        setQueue(queue?.label, queue?.open)
+                        setSpeed(speed)
+                        setFullscreen(fullscreen)
                     }
-                }
-                previewSeconds?.let { seconds ->
-                    Text("%d:%02d".format(seconds / 60, seconds % 60),
-                        Modifier.align(androidx.compose.ui.Alignment.Center), style = MaterialTheme.typography.titleLarge)
-                }
+                }, onRelease = {
+                    keyTarget.set(null)
+                    it.onTouchDown = null
+                    it.controls?.release()
+                }, modifier = Modifier.fillMaxSize())
             }
         } else {
             fun retryPlayback() {
@@ -1863,10 +1933,12 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
         }
         if (queue?.saveFailed == true) Text(prefs.tr("保存失败"))
         if (saveError) TextButton(onClick = { save() }) { Text(prefs.tr("保存失败，请重试")) }
-        if (!fullscreen) Row(Modifier.horizontalScroll(rememberScrollState())) {
+        val fallbackControls = webTarget != null || error != null
+        if (!fullscreen || error != null) Row(Modifier.displayCutoutPadding().horizontalScroll(rememberScrollState())) {
             queue?.previous?.let { TextButton(onClick = { leave(it) }) { Text(prefs.tr("上一集")) } }
             queue?.next?.let { TextButton(onClick = { leave(it) }) { Text(prefs.tr("下一集")) } }
-            if (work.chapters.size > 1) Box {
+            // 网页播放和原生播放失败时没有画面控制层，仍允许切集和换线路。
+            if (fallbackControls && work.chapters.size > 1) Box {
                 TextButton(onClick = { menu = "episodes" }) { Text(prefs.tr("选集")) }
                 DropdownMenu(menu == "episodes", { menu = null }) {
                     val index=work.chapters.indexOfFirst { it.id==chapter.id }
@@ -1883,27 +1955,15 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                     }) }
                 }
             }
-            if (lines != null && options.size > 1) Box {
+            if (fallbackControls && lines != null && options.size > 1) Box {
                 TextButton(onClick = { menu = "quality" }) { Text(options.getOrNull(line)?.label ?: prefs.tr("清晰度")) }
                 DropdownMenu(menu == "quality", { menu = null }) {
                     options.forEachIndexed { index, option -> DropdownMenuItem(text = { Text(option.label) }, onClick = {
                         menu = null
-                        if (index != line) {
-                            error = null
-                            needsConfirmation = false
-                            requestedPage = null
-                            if (ready) resume = player.currentPosition
-                            wantedPlay = player.playWhenReady
-                            save()
-                            ready = false
-                            player.stop()
-                            line = index
-                        }
+                        switchLine(index)
                     }) }
                 }
             }
-            if (webTarget == null) TextButton(onClick = { menu = if (menu == "volume") null else "volume" }) { Text(prefs.tr("音量")) }
         }
-        if (menu == "volume") Slider(volume, ::changeVolume, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
     }
 }

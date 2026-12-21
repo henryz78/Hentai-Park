@@ -91,7 +91,6 @@ impl SourceService {
                     .filter(|v| v.is_object())
                     .unwrap_or(&defaults),
                 &json!(account),
-                settings(store)?["proxy"].as_str().unwrap_or(""),
             )
             .map_err(storage)
     }

@@ -5,6 +5,7 @@ import { api, type ApiWork } from '../api.js';
 import { CategoryCatalog, SourceNames, hrefFor, navigateClick } from '../app/app-context.js';
 import { CategoryEditor } from '../collection-controls.js';
 import { t } from '../i18n.js';
+import { NavigationIcon } from '../browse-ui.js';
 import { useBackDismissable, useSharedState } from '../native.js';
 import { errorMessage } from '../page-ui.js';
 import { PreferenceSettingsContext } from '../preferences.js';
@@ -71,7 +72,8 @@ export function FavoriteButton({ work, navigate, className, disabled }: {
   return <>
     <button ref={trigger} type="button" className={className} aria-pressed={favorite}
       disabled={disabled || busy || !shared.collectionsReady} onClick={() => void change()}>
-      {t(favorite ? '已收藏' : '收藏作品')}
+      <span className="mobile-browse-only"><NavigationIcon name="favorite" /></span>
+      <span className="browse-action-label">{t(favorite ? '已收藏' : '收藏作品')}</span>
     </button>
     {match && <AdaptiveSheet open title={t('书库中已有相似作品')} onClose={() => setMatch(undefined)}>
       <p>{match.title}（{sourceNames[match.source] ?? match.source}）</p>

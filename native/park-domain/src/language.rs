@@ -89,7 +89,7 @@ impl LocalizedCopy {
     }
 }
 
-pub fn normalized_search_text(text: &str) -> String {
+fn traditional_to_simplified_map() -> &'static HashMap<char, &'static str> {
     static CHARACTERS: LazyLock<HashMap<char, &'static str>> = LazyLock::new(|| {
         include_str!("../../../assets/search/TSCharacters.txt")
             .lines()
@@ -103,9 +103,27 @@ pub fn normalized_search_text(text: &str) -> String {
             })
             .collect()
     });
+    &CHARACTERS
+}
+
+pub fn traditional_to_simplified(text: &str) -> String {
+    let characters = traditional_to_simplified_map();
+    let mut value = String::with_capacity(text.len());
+    for c in text.chars() {
+        if let Some(replacement) = characters.get(&c) {
+            value.push_str(replacement);
+        } else {
+            value.push(c);
+        }
+    }
+    value
+}
+
+pub fn normalized_search_text(text: &str) -> String {
+    let characters = traditional_to_simplified_map();
     let mut value = String::with_capacity(text.len());
     for c in text.to_lowercase().chars() {
-        if let Some(replacement) = CHARACTERS.get(&c) {
+        if let Some(replacement) = characters.get(&c) {
             value.push_str(replacement);
         } else {
             value.push(c);

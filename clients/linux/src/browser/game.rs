@@ -4,6 +4,8 @@ use park_ffi::OnlineGame;
 pub fn open_game(
     parent: &gtk::ApplicationWindow,
     host: &Host,
+    app: Rc<crate::app::App>,
+    source: String,
     game: Arc<OnlineGame>,
     title: &str,
     error: &str,
@@ -23,7 +25,7 @@ pub fn open_game(
     window.present();
     let host = host.clone();
     glib::spawn_future_local(async move {
-        if mount(&window, &host, &game, message.label().as_str())
+        if mount(&window, &host, app, source, &game, message.label().as_str())
             .await
             .is_err()
         {
@@ -35,6 +37,8 @@ pub fn open_game(
 async fn mount(
     window: &gtk::Window,
     host: &Host,
+    app: Rc<crate::app::App>,
+    source: String,
     game: &Arc<OnlineGame>,
     error: &str,
 ) -> Result<()> {
@@ -52,9 +56,8 @@ async fn mount(
     let game_host = Host::new(
         host.0.data.join("games"),
         host.0.cache.join("games"),
-        host.0.proxy.as_ref().map(Url::as_str).unwrap_or_default(),
         host.0.private,
-    )?;
+    );
     let profile = game.profile_name();
     let store = webkit6::UserContentFilterStore::new(
         host.0.cache.join("game-filters").to_str().ok_or("CONFIG")?,
@@ -82,7 +85,101 @@ async fn mount(
             profiles.sessions.remove(&key);
         });
     });
-    window.set_child(Some(&view));
+    let layout = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    view.set_vexpand(true);
+    layout.append(&view);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let pad = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let toggle = gtk::ToggleButton::with_label(&app.tr("显示虚拟按键"));
+    pad.set_visible(false);
+    let keys = pad.clone();
+    let a = app.clone();
+    toggle.connect_toggled(move |b| {
+        keys.set_visible(b.is_active());
+        b.set_label(&a.tr(if b.is_active() {
+            "隐藏虚拟按键"
+        } else {
+            "显示虚拟按键"
+        }));
+    });
+    bar.append(&toggle);
+    bar.append(&pad);
+    let origin = url.origin().ascii_serialization();
+    for (caption, key) in [
+        ("←", "ArrowLeft"),
+        ("↑", "ArrowUp"),
+        ("↓", "ArrowDown"),
+        ("→", "ArrowRight"),
+        ("Z", "z"),
+        ("X", "x"),
+        ("Enter", "Enter"),
+        ("Esc", "Escape"),
+    ] {
+        let b = gtk::Button::with_label(caption);
+        b.set_focusable(false);
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (v, o) = (view.downgrade(), origin.clone());
+        let held = Rc::new(Cell::new(false));
+        let fire = Rc::new(move |down| {
+            if held.replace(down) == down {
+                return;
+            }
+            let Some(v) = v.upgrade() else { return };
+            let params = json!({"origin":o,"key":key,"down":down});
+            glib::spawn_future_local(async move {
+                let _=evaluate(&v,r#"const {origin,key,down}=JSON.parse(payload);
+                if(location.origin===origin)(document.activeElement||document.body).dispatchEvent(new KeyboardEvent(down?'keydown':'keyup',{key,code:key.length===1?'Key'+key.toUpperCase():key,bubbles:true,cancelable:true}));return 'ok'"#,&params).await;
+            });
+        });
+        let press = fire.clone();
+        click.connect_pressed(move |_, _, _, _| press(true));
+        let release = fire.clone();
+        click.connect_released(move |_, _, _, _| release(false));
+        click.connect_cancel(move |_, _| fire(false));
+        b.add_controller(click);
+        pad.append(&b);
+    }
+    for import in [false, true] {
+        let b = gtk::Button::with_label(&app.tr(if import {
+            "导入游戏存档（仅 localStorage）"
+        } else {
+            "导出游戏存档（仅 localStorage）"
+        }));
+        let (w, v, s, g, o, a, row) = (
+            window.downgrade(),
+            view.downgrade(),
+            source.clone(),
+            game.clone(),
+            origin.clone(),
+            app.clone(),
+            bar.downgrade(),
+        );
+        b.connect_clicked(move |_| {
+            let (Some(w), Some(v), Some(row)) = (w.upgrade(), v.upgrade(), row.upgrade()) else {
+                return;
+            };
+            let (s, g, o, a) = (s.clone(), g.clone(), o.clone(), a.clone());
+            row.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                if transfer(&w, &v, &s, &g, &o, &a, import).await.is_err() && w.is_visible() {
+                    gtk::AlertDialog::builder()
+                        .message(a.tr("游戏存档操作失败"))
+                        .build()
+                        .show(Some(&w));
+                }
+                row.set_sensitive(true);
+            });
+        });
+        bar.append(&b);
+    }
+    scroll.set_child(Some(&bar));
+    layout.append(&scroll);
+    window.set_child(Some(&layout));
     let weak = view.downgrade();
     window.connect_close_request(move |_| {
         if let Some(view) = weak.upgrade() {
@@ -109,5 +206,100 @@ async fn mount(
         view.load_uri(&address);
     }
     view.grab_focus();
+    Ok(())
+}
+
+async fn evaluate(view: &WebView, script: &str, input: &Value) -> Result<String> {
+    let args = glib::VariantDict::new(None);
+    args.insert("payload", input.to_string());
+    view.call_async_javascript_function_future(
+        script,
+        Some(&args.end()),
+        Some("org.hentaipark.game"),
+        None,
+    )
+    .await
+    .map(|v| v.to_string())
+    .map_err(|_| "GAME")
+}
+
+async fn transfer(
+    w: &gtk::Window,
+    v: &WebView,
+    source: &str,
+    game: &OnlineGame,
+    origin: &str,
+    app: &crate::app::App,
+    import: bool,
+) -> Result<()> {
+    const LIMIT: usize = 12 * 1024 * 1024;
+    let valid = || w.is_visible() && v.uri().is_some_and(|u| game.allows_document(u.to_string()));
+    if !valid() {
+        return Err("GAME");
+    }
+    let chooser = gtk::FileDialog::builder().initial_name("game.json").build();
+    let file = if import {
+        chooser.open_future(Some(w)).await
+    } else {
+        chooser.save_future(Some(w)).await
+    };
+    let Ok(file) = file else { return Ok(()) };
+    let path = file.path().ok_or("GAME")?;
+    if import {
+        let data: Value = gio::spawn_blocking(move || {
+            use std::io::Read;
+            let mut buf = vec![];
+            std::fs::File::open(path)
+                .ok()?
+                .take(LIMIT as u64 + 1)
+                .read_to_end(&mut buf)
+                .ok()?;
+            if buf.len() > LIMIT {
+                return None;
+            }
+            serde_json::from_slice(&buf).ok()
+        })
+        .await
+        .map_err(|_| "GAME")?
+        .ok_or("GAME")?;
+        if data["origin"] != origin
+            || data["game"] != game.storage_id()
+            || data["source"] != source
+            || !data["localStorage"]
+                .as_object()
+                .is_some_and(|m| m.values().all(Value::is_string))
+        {
+            return Err("GAME");
+        }
+        let dlg = gtk::AlertDialog::builder()
+            .message(app.tr("导入游戏存档"))
+            .buttons([app.tr("取消"), app.tr("导入")])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        if dlg.choose_future(Some(w)).await != Ok(1) {
+            return Ok(());
+        }
+        if !valid()||evaluate(v,r#"const x=JSON.parse(payload);if(x.origin!==location.origin)throw Error();
+        const old=Object.entries(localStorage);function put(a){localStorage.clear();for(const [k,b] of a)localStorage.setItem(k,b)}
+        try{put(Object.entries(x.localStorage));return 'ok'}catch(e){put(old);throw e}"#,&data).await?!="ok"{return Err("GAME")}
+        v.reload();
+    } else {
+        if !valid() {
+            return Err("GAME");
+        }
+        let raw=evaluate(v,r#"if(location.origin!==JSON.parse(payload))throw Error();return JSON.stringify(Object.fromEntries(Object.entries(localStorage)))"#,&json!(origin)).await?;
+        if raw.len() > LIMIT {
+            return Err("GAME");
+        }
+        let storage: Value = serde_json::from_str(&raw).map_err(|_| "GAME")?;
+        let out=json!({"source":source,"game":game.storage_id(),"origin":origin,"localStorage":storage}).to_string();
+        if out.len() > LIMIT {
+            return Err("GAME");
+        }
+        file.replace_contents_future(out.into_bytes(), None, false, gio::FileCreateFlags::PRIVATE)
+            .await
+            .map_err(|_| "GAME")?;
+    }
     Ok(())
 }

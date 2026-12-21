@@ -47,10 +47,13 @@ enum HostScope {
     PublicResource,
 }
 
+/// Receives only the destination origin. Empty means DIRECT, None means lookup failed.
+pub type ProxyResolver = Arc<dyn Fn(String) -> Option<String> + Send + Sync>;
+
 pub struct Transport {
     site_dns_fallback: std::sync::atomic::AtomicBool,
     pub(crate) tls: Arc<ClientConfig>,
-    pub(crate) proxy: Option<Url>,
+    proxy: Option<ProxyResolver>,
     pool: Arc<Mutex<ConnectionPool>>,
 }
 #[derive(Clone)]
@@ -71,6 +74,7 @@ pub struct Response {
 
 #[derive(Clone, Eq, PartialEq, Hash)]
 struct PoolKey {
+    proxy: Option<Url>,
     // Hyper drives each connection on the runtime that spawned it. A plugin's
     // current-thread runtime stops polling when its invocation returns.
     runtime: tokio::runtime::Id,
@@ -294,14 +298,17 @@ impl Transport {
             .store(enabled, std::sync::atomic::Ordering::Release);
     }
 
-    pub fn new(proxy: Option<Url>, roots: RootCertStore) -> Result<Self, Error> {
+    pub fn new(proxy: Option<ProxyResolver>, roots: RootCertStore) -> Result<Self, Error> {
         let tls = Self::tls_builder()?
             .with_root_certificates(roots)
             .with_no_client_auth();
         Self::configured(proxy, tls)
     }
 
-    pub fn with_system_trust(proxy: Option<Url>, certs: Vec<Vec<u8>>) -> Result<Self, Error> {
+    pub fn with_system_trust(
+        proxy: Option<ProxyResolver>,
+        certs: Vec<Vec<u8>>,
+    ) -> Result<Self, Error> {
         #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         if certs.is_empty() {
             use rustls_platform_verifier::BuilderVerifierExt;
@@ -320,18 +327,7 @@ impl Transport {
             .map_err(|_| Error::Tls)
     }
 
-    fn configured(proxy: Option<Url>, mut tls: ClientConfig) -> Result<Self, Error> {
-        if proxy.as_ref().is_some_and(|p| {
-            !matches!(p.scheme(), "http" | "https")
-                || p.host().is_none()
-                || p.path() != "/"
-                || p.port() == Some(0)
-                || crate::connect::proxy_authorization(p).is_err()
-                || p.query().is_some()
-                || p.fragment().is_some()
-        }) {
-            return Err(Error::Blocked);
-        }
+    fn configured(proxy: Option<ProxyResolver>, mut tls: ClientConfig) -> Result<Self, Error> {
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         Ok(Self {
             site_dns_fallback: false.into(),
@@ -339,6 +335,40 @@ impl Transport {
             tls: Arc::new(tls),
             pool: Arc::new(Mutex::new(ConnectionPool::default())),
         })
+    }
+
+    pub(crate) async fn proxy_for(&self, url: &Url) -> Result<Option<Url>, Error> {
+        let Some(resolve) = self.proxy.clone() else {
+            return Ok(None);
+        };
+        if matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+            return Ok(None);
+        }
+        // PAC and platform callbacks must never see paths, credentials or signed queries.
+        let origin = format!("{}/", url.origin().ascii_serialization());
+        let value = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::task::spawn_blocking(move || resolve(origin)),
+        )
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Network)?
+        .ok_or(Error::Network)?;
+        if value.is_empty() {
+            return Ok(None);
+        }
+        let p = Url::parse(&value).map_err(|_| Error::Blocked)?;
+        if !matches!(p.scheme(), "http" | "https")
+            || p.host().is_none()
+            || p.path() != "/"
+            || p.port() == Some(0)
+            || crate::connect::proxy_authorization(&p).is_err()
+            || p.query().is_some()
+            || p.fragment().is_some()
+        {
+            return Err(Error::Blocked);
+        }
+        Ok(Some(p))
     }
 
     fn tls_for(&self, purpose: Purpose) -> Arc<ClientConfig> {
@@ -745,7 +775,9 @@ impl Transport {
 
             let host_str = url.host_str().ok_or(Error::Blocked)?.to_owned();
             let port = url.port_or_known_default().ok_or(Error::Blocked)?;
+            let proxy = self.proxy_for(url).await?;
             let pool_key = PoolKey {
+                proxy: proxy.clone(),
                 runtime: tokio::runtime::Handle::current().id(),
                 partition: session.id,
                 scheme: url.scheme().to_owned(),
@@ -798,7 +830,7 @@ impl Transport {
                         Some(s) => s,
                         None => {
                             let (socket, is_h2) =
-                                connect(url, pinned, self.proxy.as_ref(), tls.clone(), addresses)
+                                connect(self, url, pinned, proxy.as_ref(), tls.clone(), addresses)
                                     .await?;
                             if is_h2 {
                                 let (sender, connection) =
@@ -1024,6 +1056,7 @@ mod tests {
         })));
         let epoch1 = CancellationToken::new();
         let key1 = PoolKey {
+            proxy: None,
             runtime: tokio::runtime::Handle::current().id(),
             partition: 1,
             scheme: "https".to_owned(),

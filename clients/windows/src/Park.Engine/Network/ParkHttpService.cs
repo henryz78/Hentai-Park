@@ -25,7 +25,7 @@ public sealed record ParkHttpResponse(
 /// <summary>
 /// Secure native HTTP client aligned with SOURCE_API.md & WEB_PLUGIN_HOST.md:
 /// - Public DNS validation + IP pinning + original hostname TLS SNI & system certificate verification
-/// - Optional connectAddress (public IPv4 on HTTPS 443) without bypassing user proxy
+/// - Optional connectAddress (public IPv4 on HTTPS 443) without bypassing the system proxy
 /// - Hop-by-hop redirect guard (max 5 hops): strips sensitive headers and stops re-injecting source cookies across origins
 /// - Read-only retry policy for bodyless GET/HEAD and explicit readOnly:true text POST
 /// </summary>
@@ -38,9 +38,7 @@ public sealed class ParkHttpService : IDisposable
 
     private readonly SourceCookieStore _cookies;
     private readonly Lock _poolLock = new();
-    private bool _currentFallback;
-    private string _currentProxy = string.Empty;
-    private HttpMessageInvoker? _defaultInvoker;
+    private readonly Dictionary<(string? Proxy, bool Fallback), HttpMessageInvoker> _pools = new();
 
     public string DefaultUserAgent { get; set; } =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
@@ -191,14 +189,22 @@ public sealed class ParkHttpService : IDisposable
             ? SiteRequestHeaders?.Invoke(partition) : null;
 
         HttpMessageInvoker? oneShotInvoker = null;
+        string? pinnedRoute = null;
         try
         {
             for (var hop = 0; hop <= 5; hop++)
             {
                 var usePinned = !crossedOrigin && connectAddress is not null;
+                var proxy = await Task.Run(() => HttpProxy.SystemProxy(currentUri), ct).ConfigureAwait(false);
+                if (usePinned && pinnedRoute != proxy?.AbsoluteUri)
+                {
+                    oneShotInvoker?.Dispose();
+                    oneShotInvoker = null;
+                    pinnedRoute = proxy?.AbsoluteUri;
+                }
                 var invoker = usePinned
-                    ? (oneShotInvoker ??= CreateInvoker(AppSettings.Instance.Proxy, connectAddress, false))
-                    : GetOrCreateSharedInvoker();
+                    ? (oneShotInvoker ??= CreateInvoker(connectAddress, false, proxy))
+                    : GetOrCreateSharedInvoker(proxy);
 
                 using var req = new HttpRequestMessage(new HttpMethod(currentMethod), currentUri);
                 if (!currentHeaders.ContainsKey("User-Agent"))
@@ -411,7 +417,8 @@ public sealed class ParkHttpService : IDisposable
         {
             if (currentUri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(currentUri.UserInfo) || currentUri.Port != 443)
                 throw new SourceError("BLOCKED", "仅允许公网 HTTPS 443 媒体地址");
-            var invoker = GetOrCreateSharedInvoker();
+            var proxy = await Task.Run(() => HttpProxy.SystemProxy(currentUri), ct).ConfigureAwait(false);
+            var invoker = GetOrCreateSharedInvoker(proxy);
             using var req = new HttpRequestMessage(method, currentUri);
             if (!currentHeaders.ContainsKey("User-Agent"))
                 req.Headers.TryAddWithoutValidation("User-Agent", DefaultUserAgent);
@@ -447,39 +454,31 @@ public sealed class ParkHttpService : IDisposable
     private static bool IsTransportHeader(string key) =>
         key.Equals("Host", StringComparison.OrdinalIgnoreCase) || key.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase);
 
-    private HttpMessageInvoker GetOrCreateSharedInvoker()
+    private HttpMessageInvoker GetOrCreateSharedInvoker(Uri? proxy)
     {
-        var proxy = AppSettings.Instance.Proxy;
         var fallback = AppSettings.Instance.SiteDnsFallback;
+        var key = (proxy?.AbsoluteUri, fallback);
         lock (_poolLock)
         {
-            if (_defaultInvoker is not null && _currentFallback == fallback && string.Equals(_currentProxy, proxy, StringComparison.Ordinal))
-                return _defaultInvoker;
-
-            var old = _defaultInvoker;
-            _defaultInvoker = CreateInvoker(proxy, null, fallback);
-            _currentFallback = fallback;
-            _currentProxy = proxy;
-            if (old is not null)
+            if (_pools.TryGetValue(key, out var existing)) return existing;
+            // PAC can choose different tunnels for different destinations.
+            if (_pools.Count >= 8)
             {
-                _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => old.Dispose(), TaskScheduler.Default);
+                var oldest = _pools.First();
+                _pools.Remove(oldest.Key);
+                _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => oldest.Value.Dispose(), TaskScheduler.Default);
             }
-            return _defaultInvoker;
+            return _pools[key] = CreateInvoker(null, fallback, proxy);
         }
     }
 
-    private static HttpMessageInvoker CreateInvoker(string proxyRaw, IPAddress? pinnedIp, bool fallback)
+    private static HttpMessageInvoker CreateInvoker(IPAddress? pinnedIp, bool fallback, Uri? proxy)
     {
-        Uri? proxy = null;
-        if (!string.IsNullOrWhiteSpace(proxyRaw))
-        {
-            if (!HttpProxy.TryParse(proxyRaw, out var address)) throw new SourceError("CONFIG", "代理地址格式无效，请填写主机:端口");
-            proxy = address;
-        }
+        // SiteConnection applies the system proxy after validating the destination.
         var handler = new SocketsHttpHandler
         {
             UseProxy = false,
-            ConnectCallback = (context, token) => SiteConnection.OpenAsync(context, pinnedIp, proxy, fallback, token),
+            ConnectCallback = (context, token) => SiteConnection.OpenAsync(context, pinnedIp, fallback, proxy, token),
             AllowAutoRedirect = false,
             UseCookies = false,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
@@ -603,8 +602,8 @@ public sealed class ParkHttpService : IDisposable
     {
         lock (_poolLock)
         {
-            _defaultInvoker?.Dispose();
-            _defaultInvoker = null;
+            foreach (var pool in _pools.Values) pool.Dispose();
+            _pools.Clear();
         }
     }
 }

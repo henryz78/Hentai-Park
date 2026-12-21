@@ -10,22 +10,12 @@ fn permitted(url: &Url, domains: &[String]) -> bool {
     park_net::public_https(url) && park_net::authorize(url, domains).is_ok()
 }
 
-fn session(host: &Host) -> Result<NetworkSession> {
+fn session() -> NetworkSession {
     let session = NetworkSession::new_ephemeral();
     session.set_persistent_credential_storage_enabled(false);
     session.set_tls_errors_policy(webkit6::TLSErrorsPolicy::Fail);
-    if let Some(mut proxy) = host.0.proxy.clone() {
-        if proxy.scheme() == "http" {
-            proxy.set_username("").map_err(|_| INVALID)?;
-            proxy.set_password(None).map_err(|_| INVALID)?;
-        }
-        let settings = webkit6::NetworkProxySettings::new(Some(proxy.as_str()), &[]);
-        session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&settings));
-    } else {
-        session.set_proxy_settings(webkit6::NetworkProxyMode::NoProxy, None);
-    }
     session.connect_download_started(|_, download| download.cancel());
-    Ok(session)
+    session
 }
 
 async fn evaluate(view: &WebView, script: &str, input: &Value) -> Result<String> {
@@ -98,7 +88,7 @@ pub async fn reverse_upload(
     let name = query.browser_result_query().ok_or(INVALID)?;
     let source_profile = host.profile(source).map_err(|_| FAILED)?;
     let jar = source_profile.cookie_manager().ok_or(FAILED)?;
-    let private = session(host)?;
+    let private = session();
     let temp = private.cookie_manager().ok_or(FAILED)?;
     let view = host.view(&private, None);
     if let Some(settings) = WebViewExt::settings(&view) {

@@ -65,7 +65,7 @@ internal fun DetailComments(source: String, id: String, detail: JSONObject, site
             val options=JSONObject().put("page",page.page+1).put("cursor",page.cursor ?: JSONObject.NULL)
                 .put("sort",page.order).put("parentId",page.parent ?: JSONObject.NULL)
                 .put("context",JSONObject().put("url",detail.optString("url")))
-            val result=JSONObject(reader.read(context,prefs.proxy){ service,request ->
+            val result=JSONObject(reader.read(context){ service,request ->
                 service.browse(source,BrowseMethod.COMMENTS,JSONArray().put(id).put(options).toString(),request)
             })
             val reset=result.optBoolean("reset")

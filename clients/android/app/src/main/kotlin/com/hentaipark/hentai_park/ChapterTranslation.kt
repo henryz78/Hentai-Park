@@ -61,7 +61,7 @@ internal fun chapterTranslation(store: ProgressStore, prefs: ReaderPreferences, 
                         else pending.filter { it.end>anchor-800 && it.start<anchor.toLong()+2400 }
                             .minByOrNull { abs(it.start-anchor) }
                     if (part==null) break
-                    val result=translate(context,prefs.proxy,text.substring(part.start,part.end),translationCode(locale))
+                    val result=translate(context,text.substring(part.start,part.end),translationCode(locale))
                     currentCoroutineContext().ensureActive()
                     completed[part.start]=TranslatedPassage(part.start.toLong(),part.end.toLong(),result)
                     unsaved=true

@@ -177,12 +177,22 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
             } }
             items(files,key={it.name}) { file ->
                 var menu by remember { mutableStateOf(false) }
-                ListItem(modifier=Modifier.clickable(enabled=active==null && !deleting){restoreFile=file.name},headlineContent={Text(file.name)},trailingContent={
+                ListItem(modifier=Modifier.clickable(enabled=active==null && !deleting){restoreFile=file.name},headlineContent={
+                    Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+                        .format(Date(file.lastModified())))
+                }, supportingContent = {
+                    Text(file.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.MiddleEllipsis)
+                }, trailingContent={
                     Box {
                         IconButton(enabled=active==null && !deleting,onClick={menu=true}) {
                             Icon(painterResource(R.drawable.more_action), prefs.tr("更多"))
                         }
                         DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                            DropdownMenuItem(text={Text(prefs.tr("复制"))},onClick={
+                                menu=false
+                                context.getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText("", file.name))
+                            })
                             DropdownMenuItem(text={Text(prefs.tr("保存"))},onClick={
                                 menu=false
                                 scope.launch {
@@ -353,7 +363,7 @@ private fun RestoredSourceReview(site: RestoredSource, prefs: ReaderPreferences,
     if(proposal!=null) {
         PluginReview(prefs,proposal,busy,error,next) {
             request {
-                sourceCall(context,prefs.proxy){s,r->s.applyPluginChange(context, proposal, r)}
+                sourceCall(context){s,r->s.applyPluginChange(context, proposal, r)}
                 prefs.displayOrder.clear()
                 next()
             }
@@ -370,7 +380,7 @@ private fun RestoredSourceReview(site: RestoredSource, prefs: ReaderPreferences,
             confirmButton={Button(enabled=!busy,onClick={
                 request {
                     val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
-                    val candidate=sourceCall(context,prefs.proxy){s,r->s.previewPluginUrl(site.url,null,version,r)}
+                    val candidate=sourceCall(context){s,r->s.previewPluginUrl(site.url,null,version,r)}
                     try {
                         val info=org.json.JSONObject(candidate.description())
                         require(info.optJSONObject("manifest")?.optString("key")==site.key && info.optJSONObject("existing")==null)

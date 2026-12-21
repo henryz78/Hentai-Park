@@ -10,6 +10,7 @@ namespace Park.Library;
 public sealed class TavernSessionEditor:IDisposable
 {
     readonly string id;readonly AppSettings.PlaybackHistoryScope privacy;
+    TavernChat? saved;
     readonly TavernChat temporary;readonly WindowProgress store;
     public string Document{get;private set;}
     internal TavernSessionEditor(string id,AppSettings.PlaybackHistoryScope privacy,TavernChat temporary,WindowProgress store){
@@ -33,7 +34,12 @@ public sealed class TavernSessionEditor:IDisposable
     public Task BeginReplyAsync(string mode, string text, CancellationToken ct = default) =>
         ApplyAsync(chat => chat.Change(JsonSerializer.Serialize(new { action = "begin", mode, text })), ct);
     public Task<string> PromptAsync(string config, string terms, string mode, CancellationToken ct = default) =>
-        Task.Run(() => temporary.Prompt(config, terms, mode), ct);
+        Task.Run(() => Doc((saved ?? temporary).Prompt(config, terms, mode))["messages"]!.ToJsonString(), ct);
+    public Task SetSummaryAsync(string expected,string memory,CancellationToken ct) =>
+        ApplyAsync(chat=>{
+            if(chat.Document()!=expected) throw new InvalidOperationException("session_changed");
+            return chat.Change(JsonSerializer.Serialize(new {action="details",memory}));
+        },ct);
     public Task CheckpointAsync(string text, CancellationToken ct = default) =>
         ApplyAsync(chat => chat.Change(JsonSerializer.Serialize(new { action = "checkpoint", text })), ct);
     public Task FinishAsync(string status, string text, CancellationToken ct = default) =>
@@ -55,10 +61,17 @@ public sealed class TavernSessionEditor:IDisposable
     }
     async Task ApplyAsync(Func<TavernChat,string> change,CancellationToken ct){
         ct.ThrowIfCancellationRequested();
-        Document=privacy.Enabled
-            ?await store.ApplySavedTavernChangeAsync(id,act=>AppSettings.Instance.CommitPlaybackIfAllowed(privacy,act),change,ct).ConfigureAwait(false)
-            :await Task.Run(()=>{ct.ThrowIfCancellationRequested();return change(temporary);},ct).ConfigureAwait(false);
+        // Keep the chat alive from begin through finish. Reopening a pending reply recovers it.
+        if (privacy.Enabled)
+            saved ??= await store.OpenSavedChatAsync(id, act=>AppSettings.Instance.CommitPlaybackIfAllowed(privacy,act),ct).ConfigureAwait(false);
+        Document=await Task.Run(()=>{
+            ct.ThrowIfCancellationRequested();
+            if (!privacy.Enabled) return change(temporary);
+            string? next=null;
+            AppSettings.Instance.CommitPlaybackIfAllowed(privacy,()=>next=change(saved!));
+            return next??throw new InvalidOperationException("session_privacy_changed");
+        },ct).ConfigureAwait(false);
     }
     public Task<byte[]> ExportAsync(CancellationToken ct)=>privacy.Enabled?store.ExportTavernSessionAsync(id,ct):Task.Run(temporary.ExportSession,ct);
-    public void Dispose()=>temporary.Dispose();
+    public void Dispose(){saved?.Dispose();temporary.Dispose();}
 }

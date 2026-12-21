@@ -344,7 +344,11 @@ impl HostFavoriteCheck {
             id,
             &self.manifests[source],
             item,
-            self.download.as_deref().map(library::ChapterQueue::Windows),
+            self.download.as_deref().map(|path| match self.manifests[source]["type"].as_str() {
+                Some("novel") => library::ChapterQueue::Library(path, "novel"),
+                Some("video" | "voice") => library::ChapterQueue::Library(path, "video"),
+                _ => library::ChapterQueue::Windows(path),
+            }),
             &request,
         )?;
         Ok(json!({"chapters": fresh, "autoDownload": self.download.is_some()}).to_string())

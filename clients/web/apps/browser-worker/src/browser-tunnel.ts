@@ -18,9 +18,32 @@ function readBytes(socket:net.Socket,length:number){return new Promise<Buffer>((
 const socksReply=(status:number)=>Buffer.from([5,status,0,1,0,0,0,0,0,0]);
 const listen=(server:net.Server)=>new Promise<number>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>{server.removeListener('error',reject);const address=server.address();if(!address||typeof address==='string')reject(Error('browser tunnel unavailable'));else resolve(address.port);});});
 
+type Address = { address: string; family: number };
+
+function tunnelAddress(target: URL, addresses: Address[]): Address | undefined {
+  const host = target.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const literal = net.isIP(host);
+  if (target.protocol !== 'https:' || target.port || target.username || target.password ||
+      !addresses.length || (literal && isPrivateAddress(host))) {
+    throw Error('invalid pinned destination');
+  }
+
+  // validateNetworkUrl delegates DNS to the configured proxy for hostnames only.
+  // An absent pin makes connectPinnedTunnel fail closed if the proxy is removed.
+  if (addresses.length === 1 && addresses[0]!.address === 'proxy-remote') {
+    if (!hasHttpProxy() || literal || !host.includes('.') ||
+        /(?:^|\.)(?:localhost|local|internal|home\.arpa)$/.test(host)) {
+      throw Error('invalid proxy destination');
+    }
+    return undefined;
+  }
+  if (addresses.some(value => isPrivateAddress(value.address))) throw Error('invalid pinned destination');
+  return addresses[0];
+}
+
 /** TLS-transparent browser egress. Only hosts/IPs approved at Fetch interception can connect. */
 export async function createBrowserTunnel(webSocket?:WebSocketPolicy){
-  const approved=new Map<string,{target:URL;address:{address:string;family:number}}>();
+  const approved=new Map<string,{target:URL;address:Address|undefined}>();
   const sockets=new Set<net.Socket>(),controller=new AbortController();
   const server=http.createServer((_request,response)=>{response.writeHead(403);response.end();});
   const track=(socket:net.Socket)=>{sockets.add(socket);socket.on('error',()=>{});socket.once('close',()=>sockets.delete(socket));socket.setTimeout(30000,()=>socket.destroy());};
@@ -53,7 +76,7 @@ export async function createBrowserTunnel(webSocket?:WebSocketPolicy){
     // SOCKS 看不到上层协议，明文 ws 也能指向 443 端口：收到 TLS 握手记录后才连接目标。
     const hello=await readBytes(client,3);
     if(hello[0]!==0x16||hello[1]!==3)throw Error('plaintext refused');
-    const remote=await connectPinnedTunnel(target,addresses[0],controller.signal);
+    const remote=await connectPinnedTunnel(target,tunnelAddress(target,addresses),controller.signal);
     bind(client,remote);
     if(client.destroyed||controller.signal.aborted){remote.destroy();return;}
     // WebSocket 是长连接，建立后放宽空闲回收到登录窗口的最长寿命。
@@ -72,11 +95,10 @@ export async function createBrowserTunnel(webSocket?:WebSocketPolicy){
       return {args:[...args,'--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
         `--proxy-server=http=${host};https=${host};socks=socks5://${socksHost}`,'--proxy-bypass-list=<-loopback>']};
     },
-    approve(target:URL,addresses:Array<{address:string;family:number}>){
-      // 配置实例 HTTP(S) 代理时，validateNetworkUrl 返回占位地址 proxy-remote，表示由代理远端解析域名；
-      // connectPinnedTunnel 已按此处理。占位不是 IP 字面量，必须在检查私网前放行，否则所有浏览器请求都会被拒绝。
-      const remote=(value:{address:string})=>value.address==='proxy-remote'&&hasHttpProxy();
-      if(target.protocol!=='https:'||target.port||!addresses.length||addresses.some(value=>!remote(value)&&isPrivateAddress(value.address)))throw Error('invalid pinned destination');approved.set(target.host,{target,address:addresses[0]!});},
+    approve(target: URL, addresses: Address[]) {
+      const address = tunnelAddress(target, addresses);
+      approved.set(target.host, {target: new URL(target.origin), address});
+    },
     async close(){controller.abort();approved.clear();for(const socket of sockets)socket.destroy();await Promise.all([server,socks].map(item=>new Promise<void>(resolve=>item.close(()=>resolve()))));}
   };
 }

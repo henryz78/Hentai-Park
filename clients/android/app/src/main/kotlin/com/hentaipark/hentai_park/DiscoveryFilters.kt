@@ -107,7 +107,7 @@ internal suspend fun readFilterChoices(context:android.content.Context,reader:Ma
                                        source:String,feed:String,keyword:String,search:Boolean,key:String,parents:JSONObject):List<JSONObject> {
     val req=JSONObject().put("scope",if(search) "search" else "feed").put("filter",key).put("values",parents)
     if(search) req.put("keyword",keyword) else req.put("feed",feed)
-    return JSONArray(reader.read(context,prefs.proxy){s,r->s.browse(source,BrowseMethod.FILTER_OPTIONS,JSONArray().put(req).toString(),r)}).objects()
+    return JSONArray(reader.read(context){s,r->s.browse(source,BrowseMethod.FILTER_OPTIONS,JSONArray().put(req).toString(),r)}).objects()
 }
 
 private fun filterDate(day: Long): String =

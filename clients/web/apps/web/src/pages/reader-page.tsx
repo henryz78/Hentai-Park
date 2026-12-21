@@ -1,3 +1,4 @@
+import { VoiceTimeline,consumeJump } from '../voice-timeline.js';
 import { ownMediaControls } from '../media-session.js';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { StatusMessage } from '@hentai-park/design-system';
@@ -527,6 +528,7 @@ export function ReaderContent({
   mediaKind,
   formatHint,
   playbackOptions,
+  navigate,
   token,
   mediaError,
   initialPage,
@@ -541,6 +543,7 @@ export function ReaderContent({
   mediaKind: string;
   formatHint?: string;
   playbackOptions?: ReactNode;
+  navigate?:(to:string)=>void;
   token?: string;
   mediaError?: string;
   initialPage: number;
@@ -647,11 +650,13 @@ export function ReaderContent({
       });
       syncCues();
     };
+    media.addEventListener('load', syncCues, true);
     media.textTracks.addEventListener('addtrack', configure);
     media.addEventListener('loadedmetadata', configure);
     media.addEventListener('loadeddata', configure);
     configure();
     return () => {
+      media.removeEventListener('load', syncCues, true);
       media.textTracks.removeEventListener('addtrack', configure);
       media.removeEventListener('loadedmetadata', configure);
       media.removeEventListener('loadeddata', configure);
@@ -853,6 +858,7 @@ export function ReaderContent({
           </StatusMessage>
         ) : null}
 
+        {audio && navigate && <VoiceTimeline reader={reader} media={mediaRef} navigate={navigate} cues={cueList} token={token}/>}
         {audio && reader.subtitles?.length ? (
           <section className="audio-subtitles" aria-label={t('音声字幕')}>
             <div className="action-row" style={{ marginBottom: 8 }}>
@@ -1115,7 +1121,11 @@ export function ReaderPage({
     if (!media) return;
     const position = state.data?.category === 'live' ? undefined : resumePosition.current ?? state.data?.videoPosition;
     const restore = () => {
-      if (typeof position === 'number' && Number.isFinite(position) && position > 0 && media.currentTime === 0) {
+      const jump=state.data?.mediaKind==='voice'?consumeJump(source,workId,chapterId):undefined;
+      if(jump!==undefined){
+        media.currentTime=jump;
+        resumePaused.current=false;
+      } else if (typeof position === 'number' && Number.isFinite(position) && position > 0 && media.currentTime === 0) {
         media.currentTime = Math.min(position, Number.isFinite(media.duration) ? media.duration : position);
       }
       if (resumePaused.current === false) {
@@ -1289,6 +1299,7 @@ export function ReaderPage({
             <OfflineReader key={progressKey} content={reader.offlineContent} active={active} requestedPage={requestedPage} onFailure={fallback} />
           ) : reader ? (
             <ReaderContent
+              navigate={navigate}
               key={chapterIdentityKey({ source, workId, chapterId })}
               reader={reader}
               mediaKind={reader.mediaKind}

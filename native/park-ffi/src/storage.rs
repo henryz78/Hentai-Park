@@ -206,6 +206,7 @@ impl ProgressStore {
         crate::recovery::recover(&root, &db, browser)?;
         // 先重放旧事务，在独占锁释放前完成明文迁移。
         park_storage::privacy::migrate(&root).map_err(|_| StorageError::IoFailure)?;
+        park_storage::backup::remove_legacy_proxy(&root).map_err(|_| StorageError::IoFailure)?;
         let settings = std::fs::read(root.join("settings.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())

@@ -1,4 +1,5 @@
 // 从地址栏恢复搜索条件，分别处理分组与混合分页。人工验证完成后只更新失败来源。
+import { useResultFilters } from '../result-filters.js';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Button, StatusMessage } from '@hentai-park/design-system';
 import type { WorkTag } from '@hentai-park/domain-model';
@@ -587,7 +588,9 @@ export function SearchPage({
   const [nextCursor, setNextCursor] = useState<string | null | undefined>(previous?.nextCursor);
   const [view, setView] = useState(initialView);
   const [loadedResults, setResults] = useState<ApiWork[]>(previous?.items ?? []);
-  const results = from || to ? loadedResults.filter(work => withinWorkDates(work, from, to)) : loadedResults;
+  const resultFilter = useResultFilters(initialSource, manifest?.type === 'voice',
+    (manifest?.capabilities as Record<string, unknown> | undefined)?.previewContent === true);
+  const results = loadedResults.filter(work => resultFilter.accepts(work) && (!(from || to) || withinWorkDates(work, from, to)));
   const [sourceResults, setSourceResults] = useState<SearchStatus[]>(
     previous?.sources ?? [],
   );
@@ -974,6 +977,7 @@ export function SearchPage({
         />
       </PageHeader>
 
+      {initialSource && resultFilter.controls}
       {initialSource && manifest ? <details className="browse-tools"><summary>{t('筛选')}</summary>
         <SourceSearchForm source={initialSource} manifest={manifest} navigate={navigate} results />
       </details> : null}

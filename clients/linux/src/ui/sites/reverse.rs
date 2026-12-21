@@ -28,6 +28,8 @@ fn compress(image: image::DynamicImage) -> UiResult<Vec<u8>> {
 pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
     let page = shell.page(&shell.tr("图片反搜"), false);
     let preview = gtk::Picture::new();
+    preview.set_visible(false);
+    preview.connect_paintable_notify(|picture| picture.set_visible(picture.paintable().is_some()));
     preview.set_size_request(100, 130);
     preview.set_can_shrink(true);
     let pick = gtk::Button::with_label(&shell.tr("选择图片"));

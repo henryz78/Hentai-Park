@@ -33,6 +33,16 @@ fn store_json(root: &Path, name: &str, value: &Value) -> Result<()> {
         .map_err(|_| io::Error::other("backup_write"))?;
     Ok(())
 }
+/// Called under the recovery lock after replay. Leave unreadable files untouched.
+pub fn remove_legacy_proxy(root: &Path) -> Result<()> {
+    if let Ok(Some(Value::Object(mut settings))) = read_json(&root.join("settings.json")) {
+        if settings.remove("proxy").is_some() {
+            store_json(root, "settings.json", &settings.into())?;
+        }
+    }
+    Ok(())
+}
+
 /// 调用方持有恢复独占锁，逐键合并构成同一份配置的所有写入。
 pub fn set_preferences(
     root: &Path,

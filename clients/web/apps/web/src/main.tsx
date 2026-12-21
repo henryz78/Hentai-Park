@@ -19,6 +19,7 @@ import './styles.css';
 import './controls.css';
 import './desktop.css';
 import './refactor-ux.css';
+import './mobile-browse.css';
 import appIcon from './app-icon.png';
 import { allPages, api, request, subscribeEvents, type Session } from './api.js';
 import {
@@ -106,6 +107,10 @@ function SessionGate() {
       .then(async (value) => {
         await setLanguage(String(value.settings.language ?? ''));
         if (live) {
+          const mode = resolveThemePreference(value.settings.theme);
+          document.documentElement.dataset.theme = mode;
+          setThemeMode(mode);
+          applySeedTheme(value.settings.seedColor as number | string | undefined, mode);
           setInitialSettings(value.settings);
           setAgeConfirmed(value.settings.ageConfirmed === true);
         }
@@ -467,6 +472,7 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
   const themePreference = useRef<unknown>(preferences.settings.theme);
   themePreference.current = preferences.settings.theme;
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [readingCollapsed, setReadingCollapsed] = useState(true);
   const [navigationCollapsed, setNavigationCollapsed] = useState(() => {
     try {
       return localStorage.getItem('hp:desktop-navigation-collapsed') === 'true';
@@ -534,7 +540,11 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
   }, [mobileOpen]);
 
   const currentPath = location.split('?')[0]!.split('#')[0]!;
+  const browsePage = /^\/(discover)?$/.test(currentPath)
+    ? 'home'
+    : /^\/(domain|source|work)\//.exec(currentPath)?.[1];
   const isConsuming = /^\/(?:read|watch)\//.test(currentPath);
+  const sidebarCollapsed = isConsuming ? readingCollapsed : navigationCollapsed;
   const isKeepAliveRoot =
     currentPath === '/' ||
     currentPath === '/discover' ||
@@ -778,7 +788,8 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
           <SourceNames.Provider value={sourceNames}>
             <CategoryCatalog.Provider value={categoryCatalog}>
             <div
-              data-navigation-collapsed={navigationCollapsed}
+              data-navigation-collapsed={sidebarCollapsed}
+              data-browse={browsePage}
               className={'app-shell' + (rootNavigation ? ' has-root-navigation' : '') + (isConsuming ? ' is-consuming' : '')}
             >
               <aside
@@ -858,15 +869,15 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
                     type="button"
                     className="desktop-navigation-toggle"
                     aria-controls="mobile-navigation"
-                    aria-expanded={!navigationCollapsed}
-                    aria-label={t(navigationCollapsed ? '展开' : '收起') + ' ' + t('主导航')}
-                    title={t(navigationCollapsed ? '展开' : '收起') + ' ' + t('主导航')}
-                    onClick={toggleNavigation}
+                    aria-expanded={!sidebarCollapsed}
+                    aria-label={t(sidebarCollapsed ? '展开' : '收起') + ' ' + t('主导航')}
+                    title={t(sidebarCollapsed ? '展开' : '收起') + ' ' + t('主导航')}
+                    onClick={isConsuming ? () => setReadingCollapsed((value) => !value) : toggleNavigation}
                   >
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
                       <rect x="3" y="4" width="18" height="16" rx="2" />
                       <path d="M9 4v16" />
-                      <path d={navigationCollapsed ? 'm13 9 3 3-3 3' : 'm16 9-3 3 3 3'} />
+                      <path d={sidebarCollapsed ? 'm13 9 3 3-3 3' : 'm16 9-3 3 3 3'} />
                     </svg>
                   </button>
                   <button
@@ -1293,7 +1304,7 @@ function RouterSwitch({
             <LicensesPage navigate={navigate} />
           ) : (
             <>
-              <PageHeader title={t('页面不存在')} description={t('请检查链接，或返回发现继续浏览。')} />
+              <PageHeader title={'404 · ' + t('页面不存在')} description={t('请检查链接，或返回发现继续浏览。')} />
               <a href="/discover" onClick={(event) => navigateClick(event, navigate, '/discover')}>
                 {t('返回发现')}
               </a>

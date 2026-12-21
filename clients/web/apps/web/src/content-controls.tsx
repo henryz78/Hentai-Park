@@ -65,7 +65,6 @@ function WorkAuthors({work,source,navigate}:{work:Row;source:string;navigate?:(h
 }
 export function WorkDetails({work,source,workId,navigate,readHref}:WorkDetailsProps){const caps=(work.capabilities??{}) as Record<string,boolean>,base='/api/v1/works/'+[source,workId].map(enc).join('/'),images=useContent<{images:Array<{mediaAuthorization:MediaTokenRequest;thumbnailAuthorization:MediaTokenRequest}>;thumbnails?:import("./thumbnail-panel.js").Thumbnail[]}>(base+'/content');const [image,setImage]=useState<number>();useEffect(()=>{setImage(undefined);},[base]);const magnets=useContent<Page>(caps.metadataMagnets?base+'/magnets':undefined);
  const open=(href:string,event:React.MouseEvent<HTMLAnchorElement>)=>{if(navigate&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey&&event.button===0){event.preventDefault();navigate(href);}};
- const [openedComments,setOpenedComments]=useState<string>();
  const code=typeof work.workCode==='string'?work.workCode.trim():'';
  const domain=useContext(SourceCatalog).data?.find(record=>record.source===source)?.manifest?.category;
  const searchEdition=(key:'source'|'category',scope:string)=>'/search?'+new URLSearchParams({q:code,scope:'all',[key]:scope});
@@ -79,8 +78,7 @@ export function WorkDetails({work,source,workId,navigate,readHref}:WorkDetailsPr
  {images.loading&&caps.thumbnails?<section className="work-thumbnail-section work-thumbnail-loading" aria-busy="true"><h2>{t("页面预览")}</h2><div className="work-thumbnail-grid">{Array.from({length:6},(_,index)=><div className="work-thumbnail-link work-preview-skeleton" key={index} aria-hidden="true"/>)}</div></section>:null}
  {images.loading?<section className="work-preview-section work-preview-loading" aria-busy="true"><h2>{t("预览图")}</h2><div className="work-preview-grid">{Array.from({length:6},(_,index)=><div className="work-preview-button work-preview-skeleton" key={index} aria-hidden="true"/>)}</div><p role="status">{t("正在读取预览图")}</p></section>:images.error?<p role="status">{images.error}<button className="chip" onClick={images.retry}>{t("重试预览图")}</button></p>:images.data?.images.length?<section className="work-preview-section"><h2>{t("预览图")}</h2><div className="work-preview-grid">{images.data.images.map((entry,index)=><figure key={index}><button type="button" className="work-preview-button" aria-label={t("查看第")+(index+1)+t("张大图")} aria-haspopup="dialog" onClick={()=>setImage(index)}><ContentImage authorization={entry.thumbnailAuthorization} alt={t("作品预览 ")+(index+1)} retry={false}/></button></figure>)}</div><MediaLightboxModal open={image!==undefined} title={String(work.title??t("预览图"))} items={images.data.images.map((entry,idx)=>({id:String(idx),type:'image' as const,authorization:entry.mediaAuthorization}))} index={image??0} onIndexChange={setImage} onClose={()=>setImage(undefined)}/></section>:null}
  {caps.metadataMagnets?<section><h2>{t("磁链")}</h2>{magnets.loading?<p role="status">{t("正在读取磁链")}</p>:magnets.error?<p role="status">{magnets.error}<button className="chip" onClick={magnets.retry}>{t("重试磁链")}</button></p>:magnets.data?.items.length?<ul>{magnets.data.items.map((item,index)=><li key={index}><a href={String(item.url)} rel="noreferrer">{String(item.name||t("磁链 ")+(index+1))}</a>{item.size?' · '+String(item.size):''} <button className="chip" disabled={!navigator.clipboard} onClick={()=>void navigator.clipboard.writeText(String(item.url)).catch(()=>undefined)}>{t("复制磁链")}</button></li>)}</ul>:<p>{t("暂无磁链。")}</p>}</section>:null}
- {caps.comments&&work.commentsAvailable!==false?<details key={base} className="detail-secondary" onToggle={e=>{if(e.currentTarget.open)setOpenedComments(base);}}>
- <summary>{t("评论")}</summary>{openedComments===base?<CommentsPanel source={source} workId={workId} context={commentContext}/>:null}</details>:null}{caps.related?<RelatedPanel source={source} workId={workId} navigate={navigate}/>:null}{caps.interaction?<details className="detail-secondary"><summary>{t("原站互动")}</summary><InteractionPanel source={source} workId={workId}/></details>:null}
+ {caps.comments&&work.commentsAvailable!==false?<CommentsPanel key={base} source={source} workId={workId} context={commentContext}/>:null}{caps.related?<RelatedPanel source={source} workId={workId} navigate={navigate}/>:null}{caps.interaction?<details className="detail-secondary"><summary>{t("原站互动")}</summary><InteractionPanel source={source} workId={workId}/></details>:null}
  </section>;
 }
 function PublicFacts({value}:{value:unknown}):ReactNode {if(value===null||value===undefined)return null;if(typeof value==='string')return /^https:\/\//.test(value)?<a href={value} target="_blank" rel="noreferrer">{value}</a>:<span>{value}</span>;if(typeof value!=='object')return <span>{String(value)}</span>;if(Array.isArray(value))return <ul>{value.map((v,i)=><li key={i}><PublicFacts value={v}/></li>)}</ul>;return <dl>{Object.entries(value).map(([key,v])=><div key={key}><dt>{key}</dt><dd><PublicFacts value={v}/></dd></div>)}</dl>;}
@@ -164,6 +162,9 @@ function CommentText({blocks,source}:{blocks:Row[];source:string}) {
  return <><CommentBody source={source} blocks={long&&!expanded?preview:blocks}/>{long?<button type="button" className="chip" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{t(expanded?'收起':'展开全文')}</button>:null}</>;
 }
 export function CommentsPanel({source,workId,context={}}:{source:string;workId:string;context?:Row}){
+ const [open,setOpen]=useState(false);
+ const [started,setStarted]=useState(false);
+ const bodyId=useId();
  const [sort,setSort]=useState('default'), [items,setItems]=useState<Row[]>([]);
  const [hasNext,setHasNext]=useState(false), [sorts,setSorts]=useState<Page['sorts']>([]);
  const [error,setError]=useState(''), [loading,setLoading]=useState(false);
@@ -196,17 +197,27 @@ export function CommentsPanel({source,workId,context={}}:{source:string;workId:s
    finally{if(!abort.signal.aborted)setLoading(false);}
  },[source,workId,sort,contextKey]);
  useEffect(()=>{
+   if (!started) return;
    next.current={page:1};received.current.clear();setItems([]);setHasNext(false);setSorts([]);
    void load();return()=>control.current?.abort();
- },[load]);
- return <section className="section-block" aria-label={t("作品评论")}>
-   <h2>{t("评论")}</h2>
+ },[load,started]);
+ return <section className="detail-secondary" aria-label={t("作品评论")}>
+   <div className="comment-tools">
+     <button className="comment-toggle" type="button" aria-expanded={open} aria-controls={bodyId}
+       onClick={()=>{setStarted(true);setOpen(value=>!value);}}>
+       <span>{t("评论")}</span>
+       {started && !loading && !error ? <span>{items.length}{hasNext ? '+' : ''}</span> : null}
+       <span aria-hidden="true">{open ? '−' : '+'}</span>
+     </button>
+     {open && <button className="chip" disabled={loading} onClick={()=>void load(true)}>{t("刷新")}</button>}
+   </div>
+   <div id={bodyId} hidden={!open}>
    {sorts?.length?<label>{t("评论排序 ")}<select value={sort} onChange={e=>setSort(e.target.value)}>{sorts.map(s=><option key={s.value} value={s.value}>{s.label}</option>)}</select></label>:null}
-   <button className="chip" disabled={loading} onClick={()=>void load(true)}>{t("刷新")}</button>
-   <ul style={{listStyle:'none',padding:0}}>{items.map(item=><CommentItem key={revision+':'+String(item.id)} item={item} source={source} workId={workId} context={context}/>)}</ul>
+   <ul className="comment-list">{items.map(item=><CommentItem key={revision+':'+String(item.id)} item={item} source={source} workId={workId} context={context}/>)}</ul>
    {loading?<p role="status">{t("正在读取评论")}</p>:null}
    {error?<p role="alert">{error}<button className="chip" onClick={()=>void load(retryRefresh.current)}>{t("重试评论")}</button></p>:!items.length&&!loading?<p>{t("暂无可读评论。")}</p>:null}
    {hasNext&&!error?<button className="chip" disabled={loading} onClick={()=>void load()}>{t("加载更多评论")}</button>:null}
+   </div>
  </section>;
 }
 function CommentItem({item,source,workId,context}:{item:Row;source:string;workId:string;context:Row}){
@@ -237,8 +248,8 @@ function CommentItem({item,source,workId,context}:{item:Row;source:string;workId
    finally{if(!controller.signal.aborted){abort.current=undefined;setLoading(false);}}
  };
  const author=(item.author??{}) as Row;
- return <li style={{padding:'18px 0',borderBottom:'1px solid currentColor',overflowWrap:'anywhere'}}>
-   <p><strong>{String(author.name??'')}</strong>{item.date?' · '+String(item.date):''}</p>
+ return <li className="comment-entry">
+   <p className="comment-byline"><strong>{String(author.name??'')}</strong>{item.date?<span>{String(item.date)}</span>:null}</p>
    {item.spoiler?<details><summary>{t("显示剧透内容")}</summary><CommentText source={source} blocks={item.body as Row[]}/></details>:<CommentText source={source} blocks={item.body as Row[]}/>}
    {item.repliesAvailable===true||replies.length>0?<details onToggle={event=>{
      if(event.currentTarget.open&&!loaded&&!error)void load();
@@ -256,7 +267,7 @@ function RelatedPanel({source,workId,navigate}:{source:string;workId:string;navi
  const base='/api/v1/works/'+[source,workId].map(enc).join('/')+'/related',result=useContent<Page>(base),[extra,setExtra]=useState<Row[]>([]),[page,setPage]=useState(2),[last,setLast]=useState<Page>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),active=useRef<AbortController|undefined>(undefined);
  useEffect(()=>{setExtra([]);setPage(2);setLast(undefined);return()=>active.current?.abort();},[base]);const more=async()=>{const c=new AbortController();active.current?.abort();active.current=c;setBusy(true);try{const q=new URLSearchParams({page:String(page)}),cursor=(last??result.data)?.cursor;if(cursor)q.set('cursor',cursor);const next=await request<Page>(base+'?'+q,{signal:c.signal});if(!c.signal.aborted){setExtra(prior=>[...prior,...next.items]);setLast(next);setPage(n=>n+1);setError('');}}catch(error){if(!c.signal.aborted)setError(errorText(error));}finally{if(!c.signal.aborted)setBusy(false);}};
  const rows=[...new Map([...(result.data?.items??[]),...extra].map(work=>[JSON.stringify([work.source??source,work.workId??work.id]),work])).values()];
- return <section><h2>{t("相关作品")}</h2>{result.loading?<p role="status">{t("正在读取相关作品")}</p>:result.error?<p role="status">{result.error}<button className="chip" onClick={result.retry}>{t("重试相关作品")}</button></p>:<ul>{rows.map(work=>{const href='/work/'+[String(work.source??source),String(work.workId??work.id)].map(enc).join('/');return <li key={href}><a href={href} onClick={e=>{if(navigate&&e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){e.preventDefault();navigate(href);}}}>{String(work.title)}</a></li>;})}</ul>}{(last??result.data)?.hasNext?<button className="chip" disabled={busy} onClick={()=>void more()}>{t("继续读取相关作品")}</button>:null}{error?<p role="status">{error}</p>:null}</section>;
+ return <section className="related-works"><h2>{t("相关作品")}</h2>{result.loading?<p role="status">{t("正在读取相关作品")}</p>:result.error?<p role="status">{result.error}<button className="chip" onClick={result.retry}>{t("重试相关作品")}</button></p>:<ul>{rows.map(work=>{const href='/work/'+[String(work.source??source),String(work.workId??work.id)].map(enc).join('/');return <li key={href}><a href={href} onClick={e=>{if(navigate&&e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){e.preventDefault();navigate(href);}}}>{String(work.title)}</a></li>;})}</ul>}{(last??result.data)?.hasNext?<button className="chip" disabled={busy} onClick={()=>void more()}>{t("继续读取相关作品")}</button>:null}{error?<p role="status">{error}</p>:null}</section>;
 }
 function InteractionPanel({source,workId}:{source:string;workId:string}){const path='/api/v1/works/'+[source,workId].map(enc).join('/')+'/interaction';const state=useContent<{result:unknown}>(path);const [error,setError]=useState(''),[busy,setBusy]=useState(false);const states=Array.isArray(state.data?.result)?state.data.result:[];const act=async(type:string,value:unknown)=>{if(!await confirmAction(t("将向原站提交")+(type==='favorite'?t("收藏变更"):t("评分变更"))+t("，继续？")))return;setBusy(true);try{await request(path,{method:'POST',body:JSON.stringify({confirmed:true,request:{type,value}})});state.retry();setError('');}catch(error){setError(errorText(error));}finally{setBusy(false);}};return <section><h2>{t("原站互动")}</h2><p>{t("此操作提交到原站，与应用书架独立。")}</p>{state.loading?<p role="status">{t("正在读取原站状态")}</p>:state.error?<p role="status">{state.error}<button className="chip" onClick={state.retry}>{t("重试原站状态")}</button></p>:states.map((raw,index)=>{const item=raw as Row;return item.type==='favorite'?<button className="chip" key={index} disabled={busy} onClick={()=>void act('favorite',!item.value)}>{item.value?t("取消原站收藏"):t("在原站收藏")}</button>:item.type==='like'?<button className="chip" key={index} disabled={busy} onClick={()=>void act('like',!item.value)}>{item.value?t("取消点赞"):t("点赞")}</button>:item.type==='rating'?<label key={index}>{t("原站评分 ")}<select disabled={busy} value={item.value===null?'':String(item.value??'')} onChange={e=>{if(e.target.value)void act('rating',Number(e.target.value));}}><option value="">{t("尚未评分")}</option>{[.5,1,1.5,2,2.5,3,3.5,4,4.5,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label>:<PublicFacts key={index} value={item}/>;})}{error?<p role="alert">{error}</p>:null}</section>;}
 export function ReaderNavigation({source,workId,chapterId,children}:{source:string;workId:string;chapterId:string;children?:ReactNode}){

@@ -320,6 +320,30 @@ button.park-card:hover {{
     font-weight: 600;
 }}
 
+.park-shelf-header,
+.park-site-row {{
+    border-bottom: 1px solid {outline};
+    padding-bottom: 4px;
+}}
+
+.park-shelf-header button.flat,
+.park-site-row button.image-button {{
+    color: {on_variant};
+}}
+
+.park-shelf-header button.park-shelf-title {{
+    color: {on_surface};
+    font-size: 16px;
+    font-weight: 600;
+    padding: 4px 8px;
+}}
+
+.park-shelf-header button.flat:hover,
+.park-site-row button.flat:hover {{
+    color: {accent_soft_fg};
+    background-color: {accent_soft};
+}}
+
 .park-list-row {{
     background-color: {card};
     border: 1px solid {outline};

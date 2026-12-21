@@ -27,7 +27,7 @@ internal fun SiteInteractionDialog(source:String,id:String,prefs:ReaderPreferenc
     var label by remember{mutableStateOf("")}
     var ratingMenu by remember{mutableStateOf(false)}
     suspend fun update(change:SitePreference?){
-        try{rows=JSONArray(sourceCall(context,prefs.proxy){s,r->s.siteInteractions(source,id,change,r)}).objects();error=null}
+        try{rows=JSONArray(sourceCall(context){s,r->s.siteInteractions(source,id,change,r)}).objects();error=null}
         catch(e:CancellationException){throw e}
         catch(e:Exception){error=if(e is SourceFailure.Unsupported)"原站互动数据无效" else sourceMessage(e)}
         finally{busy=false}

@@ -67,12 +67,12 @@ internal fun SubscriptionSource(store:ProgressStore,prefs:ReaderPreferences,sour
                     scope.launch {
                         try {
                             if(communities) {
-                                val normalized=JSONObject(reader.read(context,prefs.proxy) { s,r ->
+                                val normalized=JSONObject(reader.read(context) { s,r ->
                                     s.browse(source,BrowseMethod.SUBSCRIPTION_NORMALIZE,JSONArray().put("posts").put(value).toString(),r)
                                 })
                                 require(normalized.optString("kind")=="community")
                             }
-                            val found=JSONObject(reader.read(context,prefs.proxy){ s,r ->
+                            val found=JSONObject(reader.read(context){ s,r ->
                                 s.browse(source,BrowseMethod.SUBSCRIPTION_RESOLVE,JSONArray().put(value).toString(),r)
                             })
                             val id=found.getString("id")
@@ -120,7 +120,7 @@ private fun JoinedTargetPicker(source:String,prefs:ReaderPreferences,communities
             if(communities) params.put("kind","community")
             if(query.isNotEmpty()) params.put("query",query)
             cursor?.let { params.put("cursor",it) }
-            val page=JSONObject(reader.read(context,prefs.proxy){s,r ->
+            val page=JSONObject(reader.read(context){s,r ->
                 s.browse(source,BrowseMethod.SUBSCRIPTION_TARGETS,JSONArray().put(params).toString(),r)
             })
             val fetched=page.getJSONArray("targets").objects().filter { it.optString("id").isNotBlank() }

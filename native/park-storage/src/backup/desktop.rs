@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, io::Read, path::Path};
 
-pub(super) fn portable_theme(settings: &mut Object) -> Result<()> {
+pub(super) fn normalize_imported_settings(settings: &mut Object) -> Result<()> {
+    // Older archives may include a machine-local proxy, even with credentials.
+    settings.remove("proxy");
     if let Some(theme) = settings.get("themeMode").and_then(Value::as_str) {
         let n = match theme {
             "system" => 0,
@@ -255,7 +257,7 @@ pub(super) fn plan_desktop(root: &Path, mut doc: Value, installed: &Object) -> R
     let mut plan = Import::portable(root, doc, |_, _| Err(Error::Invalid))?;
     if let Some(v) = settings.filter(|v| !v.is_null()) {
         let mut incoming = object(Some(v))?;
-        portable_theme(&mut incoming)?;
+        normalize_imported_settings(&mut incoming)?;
         if !incoming
             .iter()
             .all(|(k, v)| park_domain::settings::valid(k, v))

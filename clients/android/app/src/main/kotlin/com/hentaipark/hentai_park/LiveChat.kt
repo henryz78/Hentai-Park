@@ -78,7 +78,7 @@ internal fun LiveChat(source:String,work:String,prefs:ReaderPreferences){
                         }
                     }
                     try{
-                        sourceCall(context,prefs.proxy){s,r->s.listenLiveChat(source,work,r,object:LiveChatOutput{
+                        sourceCall(context){s,r->s.listenLiveChat(source,work,r,object:LiveChatOutput{
                             override fun connected(){events.trySend(emptyList())}
                             override fun messages(rows:List<ChatMessage>){if(events.trySend(rows).isFailure)r.cancel()}
                         })}

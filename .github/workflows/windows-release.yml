@@ -29,7 +29,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
+      - name: Install shared runtime build tools
+        run: |
+          npm install --global pnpm@10.33.2
+          pnpm --dir clients/web --filter '@hentai-park/source-runner...' install --frozen-lockfile
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'

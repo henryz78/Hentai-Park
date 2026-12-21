@@ -165,6 +165,20 @@ pub(super) fn add(shell: Rc<Shell>) {
     }
 }
 
+fn repository_type_label(shell: &Shell, kind: &str) -> String {
+    let key = match kind {
+        "video" => "视频",
+        "comic" => "漫画",
+        "novel" => "小说",
+        "voice" => "音频",
+        "game" => "游戏",
+        "tavern" => "酒馆",
+        "article" => "文章",
+        other => other,
+    };
+    shell.tr(key)
+}
+
 fn repository_list(shell: Rc<Shell>, page: Page, out: &gtk::Box, entries: &Value) {
     if rows(entries).is_empty() {
         out.append(&label(&shell.tr("暂无内容")));
@@ -173,13 +187,31 @@ fn repository_list(shell: Rc<Shell>, page: Page, out: &gtk::Box, entries: &Value
     for entry in rows(entries) {
         let (shell, page, entry) = (shell.clone(), page.clone(), entry.clone());
         let line = row(8);
-        let name = label(&format!(
-            "{}  {}",
-            string(&entry, "name"),
-            string(&entry, "version")
-        ));
-        name.set_hexpand(true);
-        line.append(&name);
+        let info = column(2);
+        info.set_hexpand(true);
+        let name = string(&entry, "name");
+        info.append(&label(if name.is_empty() {
+            entry["key"].as_str().unwrap_or_default()
+        } else {
+            &name
+        }));
+        let mut meta = Vec::new();
+        if let Some(cat) = entry["category"].as_str().filter(|s| !s.is_empty()) {
+            meta.push(shell.tr(crate::app::category_name(cat)));
+        }
+        if let Some(ver) = entry["version"].as_str().filter(|s| !s.is_empty()) {
+            meta.push(format!("v{ver}"));
+        }
+        if let Some(kind) = entry["type"].as_str().filter(|s| !s.is_empty()) {
+            meta.push(repository_type_label(&shell, kind));
+        }
+        if !meta.is_empty() {
+            info.append(&dim_label(&meta.join(" · ")));
+        }
+        if let Some(desc) = entry["description"].as_str().filter(|s| !s.is_empty()) {
+            info.append(&dim_label(desc));
+        }
+        line.append(&info);
         if entry["linkVersion"].is_string() {
             let (s, p, key, repo) = (
                 shell.clone(),

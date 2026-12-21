@@ -1,0 +1,188 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Park.App.Services;
+using Park.App.Shell;
+using Park.Core.Localization;
+using Park.Core.Models;
+using Park.Native.Bindings;
+using Windows.Media.Playback;
+using System.Collections.Concurrent;
+
+namespace Park.App.Views;
+
+public sealed class VoiceTimeline
+{
+    readonly Dictionary<string, double> durations = new();
+    readonly Dictionary<string, VoiceCue[]> subtitles = new();
+    readonly Dictionary<string, string> choices = new();
+    bool joined;
+
+    internal void Attach(Panel bar, MediaPlayer player, WorkDetail detail, string id, Action<ChapterInfo, int> jump, CancellationToken ct)
+    {
+        var tracks = detail.EffectiveChapters.ToList();
+        var index = tracks.FindIndex(c => c.Id == id);
+        if (index < 0) return;
+        var current = tracks[index];
+        var captions = current.Subtitles.ToList();
+        if (captions.Count == 0 && detail.Item.RawJson["voiceSubtitles"]?[id] is System.Text.Json.Nodes.JsonArray map)
+            captions.AddRange(map.Select(x => x?.ToString()).OfType<string>().Select(x => (x, x)));
+        var line = new TextBlock { MaxWidth = 540, TextWrapping = TextWrapping.Wrap, MaxLines = 4, IsTextSelectionEnabled = true };
+        var picker = new ComboBox { PlaceholderText = L.Tr("字幕"), MaxWidth = 220, ItemsSource = captions.Select(c => c.Name).ToList() };
+        var revision = 0;
+        picker.SelectionChanged += async (_, _) =>
+        {
+            if (picker.SelectedIndex < 0) return;
+            var node = captions[picker.SelectedIndex].Id;
+            var version = ++revision;
+            choices[id] = node;
+            line.Text = L.Tr("加载中…");
+            try
+            {
+                if (!subtitles.ContainsKey(node))
+                {
+                    var cues = await AppHost.Instance.Sources.NativeOperationAsync(detail.Item.Source,
+                        (host, r) => host.VoiceSubtitles(detail.Item.Source, detail.Item.Id, node, r), ct);
+                    if (ct.IsCancellationRequested) return;
+                    subtitles[node] = cues.OrderBy(c => c.StartMs).ToArray();
+                }
+                if (version == revision) line.Text = subtitles[node].Length == 0 ? L.Tr("暂无字幕") : "";
+            }
+            catch { if (!ct.IsCancellationRequested && version == revision) line.Text = L.Tr("加载失败"); }
+        };
+        if (captions.Count > 0)
+        {
+            bar.Children.Add(picker);
+            bar.Children.Add(line);
+            picker.SelectedIndex = Math.Max(0, captions.FindIndex(c => c.Id == choices.GetValueOrDefault(id)));
+        }
+        var merge = new CheckBox { Content = L.Tr("合并曲目时间轴与字幕"), IsChecked = joined };
+        var slider = new Slider { Width = 240, Minimum = 0, Visibility = Visibility.Collapsed };
+        var stamp = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        var cueMenu = new ComboBox { PlaceholderText = L.Tr("字幕时间轴"), MaxWidth = 280, Visibility = Visibility.Collapsed };
+        var links = new List<(ChapterInfo Track, int Second)>();
+        void RefreshCues()
+        {
+            links.Clear();
+            var labels = new List<string>();
+            var elapsed = 0d;
+            bool ready = tracks.All(t => durations.ContainsKey(t.Id));
+            foreach (var t in tracks)
+            {
+                links.Add((t, 0)); labels.Add(t.Title);
+                if (choices.TryGetValue(t.Id, out var selected) && subtitles.TryGetValue(selected, out var lines))
+                    foreach (var cue in lines)
+                    {
+                        var second = (int)(cue.StartMs / 1000);
+                        links.Add((t, second));
+                        labels.Add(TimeSpan.FromSeconds(elapsed + second).ToString(@"hh\:mm\:ss") + " · " + cue.Text);
+                    }
+                if (ready) elapsed += durations[t.Id];
+            }
+            cueMenu.ItemsSource = labels;
+        }
+        cueMenu.DropDownOpened += (_, _) => RefreshCues();
+        cueMenu.SelectionChanged += (_, _) =>
+        {
+            if (cueMenu.SelectedIndex < 0) return;
+            var link = links[cueMenu.SelectedIndex];
+            cueMenu.SelectedIndex = -1;
+            jump(link.Track, link.Second);
+        };
+        if (tracks.Count > 1) { bar.Children.Add(merge); bar.Children.Add(slider); bar.Children.Add(stamp); bar.Children.Add(cueMenu); }
+        var syncing = false;
+        merge.Click += (_, _) => joined = merge.IsChecked == true;
+        slider.ValueChanged += (_, e) =>
+        {
+            if (syncing || !joined || ct.IsCancellationRequested) return;
+            var seconds = e.NewValue;
+            foreach (var track in tracks)
+            {
+                if (!durations.TryGetValue(track.Id, out var length)) return;
+                if (seconds < length || track == tracks[^1]) { jump(track, (int)seconds); return; }
+                seconds -= length;
+            }
+        };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        timer.Tick += (_, _) =>
+        {
+            if (ct.IsCancellationRequested) return;
+            var session = player.PlaybackSession;
+            var duration = session.NaturalDuration.TotalSeconds;
+            if (duration > 0) durations[id] = duration;
+            var seconds = session.Position.TotalSeconds;
+            var combined = joined && tracks.All(t => durations.ContainsKey(t.Id));
+            var prefix = combined ? tracks.Take(index).Sum(t => durations[t.Id]) : 0;
+            if (choices.TryGetValue(id, out var node) && subtitles.TryGetValue(node, out var cues) && cues.Length > 0)
+            {
+                var now = (prefix + seconds) * 1000;
+                var cue = cues.LastOrDefault(c => prefix * 1000 + c.StartMs <= now);
+                line.Text = cue != null && (cue.EndMs == null || cue.EndMs + prefix * 1000 > now) ? cue.Text : "";
+            }
+            cueMenu.Visibility = joined ? Visibility.Visible : Visibility.Collapsed;
+            slider.Visibility = combined ? Visibility.Visible : Visibility.Collapsed;
+            if (!combined) { stamp.Text = joined ? $"{tracks.Count(t => durations.ContainsKey(t.Id))} / {tracks.Count}" : ""; return; }
+            syncing = true;
+            slider.Maximum = tracks.Sum(t => durations[t.Id]);
+            slider.Value = prefix + seconds;
+            syncing = false;
+            stamp.Text = TimeSpan.FromSeconds(prefix + seconds).ToString(@"hh\:mm\:ss") + " / " + TimeSpan.FromSeconds(slider.Maximum).ToString(@"hh\:mm\:ss");
+        };
+        player.MediaEnded += (_, _) => bar.DispatcherQueue.TryEnqueue(() => { if (joined && index + 1 < tracks.Count && !ct.IsCancellationRequested) jump(tracks[index + 1], 0); });
+        ct.Register(() => timer.Stop());
+        timer.Start();
+    }
+
+    sealed class MessagesSink : LiveChatOutput
+    {
+        public readonly ConcurrentQueue<string> Queue = new();
+        public void Connected() { }
+        public void Messages(ChatMessage[] rows)
+        {
+            foreach (var row in rows)
+            {
+                Queue.Enqueue(row.Author.Length == 0 ? row.Text : row.Author + " · " + row.Text);
+                while (Queue.Count > 100) Queue.TryDequeue(out _);
+            }
+        }
+    }
+
+    internal static void Chat(Panel bar, WorkItem item, MainWindow window, CancellationToken token)
+    {
+        var toggle = new CheckBox { Content = L.Tr("直播弹幕") };
+        var text = new TextBlock { MaxWidth = 480, MaxLines = 3, TextWrapping = TextWrapping.Wrap };
+        bar.Children.Add(toggle);
+        bar.Children.Add(text);
+        CancellationTokenSource? active = null;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+        MessagesSink? sink = null;
+        timer.Tick += (_, _) =>
+        {
+            if (window.IsGated) { toggle.IsChecked = false; return; }
+            if (sink != null && sink.Queue.TryDequeue(out var line)) text.Text = line;
+        };
+        toggle.Unchecked += (_, _) => { active?.Cancel(); timer.Stop(); text.Text = ""; };
+        toggle.Checked += async (_, _) =>
+        {
+            using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
+            active = session;
+            var output = sink = new MessagesSink();
+            timer.Start();
+            var failed = false;
+            try
+            {
+                await AppHost.Instance.Sources.NativeOperationAsync(item.Source, (host, r) =>
+                {
+                    host.ListenLiveChat(item.Source, item.Id, r, output);
+                    return true;
+                }, session.Token);
+            }
+            catch { failed = !session.IsCancellationRequested; }
+            if (active == session)
+            {
+                active = null; timer.Stop(); toggle.IsChecked = false;
+                if (failed) text.Text = L.Tr("加载失败");
+            }
+        };
+        token.Register(() => timer.Stop());
+    }
+}

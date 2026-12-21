@@ -68,7 +68,7 @@ internal fun KeywordTranslationButton(original: String, prefs: ReaderPreferences
                     prefs.translationTargets(chosen)
                     val terms = coroutineScope {
                         chosen.map { target -> async {
-                            try { translate(context,prefs.proxy,original,target) }
+                            try { translate(context,original,target) }
                             catch (cancel: CancellationException) { throw cancel }
                             catch (_: Exception) { null }
                         } }.awaitAll().filterNotNull()
@@ -84,9 +84,9 @@ internal fun KeywordTranslationButton(original: String, prefs: ReaderPreferences
         }) { Text(prefs.tr("翻译并搜索")) } })
 }
 
-internal suspend fun translate(context: Context, proxy: String, original: String, target: String): String {
+internal suspend fun translate(context: Context, original: String, target: String): String {
     return translationSlots.withPermit {
-        sourceCall(context, proxy) { service, request ->
+        sourceCall(context) { service, request ->
             buildString {
                 var start = 0
                 while (start < original.length) {
@@ -186,10 +186,10 @@ internal fun RemoteText(original: String, active: Boolean, prefs: ReaderPreferen
     var attempt by remember(original, target) { mutableIntStateOf(0) }
     val feedback = LocalTranslationFeedback.current
     val round = translationRetry()
-    LaunchedEffect(original, target, active, attempt, round, prefs.proxy) {
+    LaunchedEffect(original, target, active, attempt, round) {
         if (!active || original.isBlank() || translated != null) return@LaunchedEffect
         failed = false
-        try { translated = translate(context, prefs.proxy, original, target) }
+        try { translated = translate(context, original, target) }
         catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
             if (!cardTitle) failed = true

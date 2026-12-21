@@ -37,6 +37,7 @@ export async function prepareSharedAssets() {
   const sources = join(output, 'sources');
   await mkdir(sources, { recursive: true });
   await mkdir(join(output, 'runtime'), { recursive: true });
+  await mkdir(join(output, 'search'), { recursive: true });
   const names = (await readdir(join(repositoryRoot, 'assets/sources')))
     .filter((name) => name.endsWith('.js'))
     .sort();
@@ -48,6 +49,7 @@ export async function prepareSharedAssets() {
     await copyFile(join(repositoryRoot, 'assets/sources', name), join(sources, name));
   }
   await copyFile(join(repositoryRoot, 'assets/runtime/park_runtime.js'), join(output, 'runtime/park_runtime.js'));
+  await copyFile(join(repositoryRoot, 'assets/search/TSCharacters.txt'), join(output, 'search/TSCharacters.txt'));
   await writeFile(
     join(output, 'application.json'),
     JSON.stringify({
@@ -72,7 +74,7 @@ export async function sharedAssetsCurrent() {
     if (JSON.stringify(names) !== JSON.stringify((await readdir(join(webRoot, 'assets/sources'))).sort())) {
       return false;
     }
-    for (const name of [...names.map((item) => 'sources/' + item), 'runtime/park_runtime.js']) {
+    for (const name of [...names.map((item) => 'sources/' + item), 'runtime/park_runtime.js', 'search/TSCharacters.txt']) {
       if (!(await readFile(join(repositoryRoot, 'assets', name))).equals(await readFile(join(webRoot, 'assets', name)))) {
         return false;
       }

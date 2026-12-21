@@ -254,27 +254,78 @@ public sealed class ImagePipeline
         if (IsSupportedImageMagic(raw))
             return raw;
 
-        if (decryptSpec is not null && string.Equals(decryptSpec.Type, "aes-cbc", StringComparison.OrdinalIgnoreCase))
+        if (decryptSpec is not null)
         {
-            var keyBytes = Encoding.UTF8.GetBytes(decryptSpec.Key);
-            var ivBytes = Encoding.UTF8.GetBytes(decryptSpec.Iv);
-            if (keyBytes.Length is not (16 or 24 or 32) || ivBytes.Length != 16)
-                throw new SourceError("CONFIG", "图片解密配置无效");
-
             byte[] plain;
-            try
+            if (string.Equals(decryptSpec.Type, "aes-cbc", StringComparison.OrdinalIgnoreCase))
             {
-                using var aes = Aes.Create();
-                aes.Key = keyBytes;
-                aes.IV = ivBytes;
-                aes.Mode = CipherMode.CBC;
-                aes.Padding = PaddingMode.PKCS7;
-                using var dec = aes.CreateDecryptor();
-                plain = dec.TransformFinalBlock(raw, 0, raw.Length);
+                var keyBytes = Encoding.UTF8.GetBytes(decryptSpec.Key);
+                var ivBytes = Encoding.UTF8.GetBytes(decryptSpec.Iv);
+                if (keyBytes.Length is not (16 or 24 or 32) || ivBytes.Length != 16)
+                    throw new SourceError("CONFIG", "图片解密配置无效");
+                try
+                {
+                    using var aes = Aes.Create();
+                    aes.Key = keyBytes;
+                    aes.IV = ivBytes;
+                    aes.Mode = CipherMode.CBC;
+                    aes.Padding = PaddingMode.PKCS7;
+                    using var dec = aes.CreateDecryptor();
+                    plain = dec.TransformFinalBlock(raw, 0, raw.Length);
+                }
+                catch (CryptographicException)
+                {
+                    throw new SourceError("PARSE", "图片解密失败");
+                }
             }
-            catch (CryptographicException)
+            else if (string.Equals(decryptSpec.Type, "xor", StringComparison.OrdinalIgnoreCase))
             {
-                throw new SourceError("PARSE", "图片解密失败");
+                var keyBytes = Encoding.UTF8.GetBytes(decryptSpec.Key);
+                if (keyBytes.Length is < 1 or > 256)
+                    throw new SourceError("CONFIG", "图片解密配置无效");
+                try
+                {
+                    var text = Encoding.UTF8.GetString(raw);
+                    var clean = string.Concat(text.Where(c => !char.IsWhiteSpace(c)));
+                    if (clean.Length == 0)
+                        throw new FormatException();
+                    plain = Convert.FromBase64String(clean);
+                    for (var i = 0; i < plain.Length; i++)
+                        plain[i] ^= keyBytes[i % keyBytes.Length];
+                }
+                catch (FormatException)
+                {
+                    throw new SourceError("PARSE", "图片解密失败");
+                }
+            }
+            else if (string.Equals(decryptSpec.Type, "base-envelope", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = Encoding.UTF8.GetString(raw).Trim().Split(':');
+                if (parts.Length != 4 || parts[0] != "base" || parts[1].Length == 0 || parts[3].Length == 0)
+                    throw new SourceError("PARSE", "图片解密失败");
+                try
+                {
+                    var keyBytes = SHA256.HashData(Encoding.UTF8.GetBytes(parts[1]));
+                    var b64 = parts[3].Replace('-', '+').Replace('_', '/').TrimEnd('=');
+                    b64 = b64.PadRight(b64.Length + ((4 - b64.Length % 4) % 4), '=');
+                    var cipherBytes = Convert.FromBase64String(b64);
+                    if (cipherBytes.Length == 0 || cipherBytes.Length % 16 != 0)
+                        throw new CryptographicException();
+                    using var aes = Aes.Create();
+                    aes.Key = keyBytes;
+                    aes.Mode = CipherMode.ECB;
+                    aes.Padding = PaddingMode.PKCS7;
+                    using var dec = aes.CreateDecryptor();
+                    plain = dec.TransformFinalBlock(cipherBytes, 0, cipherBytes.Length);
+                }
+                catch (Exception ex) when (ex is FormatException or CryptographicException)
+                {
+                    throw new SourceError("PARSE", "图片解密失败");
+                }
+            }
+            else
+            {
+                throw new SourceError("CONFIG", "图片解密配置无效");
             }
 
             if (IsSupportedImageMagic(plain))

@@ -52,7 +52,13 @@ internal suspend fun WebView.loginStorage(address: String, keys: List<String>): 
     val result = suspendCancellableCoroutine<String?> { cont ->
         evaluateJavascript(script) { if (cont.isActive) cont.resume(it) }
     }
-    if (url != address || result == null || result == "null") return emptyMap()
+    val currentOrigin = runCatching {
+        val parsed = URI(url ?: return@runCatching null)
+        if (parsed.scheme.equals("https", true) && parsed.port in listOf(-1, 443)) {
+            "https://" + (parsed.host?.lowercase() ?: return@runCatching null)
+        } else null
+    }.getOrNull()
+    if (currentOrigin != origin || result == null || result == "null") return emptyMap()
     val rows = JSONArray(result)
     return buildMap {
         keys.forEachIndexed { index, key ->
@@ -97,13 +103,13 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
     var parentFailed by remember { mutableStateOf(false) }
     var popupClosed by remember { mutableIntStateOf(0) }
     val exit by rememberUpdatedState(back)
-    LaunchedEffect(source,address,attempt,prefs.proxy){
+    LaunchedEffect(source,address,attempt){
         var acquired:SiteDocumentSession?=null
         failure=false;notice=null;loaded=false
         parentReady=false;parentFailed=false
         if(!supported)return@LaunchedEffect
         try {
-            sourceCall(context,prefs.proxy){s,r->acquired=s.siteDocument(source,address,login,r)}
+            sourceCall(context){s,r->acquired=s.siteDocument(source,address,login,r)}
             val grant=requireNotNull(acquired);session=grant
             while(grant.active() || checking){delay(350)}
             failure=true
@@ -142,7 +148,8 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
             setSupportMultipleWindows(login)
             javaScriptCanOpenWindowsAutomatically=false
         }
-        WebViewCompat.getProfile(view).cookieManager.setAcceptThirdPartyCookies(view,false)
+        // 登录会话运行在独立站点 WebView Profile 中，仅登录流程允许第三方验证/SSO Cookie。
+        WebViewCompat.getProfile(view).cookieManager.setAcceptThirdPartyCookies(view, login)
         view.setDownloadListener{_,_,_,_,_->}
         view.webViewClient=object:WebViewClient(){
             private val challenges = LoginChallenges()
@@ -151,15 +158,18 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
                 val raw=req.url.toString()
                 if (req.isForMainFrame && req.isRedirect && hasRequestHeaders &&
                     !req.url.host.equals(Uri.parse(address).host, true)) return true
-                if(permitted(raw) || (!req.isForMainFrame && isCloudflareChallengeResource(raw)))return false
+                val challengeSubresource = !req.isForMainFrame &&
+                    (if (login) isLoginCaptchaResource(raw) else isCloudflareChallengeResource(raw))
+                if(permitted(raw) || challengeSubresource)return false
                 if(!login && req.isForMainFrame && req.hasGesture() && webAddress(raw)!=null) external=raw
                 return true
             }
             override fun shouldInterceptRequest(v:WebView,req:WebResourceRequest):WebResourceResponse? {
                 val raw = req.url.toString()
                 if (req.isForMainFrame) challenges.requested(raw)
-                val allowResource = runCatching { permitted(raw) }.getOrDefault(false) ||
-                    (!req.isForMainFrame && isCloudflareChallengeResource(raw))
+                val challengeSubresource = !req.isForMainFrame &&
+                    (if (login) isLoginCaptchaResource(raw) else isCloudflareChallengeResource(raw))
+                val allowResource = runCatching { permitted(raw) }.getOrDefault(false) || challengeSubresource
                 if(allowResource) return null
                 return WebResourceResponse("text/plain","utf-8",403,"Blocked",emptyMap(),ByteArrayInputStream(byteArrayOf()))
             }
@@ -205,11 +215,10 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
             override fun onCloseWindow(v:WebView){if(v===popup)closePopup()}
         }
     }
-    LaunchedEffect(main,grant,prefs.proxy){
+    LaunchedEffect(main,grant){
         val view=main ?: return@LaunchedEffect
         val current=grant ?: return@LaunchedEffect
         try {
-            check(withContext(Dispatchers.IO) { WebViewProxy.apply(prefs.proxy) })
             current.userAgent()?.let { view.settings.userAgentString = it }
             val manager=WebViewCompat.getProfile(view).cookieManager
             val rows=withContext(Dispatchers.IO){current.forWebview()}
@@ -241,7 +250,7 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
                 val cookieInfo=view.siteSessionCookies(actual)
                 val userAgent = view.settings.userAgentString
                 if(!stillActive())return@launch
-                val loggedIn=sourceCall(context,prefs.proxy){s,r->
+                val loggedIn=sourceCall(context){s,r->
                     current.finishVerification(actual, cookieInfo, userAgent)
                     HomeSnapshots.invalidate(context, source)
                     if (keys.isEmpty()) s.siteAccount(source,r).loggedIn

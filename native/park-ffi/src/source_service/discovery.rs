@@ -345,6 +345,45 @@ impl SourceService {
     }
 }
 
+// The runtime represents an undeclared idPattern as "". Regex::new("") succeeds
+// and matches a zero-length prefix, so check both the declaration and the capture.
+fn work_identifier(pattern: &str, text: &str) -> Option<String> {
+    if pattern.trim().is_empty()
+        || text.is_empty()
+        || text.len() > 32768
+        || !text.bytes().any(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let re = regex::Regex::new(pattern).ok()?;
+    let captures = re.captures(text)?;
+    if captures.get(0)?.as_str() != text {
+        return None;
+    }
+    let first = captures.get(usize::from(captures.len() > 1))?.as_str();
+    if first.trim().is_empty() {
+        return None;
+    }
+    match captures.get(2) {
+        Some(second) if second.as_str().trim().is_empty() => None,
+        Some(second) => Some(format!("{first}/{}", second.as_str())),
+        None => Some(first.to_owned()),
+    }
+}
+
+/// Match the ID rules of the user's selected sites, independently of link routing.
+#[uniffi::export]
+pub fn matching_work_ids(
+    patterns: std::collections::HashMap<String, String>,
+    query: String,
+) -> std::collections::HashMap<String, String> {
+    let text = query.trim();
+    patterns
+        .into_iter()
+        .filter_map(|(source, pattern)| work_identifier(&pattern, text).map(|id| (source, id)))
+        .collect()
+}
+
 /// Match declared work references without running a plugin or opening a network connection.
 #[uniffi::export]
 pub fn search_work_refs(
@@ -362,7 +401,7 @@ pub fn search_work_refs(
     };
     let mut links = Vec::new();
     let mut ids = Vec::new();
-    let allow_id = !links_only && !text.contains(' ') && text.bytes().any(|b| b.is_ascii_digit());
+    let allow_id = !links_only && text.bytes().any(|b| b.is_ascii_digit());
     for site in sites
         .iter()
         .filter(|s| s["detail"] == true && s["enabled"] != false)
@@ -377,6 +416,9 @@ pub fn search_work_refs(
             .flatten()
             .filter_map(Value::as_str)
         {
+            if pattern.trim().is_empty() {
+                continue;
+            }
             let Ok(re) = regex::Regex::new(pattern) else {
                 continue;
             };
@@ -389,7 +431,7 @@ pub fn search_work_refs(
         found.sort_by_key(|(offset, _)| *offset);
         let mut seen = std::collections::HashSet::new();
         for (_, id) in found {
-            if !id.is_empty() && seen.insert(id.clone()) {
+            if !id.trim().is_empty() && seen.insert(id.clone()) {
                 links.push(WorkReference {
                     source: source.to_owned(),
                     id,
@@ -400,23 +442,14 @@ pub fn search_work_refs(
             }
         }
         if allow_id && ids.len() < 6 && (domain.is_empty() || site["category"] == domain) {
-            let Some(re) = site["idPattern"]
+            if let Some(id) = site["idPattern"]
                 .as_str()
-                .and_then(|p| regex::Regex::new(p).ok())
-            else {
-                continue;
-            };
-            if let Some(c) = re.captures(text) {
-                if let Some(first) = c.get(usize::from(c.len() > 1)) {
-                    let id = match c.get(2) {
-                        Some(second) => format!("{}/{}", first.as_str(), second.as_str()),
-                        None => first.as_str().to_owned(),
-                    };
-                    ids.push(WorkReference {
-                        source: source.to_owned(),
-                        id,
-                    });
-                }
+                .and_then(|pattern| work_identifier(pattern, text))
+            {
+                ids.push(WorkReference {
+                    source: source.to_owned(),
+                    id,
+                });
             }
         }
     }
@@ -430,4 +463,56 @@ pub fn search_work_refs(
 pub struct WorkReference {
     pub source: String,
     pub id: String,
+}
+
+#[cfg(test)]
+mod search_reference_tests {
+    use super::*;
+
+    #[test]
+    fn reject_empty_partial_and_invalid_ids() {
+        for pattern in ["", "   ", "(", "^", "[0-9]{2}", "^()123$", "^(123)()$"] {
+            assert_eq!(work_identifier(pattern, "123"), None);
+        }
+        assert_eq!(work_identifier(".*", "word"), None);
+        assert_eq!(work_identifier(r"^X(\d+)$", "X123").as_deref(), Some("123"));
+        assert_eq!(work_identifier(r"^\d+$", "123").as_deref(), Some("123"));
+        assert_eq!(work_identifier(r"^(\d+)[ /](\w+)$", "123 abc").as_deref(), Some("123/abc"));
+    }
+
+    #[test]
+    fn empty_declarations_do_not_take_all_six_slots() {
+        let mut catalog: Vec<_> = (0..7).map(|n| json!({
+            "key": n.to_string(), "detail": true, "idPattern": "", "linkPatterns": [""]
+        })).collect();
+        catalog.push(json!({"key":"off","enabled":false,"detail":true,"idPattern":"^[0-9]+$"}));
+        catalog.push(json!({"key":"other","category":"other","detail":true,"idPattern":"^[0-9]+$"}));
+        catalog.push(json!({"key":"books","category":"comic","detail":true,"idPattern":"^[0-9]+$"}));
+        let raw = Value::Array(catalog).to_string();
+        let refs = search_work_refs(raw.clone(), "123".into(), "comic".into(), false);
+        assert_eq!(refs.len(), 1);
+        assert_eq!((&*refs[0].source, &*refs[0].id), ("books", "123"));
+        assert!(search_work_refs(raw, "123".into(), "".into(), true).is_empty());
+    }
+
+    #[test]
+    fn links_take_priority_and_deduplicate() {
+        let catalog = json!([
+            {"key":"broad","detail":true,"idPattern":".+"},
+            {"key":"books","detail":true,"linkPatterns":["example.org/w/([0-9]+)"]}
+        ]);
+        let refs = search_work_refs(catalog.to_string(),
+            "example.org/w/123 example.org/w/123 example.org/w/456".into(), "".into(), false);
+        assert_eq!(refs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["123", "456"]);
+    }
+
+    #[test]
+    fn scoped_ids_are_not_capped_by_catalog_order() {
+        let mut patterns: std::collections::HashMap<_, _> =
+            (0..9).map(|n| (n.to_string(), "^[0-9]+$".to_owned())).collect();
+        patterns.insert("missing".into(), "".into());
+        let ids = matching_work_ids(patterns, " 123 ".into());
+        assert_eq!(ids.len(), 9);
+        assert_eq!(ids["8"], "123");
+    }
 }

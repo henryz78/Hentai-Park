@@ -4,7 +4,7 @@ using Park.Engine.Runtime;
 
 namespace Park.Engine.Sources;
 
-public sealed record VoiceEntry(string Id, string Name, string Type);
+public sealed record VoiceEntry(string Id, string Name, string Type, string? Language, string? SubtitleLanguage, string[] SubtitleIds);
 
 public sealed record VoiceFolder(string Id, IReadOnlyList<VoiceEntry> Entries, int? NextPage)
 {
@@ -28,7 +28,9 @@ public sealed record VoiceFolder(string Id, IReadOnlyList<VoiceEntry> Entries, i
                 item["type"] is not JsonValue kind || !kind.TryGetValue<string>(out var type) ||
                 type is not ("directory" or "audio" or "video" or "subtitle" or "image" or "script" or "other"))
                 throw Invalid();
-            if (seen.Add(id)) entries.Add(new(id, name, type));
+            if (seen.Add(id)) entries.Add(new(id, name, type,
+                item["voiceLanguageStatus"]?.ToString(), item["subtitleLanguage"]?.ToString(),
+                (item["subtitleIds"] as JsonArray)?.OfType<JsonValue>().Select(v => v.ToString()).ToArray() ?? []));
         }
         if (entries.Count > 10000 || more && (entries.Count == Entries.Count || page >= 1000)) throw Invalid();
         return new(Id, entries, more ? page + 1 : null);

@@ -19,11 +19,18 @@ export function ImageCropModal({
   const [previewUrl, setPreviewUrl] = useState<string>();
   const [rect, setRect] = useState<CropRect>({ x: 0, y: 0, w: 1, h: 1 });
   const [aspect, setAspect] = useState<'free' | '1:1' | '4:3' | '16:9'>('free');
+  const [failed, setFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const attempt = useRef(0);
+  const cancel = () => {
+    attempt.current++;
+    onCancel();
+  };
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const dragStart = useRef<{ x: number; y: number } | null>(null);
 
-  useBackDismissable(open, onCancel);
+  useBackDismissable(open, cancel);
 
   useEffect(() => {
     if (!file || !open) {
@@ -32,8 +39,15 @@ export function ImageCropModal({
     }
     const url = URL.createObjectURL(file);
     setPreviewUrl(url);
+    setSaving(false);
+    setFailed(false);
+    setAspect('free');
+    dragStart.current = null;
     setRect({ x: 0, y: 0, w: 1, h: 1 });
-    return () => URL.revokeObjectURL(url);
+    return () => {
+      attempt.current++;
+      URL.revokeObjectURL(url);
+    };
   }, [file, open]);
 
   const applyAspect = (next: 'free' | '1:1' | '4:3' | '16:9') => {
@@ -55,34 +69,35 @@ export function ImageCropModal({
   };
 
   const commitCrop = async () => {
-    if (!file) return;
-    if (rect.x <= 0.005 && rect.y <= 0.005 && rect.w >= 0.99 && rect.h >= 0.99) {
-      onConfirm(file);
-      return;
-    }
-    const bitmap = await createImageBitmap(file);
+    if (!file || saving) return;
+    const id = ++attempt.current;
+    setSaving(true);
+    setFailed(false);
+    let bitmap: ImageBitmap | undefined;
     try {
-      const sx = Math.max(0, Math.round(rect.x * bitmap.width));
-      const sy = Math.max(0, Math.round(rect.y * bitmap.height));
-      const sw = Math.max(8, Math.min(bitmap.width - sx, Math.round(rect.w * bitmap.width)));
-      const sh = Math.max(8, Math.min(bitmap.height - sy, Math.round(rect.h * bitmap.height)));
+      bitmap = await createImageBitmap(file);
+      if (attempt.current !== id) return;
+      const sx = Math.round(rect.x * bitmap.width);
+      const sy = Math.round(rect.y * bitmap.height);
+      const sw = Math.min(bitmap.width - sx, Math.round(rect.w * bitmap.width));
+      const sh = Math.min(bitmap.height - sy, Math.round(rect.h * bitmap.height));
+      if (!sw || !sh) throw new Error('Empty crop');
       const canvas = document.createElement('canvas');
       canvas.width = sw;
       canvas.height = sh;
       const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        onConfirm(file);
-        return;
-      }
+      if (!ctx) throw new Error('Canvas unavailable');
       ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-      if (!blob) {
-        onConfirm(file);
-        return;
+      if (!blob?.size) throw new Error('Crop encoding failed');
+      if (id === attempt.current) {
+        onConfirm(new File([blob], file.name.replace(/\.[^.]+$/, '') + '-crop.png', { type: 'image/png' }));
       }
-      onConfirm(new File([blob], file.name.replace(/\.[^.]+$/, '') + '-crop.png', { type: 'image/png' }));
+    } catch {
+      if (id === attempt.current) setFailed(true);
     } finally {
-      bitmap.close();
+      bitmap?.close();
+      if (id === attempt.current) setSaving(false);
     }
   };
 
@@ -93,14 +108,15 @@ export function ImageCropModal({
       open={open}
       title={t('裁剪搜索区域')}
       closeLabel={t('取消')}
-      onClose={onCancel}
+      onClose={cancel}
       footer={
         <>
-          <button type="button" className="chip" onClick={() => onConfirm(file)}>
+          {failed && <div className="crop-error" role="alert">{t('裁剪失败，请重试或选择使用原图。')}</div>}
+          <button type="button" disabled={saving} className="chip" onClick={() => onConfirm(file)}>
             {t('使用原图')}
           </button>
-          <button type="button" className="primary-link" onClick={() => void commitCrop()}>
-            {t('确认裁剪')}
+          <button type="button" className="primary-link" disabled={saving} aria-busy={saving} onClick={() => void commitCrop()}>
+            {failed ? t('重试') : t('确认裁剪')}
           </button>
         </>
       }
@@ -119,6 +135,8 @@ export function ImageCropModal({
         ).map(([key, label]) => (
           <button
             key={key}
+            disabled={saving}
+            aria-pressed={aspect === key}
             type="button"
             className={`chip ${aspect === key ? 'active' : ''}`}
             onClick={() => applyAspect(key)}
@@ -132,6 +150,7 @@ export function ImageCropModal({
           ref={stageRef}
           className="crop-canvas-stage"
           onPointerDown={(e) => {
+            if (saving) return;
             const bounds = e.currentTarget.getBoundingClientRect();
             const x = Math.max(0, Math.min(1, (e.clientX - bounds.left) / bounds.width));
             const y = Math.max(0, Math.min(1, (e.clientY - bounds.top) / bounds.height));
@@ -141,7 +160,7 @@ export function ImageCropModal({
             setRect({ x, y, w: 0.02, h: 0.02 });
           }}
           onPointerMove={(e) => {
-            if (!dragStart.current) return;
+            if (saving || !dragStart.current) return;
             const bounds = e.currentTarget.getBoundingClientRect();
             const cx = Math.max(0, Math.min(1, (e.clientX - bounds.left) / bounds.width));
             const cy = Math.max(0, Math.min(1, (e.clientY - bounds.top) / bounds.height));
@@ -151,7 +170,7 @@ export function ImageCropModal({
             const h = Math.max(0.05, Math.abs(cy - dragStart.current.y));
             setRect({ x, y, w: Math.min(1 - x, w), h: Math.min(1 - y, h) });
           }}
-          onPointerUp={() => {
+          onLostPointerCapture={() => {
             dragStart.current = null;
           }}
         >

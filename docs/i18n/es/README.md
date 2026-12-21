@@ -19,7 +19,7 @@
 ## Descarga y plataformas
 
 - **Versión estable**: [v0.15.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.15.6)
-- **Versión preliminar**: [v0.17.4](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.4)
+- **Versión preliminar**: [v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
 
 HentaiPark nació como una aplicación exclusiva para teléfonos Android. **La versión para teléfonos Android sigue siendo la única que recomiendo para el uso diario.** Es la única cuya interfaz y manejo he probado y afinado en dispositivos reales. La versión para tabletas Android y todos los demás clientes siguen en fase de prototipo.
 
@@ -67,7 +67,11 @@ Configura el acceso en Más → Sitios y el proxy en Más → Red cuando sea nec
 
 [Ver todos los sitios, rankings y servicios de búsqueda inversa de imágenes](SITES.md)
 
-**Los complementos de terceros** se publican y mantienen de forma independiente por sus respectivos autores. Los repositorios recomendados en este README sirven solo de referencia. Antes de instalar un complemento o una actualización, evalúa por tu cuenta si es seguro hacerlo.
+## Repositorios recomendados de complementos de terceros
+
+> **Aviso legal**: Los repositorios de complementos de terceros enumerados a continuación se publican y mantienen de forma independiente por sus respectivos autores y no están afiliados a HentaiPark. Se incluyen solo como referencia y HentaiPark no audita, garantiza ni respalda su contenido o código. HentaiPark no asume ninguna responsabilidad por la seguridad, legalidad, disponibilidad ni los riesgos derivados del uso de complementos de terceros. Verifica la fuente y evalúa por tu cuenta si es seguro antes de instalar o actualizar un complemento.
+
+- [sucipnoto5-bit/hentaipark-thirdparty](https://github.com/sucipnoto5-bit/hentaipark-thirdparty)
 
 <a id="faq"></a>
 

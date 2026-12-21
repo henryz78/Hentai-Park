@@ -11,9 +11,10 @@ const officialBase=officialRepositories.base;
 const legacyBase=officialRepositories.legacyBase;
 const currentUrl=(value:string)=>value.startsWith(legacyBase+'/')?officialBase+value.slice(legacyBase.length):value;
 const officialIndexes=officialRepositories.channels.map(channel=>officialBase+'/'+channel+'/index.json');
-export interface RepositoryEntry {key:string;name:string;version:string;url:string;sha256:string;apiVersion:number;minAppVersion:string;rankingOnly?:boolean;reverseSearchOnly?:boolean;metadataOnly?:boolean;}
+export interface RepositoryEntry {key:string;name:string;version:string;url:string;sha256:string;apiVersion:number;minAppVersion:string;category?:string;type?:string;description?:string;rankingOnly?:boolean;reverseSearchOnly?:boolean;metadataOnly?:boolean;}
 interface Candidate {id:string;path:string;manifest:PluginManifest;sha256:string;url:string;repository?:string;official:boolean;expires:number;currentVersion:string|null;currentSha256:string|null;}
 const release=(value:unknown)=>typeof value==='string'&&/^\d+\.\d+\.\d+$/.test(value);
+const optionalText=(value:unknown,max=256)=>typeof value==='string'&&value.trim()&&value.length<=max?value.trim():undefined;
 function publicUrl(value:unknown){if(typeof value!=='string'||value.length>8192)throw fail('BAD_REQUEST');let url:URL;try{url=new URL(value);}catch{throw fail('BAD_REQUEST');}if(url.protocol!=='https:'||url.username||url.password||url.port||url.hash)throw fail('BLOCKED',403);return url.href;}
 function officialAsset(entry:RepositoryEntry){const url=new URL(entry.url);return url.origin==='https://raw.githubusercontent.com'&&!url.search&&new RegExp('^'+new URL(officialBase).pathname+'/[a-f0-9]{40}/assets/sources/'+entry.key+'\\.js$','i').test(url.pathname);}
 export function parseSourceRepository(raw:unknown,official=false):{entries:RepositoryEntry[];failures:Record<string,string>} {
@@ -23,7 +24,8 @@ export function parseSourceRepository(raw:unknown,official=false):{entries:Repos
     const key=value&&typeof value==='object'&&typeof value.key==='string'?value.key:'#'+position;
     if(seen.has(key)){entries.delete(key);failures[key]='DUPLICATE_SOURCE';continue;}seen.add(key);
     try{if(!value||typeof value!=='object'||Array.isArray(value)||!isSourceKey(value.key)||typeof value.name!=='string'||!value.name.trim()||value.name.length>256||!release(value.version)||!release(value.minAppVersion)||typeof value.sha256!=='string'||!/^[a-f0-9]{64}$/i.test(value.sha256)||!Number.isInteger(value.apiVersion)||value.apiVersion<1||['rankingOnly','reverseSearchOnly','metadataOnly'].some(flag=>value[flag]!==undefined&&typeof value[flag]!=='boolean')||['rankingOnly','reverseSearchOnly','metadataOnly'].filter(flag=>value[flag]===true).length>1)throw fail('INVALID_MANIFEST');
-      const entry={key:value.key,name:value.name,version:value.version,url:official?currentUrl(publicUrl(value.url)):publicUrl(value.url),sha256:value.sha256.toLowerCase(),apiVersion:value.apiVersion,minAppVersion:value.minAppVersion,...(value.rankingOnly?{rankingOnly:true}:{}),...(value.reverseSearchOnly?{reverseSearchOnly:true}:{}),...(value.metadataOnly?{metadataOnly:true}:{})};if(official&&!officialAsset(entry))throw fail('BLOCKED');entries.set(key,entry);
+      const category=optionalText(value.category,64),type=optionalText(value.type,64),description=optionalText(value.description,512);
+      const entry={key:value.key,name:value.name,version:value.version,url:official?currentUrl(publicUrl(value.url)):publicUrl(value.url),sha256:value.sha256.toLowerCase(),apiVersion:value.apiVersion,minAppVersion:value.minAppVersion,...(category?{category}:{}),...(type?{type}:{}),...(description?{description}:{}),...(value.rankingOnly?{rankingOnly:true}:{}),...(value.reverseSearchOnly?{reverseSearchOnly:true}:{}),...(value.metadataOnly?{metadataOnly:true}:{})};if(official&&!officialAsset(entry))throw fail('BLOCKED');entries.set(key,entry);
     }catch{failures[key]='INVALID_ENTRY';}
   }
   return {entries:[...entries.values()],failures};

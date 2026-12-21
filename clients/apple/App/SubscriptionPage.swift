@@ -445,7 +445,11 @@ import SwiftUI
           Picker(tr("筛选"),selection:$filter){ForEach(modes.indices,id:\.self){i in Text(tr(modes[i].1)).tag(modes[i].0)}}
           Button(tr(reveal ? "隐藏被过滤内容":"显示被过滤内容")){if reveal{toggle(false)}else{confirm=true}}
           Button(tr(hidePreview ? "显示预览内容":"隐藏预览内容")){hidePreview.toggle()}
-          ForEach(visible){item in Button(item.title){error=nil;failedOpen=nil;opening=item.id}}
+          ForEach(visible) { item in
+            ParkResultLink(title: item.title, icon: !item.videoIDs.isEmpty ? "play.rectangle" : item.hasMedia ? "photo" : "doc.text") {
+              error=nil;failedOpen=nil;opening=item.id
+            }
+          }
           if let error{Text(tr(error));Button(tr("重试")){
             if let failedOpen {opening=failedOpen;self.failedOpen=nil;self.error=nil}else{retry+=1}
           }}

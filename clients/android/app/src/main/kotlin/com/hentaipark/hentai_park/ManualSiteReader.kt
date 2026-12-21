@@ -35,19 +35,19 @@ internal class ManualSiteReader {
         verificationHost(url)?.let { "https://$it" }
     }.getOrNull()
 
-    suspend fun read(context: Context, proxy: String, load: (SourceService, Request) -> BrowseResult): String {
-        return resolve(context, proxy, interactive = true) { deliver ->
-            sourceCall(context, proxy) { service, request -> deliver(load(service, request)) }
+    suspend fun read(context: Context, load: (SourceService, Request) -> BrowseResult): String {
+        return resolve(context, interactive = true) { deliver ->
+            sourceCall(context) { service, request -> deliver(load(service, request)) }
         }
     }
 
     suspend fun homePage(
-        context: Context, proxy: String, source: String, arguments: String, interactive: Boolean,
-    ): String = resolve(context, proxy, interactive) { deliver ->
+        context: Context, source: String, arguments: String, interactive: Boolean,
+    ): String = resolve(context, interactive) { deliver ->
         var page: HomeFeedPage? = null
         try {
             HomeFeedQueue.run({ page?.canRetry() == true }) {
-                sourceCall(context, proxy) { service, request ->
+                sourceCall(context) { service, request ->
                     val current = page ?: service.homeFeedPage(source, arguments, request).also { page = it }
                     deliver(current.read(request))
                 }
@@ -58,7 +58,7 @@ internal class ManualSiteReader {
     }
 
     private suspend fun resolve(
-        context: Context, proxy: String, interactive: Boolean,
+        context: Context, interactive: Boolean,
         load: suspend ((BrowseResult) -> Unit) -> Unit,
     ): String {
         val startedAt = android.os.SystemClock.elapsedRealtime()
@@ -95,7 +95,7 @@ internal class ManualSiteReader {
                 choice
             }
             if (decision != Decision.READ_AGAIN) throw ManualReadDismissed(decision == Decision.REVIEWED)
-            return sourceCall(context, proxy) { _, request -> page.readAgain(request) }
+            return sourceCall(context) { _, request -> page.readAgain(request) }
         } finally {
             result?.confirmation?.close()
         }
@@ -110,6 +110,24 @@ internal fun isCloudflareChallengeResource(raw: String): Boolean = runCatching {
         uri.host.equals("challenges.cloudflare.com", true) &&
         uri.rawUserInfo == null &&
         uri.port in listOf(-1, 443)
+}.getOrDefault(false)
+
+private val loginCaptchaDomains = listOf(
+    "challenges.cloudflare.com",
+    "google.com",
+    "recaptcha.net",
+    "hcaptcha.com",
+    "newassets.hcaptcha.com",
+    "gstatic.com",
+)
+
+internal fun isLoginCaptchaResource(raw: String): Boolean = runCatching {
+    val uri = URI(raw)
+    val host = uri.host?.lowercase(java.util.Locale.ROOT) ?: return@runCatching false
+    uri.scheme.equals("https", true) &&
+        uri.rawUserInfo == null &&
+        uri.port in listOf(-1, 443) &&
+        loginCaptchaDomains.any { host == it || host.endsWith(".$it") }
 }.getOrDefault(false)
 
 @Composable
@@ -158,11 +176,11 @@ internal fun SourceRetry(source: String, prefs: ReaderPreferences, problem: Sour
         TextButton(enabled = !visiting, onClick = { visiting = true }) { Text(prefs.tr("去确认")) }
         TextButton(enabled = !visiting, onClick = retry) { Text(prefs.tr("重试")) }
     }
-    LaunchedEffect(source, problem, visiting, prefs.proxy, original) {
+    LaunchedEffect(source, problem, visiting, original) {
         if (!visiting || original != null) return@LaunchedEffect
         var grant: PlaybackConfirmation? = null
         try {
-            sourceCall(context, prefs.proxy) { service, request ->
+            sourceCall(context) { service, request ->
                 grant = service.playbackConfirmation(source, request)
             }
             page = grant
@@ -206,12 +224,8 @@ internal fun ManualSitePage(address: String, prefs: ReaderPreferences, action: S
             uri.rawUserInfo == null && uri.port in listOf(-1, 443)
     } catch (_: Exception) { false }
 
-    LaunchedEffect(web, confirmation, playback, prefs.proxy) {
+    LaunchedEffect(web, confirmation, playback) {
         val view = web ?: return@LaunchedEffect
-        if (!withContext(Dispatchers.IO) { WebViewProxy.apply(prefs.proxy) }) {
-            failure = true
-            return@LaunchedEffect
-        }
         if (confirmation == null && playback == null) {
             view.loadUrl(address)
             return@LaunchedEffect
@@ -219,7 +233,7 @@ internal fun ManualSitePage(address: String, prefs: ReaderPreferences, action: S
         var window: SiteDocumentSession? = null
         try {
             if (confirmation != null) {
-                sourceCall(context, prefs.proxy) { _, request -> window = confirmation.session(request) }
+                sourceCall(context) { _, request -> window = confirmation.session(request) }
             }
             val grant = checkNotNull(playback?.session ?: window)
             grant.userAgent()?.let { view.settings.userAgentString = it }

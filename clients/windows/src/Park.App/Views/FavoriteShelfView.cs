@@ -28,7 +28,7 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
     {
         var layout = new StackPanel { Spacing = 12, Padding = new Thickness(24, 18, 24, 36) };
         var scroll = new ScrollViewer { Content = layout };
-        var toolbar = new StackPanel { Spacing = 8, Orientation = Orientation.Horizontal };
+        var toolbar = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var body = new StackPanel { Spacing = 12 };
         var reviewHost = new Grid();
@@ -41,9 +41,11 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
         var library = AppHost.Instance.Library;
         var heading = ParkKit.SerifHeader(L.Tr(history ? "历史" : "收藏"), 26);
         layout.Children.Add(heading);
-        if (!history) layout.Children.Add(ParkKit.TonalButton(L.Tr("角色卡与世界书"),onClick: () =>
+        var shortcuts = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
+        if (!history) layout.Children.Add(shortcuts);
+        if (!history) shortcuts.Children.Add(ParkKit.TonalButton(L.Tr("角色卡与世界书"),onClick: () =>
             window.NavigatePrimary(() => TavernCatalogView.Create(window),true,scroll)));
-        if (!history) layout.Children.Add(ParkKit.TonalButton(L.Tr("播放列表"),onClick: () =>
+        if (!history) shortcuts.Children.Add(ParkKit.TonalButton(L.Tr("播放列表"),onClick: () =>
             window.NavigatePrimary(() => AuthorPlaylistViews.Shelf(window),true,scroll)));
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         layout.Children.Add(tabs);
@@ -103,7 +105,7 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                         updated++;
                         chapters += fresh.Count;
                         if ((bool?)result["autoDownload"] == true)
-                            await host.Downloads.AdoptFavoriteChaptersAsync(detail.Item, fresh.Select(ch => ch!["id"]!.GetValue<string>()).ToArray());
+                            await host.Downloads.AdoptFavoriteChaptersAsync(detail.Item, fresh.Select(ch => ch!["id"]!.GetValue<string>()).ToArray(),host.Sources.GetSource(source)?.Manifest.Type);
                     }
                     catch (OperationCanceledException) { throw; }
                     catch { failures++; }
@@ -156,18 +158,22 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                     const int pageSize = 40;
                     historyPages.TryPeek(out var before);
                     var items = await library.GetHistoryAsync(pageSize + 1, before: before, source: historySource, keyword: historyKeyword, scope: historyScope);
-                    var canClear = items.Count > 0;
-                    if (!canClear && !selecting && (before is not null || historyKeyword.Length > 0))
-                        canClear = (await library.GetHistoryAsync(1, source: historySource, scope: historyScope)).Count > 0;
+                    var hasFilter = historySource is not null || historyKeyword.Length > 0 || historyScope is not null;
                     if (current != revision) return;
                     toolbar.Children.Clear();
-                    toolbar.Children.Add(ParkKit.TonalButton(L.Tr("筛选"), onClick: async () => await FilterHistory()));
+                    if (items.Count > 0 || hasFilter || before is not null)
+                        toolbar.Children.Add(ParkKit.TonalButton(L.Tr("筛选"), onClick: async () => await FilterHistory()));
                     status.Text = string.Join(" · ", new[] {
                         historySource is null ? null : AppHost.Instance.Sources.GetSource(historySource)?.Manifest.Name ?? historySource,
                         historyKeyword
                     }.Where(value => !string.IsNullOrEmpty(value)));
                     body.Children.Clear();
-                    if (items.Count == 0) body.Children.Add(ParkKit.EmptyState("\uE81C", L.Tr("历史"), L.Tr("没有结果")));
+                    if (items.Count == 0)
+                    {
+                        body.Children.Add(hasFilter || before is not null
+                            ? ParkKit.EmptyState("\uE81C", L.Tr("没有符合条件的作品"), L.Tr("调整搜索或筛选条件试试"))
+                            : ParkKit.EmptyState("\uE81C", L.Tr("尚无浏览历史")));
+                    }
                     if (selecting)
                     {
                         toolbar.Children.Add(ParkKit.TonalButton(L.Tr("取消选择"), onClick: EndHistorySelection));
@@ -183,19 +189,16 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                             body.Children.Add(box);
                         }
                     }
-                    else
+                    else if (items.Count > 0)
                     {
                         toolbar.Children.Add(ParkKit.TonalButton(L.Tr(Settings.HistoryGrid ? "切换为列表" : "切换为网格"), onClick: () =>
                         {
                             Settings.HistoryGrid = !Settings.HistoryGrid;
                             _ = Refresh();
                         }));
-                        var clear = ParkKit.TonalButton(L.Tr("清空历史"), onClick: () => _ = ClearHistoryScope());
-                        clear.IsEnabled = canClear;
-                        toolbar.Children.Add(clear);
-                        if (items.Count > 0)
-                            toolbar.Children.Add(ParkKit.TonalButton(L.Tr("批量选择"), onClick: () => { selecting = true; _ = Refresh(); }));
-                        if (Settings.HistoryGrid && items.Count > 0)
+                        toolbar.Children.Add(ParkKit.TonalButton(L.Tr("清空历史"), onClick: () => _ = ClearHistoryScope()));
+                        toolbar.Children.Add(ParkKit.TonalButton(L.Tr("批量选择"), onClick: () => { selecting = true; _ = Refresh(); }));
+                        if (Settings.HistoryGrid)
                         {
                             var cards = CreateCardGrid(Settings.GridColumns);
                             foreach (var entry in items.Take(pageSize))
@@ -272,7 +275,7 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                 }
                 else
                 {
-                    toolbar.Children.Add(ParkKit.TonalButton(L.Tr("筛选与排序"), onClick: () => _ = Filter()));
+                    if (entries.Count > 0) toolbar.Children.Add(ParkKit.TonalButton(L.Tr("筛选与排序"), onClick: () => _ = Filter()));
                     toolbar.Children.Add(ParkKit.TonalButton(L.Tr("管理分类"), onClick: async () =>
                     {
                         if (editing) return;
@@ -281,6 +284,11 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                         catch { status.Text = L.Tr("加载失败"); }
                         finally { editing = false; }
                     }));
+                    if (entries.Count == 0)
+                    {
+                        body.Children.Add(ParkKit.EmptyState("\uE8F1", L.Tr("还没有收藏"), L.Tr("在作品详情页点“收藏”，作品就会出现在这里")));
+                        return;
+                    }
                     toolbar.Children.Add(ParkKit.TonalButton(L.Tr(category is null ? "检查全部更新" : "检查当前分类的更新"), onClick: () => _ = CheckUpdates()));
                     toolbar.Children.Add(ParkKit.TonalButton(L.Tr("批量选择"), onClick: () => { selecting = true; _ = Refresh(); }));
                     toolbar.Children.Add(ParkKit.TonalButton(L.Tr(Settings.LibraryGrid ? "切换为列表" : "切换为网格"), onClick: () =>
@@ -306,7 +314,7 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                     }
                     if (cards is not null) body.Children.Add(cards);
                 }
-                if (targets.Count == 0) body.Children.Add(ParkKit.EmptyState("\uE8F1", L.Tr("收藏"), L.Tr("没有结果")));
+                if (targets.Count == 0) body.Children.Add(ParkKit.EmptyState("\uE8F1", L.Tr("没有符合条件的作品"), L.Tr("调整搜索或筛选条件试试")));
             }
             catch
             {

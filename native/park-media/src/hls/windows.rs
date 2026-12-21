@@ -12,18 +12,23 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 const CACHE_BYTES: usize = 24 * 1024 * 1024;
+const MAX_EPOCHS: usize = 3;
 struct Job {
     token: CancellationToken,
     done: watch::Sender<Option<Result<Arc<Window>>>>,
 }
 #[derive(Default)]
-struct State {
-    epoch: usize,
+struct EpochState {
     bootstrap: Arc<OnceCell<Bootstrap>>,
     jobs: HashMap<usize, Arc<Job>>,
-    cache: VecDeque<(usize, Bytes)>,
-    bytes: usize,
     init: Option<Bytes>,
+}
+#[derive(Default)]
+struct State {
+    epochs: HashMap<usize, EpochState>,
+    order: VecDeque<usize>,
+    cache: VecDeque<(usize, usize, Bytes)>,
+    bytes: usize,
 }
 pub struct Windows {
     client: Arc<HlsClient>,
@@ -111,8 +116,34 @@ impl Windows {
         .await
         .map_err(|_| Error::Unavailable)?
     }
-    fn ensure(self: &Arc<Self>, s: &mut State, index: usize) -> Arc<Job> {
-        if let Some(job) = s.jobs.get(&index) {
+    fn touch_epoch(s: &mut State, epoch: usize) {
+        if let Some(pos) = s.order.iter().position(|&e| e == epoch) {
+            s.order.remove(pos);
+        }
+        s.order.push_back(epoch);
+        s.epochs.entry(epoch).or_default();
+        while s.order.len() > MAX_EPOCHS {
+            let Some(evicted) = s.order.pop_front() else {
+                break;
+            };
+            if let Some(state) = s.epochs.remove(&evicted) {
+                for (_, job) in state.jobs {
+                    job.token.cancel();
+                }
+            }
+            s.cache.retain(|(e, _, data)| {
+                if *e == evicted {
+                    s.bytes = s.bytes.saturating_sub(data.len());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+    fn ensure(self: &Arc<Self>, s: &mut State, epoch: usize, index: usize) -> Arc<Job> {
+        let state = s.epochs.entry(epoch).or_default();
+        if let Some(job) = state.jobs.get(&index) {
             return job.clone();
         }
         let (done, _) = watch::channel(None);
@@ -120,35 +151,45 @@ impl Windows {
             token: self.stop.child_token(),
             done,
         });
-        s.jobs.insert(index, job.clone());
+        state.jobs.insert(index, job.clone());
         let host = self.clone();
-        let cell = s.bootstrap.clone();
+        let cell = state.bootstrap.clone();
         let own = job.clone();
         tokio::spawn(async move {
             let mut result = host.build(index, &cell, &own.token).await;
             if let Ok(mut s) = host.state.lock() {
-                if s.jobs.get(&index).is_some_and(|j| Arc::ptr_eq(j, &own)) {
-                    s.jobs.remove(&index);
-                    if !own.token.is_cancelled() {
-                        if let Ok(w) = &result {
-                            if let Some(init) = &s.init {
-                                if init != &w.initialization {
-                                    result = Err(Error::Unavailable);
+                let mut valid_media = None;
+                let mut matched = false;
+                if let Some(state) = s.epochs.get_mut(&epoch) {
+                    if state.jobs.get(&index).is_some_and(|j| Arc::ptr_eq(j, &own)) {
+                        state.jobs.remove(&index);
+                        matched = true;
+                        if !own.token.is_cancelled() {
+                            if let Ok(w) = &result {
+                                if let Some(init) = &state.init {
+                                    if init != &w.initialization {
+                                        result = Err(Error::Unavailable);
+                                    }
                                 }
+                            }
+                            if let Ok(w) = &result {
+                                state.init.get_or_insert_with(|| w.initialization.clone());
+                                valid_media = Some(w.media.clone());
                             }
                         }
-                        if let Ok(w) = &result {
-                            s.init.get_or_insert_with(|| w.initialization.clone());
-                            if w.media.len() <= CACHE_BYTES {
-                                while s.bytes + w.media.len() > CACHE_BYTES {
-                                    let Some((_, evicted)) = s.cache.pop_front() else {
-                                        break;
-                                    };
-                                    s.bytes -= evicted.len();
-                                }
-                                s.bytes += w.media.len();
-                                s.cache.push_back((index, w.media.clone()));
+                    }
+                }
+                if matched && !own.token.is_cancelled() {
+                    if let Some(media) = valid_media {
+                        if media.len() <= CACHE_BYTES {
+                            while s.bytes + media.len() > CACHE_BYTES {
+                                let Some((_, _, evicted)) = s.cache.pop_front() else {
+                                    break;
+                                };
+                                s.bytes -= evicted.len();
                             }
+                            s.bytes += media.len();
+                            s.cache.push_back((epoch, index, media));
                         }
                     }
                 }
@@ -170,18 +211,9 @@ impl Windows {
             if init && current != epoch {
                 return Err(Error::Unavailable);
             }
-            if s.epoch != epoch {
-                for (_, job) in s.jobs.drain() {
-                    job.token.cancel();
-                }
-                s.cache.clear();
-                s.bytes = 0;
-                s.init = None;
-                s.bootstrap = Arc::default();
-                s.epoch = epoch;
-            }
+            Self::touch_epoch(&mut s, epoch);
             if init {
-                if let Some(bytes) = &s.init {
+                if let Some(bytes) = s.epochs.get(&epoch).and_then(|e| e.init.as_ref()) {
                     return Ok(bytes.clone());
                 }
             }
@@ -191,31 +223,36 @@ impl Windows {
                 end += 1;
                 ahead += self.list.segments[end].seconds;
             }
-            s.jobs.retain(|i, job| {
-                if *i < current || *i > end {
-                    job.token.cancel();
-                    false
-                } else {
-                    true
-                }
-            });
-            let hit = s
-                .cache
-                .iter()
-                .position(|(i, _)| *i == current)
-                .and_then(|pos| s.cache.remove(pos));
+            if let Some(state) = s.epochs.get_mut(&epoch) {
+                state.jobs.retain(|i, job| {
+                    if *i < current || *i > end {
+                        job.token.cancel();
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            let hit = (!init)
+                .then(|| {
+                    s.cache
+                        .iter()
+                        .position(|(e, i, _)| *e == epoch && *i == current)
+                        .and_then(|pos| s.cache.remove(pos))
+                })
+                .flatten();
             let job = if hit.is_none() {
-                Some(self.ensure(&mut s, current))
+                Some(self.ensure(&mut s, epoch, current))
             } else {
                 None
             };
             for next in current + 1..=end {
-                if !s.cache.iter().any(|(i, _)| *i == next) {
-                    self.ensure(&mut s, next);
+                if !s.cache.iter().any(|(e, i, _)| *e == epoch && *i == next) {
+                    self.ensure(&mut s, epoch, next);
                 }
             }
             if let Some(entry) = hit {
-                let bytes = entry.1.clone();
+                let bytes = entry.2.clone();
                 s.cache.push_back(entry);
                 return Ok(bytes);
             }

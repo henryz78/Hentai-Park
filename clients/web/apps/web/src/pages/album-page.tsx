@@ -139,7 +139,7 @@ export function AlbumPage({
       </PageHeader>
       <StateView loading={sourceState.loading} error={sourceState.error} empty={false}>
         {caps?.album !== true ? (
-          <StatusMessage title={t('此站点暂无可浏览的相册。')}>{t('此站点暂无可浏览的相册。')}</StatusMessage>
+          <StatusMessage title={t('此站点暂无可浏览的相册。')} />
         ) : (
           <>
             <details className="album-options" open={!scope}>

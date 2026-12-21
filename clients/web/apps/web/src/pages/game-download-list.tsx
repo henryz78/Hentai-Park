@@ -13,7 +13,7 @@ interface GameTask {
 
 const states = {running:'下载中', completed:'下载完成', missing:'本地文件已被删除', cancelled:'已取消', failed:'下载失败'};
 
-export function GameDownloadList({active}: {active:boolean}) {
+export function GameDownloadList({active, onEmpty}: {active:boolean; onEmpty: (empty: boolean) => void}) {
   const [items,setItems]=useState<GameTask[]>([]);
   const [revision,refresh]=useState(0);
   const [failure,setFailure]=useState('');
@@ -27,13 +27,13 @@ export function GameDownloadList({active}: {active:boolean}) {
       try {
         const result=await request<{items:GameTask[]}>('/api/v1/game-downloads',{signal:controller.signal});
         if (controller.signal.aborted) return;
-        setItems(result.items);setFailure('');
+        setItems(result.items);setFailure('');onEmpty(!result.items.length);
         if (result.items.some(row=>row.status==='running')) timer=window.setTimeout(()=>void load(),850);
-      } catch(err) {if (!controller.signal.aborted) setFailure(errorMessage(err));}
+      } catch(err) {if (!controller.signal.aborted) { onEmpty(false); setFailure(errorMessage(err)); }}
     }
     void load();
     return ()=>{controller.abort();window.clearTimeout(timer);};
-  },[revision,active]);
+  },[revision,active,onEmpty]);
   useEffect(() => {
     if (!active) return;
     const visible = () => { if (!document.hidden) refresh(n=>n+1); };

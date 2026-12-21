@@ -45,8 +45,81 @@ fn toggle(
     btn
 }
 
-pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value]) {
+pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk::Box) {
     let app = &shell.app;
+    let controls = row(8);
+    let dim = gtk::ComboBoxText::new();
+    let media = gtk::ComboBoxText::new();
+    for (key, label) in [
+        ("all", "全部内容"),
+        ("twoD", "二次元"),
+        ("threeD", "三次元"),
+    ] {
+        dim.append(Some(key), &shell.tr(label));
+    }
+    for (key, label) in [
+        ("all", "全部类型"),
+        ("image", "图片"),
+        ("video", "视频"),
+        ("voice", "音声"),
+        ("other", "其他"),
+    ] {
+        media.append(Some(key), &shell.tr(label));
+    }
+    if !dim.set_active_id(Some(&app.pref_str("homeDimension"))) {
+        dim.set_active(Some(0));
+    }
+    if !media.set_active_id(Some(&app.pref_str("homeMedia"))) {
+        media.set_active(Some(0));
+    }
+    let save = {
+        let (s, p, bar) = (shell.clone(), page.clone(), controls.downgrade());
+        Rc::new(move |values: Vec<(String, Value)>| {
+            let root = s.app.data.join("park");
+            let disk = values.clone();
+            let (s, bar) = (s.clone(), bar.clone());
+            if let Some(b) = bar.upgrade() {
+                b.set_sensitive(false);
+            }
+            p.scope.run(
+                move |_| {
+                    park_storage::backup::set_preferences(&root, disk.into_iter())
+                        .map_err(|_| "保存失败，请重试")
+                },
+                move |result| {
+                    if let Some(b) = bar.upgrade() {
+                        b.set_sensitive(true);
+                    }
+                    if result.is_ok() {
+                        s.app.apply_preferences(values);
+                    } else {
+                        s.toast(&s.tr("保存失败，请重试"));
+                    }
+                    if s.active_tab.get() == Tab::Discover {
+                        discover(s);
+                    }
+                },
+            );
+        })
+    };
+    for (choice, key) in [(&dim, "homeDimension"), (&media, "homeMedia")] {
+        controls.append(choice);
+        let save = save.clone();
+        choice.connect_changed(move |c| {
+            if let Some(id) = c.active_id() {
+                save(vec![(key.into(), json!(id.as_str()))]);
+            }
+        });
+    }
+    if dim.active() != Some(0) || media.active() != Some(0) {
+        controls.append(&button(&shell.tr("重置"), move || {
+            save(vec![
+                ("homeMedia".into(), json!("all")),
+                ("homeDimension".into(), json!("all")),
+            ])
+        }));
+    }
+    body.append(&controls);
     let order = serde_json::from_value(app.pref("domainOrder")).unwrap_or_default();
     let domains = park_ffi::discovery_domains(
         order,
@@ -92,17 +165,29 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value]) {
             let open = button(&name.clone(), move || {
                 browse::site(s.clone(), id.clone(), name.clone())
             });
+            header.add_css_class("park-shelf-header");
+            open.add_css_class("flat");
+            open.add_css_class("park-shelf-title");
+            if let Some(label) = open.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                label.set_xalign(0.0);
+            }
             header.append(&open);
+            let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            spacer.set_hexpand(true);
+            header.append(&spacer);
             if index == 0 && group.len() > 1 {
-                header.append(&toggle(
+                let expand = toggle(
                     shell,
                     page,
                     "homeExpandedDomains",
                     domain.clone(),
                     &shell.tr(if expanded { "收起" } else { "展开" }),
-                ));
+                );
+                expand.add_css_class("flat");
+                header.append(&expand);
             }
-            page.body.append(&header);
+            body.append(&header);
             if saving || site["feed"] != true {
                 continue;
             }
@@ -113,24 +198,31 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value]) {
                 "homeHiddenSources",
                 source,
                 &shell.tr(if hidden {
-                    "显示该站点的作品并自动加载"
+                    "显示作品"
                 } else {
-                    "隐藏该站点的作品并停止自动加载"
+                    "隐藏作品"
                 }),
             );
+            visibility.add_css_class("flat");
+            visibility.set_tooltip_text(Some(&shell.tr(if hidden {
+                "显示该站点的作品并自动加载"
+            } else {
+                "隐藏该站点的作品并停止自动加载"
+            })));
             header.append(&visibility);
             if hidden {
                 continue;
             }
-            let strip = row(8);
+            let strip = row(12);
+            strip.set_margin_bottom(8);
             let viewport = gtk::ScrolledWindow::builder()
                 .child(&strip)
                 .vscrollbar_policy(gtk::PolicyType::Never)
                 .min_content_height(54)
                 .build();
-            page.body.append(&viewport);
+            body.append(&viewport);
             let status = row(6);
-            page.body.append(&status);
+            body.append(&status);
             let shelf = Rc::new(Shelf {
                 site: Rc::new(site.clone()),
                 viewport,
@@ -144,7 +236,7 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value]) {
         }
     }
     if count == 0 {
-        page.body.append(&dim_label(&shell.tr("暂无可浏览站点")));
+        body.append(&dim_label(&shell.tr("暂无可浏览站点")));
     }
     if shelves.is_empty() {
         return;
@@ -161,6 +253,7 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value]) {
             .iter()
             .filter(|v| v.state.borrow().started.is_some())
             .count();
+        let mut network_errors = HashSet::new();
         for shelf in &shelves {
             let visible = s.window.is_active()
                 && shelf.viewport.is_mapped()
@@ -168,6 +261,16 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value]) {
                     .viewport
                     .compute_bounds(&p.scroll)
                     .is_some_and(|r| r.y() < p.scroll.height() as f32 && r.y() + r.height() > 0.);
+            // Show a shared network error once per viewport, keeping every local retry.
+            if let Some(reason) = shelf
+                .status
+                .first_child()
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+            {
+                if reason.has_css_class("network-error") {
+                    reason.set_visible(!visible || network_errors.insert(reason.text()));
+                }
+            }
             let started = shelf.state.borrow().started;
             if let Some(start) = started {
                 if !visible || start.elapsed() >= Duration::from_secs(50) {
@@ -324,7 +427,11 @@ impl Shelf {
         self.state.borrow_mut().paused = true;
         clear(&self.status);
         if !error.is_empty() {
-            self.status.append(&dim_label(&shell.tr(error)));
+            let reason = dim_label(&shell.tr(error));
+            if matches!(error, "网络连接失败" | "请求超时" | "无法解析站点域名") {
+                reason.add_css_class("network-error");
+            }
+            self.status.append(&reason);
         }
         let weak = Rc::downgrade(self);
         self.status.append(&button(

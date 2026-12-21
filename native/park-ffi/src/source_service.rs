@@ -97,6 +97,12 @@ pub enum SourceFailure {
 type Result<T> = std::result::Result<T, SourceFailure>;
 
 #[uniffi::export(callback_interface)]
+pub trait SystemProxyResolver: Send + Sync {
+    /// Empty string for DIRECT, HTTP(S) proxy URL for a tunnel, None on failure.
+    fn resolve(&self, origin: String) -> Option<String>;
+}
+
+#[uniffi::export(callback_interface)]
 pub trait SourceBrowser: Send + Sync {
     /// 返回 JSON 编码的浏览器响应，错误通过 `{"error":"CODE"}` 返回。
     fn request(&self, source: String, payload: String) -> String;
@@ -557,7 +563,7 @@ fn open_source_service(
     support: String,
     cache_directory: String,
     polyfills: String,
-    proxy: String,
+    proxy: Box<dyn crate::SystemProxyResolver>,
     system_roots: Vec<Vec<u8>>,
     browser: Option<Arc<dyn park_runtime::BrowserTransport>>,
 ) -> Result<Arc<SourceService>> {
@@ -600,7 +606,7 @@ impl SourceService {
         support: String,
         cache_directory: String,
         polyfills: String,
-        proxy: String,
+        proxy: Box<dyn crate::SystemProxyResolver>,
         system_roots: Vec<Vec<u8>>,
     ) -> Result<Arc<Self>> {
         open_source_service(
@@ -617,7 +623,7 @@ impl SourceService {
         support: String,
         cache_directory: String,
         polyfills: String,
-        proxy: String,
+        proxy: Box<dyn crate::SystemProxyResolver>,
         system_roots: Vec<Vec<u8>>,
         browser: Box<dyn SourceBrowser>,
     ) -> Result<Arc<Self>> {
@@ -790,7 +796,7 @@ impl RouteHost {
     fn open(
         cache: String,
         sessions: Arc<Sessions>,
-        proxy: String,
+        proxy: Box<dyn crate::SystemProxyResolver>,
         system_roots: Vec<Vec<u8>>,
     ) -> Result<Arc<Self>> {
         Self::open_with_browser(cache, sessions, proxy, system_roots, None)
@@ -799,23 +805,16 @@ impl RouteHost {
     fn open_with_browser(
         cache: String,
         sessions: Arc<Sessions>,
-        proxy: String,
+        proxy: Box<dyn crate::SystemProxyResolver>,
         system_roots: Vec<Vec<u8>>,
         browser: Option<Arc<dyn park_media::BrowserFetcher>>,
     ) -> Result<Arc<Self>> {
-        let proxy = if proxy.trim().is_empty() {
-            None
-        } else {
-            let url = if proxy.contains("://") {
-                proxy
-            } else {
-                format!("http://{proxy}")
-            };
-            Some(Url::parse(&url).map_err(|_| SourceFailure::Unavailable)?)
-        };
         let transport = Arc::new(
-            Transport::with_system_trust(proxy, system_roots)
-                .map_err(|_| SourceFailure::Unavailable)?,
+            Transport::with_system_trust(
+                Some(Arc::new(move |origin| proxy.resolve(origin))),
+                system_roots,
+            )
+            .map_err(|_| SourceFailure::Unavailable)?,
         );
         let runtime = playback_runtime()?;
         Ok(Arc::new(Self {
@@ -989,7 +988,7 @@ impl PlaybackSession {
     }
 }
 
-pub use discovery::{search_work_refs, WorkReference};
+pub use discovery::{matching_work_ids, search_work_refs, WorkReference};
 
 #[cfg(test)]
 mod tests {

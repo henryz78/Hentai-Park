@@ -18,6 +18,13 @@ internal static class WebVideoView
         string key, string script, CancellationToken cancellation)
     {
         using var grant = entry;
+        await ShowIsolatedAsync(window,frame,key,script,cancellation,entry.Url(),entry.AllowsNavigation,entry.AllowsResource);
+    }
+
+    internal static async Task ShowIsolatedAsync(MainWindow window, Border frame, string key, string script,
+        CancellationToken cancellation, string address, Func<string,bool,bool> navigation, Func<string,bool> resource,
+        OnlineGame? game = null, Action<CoreWebView2>? ready = null)
+    {
         var app = AppHost.Instance;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellation, app.Cookies.Session(key));
         var token = lifetime.Token;
@@ -41,6 +48,7 @@ internal static class WebVideoView
         {
             if (controller == null || token.IsCancellationRequested) return;
             if (!Current() || viewport.XamlRoot == null) { Stop(); return; }
+            if (frame.Visibility != Visibility.Visible) { controller.IsVisible = false; return; }
             var rect = viewport.TransformToVisual(window.Content).TransformBounds(
                 new Windows.Foundation.Rect(0, 0, viewport.ActualWidth, viewport.ActualHeight));
             var scale = viewport.XamlRoot.RasterizationScale;
@@ -49,6 +57,7 @@ internal static class WebVideoView
             controller.IsVisible = rect.Width > 0 && rect.Height > 0;
         }
         void Leave(object sender, RoutedEventArgs e) => Stop();
+        var visibility = frame.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Layout(null, EventArgs.Empty));
         try
         {
             if (!Current()) return;
@@ -57,18 +66,19 @@ internal static class WebVideoView
             viewport.LayoutUpdated += Layout;
             window.StopVerification += Stop;
             app.Sources.SourcesChanged += CheckSource;
-            var initial = new Uri(entry.Url());
+            var initial = new Uri(address);
             await PublicAddressValidator.ResolveValidatedAddressesAsync(initial.IdnHost, true, token);
             var env = await app.JsEngine.EnsureEnvironmentAsync();
             if (!Current()) return;
             var options = env.CreateCoreWebView2ControllerOptions();
-            options.ProfileName = "video_" + Guid.NewGuid().ToString("N");
-            options.IsInPrivateModeEnabled = true;
+            bool temporary = game == null || AppSettings.Instance.Incognito;
+            options.ProfileName = temporary ? "video_" + Guid.NewGuid().ToString("N") : Park.Engine.Runtime.WebViewJsEngine.BuildGameProfileName(key, game!.StorageId());
+            options.IsInPrivateModeEnabled = temporary;
             controller = await env.CreateCoreWebView2ControllerAsync(NativeWindowHelper.GetHwnd(window), options);
             controller.IsVisible = false;
             if (!Current()) return;
             var web = controller.CoreWebView2;
-            if (!web.Profile.IsInPrivateModeEnabled || web.Profile.ProfileName != options.ProfileName)
+            if (web.Profile.IsInPrivateModeEnabled != temporary || web.Profile.ProfileName != options.ProfileName)
                 throw new InvalidOperationException();
             web.Settings.IsWebMessageEnabled = false;
             web.Settings.AreHostObjectsAllowed = false;
@@ -81,21 +91,30 @@ internal static class WebVideoView
             web.DownloadStarting += (_, e) => e.Cancel = true;
             web.BasicAuthenticationRequested += (_, e) => e.Cancel = true;
             web.ServerCertificateErrorDetected += (_, e) => e.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
-            web.NavigationStarting += (_, e) => e.Cancel = !Current() || !grant.AllowsNavigation(e.Uri, false);
+            web.NavigationStarting += (_, e) => e.Cancel = !Current() || !navigation(e.Uri, false);
             web.FrameNavigationStarting += (_, e) => e.Cancel = !Current() ||
-                !(grant.AllowsNavigation(e.Uri, true) || (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) &&
-                  uri.IdnHost == "challenges.cloudflare.com" && grant.AllowsResource(e.Uri)));
+                !(navigation(e.Uri, true) || (game == null && Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) &&
+                  uri.IdnHost == "challenges.cloudflare.com" && resource(e.Uri)));
             web.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             web.WebResourceRequested += async (_, e) =>
             {
                 using var deferral = e.GetDeferral();
                 try
                 {
-                    if (Current() && grant.AllowsResource(e.Request.Uri))
+                    if (Current() && resource(e.Request.Uri))
                     {
                         var uri = new Uri(e.Request.Uri);
                         await PublicAddressValidator.ResolveValidatedAddressesAsync(uri.IdnHost, true, token);
-                        if (Current()) return;
+                        if (Current())
+                        {
+                            if (game?.Player() is { } player && uri == initial && e.ResourceContext == CoreWebView2WebResourceContext.Document)
+                            {
+                                var args = System.Text.Json.JsonSerializer.Serialize(new[] { player, game.Movie(), L.Tr("游戏加载失败") });
+                                var html = File.ReadAllText(Path.Combine(AppPaths.AssetsRoot,"runtime","ruffle.html")).Replace("__PARK_ARGUMENTS__",args);
+                                e.Response = env.CreateWebResourceResponse(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(html)),200,"OK","Content-Type: text/html; charset=utf-8");
+                            }
+                            return;
+                        }
                     }
                 }
                 catch (Exception) { /* 解析失败时禁止发出请求。 */ }
@@ -105,6 +124,7 @@ internal static class WebVideoView
             };
             web.NavigationCompleted += (_, e) =>
             {
+                if (e.IsSuccess && Current() && navigation(web.Source,false)) ready?.Invoke(web);
                 if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
                     stopped.TrySetResult(false);
             };
@@ -123,6 +143,7 @@ internal static class WebVideoView
         {
             window.StopVerification -= Stop;
             app.Sources.SourcesChanged -= CheckSource;
+            frame.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, visibility);
             viewport.LayoutUpdated -= Layout;
             viewport.Unloaded -= Leave;
             lifetime.Cancel();

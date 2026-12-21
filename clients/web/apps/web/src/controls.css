@@ -159,7 +159,7 @@ input, textarea { caret-color: var(--control-accent); }
 .settings-feedback-region .settings-feedback { margin: 0; }
 .collection-editor fieldset { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .collection-editor fieldset > a { display: block; padding-block: 6px; line-height: 1.5; }
-.collection-dialog { width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); box-sizing: border-box; padding: 24px; border: 1px solid var(--browse-border); border-radius: 20px; background: var(--control-surface); color: var(--browse-text); overflow: auto; }
+.collection-dialog { width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); box-sizing: border-box; padding: 24px; border: 1px solid var(--browse-border); border-radius: 20px; background: var(--browse-surface); color: var(--browse-text); overflow: auto; }
 .collection-dialog::backdrop { background: rgb(15 23 42 / 40%); }
 .collection-dialog h2 { margin: 0 0 8px; font-size: 22px; }
 .collection-dialog .collection-work-title { margin: 0 0 16px; font-weight: 600; overflow-wrap: anywhere; }
@@ -247,7 +247,19 @@ input, textarea { caret-color: var(--control-accent); }
 .app-shell .domain-nav a.active { background: var(--control-soft); color: var(--control-accent); border-color: var(--control-accent); font-weight: 600; }
 .status:not(:last-child) { margin-block-end: 24px; }
 .short-video-stage + .status { margin-block-start: 20px; }
-.game-surface > img { display: block; margin-block-end: 16px; }
+.game-surface > img {
+  display: block;
+  width: auto;
+  max-width: min(960px, 100%);
+  max-height: 76dvh;
+  margin: 0 auto 12px;
+  scroll-margin-block-start: 76px;
+}
+.game-surface:has(.game-virtual-pad) > img {
+  max-height: max(120px, calc(100dvh - 344px - env(safe-area-inset-bottom)));
+}
+.game-surface .game-saves { flex-basis: 100%; }
+.game-saves > summary { width: fit-content; }
 .source-login-frame { margin-block-end: 16px; }
 .adaptive-sheet:has(.source-login-controls) h2 { overflow-wrap: anywhere; }
 .adaptive-sheet .source-login-controls form + .action-row { margin-block: 12px 0; }
@@ -281,6 +293,69 @@ input, textarea { caret-color: var(--control-accent); }
 .reader-directory-dialog li a:hover { background: var(--control-hover); }
 .reader-directory-dialog li [aria-current] { background: var(--control-soft); border-color: var(--control-accent); }
 .novel-feedback { text-align: center; }
+.novel-reader > .reader-tools > summary,
+.novel-reader .novel-notes > summary {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.comment-list, .comment-entry > details > ul, .related-works > ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.comment-entry {
+  padding-block: 16px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.comment-entry + .comment-entry, .related-works li + li { border-block-start: 1px solid var(--browse-border); }
+.comment-list > .comment-entry:last-child { padding-block-end: 4px; }
+.comment-entry > details > ul {
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--browse-border);
+}
+.comment-entry .comment-byline {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0 0 6px;
+}
+.comment-byline span, .comment-toggle > span:nth-child(2):not(:last-child) {
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--browse-muted);
+}
+.related-works > h2 { font-size: 1.125rem; margin-block: 20px 4px; }
+.related-works li > a {
+  display: block;
+  padding-block: 12px;
+  min-height: 44px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-underline-offset: 0.2em;
+  text-decoration-color: var(--control-input-border);
+}
+.related-works li > a:hover { text-decoration-color: currentColor; }
+.comment-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.comment-tools .comment-toggle {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-start;
+  min-height: 44px;
+  padding: 12px;
+  border-radius: var(--control-radius);
+  background: var(--control-hover);
+  color: var(--control-text);
+}
+.comment-toggle > :last-child { margin-inline-start: auto; font-size: 22px; line-height: 1; }
 .novel-notes ul { list-style: none; padding: 0; }
 .novel-notes blockquote { margin-inline: 0; line-height: 1.6; overflow-wrap: anywhere; }
 .novel-notes li + li { border-top: 1px solid var(--browse-border); padding-block-start: 16px; margin-block-start: 16px; }
@@ -363,8 +438,10 @@ details[open] > summary { margin-bottom: 16px; }
  .novel-reader .reader-tools-body label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 }
 @media (max-width:839px) {
- .tavern-composer { margin: 8px; }
- .tavern-composer .action-row { flex-direction: column; }
+ .tavern-conversation .tavern-composer { margin: 8px; grid-template-columns: minmax(0, 1fr); }
+ .tavern-composer .action-row { flex-flow: row wrap; justify-content: flex-end; }
+ .tavern-composer .action-row .primary-link { margin-inline-end: auto; }
+ .tavern-composer textarea { width: 100%; }
  .tavern-conversation { border: 0; border-radius: 0; }
  .section-block:has(> .tavern-conversation) { padding: 0; background: transparent; border: 0; }
 }

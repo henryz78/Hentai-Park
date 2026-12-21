@@ -167,12 +167,14 @@ struct VoiceWorkInformation {
   let work: SiteWork
   let folder: VoiceNode?
   let incognito: Bool
+  var autoPlaySingle: Bool = false
   let tr: (String) -> String
   let back: () -> Void
 
   @State private var listing: VoiceFolder?
   @State private var child: VoiceNode?
   @State private var playOnOpen = true
+  @State private var autoPlayed = false
   @State private var sequence:[VoiceNode]=[]
   @StateObject private var voiceTimeline=VoiceSequenceState()
   @State private var mediaFilter="all"
@@ -197,79 +199,136 @@ struct VoiceWorkInformation {
         incognito: incognito, tr: tr, back: { self.child = nil }).id(child.id)
     } else if let active, let listing, let track = listing.entries.first(where: { $0.id == active.chapterId }) {
       MovieReader(key: active, title: track.name, incognito: incognito, showBack: true, tr: tr,
-        back: { self.active = nil; sequence=[];voiceTimeline.clear();playOnOpen = true }, library: library, captions: listing.subtitles(for: track),
+        back: { self.active = nil; sequence=[];voiceTimeline.clear();playOnOpen = true; if autoPlayed { back() } }, library: library, captions: listing.subtitles(for: track),
         tracks: sequence, playOnOpen: playOnOpen, voiceInfo:VoiceWorkInformation(title:work.title,
           authors:work.authors ?? [],tags:work.tags ?? [],description:work.description,uploaded:work.uploaded), voiceTimeline:voiceTimeline, voiceCaptions:{listing.subtitles(for:$0)}, selectTrack: { node, resume in
           playOnOpen = resume
           self.active = ChapterKey(source: active.source, workId: active.workId, chapterId: node.id)
         }).id(active)
     } else {
-      VStack(alignment: .leading) {
-        Button(tr("返回"), action: back).padding(.horizontal)
-        Text(folder?.name ?? work.title).font(.headline).padding(.horizontal)
-        List {
-          Picker(tr("媒体类型"),selection:$mediaFilter){
-            ForEach(["all","audio","video","mixed"],id:\.self){key in Text(tr(["audio":"音频","video":"视频","mixed":"混合"][key] ?? "全部")).tag(key)}
-          }.pickerStyle(.menu)
-          Picker(tr("语言"),selection:$languageFilter){
-            ForEach(["all","chineseSpoken","chineseSubtitled","foreignOriginal"],id:\.self){key in Text(tr(["chineseSpoken":"中文配音","chineseSubtitled":"中文字幕","foreignOriginal":"外语原版"][key] ?? "全部")).tag(key)}
-          }.pickerStyle(.menu)
-          Button(tr("刷新")){refreshing=true;attempt+=1}.disabled(loading || selecting)
-          let visible=listing?.filtered(media:mediaFilter,language:languageFilter,fallback:work.voiceLanguageStatus) ?? []
-          ForEach(visible) { node in
-            HStack(spacing:8){
-            if node.type == "directory" {
-              Button(node.name) { child = node }
-            } else if node.playable {
-              Button(node.name) {
-                guard let listing, !selecting else { return }
-                selecting = true
-                let chosen=visible.filter(\.playable)
-                Task {
-                  defer { selecting = false }
-                  do {
-                    sequence=chosen
-                    active = try await session.selectVoiceTrack(work: work, site: site, folder: listing,
-                      track: node.id, incognito: incognito)
-                  } catch { if !Task.isCancelled { problem = "保存失败，请重试" } }
-                }
-              }.disabled(selecting)
-            } else if ["subtitle","image","script"].contains(node.type) {
-              Button(node.name) { attachment = node }
-            } else { Text(node.name) }
-            Spacer()
-            if ["audio","video","image","script","subtitle","directory","other","file"].contains(node.type) {
-              Button {
-                guard !savingNodes.contains(node.id) else{return}
-                savingNodes.insert(node.id);failedNodes.remove(node.id)
-                Task{
-                  defer{savingNodes.remove(node.id)}
-                  do{
-                    try await session.enqueueVoiceNode(site:site,work:work,node:node,folder:listing)
-                    savedNodes.insert(node.id);queue.didEnqueue()
-                  }catch{failedNodes.insert(node.id);savedNodes.remove(node.id)}
-                }
-              }label:{
-                if savingNodes.contains(node.id){ProgressView()}else{
-                  Image(systemName:failedNodes.contains(node.id) ? "arrow.clockwise" : savedNodes.contains(node.id) ? "checkmark.circle" : "arrow.down.circle")
-                    .frame(minWidth:38,minHeight:38)
-                }
-              }.buttonStyle(.borderless).disabled(savingNodes.contains(node.id))
-               .accessibilityLabel(Text(tr(failedNodes.contains(node.id) ? "重试" : savedNodes.contains(node.id) ? "已加入下载队列":"下载")+" "+node.name))
+      VStack(alignment: .leading, spacing: 10) {
+        ParkSubpageHeader(title: folder?.name ?? work.title, backLabel: tr("返回"), back: back) {
+          Button { refreshing = true; attempt += 1 } label: {
+            Image(systemName: "arrow.clockwise")
+          }
+          .buttonStyle(ParkCircleGlassButtonStyle())
+          .disabled(loading || selecting)
+          .accessibilityLabel(Text(tr("刷新")))
+        }
+
+        HStack(spacing: 10) {
+          Picker(tr("媒体类型"), selection: $mediaFilter) {
+            ForEach(["all", "audio", "video", "mixed"], id: \.self) { key in
+              Text(tr(["audio": "音频", "video": "视频", "mixed": "混合"][key] ?? "全部类型")).tag(key)
             }
-            }.buttonStyle(.borderless)
-            if failedNodes.contains(node.id){Text(tr("下载失败")).font(.caption).foregroundColor(.secondary)}
+          }.pickerStyle(.menu)
+          Picker(tr("语言"), selection: $languageFilter) {
+            ForEach(["all", "chineseSpoken", "chineseSubtitled", "foreignOriginal"], id: \.self) { key in
+              Text(tr(["chineseSpoken": "中文配音", "chineseSubtitled": "中文字幕", "foreignOriginal": "外语原版"][key] ?? "全部")).tag(key)
+            }
+          }.pickerStyle(.menu)
+          Spacer()
+        }
+        .padding(.horizontal)
+
+        let visible = listing?.filtered(media: mediaFilter, language: languageFilter, fallback: work.voiceLanguageStatus) ?? []
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            if !visible.isEmpty {
+              VStack(spacing: 0) {
+                ForEach(Array(visible.enumerated()), id: \.element.id) { idx, node in
+                  VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 10) {
+                      let iconName: String = {
+                        if node.type == "directory" { return "folder" }
+                        if node.playable { return node.type == "video" ? "play.rectangle" : "waveform" }
+                        if node.type == "image" { return "photo" }
+                        if ["subtitle", "script"].contains(node.type) { return "doc.text" }
+                        return "doc"
+                      }()
+                      ParkSettingsIconBadge(systemName: iconName, size: 32)
+                      if node.type == "directory" {
+                        Button { child = node } label: {
+                          Text(node.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain)
+                      } else if node.playable {
+                        Button {
+                          guard let listing, !selecting else { return }
+                          selecting = true
+                          let chosen = visible.filter(\.playable)
+                          Task {
+                            defer { selecting = false }
+                            do {
+                              sequence = chosen
+                              active = try await session.selectVoiceTrack(work: work, site: site, folder: listing,
+                                track: node.id, incognito: incognito)
+                            } catch { if !Task.isCancelled { problem = "保存失败，请重试" } }
+                          }
+                        } label: {
+                          Text(node.name).font(.subheadline.weight(.medium)).foregroundStyle(Color(parkRGB: 0xD97757)).lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain).disabled(selecting)
+                      } else if ["subtitle", "image", "script"].contains(node.type) {
+                        Button { attachment = node } label: {
+                          Text(node.name).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain)
+                      } else {
+                        Text(node.name).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                          .frame(maxWidth: .infinity, alignment: .leading)
+                      }
+                      if ["audio", "video", "image", "script", "subtitle", "directory", "other", "file"].contains(node.type) {
+                        Button {
+                          guard !savingNodes.contains(node.id) else { return }
+                          savingNodes.insert(node.id); failedNodes.remove(node.id)
+                          Task {
+                            defer { savingNodes.remove(node.id) }
+                            do {
+                              try await session.enqueueVoiceNode(site: site, work: work, node: node, folder: listing)
+                              savedNodes.insert(node.id); queue.didEnqueue()
+                            } catch { failedNodes.insert(node.id); savedNodes.remove(node.id) }
+                          }
+                        } label: {
+                          if savingNodes.contains(node.id) { ProgressView().controlSize(.small) } else {
+                            Image(systemName: failedNodes.contains(node.id) ? "arrow.clockwise" : savedNodes.contains(node.id) ? "checkmark.circle.fill" : "arrow.down.circle")
+                              .font(.title3)
+                              .foregroundStyle(savedNodes.contains(node.id) ? Color(parkRGB: 0xD97757) : .secondary)
+                              .frame(minWidth: 36, minHeight: 36)
+                          }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(savingNodes.contains(node.id))
+                        .accessibilityLabel(Text(tr(failedNodes.contains(node.id) ? "重试" : savedNodes.contains(node.id) ? "已加入下载队列" : "下载") + " " + node.name))
+                      }
+                    }
+                    if failedNodes.contains(node.id) {
+                      Text(tr("下载失败")).font(.caption).foregroundColor(.secondary).padding(.leading, 42)
+                    }
+                  }
+                  .padding(.horizontal, 14)
+                  .padding(.vertical, 10)
+                  if idx + 1 < visible.count { Divider().padding(.leading, 56) }
+                }
+              }
+              .parkSurfaceCard(cornerRadius: 16)
+            }
+            if loading { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24) }
+            if let problem { Text(tr(problem)).foregroundStyle(.secondary).frame(maxWidth: .infinity) }
+            if !loading && (listing?.nextPage != nil || loadedAttempt != attempt && problem != nil) {
+              Button(tr(problem == nil ? "加载更多" : "重试")) { attempt += 1 }
+                .buttonStyle(ParkGlassPillButtonStyle())
+                .frame(maxWidth: .infinity)
+            }
+            if listing != nil && visible.isEmpty && !loading && problem == nil {
+              ParkEmptyStateView(icon: "waveform", title: tr("暂无内容"))
+            }
           }
-          if loading { ProgressView() }
-          if let problem {
-            Text(tr(problem))
-          }
-          if !loading && (listing?.nextPage != nil || loadedAttempt != attempt && problem != nil) {
-            Button(tr(problem == nil ? "加载更多" : "重试")) { attempt += 1 }
-          }
-          if listing != nil && visible.isEmpty && !loading && problem == nil { Text(tr("暂无内容")) }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 8)
         }
       }
+      .parkPageSurface()
       .task(id: attempt) {
         guard loadedAttempt != attempt else { return }
         loading = true
@@ -284,6 +343,18 @@ struct VoiceWorkInformation {
           listing = current
           refreshing=false
           loadedAttempt = attempt
+          if autoPlaySingle && !autoPlayed && current.nextPage == nil {
+            let hasSubdir = current.entries.contains { $0.type == "directory" }
+            let playable = current.entries.filter(\.playable)
+            if !hasSubdir && playable.count == 1, let only = playable.first {
+              selecting = true
+              defer { selecting = false }
+              sequence = playable
+              active = try await session.selectVoiceTrack(work: work, site: site, folder: current,
+                track: only.id, incognito: incognito)
+              autoPlayed = true
+            }
+          }
         } catch { if !Task.isCancelled { problem = siteMessage(error) } }
       }
       .siteConfirmation(prompt, tr: tr)

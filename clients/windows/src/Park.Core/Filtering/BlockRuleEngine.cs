@@ -16,6 +16,7 @@ namespace Park.Core.Filtering;
 /// </summary>
 public sealed class BlockRuleEngine
 {
+    public Func<string,string[],bool>? PresetMatch { get; init; }
     private enum Scope { Both, TagOnly, TitleOnly, Namespace }
 
     private sealed record CompiledRule(
@@ -71,9 +72,9 @@ public sealed class BlockRuleEngine
 
     public bool IsBlocked(string title, IEnumerable<(string? Namespace, string Name)> tags)
     {
-        if (_rules.Count == 0) return false;
         var tagList = tags as IReadOnlyList<(string? Namespace, string Name)> ?? tags.ToList();
 
+        if (PresetMatch?.Invoke(title, tagList.Select(t=>string.IsNullOrEmpty(t.Namespace)?t.Name:t.Namespace+":"+t.Name).ToArray()) == true) return true;
         foreach (var rule in _rules)
         {
             if (rule.TitlePattern is not null && !string.IsNullOrEmpty(title) && rule.TitlePattern.IsMatch(title))

@@ -44,10 +44,10 @@ internal class SiteDisplayOrder {
         return output
     }
 
-    suspend fun measure(context: Context, proxy: String) = coroutineScope {
+    suspend fun measure(context: Context) = coroutineScope {
         done = 0
         total = 0
-        val sites = JSONArray(sourceCall(context, proxy) { s,r -> s.discoverySources(r) }).objects()
+        val sites = JSONArray(sourceCall(context) { s,r -> s.discoverySources(r) }).objects()
             .filter { it.isOrdinarySite() && !it.optBoolean("unavailable") }
         total = sites.size
         val slots = Semaphore(12)
@@ -58,7 +58,7 @@ internal class SiteDisplayOrder {
                     val start = SystemClock.elapsedRealtime()
                     try {
                         val args = site.entryArguments() ?: return@withTimeoutOrNull Result(1)
-                        sourceCall(context, proxy) { s,r ->
+                        sourceCall(context) { s,r ->
                             val response = s.browse(id, BrowseMethod.FEED, args, r)
                             try {
                                 if (response.confirmation != null) Result(1)

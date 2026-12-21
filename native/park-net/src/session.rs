@@ -434,7 +434,6 @@ impl Session {
         version: &serde_json::Value,
         settings: &serde_json::Value,
         account: &serde_json::Value,
-        proxy: &str,
     ) -> Result<String, Error> {
         use sha2::{Digest, Sha256};
         if !self.purpose.credentials() {
@@ -463,7 +462,8 @@ impl Session {
                 cookie.value(),
             );
         }
-        let serialized = serde_json::to_vec(&(version, settings, account, auth, proxy))
+        // Keep the former empty proxy slot for existing subscription fingerprints.
+        let serialized = serde_json::to_vec(&(version, settings, account, auth, ""))
             .map_err(|_| Error::Storage)?;
         Ok(format!("{:x}", Sha256::digest(serialized)))
     }

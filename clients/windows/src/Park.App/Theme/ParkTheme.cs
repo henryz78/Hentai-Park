@@ -160,7 +160,7 @@ public static class ParkTheme
             ? Color.FromArgb(255, 0xD9, 0x77, 0x57)
             : (dark ? AdjustLightness(accent, 0.08) : accent);
 
-        var textSurface = dark ? Hex(0x34322E) : Hex(0xDCD8D0);
+        var textSurface = dark ? Hex(0x303C4E) : Hex(0xDAE1EB);
         for (var i = 0; i < 100 && ContrastRatio(primary, textSurface) < 4.5; i++)
         {
             primary = AdjustLightness(primary, dark ? 0.01 : -0.01);
@@ -178,18 +178,18 @@ public static class ParkTheme
         {
             return new ParkColorScheme(
                 IsDark: true,
-                Surface: Hex(0x11100F),
-                Workspace: Hex(0x181715),
-                Card: Hex(0x1E1D1A),
-                ContainerHigh: Hex(0x272522),
-                ContainerHighest: Hex(0x312F2B),
-                OnSurface: Hex(0xECE9E3),
-                OnSurfaceVariant: Hex(0xA39E94),
-                Outline: Hex(0x827C72),
-                OutlineVariant: Hex(0x34322E),
+                Surface: Hex(0x0D1119),
+                Workspace: Hex(0x111722),
+                Card: Hex(0x191F2B),
+                ContainerHigh: Hex(0x202938),
+                ContainerHighest: Hex(0x283242),
+                OnSurface: Hex(0xEDEDED),
+                OnSurfaceVariant: Hex(0xAFBBCD),
+                Outline: Hex(0x778498),
+                OutlineVariant: Hex(0x303C4E),
                 Primary: primary,
                 OnPrimary: onPrimary,
-                SecondaryContainer: AlphaBlend(primary, 0.18, Hex(0x1C1B19)),
+                SecondaryContainer: AlphaBlend(primary, 0.18, Hex(0x161C26)),
                 OnSecondaryContainer: AdjustLightness(primary, 0.16),
                 Error: Hex(0xF08A84),
                 OnError: Hex(0x2B0B09));
@@ -197,18 +197,18 @@ public static class ParkTheme
 
         return new ParkColorScheme(
             IsDark: false,
-            Surface: Hex(0xF5F3EF),
-            Workspace: Hex(0xFAF9F6),
+            Surface: Hex(0xEDF1F8),
+            Workspace: Hex(0xF4F7FB),
             Card: Hex(0xFFFFFF),
-            ContainerHigh: Hex(0xEAE7E1),
-            ContainerHighest: Hex(0xDCD8D0),
-            OnSurface: Hex(0x1F1E1C),
-            OnSurfaceVariant: Hex(0x625E57),
-            Outline: Hex(0x827C72),
-            OutlineVariant: Hex(0xE0DCD4),
+            ContainerHigh: Hex(0xE4EAF2),
+            ContainerHighest: Hex(0xDAE1EB),
+            OnSurface: Hex(0x171717),
+            OnSurfaceVariant: Hex(0x555D69),
+            Outline: Hex(0x778498),
+            OutlineVariant: Hex(0xD3DBE7),
             Primary: primary,
             OnPrimary: onPrimary,
-            SecondaryContainer: AlphaBlend(primary, 0.14, Hex(0xF5F3EF)),
+            SecondaryContainer: AlphaBlend(primary, 0.14, Hex(0xEDF1F8)),
             OnSecondaryContainer: AdjustLightness(primary, -0.14),
             Error: Hex(0xB3261E),
             OnError: Hex(0xFFFFFF));
@@ -573,7 +573,7 @@ public static class ParkKit
         return new Border { Child = outer };
     }
 
-    public static Border EmptyState(string iconGlyph, string title, string subtitle, Button? action = null)
+    public static Border EmptyState(string iconGlyph, string title, string? subtitle = null, Button? action = null)
     {
         var c = ParkTheme.Current;
         var sp = new StackPanel
@@ -611,16 +611,19 @@ public static class ParkKit
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
         });
-        sp.Children.Add(new TextBlock
+        if (!string.IsNullOrWhiteSpace(subtitle))
         {
-            Text = subtitle,
-            FontFamily = ParkTheme.SansFont,
-            FontSize = 13,
-            Foreground = c.OnSurfaceVariant,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap,
-        });
+            sp.Children.Add(new TextBlock
+            {
+                Text = subtitle,
+                FontFamily = ParkTheme.SansFont,
+                FontSize = 14,
+                Foreground = c.OnSurfaceVariant,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
         if (action is not null)
         {
             action.HorizontalAlignment = HorizontalAlignment.Center;
