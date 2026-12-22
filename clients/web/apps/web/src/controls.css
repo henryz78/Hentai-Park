@@ -247,7 +247,8 @@ input, textarea { caret-color: var(--control-accent); }
 .app-shell .domain-nav a.active { background: var(--control-soft); color: var(--control-accent); border-color: var(--control-accent); font-weight: 600; }
 .status:not(:last-child) { margin-block-end: 24px; }
 .short-video-stage + .status { margin-block-start: 20px; }
-.game-surface > img {
+.game-canvas { position: relative; max-width: 960px; margin-inline: auto; }
+.game-canvas > img {
   display: block;
   width: auto;
   max-width: min(960px, 100%);
@@ -255,9 +256,22 @@ input, textarea { caret-color: var(--control-accent); }
   margin: 0 auto 12px;
   scroll-margin-block-start: 76px;
 }
-.game-surface:has(.game-virtual-pad) > img {
-  max-height: max(120px, calc(100dvh - 344px - env(safe-area-inset-bottom)));
+.game-surface:fullscreen {
+  background: var(--browse-bg);
+  padding: max(8px,env(safe-area-inset-top)) 8px max(8px,env(safe-area-inset-bottom));
+  overflow: auto;
 }
+.game-surface:fullscreen .game-canvas { max-width: none; }
+.game-surface:fullscreen img { max-width: 100%; max-height: calc(100dvh - 100px); }
+.game-canvas .game-virtual-pad {
+  position: absolute; inset: auto 0 0; background: transparent; pointer-events: none;
+}
+.game-canvas .game-virtual-pad button {
+  pointer-events: auto; touch-action: none;
+  background: color-mix(in srgb, var(--browse-surface) 88%, transparent);
+  color: var(--browse-text);
+}
+.game-canvas .game-virtual-pad button:active { background: var(--action); color: var(--on-action); }
 .game-surface .game-saves { flex-basis: 100%; }
 .game-saves > summary { width: fit-content; }
 .source-login-frame { margin-block-end: 16px; }
@@ -380,8 +394,7 @@ input, textarea { caret-color: var(--control-accent); }
 [dir='rtl'] .source-directory-card svg { transform: rotate(180deg); }
 .app-shell .shelf-arrow:disabled { opacity: .35; cursor: default; }
 .backup-group summary > span:first-of-type { flex: 1; }
-.reverse-search > :is(input,select,label) { display: block; width: min(100%,480px); margin-block: 12px; }
-.reverse-search > label:has(select) { display: grid; gap: 8px; }
+.reverse-search > input[type=file][hidden] { display: none; }
 .reverse-candidate-image > figcaption { margin-block: 8px 12px; }
 .post-media { margin: 20px 0; }
 .post-video-frame, .post-video-preview { width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 10px; background: #10151f; display: grid; place-items: center; }

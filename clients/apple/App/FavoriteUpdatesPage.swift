@@ -94,8 +94,8 @@ import SwiftUI
                   VStack(alignment: .leading) { Text(row.title); Text(row.label).font(.caption) }
                 }.disabled(operation != nil)
               }
-            } else if !failed { ProgressView() }
-          }
+            }
+          }.parkPageLoading(data == nil && !failed)
         }
       }
     }.task(id: category) {

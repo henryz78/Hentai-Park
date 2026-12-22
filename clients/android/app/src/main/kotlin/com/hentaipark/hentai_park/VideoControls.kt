@@ -94,11 +94,15 @@ internal class VideoControls(
     private val trParams: (String, Map<String, String>) -> String,
     private val longPressSpeed: () -> Float,
     private val doubleTapSeekMs: () -> Long,
-    private val colors: VideoMenuColors,
+    initialColors: VideoMenuColors,
+    private val live: Boolean = false,
+    private val pageHorizontally: Boolean = false,
 ) {
+    private var colors: VideoMenuColors = initialColors
     var onFullscreen: ((Boolean) -> Unit)? = null
     var onRotate: (() -> Unit)? = null
     var onEpisode: ((Int) -> Unit)? = null
+    var onOpenEpisodesSheet: (() -> Unit)? = null
     var onQuality: ((Int) -> Unit)? = null
     var onSpeed: ((Float) -> Unit)? = null
     var onScrub: ((Boolean) -> Unit)? = null
@@ -109,7 +113,7 @@ internal class VideoControls(
     private val density = activity.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
     private val audio = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val speeds = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
+    private val speeds = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
 
     private var userSpeed = 1f
     /** 横滑拖进度期间为 true；宿主据此跳过逐次预览跳转的进度保存。 */
@@ -122,11 +126,25 @@ internal class VideoControls(
     private var qualities: List<String> = emptyList()
     private var qualityIndex = -1
     private var queue: Pair<String, () -> Unit>? = null
+    private var queuePrev: (() -> Unit)? = null
+    private var queueNext: (() -> Unit)? = null
+    private var danmakuAvailable = false
+    private var danmakuOn = false
+    private var danmakuToggle: (() -> Unit)? = null
+    private var danmakuAreaLabel: String? = null
+    private var danmakuAreaClick: (() -> Unit)? = null
+    private var recordLabel: String? = null
+    private var recordEnabled = true
+    private var recordClick: (() -> Unit)? = null
     private var offline = false
+    private var resolving = false
     private var sawInbandCue = false
     private var released = false
+    private var rightKeyDownAt = 0L
+    private var rightKeyBoosted = false
 
     private var centerPlay: ImageButton? = null
+    private var loadingSpinner: android.widget.ProgressBar? = null
     private var centerShowing = false
     private var playIconPlaying: Boolean? = null
     private var popup: PopupWindow? = null
@@ -149,6 +167,8 @@ internal class VideoControls(
         getBoostSpeed = longPressSpeed,
         getJumpMs = doubleTapSeekMs,
         isFullscreen = { fullscreen },
+        isLive = { live },
+        isPageHorizontally = { pageHorizontally },
     )
 
     private val listener = object : Player.Listener {
@@ -182,6 +202,7 @@ internal class VideoControls(
         player.addListener(listener)
         gestures.attach(view)
         addCenterPlay()
+        addLoadingSpinner()
         view.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or2, ob ->
             if (r - l != or2 - ol || b - t != ob - ot) view.post { if (!released) applyChrome() }
         }
@@ -230,6 +251,49 @@ internal class VideoControls(
         queue = if (label != null && open != null) label to open else null
     }
 
+    fun setQueueSteps(prev: (() -> Unit)?, next: (() -> Unit)?) {
+        if (queuePrev === prev && queueNext === next) return
+        queuePrev = prev
+        queueNext = next
+        updateChips()
+    }
+
+    fun setColors(next: VideoMenuColors) {
+        colors = next
+        view.findViewById<DefaultTimeBar>(R.id.exo_progress)?.apply {
+            setPlayedColor(Color.WHITE)
+            setScrubberColor(Color.WHITE)
+        }
+    }
+
+    fun setLoading(loading: Boolean) {
+        if (resolving == loading) return
+        resolving = loading
+        loadingSpinner?.visibility = if (loading) View.VISIBLE else View.GONE
+        updateCenterPlay()
+    }
+
+    fun setDanmaku(
+        available: Boolean,
+        enabled: Boolean,
+        onToggle: (() -> Unit)?,
+        areaLabel: String? = null,
+        onArea: (() -> Unit)? = null,
+    ) {
+        danmakuAvailable = available
+        danmakuOn = enabled
+        danmakuToggle = onToggle
+        danmakuAreaLabel = areaLabel
+        danmakuAreaClick = onArea
+        updateChips()
+    }
+
+    fun setRecording(label: String?, enabled: Boolean, onClick: (() -> Unit)?) {
+        recordLabel = label
+        recordEnabled = enabled
+        recordClick = onClick
+    }
+
     fun setOffline(value: Boolean) { offline = value }
 
     fun setSpeed(speed: Float) {
@@ -264,20 +328,33 @@ internal class VideoControls(
         view.findViewById<TextView>(R.id.video_episodes)?.apply {
             text = tr("选集")
             isActivated = true
-            setOnClickListener { showEpisodePicker(it) }
+            setOnClickListener {
+                val sheet = onOpenEpisodesSheet
+                if (sheet != null) sheet() else showEpisodePicker(it)
+            }
         }
         view.findViewById<TextView>(R.id.video_quality)?.apply {
             isActivated = true
             setOnClickListener { showQualityPicker(it) }
         }
         view.findViewById<TextView>(R.id.video_captions)?.apply {
-            text = tr("字幕")
-            setOnClickListener { toggleCaptions() }
+            text = tr(if (live) "弹幕" else "字幕")
+            setOnClickListener {
+                if (live) danmakuToggle?.invoke() else toggleCaptions()
+            }
         }
         view.findViewById<TextView>(R.id.video_speed)?.apply {
-            text = tr("倍速")
+            text = "1.0x"
             isActivated = true
             setOnClickListener { showSpeedPicker(it) }
+        }
+        view.findViewById<TextView>(R.id.video_live_badge)?.apply {
+            text = "●  ${tr("直播")}"
+            visibility = if (live) View.VISIBLE else View.GONE
+        }
+        if (live) {
+            view.findViewById<View>(R.id.exo_progress)?.visibility = View.GONE
+            view.findViewById<View>(R.id.video_time)?.visibility = View.GONE
         }
         view.findViewById<ImageButton>(R.id.video_back)?.apply {
             contentDescription = tr("退出全屏")
@@ -296,19 +373,26 @@ internal class VideoControls(
     }
 
     private fun stepEpisode(offset: Int) {
-        val target = episodeIndex + offset
-        if (target in episodes.indices) onEpisode?.invoke(target)
+        if (episodes.size > 1) {
+            val target = episodeIndex + offset
+            if (target in episodes.indices) onEpisode?.invoke(target)
+        } else {
+            if (offset < 0) queuePrev?.invoke() else queueNext?.invoke()
+        }
     }
 
     private fun updateEpisodeButtons(multi: Boolean) {
+        val hasMultiEpisodes = episodes.size > 1
+        val canPrev = if (hasMultiEpisodes) episodeIndex > 0 else queuePrev != null
+        val canNext = if (hasMultiEpisodes) episodeIndex in 0 until episodes.size - 1 else queueNext != null
         view.findViewById<ImageButton>(R.id.video_previous)?.apply {
             visibility = if (multi) View.VISIBLE else View.GONE
-            isEnabled = episodeIndex > 0
+            isEnabled = canPrev
             alpha = if (isEnabled) 1f else 0.35f
         }
         view.findViewById<ImageButton>(R.id.video_next)?.apply {
             visibility = if (multi) View.VISIBLE else View.GONE
-            isEnabled = episodeIndex in 0 until episodes.size - 1
+            isEnabled = canNext
             alpha = if (isEnabled) 1f else 0.35f
         }
     }
@@ -323,13 +407,16 @@ internal class VideoControls(
         if (released) return
         val narrowFullscreen = fullscreen && isWindowPortrait()
         val wanted = linkedMapOf(
-            R.id.video_speed to (fullscreen && !narrowFullscreen),
-            R.id.video_captions to (captionsAvailable() && !narrowFullscreen),
-            R.id.video_episodes to (episodes.size > 1 && !narrowFullscreen),
+            R.id.video_speed to (!live && fullscreen && !narrowFullscreen),
+            R.id.video_captions to ((if (live) danmakuAvailable else captionsAvailable()) && !narrowFullscreen),
+            R.id.video_episodes to (!live && episodes.size > 1 && !narrowFullscreen),
             R.id.video_quality to (qualities.size > 1 && !narrowFullscreen),
         )
         view.findViewById<TextView>(R.id.video_quality)?.text = qualities.getOrNull(qualityIndex) ?: tr("清晰度")
-        view.findViewById<TextView>(R.id.video_captions)?.isActivated = captionsOn()
+        view.findViewById<TextView>(R.id.video_captions)?.apply {
+            text = tr(if (live) "弹幕" else "字幕")
+            isActivated = if (live) danmakuOn else captionsOn()
+        }
         val row = view.findViewById<LinearLayout>(R.id.video_button_row) ?: return
         val available = row.width - row.paddingLeft - row.paddingRight
         val unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
@@ -348,7 +435,8 @@ internal class VideoControls(
                 steps += widthOf(child)
             } else if (child.visibility != View.GONE) fixed += widthOf(child)
         }
-        val showSteps = episodes.size > 1 && (available <= 0 || fixed + steps <= available)
+        val hasStepNav = !live && (episodes.size > 1 || queuePrev != null || queueNext != null)
+        val showSteps = hasStepNav && (available <= 0 || fixed + steps <= available)
         updateEpisodeButtons(showSteps)
         if (showSteps) fixed += steps
         val shown = wanted.filterValues { it }.keys.toMutableList()
@@ -388,18 +476,31 @@ internal class VideoControls(
             swapIcon(btn, if (playing) R.drawable.video_pause else R.drawable.video_play, changed)
             btn.contentDescription = tr(if (playing) "暂停" else "播放")
         }
+        if (player.playbackState == Player.STATE_ENDED) gestures.showControls()
+        gestures.onPlaybackStateUpdated()
         updateCenterPlay()
     }
 
+    private fun addLoadingSpinner() {
+        val bar = android.widget.ProgressBar(activity).apply {
+            isIndeterminate = true
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            visibility = if (resolving) View.VISIBLE else View.GONE
+        }
+        val size = dp(40)
+        view.addView(bar, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
+        loadingSpinner = bar
+    }
+
     private fun addCenterPlay() {
-        val size = dp(56)
+        val size = dp(64)
         val btn = ImageButton(activity).apply {
             setImageResource(R.drawable.video_play)
             contentDescription = tr("播放")
             setColorFilter(Color.WHITE)
             setBackgroundResource(R.drawable.video_center_bg)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            val p = dp(15)
+            val p = dp(16)
             setPadding(p, p, p, p)
             visibility = View.INVISIBLE
             alpha = 0f
@@ -412,11 +513,14 @@ internal class VideoControls(
         updateCenterPlay()
     }
 
-    /** 中央播放键在暂停或播放结束时出现，结束后点击即重播；拖进度期间不显示。 */
+    /** 中央播放键在暂停或播放结束时出现，结束后显示重播图标；拖进度或解析中不显示。 */
     private fun updateCenterPlay() {
         val btn = centerPlay ?: return
         val state = player.playbackState
-        val show = !scrubbing && !player.isPlaying && (state == Player.STATE_READY || state == Player.STATE_ENDED)
+        val ended = state == Player.STATE_ENDED
+        btn.setImageResource(if (ended) R.drawable.replay_action else R.drawable.video_play)
+        btn.contentDescription = tr(if (ended) "重试" else "播放")
+        val show = !resolving && !scrubbing && !player.isPlaying && (state == Player.STATE_READY || ended)
         if (centerShowing == show && btn.visibility == (if (show) View.VISIBLE else View.INVISIBLE)) return
         centerShowing = show
         btn.animate().cancel()
@@ -462,13 +566,13 @@ internal class VideoControls(
     private fun applyUserSpeed(speed: Float, notify: Boolean) {
         userSpeed = speed
         player.setPlaybackSpeed(speed)
-        view.findViewById<TextView>(R.id.video_speed)?.text = if (speed == 1f) tr("倍速") else "${speed}X"
+        view.findViewById<TextView>(R.id.video_speed)?.text = "${speed}x"
         if (notify) onSpeed?.invoke(speed)
         updateChips()
     }
 
     private fun showSpeedPicker(anchor: View) {
-        showChoices(anchor, speeds.map { "${it}X" }, speeds.indexOfFirst { it == userSpeed }) { applyUserSpeed(speeds[it], true) }
+        showChoices(anchor, speeds.map { "${it}x" }, speeds.indexOfFirst { it == userSpeed }) { applyUserSpeed(speeds[it], true) }
     }
 
     private fun showQualityPicker(anchor: View) {
@@ -556,8 +660,8 @@ internal class VideoControls(
         val qualityCollapsed = qualities.size > 1 && R.id.video_quality in collapsed
         val episodesCollapsed = episodes.size > 1 && R.id.video_episodes in collapsed
         val drawer = VideoMenu(activity, tr, colors, VideoMenu.Actions(
-            showSpeed = R.id.video_speed in collapsed,
-            showCaptions = R.id.video_captions in collapsed,
+            showSpeed = !live && R.id.video_speed in collapsed,
+            showCaptions = !live && R.id.video_captions in collapsed,
             speeds = speeds,
             speed = { userSpeed },
             onSpeed = { applyUserSpeed(it, true) },
@@ -566,8 +670,18 @@ internal class VideoControls(
             captionsAvailable = captionsAvailable(),
             captionsOn = captionsOn(),
             onCaptions = { toggleCaptions() },
-            onEpisodes = if (episodesCollapsed) ({ view.post { showEpisodePicker(anchor) } }) else null,
+            onEpisodes = if (episodesCollapsed) ({
+                val sheet = onOpenEpisodesSheet
+                if (sheet != null) sheet() else view.post { showEpisodePicker(anchor) }
+            }) else null,
             queue = queue?.let { (label, open) -> label to { open() } },
+            danmakuOn = if (live && danmakuAvailable) danmakuOn else null,
+            onDanmakuToggle = if (live && danmakuAvailable) danmakuToggle else null,
+            danmakuArea = if (live && danmakuAvailable && danmakuOn) danmakuAreaLabel else null,
+            onDanmakuArea = if (live && danmakuAvailable && danmakuOn) danmakuAreaClick else null,
+            recordLabel = if (live) recordLabel else null,
+            recordEnabled = recordEnabled,
+            onRecord = if (live) recordClick else null,
             infoRows = videoInfoRows(),
             onDismiss = { gestures.holdControls(false) },
         ))
@@ -674,6 +788,7 @@ internal class VideoControls(
         val cutout = insets?.getInsets(WindowInsetsCompat.Type.displayCutout())
         val bars = insets?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())
         val safeTop = if (fullscreen && portrait) maxOf(bars?.top ?: 0, cutout?.top ?: 0) else 0
+        gestures.setSafeTop(safeTop)
         val safeStart = if (fullscreen && !portrait) maxOf(cutout?.left ?: 0, cutout?.right ?: 0) else 0
         val side = if (!fullscreen) dp(8) else if (portrait) dp(12) else maxOf(dp(28), safeStart + dp(8))
         val top = if (!fullscreen) 0 else if (portrait) dp(2) else dp(10)
@@ -701,7 +816,10 @@ internal class VideoControls(
                 marginEnd = dp(120) + if (portrait) 0 else side
             }
         }
-        view.findViewById<View>(R.id.video_rotate)?.visibility = if (fullscreen && onRotate != null) View.VISIBLE else View.GONE
+        view.findViewById<ImageButton>(R.id.video_rotate)?.apply {
+            visibility = if (onRotate != null) View.VISIBLE else View.GONE
+            contentDescription = tr(if (fullscreen && !portrait) "竖屏展开" else "横屏播放")
+        }
         view.findViewById<LinearLayout>(R.id.video_top_bar)?.let { bar ->
             if (fullscreen) bar.setPadding(dp(10), top + dp(4) + safeTop, if (portrait) dp(16) else side + dp(8), dp(8))
             else bar.setPadding(0, dp(4), dp(10), 0)
@@ -737,23 +855,54 @@ internal class VideoControls(
     fun handleKey(event: KeyEvent): Boolean {
         if (released || !event.hasNoModifiers()) return false
         val down = event.action == KeyEvent.ACTION_DOWN
+        val up = event.action == KeyEvent.ACTION_UP
         val first = down && event.repeatCount == 0
         when (event.keyCode) {
             KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_K -> { if (first) { togglePlay(); gestures.showControls() } }
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (!player.isCurrentMediaItemSeekable || player.duration <= 0) return false
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (live || !player.isCurrentMediaItemSeekable || player.duration <= 0) return false
                 if (down) {
-                    val delta = if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -10_000L else 10_000L
-                    player.seekTo((player.currentPosition + delta).coerceIn(0L, player.duration))
+                    player.seekTo((player.currentPosition - 10_000L).coerceIn(0L, player.duration))
+                    gestures.showJumpHud(-10_000L)
                     gestures.showControls()
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (live || !player.isCurrentMediaItemSeekable || player.duration <= 0) return false
+                if (first) {
+                    rightKeyDownAt = android.os.SystemClock.uptimeMillis()
+                    rightKeyBoosted = false
+                } else if (down && !rightKeyBoosted && android.os.SystemClock.uptimeMillis() - rightKeyDownAt >= 300L) {
+                    rightKeyBoosted = true
+                    gestures.startKeyboardBoost()
+                } else if (up) {
+                    if (rightKeyBoosted) {
+                        rightKeyBoosted = false
+                        gestures.stopKeyboardBoost()
+                    } else {
+                        player.seekTo((player.currentPosition + 10_000L).coerceIn(0L, player.duration))
+                        gestures.showJumpHud(10_000L)
+                        gestures.showControls()
+                    }
                 }
             }
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                 val read = volume ?: return false
                 val write = changeVolume ?: return false
-                if (down) write((read() + if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) 0.05f else -0.05f).coerceIn(0f, 1f))
+                if (down) {
+                    val target = (read() + if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) 0.05f else -0.05f).coerceIn(0f, 1f)
+                    write(target)
+                    gestures.showVolumeHud((read() * 100f).toInt())
+                    gestures.showControls()
+                }
             }
-            KeyEvent.KEYCODE_M -> { if (first) mute?.invoke() }
+            KeyEvent.KEYCODE_M -> {
+                if (first) {
+                    mute?.invoke()
+                    volume?.let { gestures.showVolumeHud((it() * 100f).toInt()) }
+                    gestures.showControls()
+                }
+            }
             KeyEvent.KEYCODE_F -> { if (first) onFullscreen?.invoke(!fullscreen) }
             KeyEvent.KEYCODE_ESCAPE -> {
                 if (!fullscreen) return false

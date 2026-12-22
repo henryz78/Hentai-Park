@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { ApiChapter } from './api.js';
 import { t } from './i18n.js';
 
@@ -9,13 +9,23 @@ type Album = {
   workId: string;
   tracks: Track[];
   joined: boolean;
+  fromNavigation?: boolean;
   pending?: { id: string; position: number };
 };
 
 // This is playback state only. Never persist authorizations or subtitle text.
 let album: Album | undefined;
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+function setAlbum(value?: Album) {
+  album = value;
+  listeners.forEach(notify => notify());
+}
 if (typeof window !== 'undefined') {
-  const clearAlbum = () => { album = undefined; };
+  const clearAlbum = () => setAlbum();
   window.addEventListener('hp:session-rotated', clearAlbum);
   window.addEventListener('pagehide', clearAlbum);
 }
@@ -24,7 +34,23 @@ export function selectAlbum(source: string, workId: string, items: ApiChapter[])
   const tracks = items
     .filter((c) => !c.nodeType || c.nodeType === 'audio' || c.nodeType === 'video')
     .map(({ chapterId, title, duration }) => ({ chapterId, title, duration }));
-  album = { source, workId, tracks, joined: false };
+  setAlbum({ source, workId, tracks, joined: false });
+}
+
+// A deep link or reload lacks the work page's filtered queue. Reuse the
+// directory already loaded by ReaderNavigation, without requesting the site.
+export function restoreAlbum(source: string, workId: string, chapterId: string,
+  items: Array<{chapterId:string; title:string; duration?:number|null; nodeType?:string|null}>) {
+  const previous = current({source,workId,chapterId});
+  if (previous && !previous.fromNavigation) return;
+  const tracks = items.filter(t => !t.nodeType || t.nodeType === 'audio' || t.nodeType === 'video')
+    .map(({chapterId,title,duration}) => ({chapterId,title,duration:duration ?? null}));
+  if (!tracks.some(t => t.chapterId === chapterId) || tracks.length < 2) return;
+  if (previous && previous.tracks.length >= tracks.length &&
+      tracks.every((track,i) => previous.tracks[i]?.chapterId === track.chapterId)) return;
+  const retained = new Map(previous?.tracks.map(t => [t.chapterId,t]));
+  setAlbum({source,workId,fromNavigation:true,joined:previous?.joined ?? false,
+    tracks:tracks.map(t=>retained.get(t.chapterId) ?? t)});
 }
 
 function current(chapter: Pick<ApiChapter, 'source'|'workId'|'chapterId'>) {
@@ -44,7 +70,7 @@ const clock = (value:number) => Math.floor(value/60)+':'+String(Math.floor(value
 export function VoiceTimeline({reader,media,cues,navigate,token}:{
   reader:ApiChapter; media:RefObject<HTMLMediaElement|null>;cues:Cue[]; navigate:(to:string)=>void; token?:string;
 }) {
-  const a=current(reader);
+  const a=useSyncExternalStore(subscribe, () => current(reader), () => undefined);
   const [joined,setJoined]=useState(a?.joined ?? false);
   const [time,setTime]=useState(0);
   const [,refresh]=useState(0);

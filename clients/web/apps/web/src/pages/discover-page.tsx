@@ -9,7 +9,7 @@ import { HomeSourcePicker, useHomePreferences } from '../home-preferences.js';
 import { siteResponseTimes } from '../site-speed.js';
 import { HomeSource } from '../home-source.js';
 import { t } from '../i18n.js';
-import { PageHeader, errorMessage, useAsync, useServerVersion } from '../page-ui.js';
+import { PageHeader, PageLoading, errorMessage, useAsync, useServerVersion } from '../page-ui.js';
 import { usePreferences } from '../preferences.js';
 import { SearchBox } from '../shared/search-combobox.js';
 import { WorkCard } from '../shared/work-card.js';
@@ -221,7 +221,13 @@ export function DiscoverPage({
     };
   }, [visibleHistory.length, sitesOnly]);
 
+  // Home grouping is a display preference. Do not alter the plugin or the work category.
   const rawSources = sources.data ?? knownSources;
+  const grouping = prefs.settings.homeSourceDomains as Record<string, string> | undefined;
+  const categoryOf = (item: { source: string; manifest?: Record<string,unknown> }) => {
+    const group = grouping?.[item.source];
+    return group && domainOrder.includes(group) ? group : String(item.manifest?.category ?? 'other');
+  };
   const enabled = useMemo(() => {
     const sourcePositions = new Map(homePreferences.order.map((source, index) => [source, index]));
     const responseTimes = siteResponseTimes();
@@ -242,8 +248,8 @@ export function DiscoverPage({
   }, [rawSources, homePreferences.order]);
   const scopeCategorySet = useMemo(() => new Set(scopeCategories), [scopeCategories]);
   const selectedSources = useMemo(
-    () => enabled.filter((item) => scopeCategorySet.has(String(item.manifest?.category ?? 'other'))),
-    [enabled, scopeCategorySet],
+    () => enabled.filter((item) => scopeCategorySet.has(categoryOf(item))),
+    [enabled, scopeCategorySet, grouping],
   );
   const metadataSources = useMemo(
     () =>
@@ -379,7 +385,7 @@ export function DiscoverPage({
         {prefs.error}
         <button className="chip" onClick={() => window.dispatchEvent(new Event('hp:invalidate'))}>{t('重试')}</button>
       </StatusMessage>
-    ) : <p role="status">{t('加载中')}</p>;
+    ) : <PageLoading />;
   }
   return (
     <DiscoveryTranslation.Provider value={sitesOnly ? null : translation}>
@@ -693,7 +699,7 @@ export function DiscoverPage({
 
       {scopeCategories.map((value) => {
         const domainSources = selectedSources.filter((item) => {
-          if (String(item.manifest?.category ?? 'other') !== value) return false;
+          if (categoryOf(item) !== value) return false;
           if (sitesOnly) {
             return !item.manifest?.metadataOnly && !item.manifest?.rankingOnly && !item.manifest?.reverseSearchOnly;
           }

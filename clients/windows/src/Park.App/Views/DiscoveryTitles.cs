@@ -71,6 +71,8 @@ internal sealed class DiscoveryTitles
         CancellationTokenSource? pending = null;
         void Display(string text)
         {
+            // 卡片创建时已同步标题、读屏名称和提示，仅在原文与译文发生变化时更新。
+            if (title.Text == text) return;
             title.Text = text;
             AutomationProperties.SetName(button, text);
             ToolTipService.SetToolTip(button, text);
@@ -117,8 +119,10 @@ internal sealed class DiscoveryTitles
         title.EffectiveViewportChanged += (sender, args) =>
         {
             var rect = args.EffectiveViewport;
-            visible = rect.Width > 0 && rect.Height > 0 && rect.Right > 0 && rect.Bottom > 0 &&
+            var isVisible = rect.Width > 0 && rect.Height > 0 && rect.Right > 0 && rect.Bottom > 0 &&
                       rect.Left < title.ActualWidth && rect.Top < title.ActualHeight;
+            if (isVisible == visible) return;
+            visible = isVisible;
             _ = Update();
         };
         title.Loaded += (_, _) => { _updates[button] = () => _ = Update(); _ = Update(); };

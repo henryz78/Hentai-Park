@@ -1,19 +1,42 @@
 package com.hentaipark.hentai_park
 
-import org.json.JSONObject
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.os.Build
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -26,288 +49,1445 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import java.util.UUID
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import org.json.JSONObject
 import uniffi.park_ffi.*
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
-internal data class VoiceTrack(val id:String,val name:String,val kind:String,val captions:List<String>)
-internal data class VoiceSibling(val id:String,val name:String,val kind:String,val links:List<String>)
-internal fun voiceTracks(siblings:List<VoiceSibling>):List<VoiceTrack>{
-    fun stem(name:String,ext:Set<String>):String? {
-        val dot=name.lastIndexOf('.')
-        if('/' in name || '\\' in name || dot<1 || name.substring(dot+1).lowercase() !in ext)return null
-        return name.substring(0,dot).lowercase()
+internal data class VoiceTrack(val id: String, val name: String, val kind: String, val captions: List<String>)
+internal data class VoiceSibling(val id: String, val name: String, val kind: String, val links: List<String>)
+
+internal fun voiceTracks(siblings: List<VoiceSibling>): List<VoiceTrack> {
+    fun stem(name: String, ext: Set<String>): String? {
+        val dot = name.lastIndexOf('.')
+        if ('/' in name || '\\' in name || dot < 1 || name.substring(dot + 1).lowercase() !in ext) return null
+        return name.substring(0, dot).lowercase()
     }
-    val captions=siblings.filter{it.kind=="subtitle"}
-    val ids=captions.mapTo(HashSet()){it.id}
-    val stems=captions.groupBy{stem(it.name,setOf("lrc","vtt","srt"))}
-    val extensions=setOf("mp3","flac","wav","m4a","aac","ogg","opus","mp4","m4v","mkv","webm","m3u8")
-    return siblings.filter{it.kind=="audio" || it.kind=="video"}.map{node->
-        val matched=stem(node.name,extensions)?.let{stems[it]}.orEmpty()
-        VoiceTrack(node.id,node.name,node.kind,(node.links.filter{it in ids}+matched.map{it.id}).distinct())
+    val captions = siblings.filter { it.kind == "subtitle" }
+    val ids = captions.mapTo(HashSet()) { it.id }
+    val stems = captions.groupBy { stem(it.name, setOf("lrc", "vtt", "srt")) }
+    val extensions = setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "mp4", "m4v", "mkv", "webm", "m3u8")
+    return siblings.filter { it.kind == "audio" || it.kind == "video" }.map { node ->
+        val matched = stem(node.name, extensions)?.let { stems[it] }.orEmpty()
+        VoiceTrack(node.id, node.name, node.kind, (node.links.filter { it in ids } + matched.map { it.id }).distinct())
     }
 }
-private fun clockLabel(ms:Long):String {
-    val seconds=ms.coerceAtLeast(0)/1000
-    return "%d:%02d".format(seconds/60,seconds%60)
-}
 
-// 原生解析按开始时间稳定排序。跳过尚未开始的字幕，重叠时仍取最后一条有效字幕。
-internal fun voiceCueAt(cues: List<VoiceCue>, position: Long): Int {
+private fun formatVoiceSpeed(speed: Float): String =
+    if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x"
+
+/** 返回当前时间点激活的全部字幕索引，兼容双语重叠 LRC/SRT 字幕。 */
+internal fun voiceCuesAt(cues: List<VoiceCue>, position: Long): Set<Int> {
+    if (cues.isEmpty()) return emptySet()
     var low = 0
     var high = cues.size
     while (low < high) {
         val mid = (low + high) ushr 1
         if (cues[mid].startMs <= position) low = mid + 1 else high = mid
     }
-    for (i in low - 1 downTo 0) {
-        if ((cues[i].endMs ?: Long.MAX_VALUE) > position) return i
+    val active = LinkedHashSet<Int>()
+    for (i in 0 until low) {
+        if ((cues[i].endMs ?: Long.MAX_VALUE) > position) active.add(i)
     }
-    return -1
+    return active
+}
+
+internal fun voiceCueAt(cues: List<VoiceCue>, position: Long): Int =
+    voiceCuesAt(cues, position).lastOrNull() ?: -1
+
+@Composable
+private fun VoiceTimeline(
+    position: LongState,
+    prefix: Long,
+    total: Long?,
+    ready: Boolean,
+    joined: Boolean,
+    prefs: ReaderPreferences,
+    seek: (Long) -> Unit,
+) {
+    val elapsed = prefix + position.longValue
+    var drag by remember(total) { mutableStateOf<Float?>(null) }
+    val safeTotal = (total ?: 0L).coerceAtLeast(0L)
+    val displayMs = drag?.let { (it * safeTotal).roundToLong().coerceIn(0L, safeTotal) } ?: elapsed
+    val numStyle = MaterialTheme.typography.bodySmall.copy(
+        fontFeatureSettings = "tnum",
+        textDirection = TextDirection.Ltr,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Slider(
+        value = drag ?: if (safeTotal > 0L) (elapsed.toFloat() / safeTotal).coerceIn(0f, 1f) else 0f,
+        onValueChange = { if (safeTotal > 0L) drag = it },
+        enabled = ready && safeTotal > 0L,
+        onValueChangeFinished = {
+            val dest = ((drag ?: 0f) * safeTotal).roundToLong().coerceIn(0L, safeTotal)
+            drag = null
+            if (safeTotal > 0L) seek(dest)
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "${videoTime(displayMs)} / ${if (safeTotal > 0L) videoTime(safeTotal) else "—"}",
+            style = numStyle,
+        )
+        Text(
+            text = prefs.tr(if (joined) "拼接播放" else "当前曲目"),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable
-private fun VoiceTimeline(position: LongState, prefix: Long, total: Long?, ready: Boolean, seek: (Long) -> Unit) {
-    val elapsed = prefix + position.longValue
-    val label = remember(elapsed / 1000, total) {
-        clockLabel(elapsed) + " / " + (total?.let(::clockLabel) ?: "—")
+internal fun VoiceSubtitleOverlay(
+    cues: List<String>,
+    translating: Boolean,
+    prefs: ReaderPreferences,
+    modifier: Modifier = Modifier,
+) {
+    if (cues.isEmpty()) return
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 720.dp)
+                .background(ParkScrims.strong, RoundedCornerShape(ParkRadii.small))
+                .padding(horizontal = ParkGap.m, vertical = ParkGap.xs),
+            contentAlignment = Alignment.Center,
+        ) {
+            val joined = cues.joinToString("\n")
+            val style = MaterialTheme.typography.titleMedium.copy(
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+            if (translating) {
+                RemoteText(joined, true, prefs, style, maxLines = 4, cardTitle = true, silentFailure = true)
+            } else {
+                Text(joined, style = style, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
-    Text(label)
-    if (total == null || total <= 0) return
-    var drag by remember(total) { mutableStateOf<Float?>(null) }
-    Slider(value=drag ?: (elapsed.toFloat()/total).coerceIn(0f,1f),onValueChange={drag=it},enabled=ready,
-        onValueChangeFinished={
-            val dest=((drag ?: 0f)*total).toLong().coerceIn(0,total)
-            drag=null
-            seek(dest)
-        })
+}
+
+private sealed interface JoinedSubtitleRow {
+    val key: String
+    val trackIndex: Int
+    data class Header(override val trackIndex: Int, val track: VoiceTrack) : JoinedSubtitleRow {
+        override val key: String = "header:${track.id}"
+    }
+    data class Cue(override val trackIndex: Int, val trackId: String, val cueIndex: Int, val cue: VoiceCue) : JoinedSubtitleRow {
+        override val key: String = "cue:$trackId:$cueIndex"
+    }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun VoicePlayer(store:ProgressStore,prefs:ReaderPreferences,source:String,work:String,title:String,
-                         tracks:List<VoiceTrack>,start:String,offline:ChapterKey?,back:()->Unit,detail:JSONObject?=null){
-    if(tracks.isEmpty())return
-    val context=LocalContext.current.applicationContext
-    val lifecycle=LocalLifecycleOwner.current.lifecycle
-    val scope=rememberCoroutineScope()
-    var index by rememberSaveable { mutableIntStateOf(tracks.indexOfFirst{it.id==start}.coerceAtLeast(0)) }
-    val track=tracks[index]
-    var wanted by rememberSaveable { mutableStateOf(true) }
-    var joined by rememberSaveable { mutableStateOf(false) }
-    val durations=remember { mutableStateMapOf<String,Long>() }
+internal fun VoicePlayer(
+    store: ProgressStore,
+    prefs: ReaderPreferences,
+    source: String,
+    work: String,
+    title: String,
+    tracks: List<VoiceTrack>,
+    start: String,
+    offline: ChapterKey?,
+    back: () -> Unit,
+    detail: JSONObject? = null,
+) {
+    if (tracks.isEmpty()) return
+    val activity = LocalContext.current as? MainActivity
+    val context = LocalContext.current.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val appLocked = LocalAppLocked.current
+    val windowFocusCount = LocalWindowFocusCount.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+
+    var index by rememberSaveable(source, work, start) {
+        mutableIntStateOf(tracks.indexOfFirst { it.id == start }.coerceAtLeast(0))
+    }
+    val track = tracks[index.coerceIn(tracks.indices)]
+    var wanted by rememberSaveable(source, work) { mutableStateOf(true) }
+    var joined by rememberSaveable(source, work) { mutableStateOf(false) }
+    var speed by rememberSaveable(source, work) { mutableFloatStateOf(1f) }
+    var translation by rememberSaveable(source, work) { mutableStateOf(PageTranslation.Default) }
+    val translating = translation.enabled(prefs)
+
+    val durations = remember(source, work) { mutableStateMapOf<String, Long>() }
     var requestPosition by remember { mutableStateOf<Long?>(null) }
-    val clock=remember(track.id){mutableLongStateOf(0)}
+    val clock = remember(track.id) { mutableLongStateOf(0L) }
     var position by clock
-    var ready by remember(track.id){mutableStateOf(false)}
-    var failed by remember(track.id){mutableStateOf(false)}
-    var original by remember(track.id){mutableStateOf<PlaybackConfirmation?>(null)}
+    var ready by remember(track.id) { mutableStateOf(false) }
+    var buffering by remember(track.id) { mutableStateOf(false) }
+    var failed by remember(track.id) { mutableStateOf(false) }
+    var original by remember(track.id) { mutableStateOf<PlaybackConfirmation?>(null) }
     DisposableEffect(original) {
         val ticket = original
         onDispose { ticket?.session?.close() }
     }
-    var problem by remember(track.id){mutableStateOf<SourceFailure?>(null)}
-    var playing by remember(track.id){mutableStateOf(false)}
-    var retry by remember{mutableIntStateOf(0)}
-    var player by remember{mutableStateOf<ExoPlayer?>(null)}
-    var list by rememberSaveable{mutableStateOf(false)}
-    var settings by rememberSaveable{mutableStateOf(false)}
-    var backgroundReady by remember{mutableStateOf(false)}
-    var backgroundError by remember{mutableStateOf(false)}
-    var backgroundLocked by remember{mutableStateOf(false)}
-    val lease=remember {UUID.randomUUID().toString()}
-    fun select(i:Int,offset:Long){
-        if(i !in tracks.indices)return
-        if(i==index){player?.seekTo(offset);position=offset}
-        else{requestPosition=offset;index=i}
+    var problem by remember(track.id) { mutableStateOf<SourceFailure?>(null) }
+    var playing by remember(track.id) { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    var showEpisodes by rememberSaveable { mutableStateOf(false) }
+    var showDetails by rememberSaveable(source, work) { mutableStateOf(false) }
+    var showSpeedSheet by remember { mutableStateOf(false) }
+    var backgroundReady by remember { mutableStateOf(false) }
+    var backgroundLocked by remember { mutableStateOf(false) }
+    val lease = remember { UUID.randomUUID().toString() }
+
+    // Video track fullscreen state (only active when track.kind == "video")
+    var displayMode by rememberSaveable(source, work) { mutableStateOf(VideoDisplay.Inline) }
+    val barMemory = remember(source, work) { SystemBarMemory() }
+    val isVideoTrack = track.kind == "video"
+    val fullscreen = isVideoTrack && displayMode != VideoDisplay.Inline
+    LaunchedEffect(isVideoTrack) {
+        if (!isVideoTrack && displayMode != VideoDisplay.Inline) displayMode = VideoDisplay.Inline
     }
-    val currentSelect by rememberUpdatedState(::select)
-    val currentBack by rememberUpdatedState(back)
-    DisposableEffect(context,lease,prefs.voiceBackground,backgroundLocked){
-        var active=true
-        backgroundReady=false;backgroundError=false
-        if(prefs.voiceBackground && !backgroundLocked)VoicePlaybackService.start(context,lease,prefs.tr("后台播放"),prefs.tr("播放"),prefs.tr("暂停"),{started->
-            if(active){backgroundReady=started;backgroundError=!started}
-        }){ action->if(active)when(action){"pause"->wanted=false;"play"->wanted=true;"stop"->{wanted=false;currentBack()}} }
-        onDispose{active=false;VoicePlaybackService.stop(context,lease)}
-    }
-    DisposableEffect(lifecycle,prefs.locked,prefs.timeout) {
-        var timer:Job?=null
-        val observer=LifecycleEventObserver{_,event->
-            if(event==Lifecycle.Event.ON_STOP) {
-                if(!backgroundReady)wanted=false
-                if(prefs.locked)timer=scope.launch{delay(prefs.timeout);wanted=false;backgroundLocked=true}
-            }else if(event==Lifecycle.Event.ON_START){timer?.cancel();backgroundLocked=false}
+
+    var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ ->
+            foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         }
         lifecycle.addObserver(observer)
-        onDispose{timer?.cancel();lifecycle.removeObserver(observer)}
+        onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(lease,backgroundReady,ready,playing,list){
-        if(backgroundReady)VoicePlaybackService.setPlaying(lease,playing && !list,ready && !list)
+
+    // Keep screen awake during active foreground playback
+    val shouldKeepAwake = foreground && !appLocked && wanted && !failed
+    DisposableEffect(view, shouldKeepAwake) {
+        val prev = view.keepScreenOn
+        view.keepScreenOn = shouldKeepAwake
+        onDispose { view.keepScreenOn = prev }
     }
-    val currentWanted by rememberUpdatedState(wanted)
-    LaunchedEffect(player,wanted,ready,list){if(ready)player?.playWhenReady=wanted && !list}
-    LaunchedEffect(track.id,retry){
-        val writer=PositionWriter(context,ChapterKey(source,work,track.id),track.name,prefs.incognito,offline)
-        val request=Request()
-        val cancel=launch(start=CoroutineStart.UNDISPATCHED){try{awaitCancellation()}finally{request.cancel()}}
-        var route:PlaybackSession?=null
-        var engine:ExoPlayer?=null
-        var started=false
-        try{
-            original=null;problem=null;failed=false;ready=false;playing=false
-            val saved=writer.resume()
-            val offset=requestPosition ?: saved
-            requestPosition=null
-            val local=if(offline==null)null else withContext(Dispatchers.IO){store.bundleFile(offline,track.id)}
-            val address=if(local!=null)null else withContext(Dispatchers.IO){
-                AndroidSources.get(context).videoLines(source,work,track.id,request).use{lines->
-                    val options=lines.options();require(options.isNotEmpty())
-                    route=lines.play(options.indexOfFirst{it.preferred}.coerceAtLeast(0),request)
-                    requireNotNull(route).localUrl()
+
+    fun select(i: Int, offset: Long) {
+        if (i !in tracks.indices) return
+        if (i == index) {
+            player?.seekTo(offset)
+            position = offset
+        } else {
+            requestPosition = offset
+            index = i
+        }
+    }
+
+    val currentSelect by rememberUpdatedState(::select)
+    val currentPlayer by rememberUpdatedState(player)
+
+    // Background playback foreground service lease
+    DisposableEffect(context, lease, prefs.voiceBackground, backgroundLocked) {
+        var active = true
+        backgroundReady = false
+        if (prefs.voiceBackground && !backgroundLocked) {
+            VoicePlaybackService.start(
+                context = context,
+                id = lease,
+                text = prefs.tr("后台播放"),
+                play = prefs.tr("播放"),
+                pause = prefs.tr("暂停"),
+                result = { started ->
+                    if (active) {
+                        backgroundReady = started
+                        if (!started) {
+                            showParkToast(context, prefs.tr("后台播放不可用"))
+                            scope.launch {
+                                runCatching { prefs.setVoiceBackgroundPlayback(false) }
+                            }
+                        }
+                    }
+                },
+            ) { action ->
+                if (active) {
+                    when (action) {
+                        "pause", "stop" -> wanted = false
+                        "play" -> {
+                            val p = currentPlayer
+                            if (p?.playbackState == Player.STATE_ENDED) p.seekTo(0L)
+                            wanted = true
+                        }
+                    }
                 }
             }
-            val p=createParkPlayer(context)
-            engine=p;player=p
-            p.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true)
-            p.addListener(object:Player.Listener{
-                override fun onIsPlayingChanged(isPlaying:Boolean){playing=isPlaying}
-                override fun onPlayerError(error:PlaybackException){
-                    if(started) requestPosition=p.currentPosition.coerceAtLeast(0)
-                    problem=streamFailure(route);failed=true;ready=false
+        }
+        onDispose {
+            active = false
+            VoicePlaybackService.stop(context, lease)
+        }
+    }
+
+    // Lifecycle & AppLock background handling
+    DisposableEffect(lifecycle, prefs.locked, prefs.timeout) {
+        var timer: Job? = null
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                if (!backgroundReady) wanted = false
+                if (prefs.locked) {
+                    timer = scope.launch {
+                        delay(prefs.timeout)
+                        wanted = false
+                        backgroundLocked = true
+                    }
                 }
-                override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int){
-                    if(reason==Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS || reason==Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)wanted=playWhenReady
+            } else if (event == Lifecycle.Event.ON_START) {
+                timer?.cancel()
+                backgroundLocked = false
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            timer?.cancel()
+            lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(appLocked) {
+        if (appLocked) wanted = false
+    }
+
+    // Keep WakeLock held while user wants playback (including during buffering/track transitions)
+    LaunchedEffect(lease, backgroundReady, ready, wanted, appLocked) {
+        if (backgroundReady) {
+            VoicePlaybackService.setPlaying(lease, wanted && !appLocked, ready || wanted)
+        }
+    }
+
+    val currentWanted by rememberUpdatedState(wanted)
+    val currentAppLocked by rememberUpdatedState(appLocked)
+    LaunchedEffect(player, wanted, ready, appLocked) {
+        if (ready) player?.playWhenReady = wanted && !appLocked
+    }
+    LaunchedEffect(player, speed) {
+        player?.setPlaybackSpeed(speed)
+    }
+
+    // Track loader with multi-line fallback & near-EOF reset
+    LaunchedEffect(track.id, retry) {
+        val writer = PositionWriter(context, ChapterKey(source, work, track.id), track.name, prefs.incognito, offline)
+        val request = Request()
+        val cancel = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                request.cancel()
+            }
+        }
+        var route: PlaybackSession? = null
+        var engine: ExoPlayer? = null
+        var started = false
+
+        suspend fun openEngine(local: BundleFile?, address: String?, offset: Long, resumeFromSaved: Boolean): Boolean {
+            val p = createParkPlayer(context)
+            engine = p
+            player = p
+            p.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                true,
+            )
+            p.setPlaybackSpeed(speed)
+            // 下面的 snapshotFlow 只能感知快照状态，普通变量改了它不会醒。
+            var lineReady by mutableStateOf(false)
+            var lineFailed by mutableStateOf(false)
+            var adjustedEof = false
+            p.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    playing = isPlaying
                 }
-                override fun onPlaybackStateChanged(state:Int){
-                    if(state==Player.STATE_READY){started=true;ready=true;if(p.duration>0)durations[track.id]=p.duration}
-                    if(state==Player.STATE_ENDED && currentWanted){
-                        if(index+1<tracks.size)currentSelect(index+1,0) else wanted=false
+                override fun onPlayerError(error: PlaybackException) {
+                    lineFailed = true
+                    if (started) {
+                        requestPosition = p.currentPosition.coerceAtLeast(0L)
+                        problem = streamFailure(route)
+                        failed = true
+                        ready = false
+                        buffering = false
+                    }
+                }
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                    ) {
+                        wanted = playWhenReady
+                    }
+                }
+                override fun onPlaybackStateChanged(state: Int) {
+                    buffering = state == Player.STATE_BUFFERING
+                    if (state == Player.STATE_READY) {
+                        val dur = p.duration
+                        if (dur > 0L) {
+                            durations[track.id] = dur
+                            if (resumeFromSaved && !adjustedEof && offset > 0L && offset >= dur - 1000L) {
+                                adjustedEof = true
+                                p.seekTo(0L)
+                            }
+                        }
+                        started = true
+                        lineReady = true
+                        ready = true
+                    }
+                    if (state == Player.STATE_ENDED && currentWanted && !currentAppLocked) {
+                        if (index + 1 < tracks.size) currentSelect(index + 1, 0L)
+                        else wanted = false
                     }
                 }
             })
-            if(local!=null)p.setMediaSource(offlineMediaSource(context,local),offset) else p.setMediaItem(MediaItem.fromUri(requireNotNull(address)),offset)
-            p.prepare();p.playWhenReady=currentWanted && !list
-            while(true){
-                if(started){
-                    position=p.currentPosition.coerceAtLeast(0)
-                    if(p.duration>0)durations[track.id]=p.duration
-                    writer.save(position/1000,durations[track.id]?.div(1000))
-                }
-                delay(300)
+            if (local != null) {
+                p.setMediaSource(offlineMediaSource(context, local), offset)
+            } else {
+                p.setMediaItem(MediaItem.fromUri(requireNotNull(address)), offset)
             }
-        }catch(e:CancellationException){throw e}
-        catch(e:Exception){
-            if(e is SourceFailure.ConfirmationRequired) original=request.takePlaybackConfirmation()
-            problem=e as? SourceFailure
-            failed=true
-        }
-        finally{
-            request.cancel()
-            engine?.let{p->
-                if(started)writer.save(p.currentPosition.coerceAtLeast(0)/1000,durations[track.id]?.div(1000))
+            p.prepare()
+            p.playWhenReady = currentWanted && !currentAppLocked
+            snapshotFlow { lineReady || lineFailed }.first { it }
+            if (!lineReady) {
                 p.release()
-                if(player===p)player=null
+                if (player === p) player = null
+                engine = null
+                buffering = false
+                return false
+            }
+            return true
+        }
+
+        try {
+            original = null
+            problem = null
+            failed = false
+            ready = false
+            buffering = false
+            playing = false
+            val saved = writer.resume()
+            val explicit = requestPosition
+            val offset = explicit ?: saved
+            requestPosition = null
+
+            val local = if (offline == null) null else withContext(Dispatchers.IO) {
+                store.bundleFile(offline, track.id)
+            }
+            val opened = if (local != null) {
+                openEngine(local, null, offset, explicit == null)
+            } else {
+                val lines = withContext(Dispatchers.IO) {
+                    AndroidSources.get(context).videoLines(source, work, track.id, request)
+                }
+                lines.use { available ->
+                    val options = available.options()
+                    require(options.isNotEmpty())
+                    val ordered = options.indices.sortedByDescending { options[it].preferred }
+                    var firstProblem: SourceFailure? = null
+                    var ok = false
+                    for (idx in ordered) {
+                        var candidate: PlaybackSession? = null
+                        try {
+                            candidate = withContext(Dispatchers.IO) { available.play(idx, request) }
+                            route = candidate
+                            if (openEngine(null, candidate.localUrl(), offset, explicit == null)) {
+                                ok = true
+                                break
+                            }
+                            if (firstProblem == null) firstProblem = streamFailure(candidate)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (e is SourceFailure.ConfirmationRequired && original == null) {
+                                original = request.takePlaybackConfirmation()
+                            }
+                            if (firstProblem == null) firstProblem = e as? SourceFailure
+                        }
+                        if (!ok) {
+                            route = null
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                candidate?.revoke()
+                                candidate?.close()
+                            }
+                        }
+                    }
+                    if (!ok) {
+                        problem = firstProblem
+                        failed = true
+                    }
+                    ok
+                }
+            }
+            if (opened) {
+                while (true) {
+                    val p = engine
+                    if (started && p != null) {
+                        position = p.currentPosition.coerceAtLeast(0L)
+                        if (p.duration > 0L) durations[track.id] = p.duration
+                        writer.save(position / 1000L, durations[track.id]?.div(1000L))
+                    }
+                    delay(250)
+                }
+            } else {
+                awaitCancellation()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e is SourceFailure.ConfirmationRequired) original = request.takePlaybackConfirmation()
+            problem = e as? SourceFailure
+            failed = true
+        } finally {
+            request.cancel()
+            engine?.let { p ->
+                if (started) writer.save(p.currentPosition.coerceAtLeast(0L) / 1000L, durations[track.id]?.div(1000L))
+                p.release()
+                if (player === p) player = null
             }
             writer.close()
-            withContext(NonCancellable+Dispatchers.IO){cancel.cancelAndJoin();route?.revoke();route?.close();request.close()}
+            withContext(NonCancellable + Dispatchers.IO) {
+                cancel.cancelAndJoin()
+                route?.revoke()
+                route?.close()
+                request.close()
+            }
         }
     }
-    var cues by remember(track.id){mutableStateOf(emptyList<VoiceCue>())}
-    val captions=remember{mutableStateMapOf<String,List<VoiceCue>>()}
-    var caption by rememberSaveable(track.id){ mutableIntStateOf(0) }
-    var captionError by remember(track.id){mutableStateOf(false)}
-    var captionRetry by remember{mutableIntStateOf(0)}
-    LaunchedEffect(track.id,caption,captionRetry){
-        cues=emptyList();captionError=false
-        val id=track.captions.getOrNull(caption) ?: return@LaunchedEffect
-        try{cues=captions[id] ?: (if(offline!=null)withContext(Dispatchers.IO){store.offlineSubtitles(offline,id)}
-            else sourceCall(context){s,r->s.voiceSubtitles(source,work,id,r)}).also{captions[id]=it}}
-        catch(e:CancellationException){throw e}catch(_:Exception){captionError=true}
-    }
-    BackHandler{if(list)list=false else back()}
-    var details by rememberSaveable(source,work){mutableStateOf(false)}
-    if(details) {
-        val stored by produceState<JSONObject?>(detail,source,work,detail){
-            if(value==null) value=withContext(Dispatchers.IO){runCatching { store.storedWork(source,work)?.let(::JSONObject) }.getOrNull()}
+
+    // Subtitle loading & cache
+    var cues by remember(track.id) { mutableStateOf<List<VoiceCue>?>(null) }
+    val captions = remember(source, work) { mutableStateMapOf<String, List<VoiceCue>>() }
+    var captionIndex by rememberSaveable(track.id) { mutableIntStateOf(0) }
+    var captionError by remember(track.id) { mutableStateOf<String?>(null) }
+    var captionRetry by remember { mutableIntStateOf(0) }
+    val activeSubId = track.captions.getOrNull(captionIndex) ?: track.captions.firstOrNull()
+
+    LaunchedEffect(track.id, activeSubId, captionRetry) {
+        captionError = null
+        if (activeSubId == null) {
+            cues = emptyList()
+            return@LaunchedEffect
         }
-        AlertDialog(onDismissRequest={details=false},title={Text(prefs.tr("作品详情"))},text={
-            LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                item {Text(title,style=MaterialTheme.typography.titleMedium)}
-                item {Text(track.name)}
-                if(offline!=null) item {Text(prefs.tr("离线播放"))}
-                stored?.let { data ->
-                    for(field in listOf("authors","tags")) {
-                        val values=data.optJSONArray(field).strings()
-                        if(values.isNotEmpty()) item {Text(values.joinToString(" · "))}
+        val cached = captions[activeSubId]
+        if (cached != null) {
+            cues = cached
+            return@LaunchedEffect
+        }
+        cues = null
+        try {
+            val loaded = if (offline != null) {
+                withContext(Dispatchers.IO) { store.offlineSubtitles(offline, activeSubId) }
+            } else {
+                sourceCall(context) { s, r -> s.voiceSubtitles(source, work, activeSubId, r) }
+            }
+            captions[activeSubId] = loaded
+            cues = loaded
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            captionError = sourceMessage(e)
+        }
+    }
+
+    // Fullscreen orientation & system bars for video voice tracks
+    DisposableEffect(activity, displayMode, windowFocusCount) {
+        if (activity != null && isVideoTrack) {
+            val window = activity.window
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            if (displayMode != VideoDisplay.Inline) {
+                if (!barMemory.recorded) {
+                    val insets = ViewCompatInsetsCompat(window.decorView)
+                    barMemory.status = insets.first
+                    barMemory.navigation = insets.second
+                    barMemory.recorded = true
+                }
+                activity.requestedOrientation = if (displayMode == VideoDisplay.Landscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                }
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (displayMode == VideoDisplay.Landscape) {
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    controller.hide(WindowInsetsCompat.Type.statusBars())
+                    controller.show(WindowInsetsCompat.Type.navigationBars())
+                    controller.isAppearanceLightNavigationBars = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+                    if (Build.VERSION.SDK_INT < 35) {
+                        @Suppress("DEPRECATION")
+                        window.navigationBarColor = Color.Black.toArgb()
                     }
-                    for(field in listOf("uploaded","description")) {
-                        val text=data.optString(field)
-                        if(text.isNotBlank()) item {androidx.compose.foundation.text.selection.SelectionContainer{Text(text)}}
+                }
+            } else if (barMemory.recorded) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (barMemory.status) controller.show(WindowInsetsCompat.Type.statusBars())
+                if (barMemory.navigation) controller.show(WindowInsetsCompat.Type.navigationBars())
+                barMemory.recorded = false
+            }
+        }
+        onDispose {}
+    }
+    DisposableEffect(activity) {
+        onDispose {
+            if (activity != null && barMemory.recorded) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                if (barMemory.status) controller.show(WindowInsetsCompat.Type.statusBars())
+                if (barMemory.navigation) controller.show(WindowInsetsCompat.Type.navigationBars())
+                barMemory.recorded = false
+            }
+        }
+    }
+
+    BackHandler {
+        when {
+            showEpisodes -> showEpisodes = false
+            showSpeedSheet -> showSpeedSheet = false
+            showDetails -> showDetails = false
+            fullscreen -> displayMode = VideoDisplay.Inline
+            else -> back()
+        }
+    }
+
+    val activeCues by remember(track.id, cues) {
+        derivedStateOf { voiceCuesAt(cues.orEmpty(), position) }
+    }
+
+    // Episode selector AdaptiveSheet (does NOT pause playback!)
+    if (showEpisodes) {
+        val progressMap by produceState(emptyMap<String, Long>(), source, work, tracks) {
+            value = runCatching {
+                withContext(Dispatchers.IO) {
+                    tracks.mapNotNull { t ->
+                        val sec = store.read(ChapterKey(source, work, t.id))?.positionSeconds ?: 0L
+                        if (sec > 0L) t.id to sec else null
+                    }.toMap()
+                }
+            }.getOrDefault(emptyMap())
+        }
+        val sheetList = rememberLazyListState(initialFirstVisibleItemIndex = (index - 2).coerceAtLeast(0))
+        AdaptiveSheet(onDismiss = { showEpisodes = false }, prefs = prefs, maxHeightFraction = 0.75f) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = ParkGap.page, end = ParkGap.xs, top = ParkGap.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    prefs.tr("选集"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { showEpisodes = false }) {
+                    Icon(painterResource(R.drawable.close_action), prefs.tr("关闭"))
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            LazyColumn(
+                state = sheetList,
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                contentPadding = PaddingValues(bottom = ParkGap.page),
+            ) {
+                itemsIndexed(tracks, key = { _, t -> t.id }) { i, t ->
+                    val current = i == index
+                    val sec = progressMap[t.id]
+                    val colors = MaterialTheme.colorScheme
+                    ListItem(
+                        colors = ListItemDefaults.colors(
+                            containerColor = if (current) colors.secondaryContainer else Color.Transparent,
+                            headlineColor = if (current) colors.onSecondaryContainer else colors.onSurface,
+                            leadingIconColor = if (current) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                        ),
+                        modifier = Modifier.clickable {
+                            showEpisodes = false
+                            if (!current) select(i, 0L)
+                        },
+                        leadingContent = {
+                            Icon(
+                                painterResource(
+                                    if (current) R.drawable.headphones_action
+                                    else if (t.kind == "video") R.drawable.video_file
+                                    else R.drawable.play_circle
+                                ),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        },
+                        headlineContent = {
+                            if (translating) {
+                                RemoteText(t.name, true, prefs, MaterialTheme.typography.bodyLarge, maxLines = 2, cardTitle = true, silentFailure = true)
+                            } else {
+                                Text(t.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        },
+                        supportingContent = if (sec != null || offline != null) {
+                            {
+                                val parts = buildList {
+                                    if (sec != null) {
+                                        val mins = (sec / 60L).toString()
+                                        val secs = (sec % 60L).toString().padStart(2, '0')
+                                        add(prefs.tr("看到 {value0}:{value1}", mapOf("value0" to mins, "value1" to secs)))
+                                    }
+                                    if (offline != null) add(prefs.tr("已下载"))
+                                }
+                                Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                            }
+                        } else null,
+                    )
+                }
+            }
+        }
+    }
+
+    // Playback speed AdaptiveSheet
+    if (showSpeedSheet) {
+        val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        AdaptiveSheet(onDismiss = { showSpeedSheet = false }, prefs = prefs) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = ParkGap.page, vertical = ParkGap.m)
+                    .navigationBarsPadding(),
+            ) {
+                Text(prefs.tr("播放速度"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(ParkGap.s))
+                for (s in speeds) {
+                    val selected = abs(speed - s) < 0.01f
+                    ListItem(
+                        headlineContent = { Text(formatVoiceSpeed(s)) },
+                        trailingContent = if (selected) {
+                            { Icon(painterResource(R.drawable.check_action), null, tint = MaterialTheme.colorScheme.primary) }
+                        } else null,
+                        modifier = Modifier.clickable {
+                            speed = s
+                            showSpeedSheet = false
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    // Work details AdaptiveSheet
+    if (showDetails) {
+        val stored by produceState<JSONObject?>(detail, source, work, detail) {
+            if (value == null) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching { store.storedWork(source, work)?.let(::JSONObject) }.getOrNull()
+                }
+            }
+        }
+        AdaptiveSheet(onDismiss = { showDetails = false }, prefs = prefs, maxHeightFraction = 0.75f) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = ParkGap.page, end = ParkGap.xs, top = ParkGap.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(prefs.tr("作品详情"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                IconButton(onClick = { showDetails = false }) {
+                    Icon(painterResource(R.drawable.close_action), prefs.tr("关闭"))
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(ParkGap.page)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(ParkGap.s),
+            ) {
+                SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+                        RemoteText(title, translating, prefs, MaterialTheme.typography.titleMedium)
+                        Text(track.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (offline != null) {
+                            Text(prefs.tr("离线播放"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                        stored?.let { data ->
+                            for (field in listOf("authors", "tags")) {
+                                val values = data.optJSONArray(field).strings()
+                                if (values.isNotEmpty()) {
+                                    Text(values.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            for (field in listOf("uploaded", "description")) {
+                                val text = data.optString(field)
+                                if (text.isNotBlank()) {
+                                    RemoteText(text, translating, prefs, MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
                     }
                 }
             }
-        },confirmButton={TextButton(onClick={details=false}){Text(prefs.tr("关闭"))}})
+        }
     }
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal=16.dp)){
-        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            ParkBarTitle(title)
-            IconButton(onClick={list=!list}){Icon(painterResource(R.drawable.list_action),prefs.tr("选集"))}
-            IconButton(onClick={details=true}){Icon(painterResource(R.drawable.settings_info),prefs.tr("作品详情"))}
-            IconButton(onClick={settings=!settings}){Icon(painterResource(R.drawable.tune),prefs.tr("播放设置"))}
-        }
-        Text(track.name,style=MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if(list){
-            LazyColumn{itemsIndexed(tracks){i,t->TextButton(onClick={select(i,0);list=false}){Text(t.name)}}}
-            return@Column
-        }
-        if(settings){
-            Row{Checkbox(joined,{joined=it});Text(prefs.tr("合并曲目时间轴与字幕"))}
-            Row{Checkbox(prefs.voiceBackground,{enabled->scope.launch{
-                try{prefs.setVoiceBackgroundPlayback(enabled)}catch(e:CancellationException){throw e}catch(_:Exception){backgroundError=true}
-            }});Text(prefs.tr("后台播放"))}
-            if(track.captions.size>1)track.captions.forEachIndexed{i,id->TextButton(onClick={caption=i}){Text(id)}}
-        }
-        if(backgroundError)Text(prefs.tr("后台播放不可用"))
-        if(failed){SourceRetry(source,prefs,problem,"媒体播放失败",original){retry++};return@Column}
-        if(track.kind=="video")AndroidView(factory={PlayerView(it).apply{useController=false}},update={it.player=player},
-            modifier=Modifier.fillMaxWidth().aspectRatio(16f/9f))
-        val combined=joined && tracks.all{durations[it.id]!=null}
-        val prefix=if(combined)(0 until index).sumOf{durations.getValue(tracks[it].id)} else 0L
-        val total=if(combined)tracks.sumOf{durations.getValue(it.id)} else durations[track.id]
-        Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.Center) {
-            IconButton(enabled=index>0,onClick={select(index-1,0)}){
-                Icon(painterResource(androidx.media3.ui.R.drawable.exo_icon_previous),prefs.tr("上一集"))
+
+    // Video track fullscreen stage (uses VideoControls + VoiceSubtitleOverlay)
+    val videoControls = remember { mutableStateOf<VideoControls?>(null) }
+    LaunchedEffect(videoControls.value, track.name, speed, displayMode, tracks.size, index, ready, buffering, prefs) {
+        val c = videoControls.value ?: return@LaunchedEffect
+        c.setTitle(track.name)
+        c.setFullscreen(fullscreen)
+        c.setSpeed(speed)
+        c.setLoading(!ready || buffering)
+        c.setEpisodes(if (tracks.size > 1) tracks.map { it.name } else emptyList(), index)
+        c.setQueueSteps(
+            prev = if (index > 0) ({ select(index - 1, 0L) }) else null,
+            next = if (index < tracks.lastIndex) ({ select(index + 1, 0L) }) else null,
+        )
+    }
+
+    TranslationPage(source to "voice:$work") {
+        if (fullscreen) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                VoiceVideoStage(
+                    player = player,
+                    prefs = prefs,
+                    title = track.name,
+                    fullscreen = true,
+                    speed = speed,
+                    loading = !ready || buffering,
+                    onControlsReady = { videoControls.value = it },
+                    onBack = { displayMode = VideoDisplay.Inline },
+                    onToggleFullscreen = { displayMode = VideoDisplay.Inline },
+                    onRotate = {
+                        displayMode = if (displayMode == VideoDisplay.Landscape) VideoDisplay.Portrait else VideoDisplay.Landscape
+                    },
+                    onSpeed = { speed = it },
+                    onEpisodes = { showEpisodes = true },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                val overlayLines = remember(cues, activeCues) {
+                    val list = cues.orEmpty()
+                    activeCues.mapNotNull { list.getOrNull(it)?.text }
+                }
+                if (overlayLines.isNotEmpty()) {
+                    VoiceSubtitleOverlay(
+                        cues = overlayLines,
+                        translating = translating,
+                        prefs = prefs,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(horizontal = ParkGap.page, vertical = 48.dp),
+                    )
+                }
             }
-            FilledIconButton(enabled=ready,onClick={if(!wanted && player?.playbackState==Player.STATE_ENDED)player?.seekTo(0);wanted=!wanted}){
-                Icon(painterResource(if(wanted)androidx.media3.ui.R.drawable.exo_icon_pause else androidx.media3.ui.R.drawable.exo_icon_play),prefs.tr(if(wanted)"暂停" else "播放"))
+            return@TranslationPage
+        }
+
+        Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            // Unified Top Bar
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = ParkGap.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ParkBackButton(prefs, onClick = back)
+                Box(Modifier.weight(1f).padding(horizontal = ParkGap.xs)) {
+                    if (translating) {
+                        RemoteText(
+                            original = title,
+                            active = true,
+                            prefs = prefs,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            cardTitle = true,
+                            silentFailure = true,
+                        )
+                    } else {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                PageTranslationAction(prefs, translation, true) { translation = it }
             }
-            IconButton(enabled=index<tracks.lastIndex,onClick={select(index+1,0)}){
-                Icon(painterResource(androidx.media3.ui.R.drawable.exo_icon_next),prefs.tr("下一集"))
+
+            if (isVideoTrack) {
+                // Full VideoControls 16:9 stage for video voice tracks
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .background(Color.Black),
+                ) {
+                    VoiceVideoStage(
+                        player = player,
+                        prefs = prefs,
+                        title = track.name,
+                        fullscreen = false,
+                        speed = speed,
+                        loading = !ready || buffering,
+                        onControlsReady = { videoControls.value = it },
+                        onBack = back,
+                        onToggleFullscreen = { displayMode = VideoDisplay.Landscape },
+                        onRotate = { displayMode = VideoDisplay.Landscape },
+                        onSpeed = { speed = it },
+                        onEpisodes = { showEpisodes = true },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (failed) {
+                    Box(Modifier.fillMaxWidth().padding(ParkGap.page)) {
+                        SourceRetry(source, prefs, problem, "媒体播放失败", original) { retry++ }
+                    }
+                }
+                // Compact VoiceSequencePanel bar below inline video
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ParkGap.page, vertical = ParkGap.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        RemoteText(track.name, translating, prefs, MaterialTheme.typography.titleSmall, maxLines = 1, cardTitle = true, silentFailure = true)
+                    }
+                    if (tracks.size > 1) {
+                        IconButton(onClick = { showEpisodes = true }) {
+                            Icon(painterResource(R.drawable.playlist_play), prefs.tr("选集"))
+                        }
+                    }
+                    var videoMore by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { videoMore = true }) {
+                            Icon(painterResource(R.drawable.tune), prefs.tr("播放设置"))
+                        }
+                        DropdownMenu(expanded = videoMore, onDismissRequest = { videoMore = false }) {
+                            if (tracks.size > 1) {
+                                DropdownMenuItem(
+                                    text = { Text(prefs.tr("分集播放")) },
+                                    trailingIcon = if (!joined) {
+                                        { Icon(painterResource(R.drawable.check_action), null, Modifier.size(18.dp)) }
+                                    } else null,
+                                    onClick = { joined = false; videoMore = false },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(prefs.tr("拼接播放")) },
+                                    trailingIcon = if (joined) {
+                                        { Icon(painterResource(R.drawable.check_action), null, Modifier.size(18.dp)) }
+                                    } else null,
+                                    onClick = { joined = true; videoMore = false },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(prefs.tr("后台播放")) },
+                                trailingIcon = if (prefs.voiceBackground) {
+                                    { Icon(painterResource(R.drawable.check_action), null, Modifier.size(18.dp)) }
+                                } else null,
+                                onClick = {
+                                    videoMore = false
+                                    scope.launch {
+                                        try {
+                                            prefs.setVoiceBackgroundPlayback(!prefs.voiceBackground)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            showParkToast(context, prefs.tr("后台播放不可用"))
+                                        }
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(prefs.tr("作品详情")) },
+                                onClick = { videoMore = false; showDetails = true },
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Exact v0.15.6 VoiceAudioView header & compact transport row
+                val combined = joined && tracks.all { durations[it.id] != null }
+                val prefix = if (combined) (0 until index).sumOf { durations.getValue(tracks[it].id) } else 0L
+                val total = if (combined) tracks.sumOf { durations.getValue(it.id) } else durations[track.id]
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ParkGap.page),
+                ) {
+                    RemoteText(
+                        original = title,
+                        active = translating,
+                        prefs = prefs,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        cardTitle = true,
+                        silentFailure = true,
+                    )
+                    if (tracks.size > 1) {
+                        Spacer(Modifier.height(2.dp))
+                        RemoteText(
+                            original = track.name,
+                            active = translating,
+                            prefs = prefs,
+                            style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                            maxLines = 1,
+                            cardTitle = true,
+                            silentFailure = true,
+                        )
+                    }
+                    Spacer(Modifier.height(ParkGap.xs))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(enabled = index > 0, onClick = { select(index - 1, 0L) }) {
+                            Icon(painterResource(R.drawable.previous_chapter), prefs.tr("上一集"))
+                        }
+                        FilledIconButton(
+                            enabled = ready,
+                            onClick = {
+                                if (!wanted && player?.playbackState == Player.STATE_ENDED) player?.seekTo(0L)
+                                wanted = !wanted
+                            },
+                        ) {
+                            Icon(
+                                painterResource(if (wanted) R.drawable.pause_action else R.drawable.play_action),
+                                prefs.tr(if (wanted) "暂停" else "播放"),
+                            )
+                        }
+                        IconButton(enabled = index < tracks.lastIndex, onClick = { select(index + 1, 0L) }) {
+                            Icon(painterResource(R.drawable.next_chapter), prefs.tr("下一集"))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (tracks.size > 1) {
+                            IconButton(onClick = { showEpisodes = true }) {
+                                Icon(painterResource(R.drawable.playlist_play), prefs.tr("选集"))
+                            }
+                        }
+                        var audioMenu by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { audioMenu = true }) {
+                                Icon(painterResource(R.drawable.more_action), prefs.tr("播放设置"))
+                            }
+                            DropdownMenu(expanded = audioMenu, onDismissRequest = { audioMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("${prefs.tr("播放速度")} · ${formatVoiceSpeed(speed)}") },
+                                    onClick = { audioMenu = false; showSpeedSheet = true },
+                                )
+                                if (tracks.size > 1) {
+                                    DropdownMenuItem(
+                                        text = { Text(prefs.tr("拼接播放")) },
+                                        trailingIcon = if (joined) {
+                                            { Icon(painterResource(R.drawable.check_action), null, Modifier.size(18.dp)) }
+                                        } else null,
+                                        onClick = { audioMenu = false; joined = !joined },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(prefs.tr("后台播放")) },
+                                    trailingIcon = if (prefs.voiceBackground) {
+                                        { Icon(painterResource(R.drawable.check_action), null, Modifier.size(18.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        audioMenu = false
+                                        scope.launch {
+                                            try {
+                                                prefs.setVoiceBackgroundPlayback(!prefs.voiceBackground)
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (_: Exception) {
+                                                showParkToast(context, prefs.tr("后台播放不可用"))
+                                            }
+                                        }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(prefs.tr("作品详情")) },
+                                    onClick = { audioMenu = false; showDetails = true },
+                                )
+                            }
+                        }
+                    }
+
+                    key(track.id) {
+                        VoiceTimeline(
+                            position = clock,
+                            prefix = prefix,
+                            total = total,
+                            ready = ready,
+                            joined = combined,
+                            prefs = prefs,
+                        ) { target ->
+                            var dest = target
+                            if (combined) {
+                                var i = 0
+                                while (i < tracks.lastIndex && dest >= durations.getValue(tracks[i].id)) {
+                                    dest -= durations.getValue(tracks[i].id)
+                                    i++
+                                }
+                                select(i, dest)
+                            } else {
+                                select(index, dest)
+                            }
+                        }
+                    }
+
+                    if (failed) {
+                        Spacer(Modifier.height(ParkGap.s))
+                        SourceRetry(source, prefs, problem, "媒体播放失败", original) { retry++ }
+                    } else if (!ready || buffering) {
+                        Spacer(Modifier.height(ParkGap.xs))
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(ParkGap.s))
+
+            // Subtitle Panel (occupies all remaining height)
+            VoiceSubtitlesPanel(
+                source = source,
+                prefs = prefs,
+                tracks = tracks,
+                activeIndex = index,
+                activeSubId = activeSubId,
+                cues = cues,
+                cachedCaptions = captions,
+                activeCues = activeCues,
+                joined = joined,
+                translating = translating,
+                captionError = captionError,
+                onSelectSubtitle = { idx ->
+                    if (idx != captionIndex) {
+                        captionIndex = idx
+                    }
+                },
+                onRetryCaption = { captionRetry++ },
+                onSeekTrack = { targetIdx, ms -> select(targetIdx, ms) },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
+        }
+    }
+}
+
+private fun ViewCompatInsetsCompat(decorView: View): Pair<Boolean, Boolean> {
+    val insets = androidx.core.view.ViewCompat.getRootWindowInsets(decorView)
+    return (insets?.isVisible(WindowInsetsCompat.Type.statusBars()) ?: true) to
+        (insets?.isVisible(WindowInsetsCompat.Type.navigationBars()) ?: true)
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun VoiceVideoStage(
+    player: ExoPlayer?,
+    prefs: ReaderPreferences,
+    title: String,
+    fullscreen: Boolean,
+    speed: Float,
+    loading: Boolean,
+    onControlsReady: (VideoControls) -> Unit,
+    onBack: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onRotate: () -> Unit,
+    onSpeed: (Float) -> Unit,
+    onEpisodes: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.activity() }
+    if (player == null || activity == null) {
+        Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+            if (loading) CircularProgressIndicator(color = Color.White)
+        }
+        return
+    }
+    val audio = remember(context) { context.getSystemService(android.media.AudioManager::class.java) }
+    val stream = android.media.AudioManager.STREAM_MUSIC
+    fun streamVolume() = audio.getStreamVolume(stream).toFloat() / audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+    var unmutedVolume by remember { mutableFloatStateOf(1f) }
+    fun changeVolume(level: Float) {
+        val max = audio.getStreamMaxVolume(stream)
+        runCatching { audio.setStreamVolume(stream, Math.round(level.coerceIn(0f, 1f) * max), 0) }
+    }
+    fun mute() {
+        val actual = streamVolume()
+        if (actual > 0) { unmutedVolume = actual; changeVolume(0f) } else changeVolume(unmutedVolume)
+    }
+    val scheme = MaterialTheme.colorScheme
+    val menuColors = remember(scheme) {
+        VideoMenuColors(
+            surface = scheme.surfaceContainerHigh.toArgb(),
+            textPrimary = scheme.onSurface.toArgb(),
+            textSecondary = scheme.onSurfaceVariant.toArgb(),
+            textHint = scheme.onSurfaceVariant.copy(alpha = 0.6f).toArgb(),
+            divider = scheme.outlineVariant.toArgb(),
+            accent = scheme.primary.toArgb(),
+            selection = scheme.secondaryContainer.toArgb(),
+            onSelection = scheme.onSecondaryContainer.toArgb(),
+        )
+    }
+    val fsCb by rememberUpdatedState(onToggleFullscreen)
+    val rotCb by rememberUpdatedState(onRotate)
+    val spdCb by rememberUpdatedState(onSpeed)
+    val epCb by rememberUpdatedState(onEpisodes)
+
+    key(player) {
+        AndroidView(
+            factory = { _ ->
+                val controls = VideoControls(
+                    activity, player,
+                    { prefs.tr(it) },
+                    { k, p -> prefs.tr(k, p) },
+                    { prefs.videoLongPressSpeed.toFloat() },
+                    { prefs.videoDoubleTapSeekSeconds * 1000L },
+                    menuColors,
+                ).apply {
+                    this.onFullscreen = { fsCb() }
+                    this.onRotate = { rotCb() }
+                    this.onSpeed = { spdCb(it) }
+                    this.onOpenEpisodesSheet = { epCb() }
+                    volume = ::streamVolume
+                    this.changeVolume = ::changeVolume
+                    this.mute = ::mute
+                    setTitle(title)
+                    setFullscreen(fullscreen)
+                    setSpeed(speed)
+                    setLoading(loading)
+                }
+                onControlsReady(controls)
+                controls.view
+            },
+            update = { pv ->
+                pv.controls?.apply {
+                    setColors(menuColors)
+                    setTitle(title)
+                    setFullscreen(fullscreen)
+                    setSpeed(speed)
+                    setLoading(loading)
+                }
+            },
+            onRelease = { pv ->
+                pv.controls?.release()
+                pv.player = null
+            },
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun VoiceSubtitlesPanel(
+    source: String,
+    prefs: ReaderPreferences,
+    tracks: List<VoiceTrack>,
+    activeIndex: Int,
+    activeSubId: String?,
+    cues: List<VoiceCue>?,
+    cachedCaptions: Map<String, List<VoiceCue>>,
+    activeCues: Set<Int>,
+    joined: Boolean,
+    translating: Boolean,
+    captionError: String?,
+    onSelectSubtitle: (Int) -> Unit,
+    onRetryCaption: () -> Unit,
+    onSeekTrack: (Int, Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeTrack = tracks[activeIndex]
+    if (activeSubId == null && !joined) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Text(
+                prefs.tr("暂无字幕"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+
+    var subMenu by remember { mutableStateOf(false) }
+    Column(modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = ParkGap.page, end = ParkGap.xs, top = ParkGap.xs, bottom = ParkGap.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                prefs.tr("字幕"),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            if (activeTrack.captions.size > 1) {
+                Box {
+                    IconButton(onClick = { subMenu = true }) {
+                        Icon(painterResource(R.drawable.video_captions), prefs.tr("字幕"))
+                    }
+                    DropdownMenu(expanded = subMenu, onDismissRequest = { subMenu = false }) {
+                        activeTrack.captions.forEachIndexed { idx, subId ->
+                            val cleanName = subId.substringAfterLast('/')
+                            DropdownMenuItem(
+                                text = { Text(cleanName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                trailingIcon = if (subId == activeSubId) {
+                                    { Icon(painterResource(R.drawable.check_action), null, Modifier.size(18.dp)) }
+                                } else null,
+                                onClick = { subMenu = false; onSelectSubtitle(idx) },
+                            )
+                        }
+                    }
+                }
             }
         }
-        key(track.id) {
-            VoiceTimeline(clock,prefix,total,ready) { target ->
-                var dest=target
-                if(combined){
-                    var i=0
-                    while(i<tracks.lastIndex && dest>=durations.getValue(tracks[i].id)){dest-=durations.getValue(tracks[i].id);i++}
-                    select(i,dest)
-                }else select(index,dest)
+
+        if (joined) {
+            val rows = remember(tracks, activeIndex, activeSubId, cues, cachedCaptions.size) {
+                buildList<JoinedSubtitleRow> {
+                    tracks.forEachIndexed { i, t ->
+                        add(JoinedSubtitleRow.Header(i, t))
+                        val list = if (i == activeIndex) cues.orEmpty() else cachedCaptions[t.captions.firstOrNull()].orEmpty()
+                        list.forEachIndexed { ci, cue ->
+                            add(JoinedSubtitleRow.Cue(i, t.id, ci, cue))
+                        }
+                    }
+                }
             }
-        }
-        if(captionError)Failure("加载失败",prefs::tr){captionRetry++}
-        else {
-            val currentCue by remember(track.id){derivedStateOf{voiceCueAt(cues,position)}}
-            val scroll=androidx.compose.foundation.lazy.rememberLazyListState()
-            val sections=if(joined)tracks.indices else index..index
-            fun lines(t:VoiceTrack)=if(t.id==track.id)cues else captions[t.captions.firstOrNull()].orEmpty()
-            val startRow=if(joined)(0 until index).sumOf{1+lines(tracks[it]).size}+1 else 0
-            LaunchedEffect(startRow,currentCue){if(currentCue>=0)scroll.animateScrollToItem(startRow+currentCue)}
-            LazyColumn(state=scroll){
-                for(i in sections){
-                    val t=tracks[i]
-                    if(joined)item{TextButton(onClick={select(i,0)}){Text(t.name)}}
-                    itemsIndexed(lines(t)){n,cue->
-                        TextButton(onClick={select(i,cue.startMs)}){ Text(cue.text,color=if(i==index && n==currentCue)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) }
+            val listState = rememberLazyListState()
+            val selectedRow = remember(rows, activeIndex, activeCues) {
+                val cueIdx = activeCues.firstOrNull()
+                if (cueIdx != null) {
+                    rows.indexOfFirst { it is JoinedSubtitleRow.Cue && it.trackIndex == activeIndex && it.cueIndex == cueIdx }
+                } else {
+                    rows.indexOfFirst { it is JoinedSubtitleRow.Header && it.trackIndex == activeIndex }
+                }
+            }
+            LaunchedEffect(selectedRow) {
+                if (selectedRow in rows.indices) {
+                    val viewport = listState.layoutInfo.viewportSize.height
+                    val offset = -(viewport * 0.3f).toInt()
+                    runCatching { listState.animateScrollToItem(selectedRow, offset) }
+                }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(bottom = ParkGap.xl),
+            ) {
+                itemsIndexed(rows, key = { _, row -> row.key }) { _, row ->
+                    val colors = MaterialTheme.colorScheme
+                    when (row) {
+                        is JoinedSubtitleRow.Header -> {
+                            val current = row.trackIndex == activeIndex
+                            val highlight = current && activeCues.isEmpty()
+                            Column {
+                                ListItem(
+                                    colors = ListItemDefaults.colors(
+                                        containerColor = if (highlight) colors.secondaryContainer else Color.Transparent,
+                                        headlineColor = if (highlight) colors.onSecondaryContainer else colors.onSurface,
+                                        leadingIconColor = if (current) colors.primary else colors.onSurfaceVariant,
+                                    ),
+                                    leadingContent = {
+                                        Icon(
+                                            painterResource(if (current) R.drawable.headphones_action else R.drawable.play_circle),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    headlineContent = {
+                                        RemoteText(
+                                            row.track.name,
+                                            translating,
+                                            prefs,
+                                            MaterialTheme.typography.titleSmall,
+                                            maxLines = 2,
+                                            cardTitle = true,
+                                            silentFailure = true,
+                                        )
+                                    },
+                                    modifier = Modifier.clickable { onSeekTrack(row.trackIndex, 0L) },
+                                )
+                                if (current && captionError != null) {
+                                    Box(Modifier.padding(horizontal = ParkGap.page, vertical = ParkGap.xs)) {
+                                        SourceReadFailure(source, captionError, prefs, onRetryCaption)
+                                    }
+                                } else if (current && activeSubId != null && cues == null) {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+                        is JoinedSubtitleRow.Cue -> {
+                            val highlight = row.trackIndex == activeIndex && row.cueIndex in activeCues
+                            ListItem(
+                                colors = ListItemDefaults.colors(
+                                    containerColor = if (highlight) colors.secondaryContainer else Color.Transparent,
+                                    headlineColor = if (highlight) colors.onSecondaryContainer else colors.onSurface,
+                                ),
+                                headlineContent = {
+                                    RemoteText(
+                                        row.cue.text,
+                                        translating,
+                                        prefs,
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        silentFailure = true,
+                                    )
+                                },
+                                modifier = Modifier.clickable { onSeekTrack(row.trackIndex, row.cue.startMs) },
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            when {
+                captionError != null -> Box(
+                    Modifier.fillMaxWidth().weight(1f).padding(ParkGap.page),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SourceReadFailure(source, captionError, prefs, onRetryCaption)
+                }
+                cues == null -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                cues.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text(
+                        prefs.tr("暂无字幕"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                else -> {
+                    val listState = rememberLazyListState()
+                    val firstActive = activeCues.firstOrNull()
+                    LaunchedEffect(activeSubId, firstActive) {
+                        if (firstActive != null && firstActive in cues.indices) {
+                            val viewport = listState.layoutInfo.viewportSize.height
+                            val offset = -(viewport * 0.3f).toInt()
+                            runCatching { listState.animateScrollToItem(firstActive, offset) }
+                        }
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentPadding = PaddingValues(bottom = ParkGap.xl),
+                    ) {
+                        itemsIndexed(cues, key = { idx, _ -> "$activeSubId:$idx" }) { idx, cue ->
+                            val highlight = idx in activeCues
+                            val colors = MaterialTheme.colorScheme
+                            ListItem(
+                                colors = ListItemDefaults.colors(
+                                    containerColor = if (highlight) colors.secondaryContainer else Color.Transparent,
+                                    headlineColor = if (highlight) colors.onSecondaryContainer else colors.onSurface,
+                                ),
+                                headlineContent = {
+                                    RemoteText(
+                                        cue.text,
+                                        translating,
+                                        prefs,
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        silentFailure = true,
+                                    )
+                                },
+                                modifier = Modifier.clickable { onSeekTrack(activeIndex, cue.startMs) },
+                            )
+                        }
                     }
                 }
             }

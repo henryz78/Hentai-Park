@@ -115,6 +115,10 @@ struct Player {
     next: Option<Box<dyn Fn()>>,
     pipeline: gst::Element,
     speed: Cell<f64>,
+    live: Cell<bool>,
+    paused: Cell<bool>,
+    boosted: Cell<bool>,
+    boost_label: gtk::Label,
     status: gtk::Label,
     clock: gtk::Label,
     seek: gtk::Scale,
@@ -135,7 +139,7 @@ struct Player {
 
 impl Player {
     fn save(&self) {
-        if matches!(self.origin, Origin::Recording(..)) {
+        if self.live.get() || matches!(self.origin, Origin::Recording(..)) {
             return;
         }
         if self.private.get() || self.route.borrow().is_none() || self.resume.get() != 0 {
@@ -177,6 +181,8 @@ impl Player {
     }
 
     fn release(&self) {
+        self.boosted.set(false);
+        self.boost_label.set_visible(false);
         self.save();
         if let (Some(a), Some(c)) = (&self.album, &self.captions) {
             a.cues.borrow_mut()[a.index.get()] = c.lines();
@@ -213,7 +219,7 @@ impl Player {
         let request = self.request.borrow().clone();
         let store = self.app.store.clone();
         let service = self.app.service.clone();
-        let private = self.app.incognito();
+        let private = self.live.get() || self.app.incognito();
         let key = self.key.clone();
         let origin = self.origin.clone();
         glib::spawn_future_local(async move {
@@ -324,7 +330,14 @@ impl Player {
         let Some(lines) = self.lines.borrow().clone() else {
             return;
         };
-        if let Some(pos) = self.pipeline.query_position::<gst::ClockTime>() {
+        if self.route.borrow().is_some() {
+            self.paused.set(!self.playing.get());
+        }
+        if let Some(pos) = self
+            .pipeline
+            .query_position::<gst::ClockTime>()
+            .filter(|_| !self.live.get())
+        {
             self.resume.set(pos.seconds());
         }
         self.release();
@@ -353,19 +366,30 @@ impl Player {
         };
         self.pipeline.set_property("uri", uri);
         self.route.replace(Some(route));
-        if self.pipeline.set_state(gst::State::Playing).is_err() {
+        let paused = self.paused.get();
+        if self
+            .pipeline
+            .set_state(if paused {
+                gst::State::Paused
+            } else {
+                gst::State::Playing
+            })
+            .is_err()
+        {
             self.fail("加载失败");
             return;
         }
-        self.playing.set(true);
+        self.playing.set(!paused);
         self.toggle.set_sensitive(true);
-        self.toggle.set_label(&self.app.tr("暂停"));
+        self.toggle
+            .set_label(&self.app.tr(if paused { "播放" } else { "暂停" }));
     }
 
     fn toggle(&self) {
         if self.route.borrow().is_none() {
             return;
         }
+        self.boost(false);
         let play = !self.playing.get();
         if self
             .pipeline
@@ -387,7 +411,61 @@ impl Player {
         }
     }
 
+    fn apply_rate(&self, value: f64) -> bool {
+        if self.live.get() {
+            return false;
+        }
+        self.pipeline
+            .query_position::<gst::ClockTime>()
+            .is_some_and(|start| {
+                self.pipeline
+                    .seek(
+                        value,
+                        gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+                        gst::SeekType::Set,
+                        start,
+                        gst::SeekType::None,
+                        gst::ClockTime::NONE,
+                    )
+                    .is_ok()
+            })
+    }
+
+    fn boost(&self, held: bool) {
+        if self.live.get() || self.boosted.get() == held {
+            return;
+        }
+        if held {
+            if !self.playing.get() || !self.apply_rate(2.) {
+                return;
+            }
+        } else {
+            self.apply_rate(self.speed.get());
+        }
+        self.boosted.set(held);
+        self.boost_label.set_visible(held);
+    }
+
+    fn skip(&self, delta: i64) {
+        if self.live.get() {
+            return;
+        }
+        if let (Some(pos), Some(end)) = (
+            self.pipeline.query_position::<gst::ClockTime>(),
+            self.pipeline.query_duration::<gst::ClockTime>(),
+        ) {
+            self.seek_to(
+                pos.seconds()
+                    .saturating_add_signed(delta)
+                    .min(end.seconds()),
+            );
+        }
+    }
+
     fn seek_to(&self, seconds: u64) -> bool {
+        if self.live.get() {
+            return false;
+        }
         self.pipeline
             .seek(
                 self.speed.get(),
@@ -446,6 +524,9 @@ impl Player {
         let seconds = position.seconds();
         if let Some(captions) = &self.captions {
             captions.tick(position.mseconds() as i64);
+        }
+        if self.live.get() {
+            return;
         }
         let duration = self
             .pipeline
@@ -565,6 +646,8 @@ pub(super) fn mount(
     let toggle = gtk::Button::with_label(&app.tr("播放"));
     let full = gtk::Button::with_label(&app.tr("全屏"));
     let retry = gtk::Button::with_label(&app.tr("重试"));
+    retry.set_visible(false);
+    toggle.set_sensitive(false);
     let seek = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
     seek.set_draw_value(false);
     seek.set_hexpand(true);
@@ -575,12 +658,22 @@ pub(super) fn mount(
     let volume = gtk::VolumeButton::new();
     volume.set_value(1.0);
     volume.set_tooltip_text(Some(&app.tr("音量")));
-    outer.append(&picture);
+    let stage = gtk::Overlay::new();
+    stage.set_child(Some(&picture));
+    stage.set_vexpand(true);
+    let boost_label = gtk::Label::builder()
+        .label("2×")
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Start)
+        .margin_top(12)
+        .can_target(false)
+        .visible(false)
+        .build();
+    boost_label.add_css_class("osd");
+    stage.add_overlay(&boost_label);
+    outer.append(&stage);
     let captions = (!subtitles.is_empty())
         .then(|| voice::Captions::install(window, outer, &app, &key, &origin, subtitles));
-    if matches!(origin, Origin::Online) {
-        live::install(window, outer, &app, &key, &title);
-    }
     outer.append(&status);
     let timeline = gtk::MenuButton::builder()
         .label(app.tr("字幕时间轴"))
@@ -598,6 +691,8 @@ pub(super) fn mount(
         line.append(&merge);
         let titles = a.tracks.iter().map(|t| t.1.as_str()).collect::<Vec<_>>();
         let picker = gtk::DropDown::from_strings(&titles);
+        picker.set_hexpand(true);
+        picker.set_tooltip_text(Some(&app.tr("当前曲目")));
         picker.set_selected(a.index.get() as u32);
         picker.connect_selected_notify(move |b| a.select(b.selected() as usize, None));
         line.append(&picker);
@@ -609,7 +704,12 @@ pub(super) fn mount(
     }
     controls.append(&volume);
     controls.append(&clock);
-    outer.append(&controls);
+    let control_strip = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .child(&controls)
+        .build();
+    outer.append(&control_strip);
     outer.append(&choice);
     let player = Rc::new(Player {
         app,
@@ -620,6 +720,10 @@ pub(super) fn mount(
         album,
         next,
         pipeline,
+        live: Cell::new(false),
+        paused: Cell::new(false),
+        boosted: Cell::new(false),
+        boost_label,
         speed: Cell::new(1.),
         status,
         clock,
@@ -651,19 +755,8 @@ pub(super) fn mount(
             if p.speed.get() == value {
                 return;
             }
-            let position = p.pipeline.query_position::<gst::ClockTime>();
-            if position.is_some_and(|start| {
-                p.pipeline
-                    .seek(
-                        value,
-                        gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
-                        gst::SeekType::Set,
-                        start,
-                        gst::SeekType::None,
-                        gst::ClockTime::NONE,
-                    )
-                    .is_ok()
-            }) {
+            p.boost(false);
+            if p.apply_rate(value) {
                 p.speed.set(value);
             } else {
                 select.set_selected(
@@ -773,10 +866,85 @@ pub(super) fn mount(
             fullscreen(&w);
         }
     });
+    picture.set_focusable(true);
+    let tap = gtk::GestureClick::new();
+    tap.set_button(1);
+    let weak = Rc::downgrade(&player);
+    let area = picture.downgrade();
+    tap.connect_pressed(move |_, count, x, _| {
+        let (Some(p), Some(area)) = (weak.upgrade(), area.upgrade()) else {
+            return;
+        };
+        area.grab_focus();
+        if count != 2 {
+            return;
+        }
+        let fraction = x / f64::from(area.width().max(1));
+        if fraction < 0.2 {
+            p.skip(-5);
+        } else if fraction > 0.8 {
+            p.skip(5);
+        } else {
+            p.toggle();
+        }
+    });
+    picture.add_controller(tap);
+    let hold = gtk::GestureLongPress::new();
+    hold.set_button(1);
+    let weak = Rc::downgrade(&player);
+    hold.connect_pressed(move |_, _, _| {
+        if let Some(p) = weak.upgrade() {
+            p.boost(true);
+        }
+    });
+    let weak = Rc::downgrade(&player);
+    hold.connect_end(move |_, _| {
+        if let Some(p) = weak.upgrade() {
+            p.boost(false);
+        }
+    });
+    let weak = Rc::downgrade(&player);
+    hold.connect_cancel(move |_, _| {
+        if let Some(p) = weak.upgrade() {
+            p.boost(false);
+        }
+    });
+    picture.add_controller(hold);
     let keys = gtk::EventControllerKey::new();
     let win = window.downgrade();
     let weak = Rc::downgrade(&player);
-    keys.connect_key_pressed(move |_, key, _, _| {
+    let last_volume = Cell::new(1.0);
+    let pressed = Rc::new(RefCell::new(std::collections::HashSet::new()));
+    let held = pressed.clone();
+    keys.connect_key_released(move |_, key, _, _| {
+        held.borrow_mut().remove(&key);
+    });
+    let held = pressed.clone();
+    let active = weak.clone();
+    let handler = window.connect_is_active_notify(move |w| {
+        held.borrow_mut().clear();
+        if let Some(p) = active.upgrade().filter(|_| !w.is_active()) {
+            p.boost(false);
+        }
+    });
+    let owner = window.downgrade();
+    let handler = RefCell::new(Some(handler));
+    keys.connect_key_pressed(move |_, key, _, flags| {
+        if flags.intersects(
+            gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SUPER_MASK
+                | gdk::ModifierType::SHIFT_MASK,
+        ) {
+            return glib::Propagation::Proceed;
+        }
+        if matches!(
+            key,
+            gdk::Key::k | gdk::Key::space | gdk::Key::f | gdk::Key::m | gdk::Key::Escape
+        ) && !pressed.borrow_mut().insert(key)
+        {
+            return glib::Propagation::Stop;
+        }
         let (Some(w), Some(p)) = (win.upgrade(), weak.upgrade()) else {
             return glib::Propagation::Proceed;
         };
@@ -785,13 +953,18 @@ pub(super) fn mount(
             gdk::Key::f => fullscreen(&w),
             gdk::Key::Escape if w.is_fullscreen() => w.unfullscreen(),
             gdk::Key::Escape => w.close(),
-            gdk::Key::Left | gdk::Key::Right => {
-                if let Some(pos) = p.pipeline.query_position::<gst::ClockTime>() {
-                    p.seek_to(if key == gdk::Key::Left {
-                        pos.seconds().saturating_sub(10)
-                    } else {
-                        pos.seconds() + 10
-                    });
+            gdk::Key::Left => p.skip(-10),
+            gdk::Key::Right => p.skip(10),
+            gdk::Key::Up | gdk::Key::Down => {
+                let delta = if key == gdk::Key::Up { 0.05 } else { -0.05 };
+                volume.set_value((volume.value() + delta).clamp(0., 1.));
+            }
+            gdk::Key::m => {
+                if volume.value() == 0. {
+                    volume.set_value(last_volume.get());
+                } else {
+                    last_volume.set(volume.value());
+                    volume.set_value(0.);
                 }
             }
             _ => return glib::Propagation::Proceed,
@@ -807,8 +980,36 @@ pub(super) fn mount(
         p.tick();
         glib::ControlFlow::Continue
     });
-    player.refresh();
+    if matches!(player.origin, Origin::Online) {
+        let weak = Rc::downgrade(&player);
+        seek.set_visible(false);
+        rate.set_visible(false);
+        live::install(
+            window,
+            outer,
+            &player.app,
+            &player.key,
+            &player.title,
+            move |live| {
+                let Some(p) = weak.upgrade().filter(|p| !p.closed.get()) else {
+                    return;
+                };
+                p.live.set(live);
+                p.seek.set_visible(!live);
+                rate.set_visible(!live);
+                if live {
+                    p.clock.set_text(&p.app.tr("直播"));
+                }
+                p.refresh();
+            },
+        );
+    } else {
+        player.refresh();
+    }
     outer.connect_unrealize(move |_| {
+        if let (Some(window), Some(id)) = (owner.upgrade(), handler.take()) {
+            window.disconnect(id);
+        }
         player.closed.set(true);
         player.release();
     });

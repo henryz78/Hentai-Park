@@ -137,10 +137,18 @@ internal enum class PageTranslation(val manual: Boolean, val original: Boolean) 
 }
 
 @Composable
-internal fun PageTranslationAction(prefs: ReaderPreferences, mode: PageTranslation, icon: Boolean, change: (PageTranslation) -> Unit) {
+internal fun PageTranslationAction(
+    prefs: ReaderPreferences,
+    mode: PageTranslation,
+    icon: Boolean,
+    tint: androidx.compose.ui.graphics.Color? = null,
+    change: (PageTranslation) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     val label = prefs.tr("内容翻译")
-    if (icon) IconButton(onClick = { open=true }) { Icon(painterResource(R.drawable.translate_action), label) }
+    val active = mode.enabled(prefs) && !mode.original
+    val resolvedTint = if (active) MaterialTheme.colorScheme.primary else tint ?: LocalContentColor.current
+    if (icon) IconButton(onClick = { open=true }) { Icon(painterResource(R.drawable.translate_action), label, tint = resolvedTint) }
     else TextButton(onClick = { open=true }) { Text(label) }
     if (open) PageTranslationSheet(prefs, mode, { open=false }, change)
 }
@@ -178,7 +186,8 @@ internal fun PageTranslationSheet(prefs: ReaderPreferences, mode: PageTranslatio
 
 @Composable
 internal fun RemoteText(original: String, active: Boolean, prefs: ReaderPreferences, style: TextStyle = LocalTextStyle.current,
-                        maxLines: Int = Int.MAX_VALUE, selectable:Boolean=false, cardTitle: Boolean = false, minLines: Int = 1, onOverflow: ((Boolean) -> Unit)? = null) {
+                        maxLines: Int = Int.MAX_VALUE, selectable:Boolean=false, cardTitle: Boolean = false, minLines: Int = 1,
+                        silentFailure: Boolean = false, onOverflow: ((Boolean) -> Unit)? = null) {
     val context = LocalContext.current
     val target = translationCode(prefs.copy.locale())
     var translated by remember(original, target, active) { mutableStateOf<String?>(null) }
@@ -192,7 +201,9 @@ internal fun RemoteText(original: String, active: Boolean, prefs: ReaderPreferen
         try { translated = translate(context, original, target) }
         catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
-            if (!cardTitle) failed = true
+            if (silentFailure || (round == 0 && !cardTitle)) {
+                // 自动翻译失败保留原文，不在每个段落下方刷屏重试按钮
+            } else if (!cardTitle) failed = true
             else if (round > 0 && feedback.lastRound != round) {
                 feedback.lastRound = round
                 val message = if (error is uniffi.park_ffi.SourceFailure.Limit)

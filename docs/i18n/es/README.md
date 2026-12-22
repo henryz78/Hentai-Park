@@ -18,7 +18,7 @@
 
 ## Descarga y plataformas
 
-- **Versión estable**: [v0.15.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.15.6)
+- **Versión estable**: [v0.18.0](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.18.0)
 - **Versión preliminar**: [v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
 
 HentaiPark nació como una aplicación exclusiva para teléfonos Android. **La versión para teléfonos Android sigue siendo la única que recomiendo para el uso diario.** Es la única cuya interfaz y manejo he probado y afinado en dispositivos reales. La versión para tabletas Android y todos los demás clientes siguen en fase de prototipo.
@@ -26,8 +26,8 @@ HentaiPark nació como una aplicación exclusiva para teléfonos Android. **La v
 - **Teléfonos y tabletas Android** admiten el APK para Android 7.0 o posterior. A la mayoría les corresponde `arm64-v8a`. La interfaz y los controles para tabletas siguen en pruebas.
 - **iPhone y iPad** requieren iOS o iPadOS 15 o posterior. Hay que firmar el IPA antes de instalarlo.
 - **Windows** ofrece instaladores y archivos ZIP portátiles para x64 y ARM64.
-- **macOS** tiene un cliente nativo en desarrollo. La versión publicada aún no incluye un paquete para macOS.
-- **Linux** [Compila e instala la versión preliminar nativa](../../linux/DEVELOPMENT.md) en Ubuntu 26.04 x86_64. Aún no hay un paquete publicado.
+- **macOS** 12 o posterior admite el ZIP universal para chips de Apple e Intel.
+- **Linux** En Ubuntu 26.04 x86_64 puedes descargar el paquete DEB de prueba o [compilarlo e instalarlo localmente](../../linux/DEVELOPMENT.md).
 - **Web** se puede [alojar en un servidor propio](../../../clients/web/DEPLOYMENT.md) para una persona. El acceso remoto requiere una credencial de la instancia. Se recomienda HTTPS. En una red privada de confianza también se puede usar HTTP. Los clientes no se sincronizan automáticamente.
 
 [Plataformas e instalación](PLATFORMS.md)

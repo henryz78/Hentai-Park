@@ -128,6 +128,7 @@ impl Sequence {
             visited: RefCell::default(),
             window: window.downgrade(),
             index: Cell::new(index),
+            clean: Cell::new(false),
         });
         cursor.display(index);
         window.present();
@@ -140,6 +141,7 @@ struct Cursor {
     visited: RefCell<HashSet<String>>,
     window: glib::WeakRef<gtk::ApplicationWindow>,
     index: Cell<usize>,
+    clean: Cell<bool>,
 }
 
 impl Cursor {
@@ -169,7 +171,12 @@ impl Cursor {
         // Removing the previous page releases its pipeline and cancels pending decoding.
         let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
         window.set_child(Some(&root));
-        window.set_title(Some(&frame.title));
+        let title = if self.clean.get() {
+            seq.app.tr("短视频")
+        } else {
+            frame.title.clone()
+        };
+        window.set_title(Some(&title));
         let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
         body.set_vexpand(true);
         root.append(&body);
@@ -200,7 +207,7 @@ impl Cursor {
                 None,
             );
         }
-        if entries.len() > 1 || more {
+        if seq.automatic || entries.len() > 1 || more {
             let nav = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             nav.set_halign(gtk::Align::Center);
             let prev = gtk::Button::with_label(&seq.app.tr(if seq.automatic {
@@ -226,6 +233,38 @@ impl Cursor {
                 entries.len()
             ))));
             nav.append(&next);
+            if seq.automatic {
+                let clean = gtk::ToggleButton::with_label(&seq.app.tr(if self.clean.get() {
+                    "带信息"
+                } else {
+                    "仅视频"
+                }));
+                clean.set_active(self.clean.get());
+                let cursor = self.clone();
+                let title = frame.title.clone();
+                let controls = [prev.clone(), next.clone()];
+                for button in &controls {
+                    button.set_visible(!self.clean.get());
+                }
+                clean.connect_toggled(move |button| {
+                    let hidden = button.is_active();
+                    cursor.clean.set(hidden);
+                    let app = &cursor.sequence.app;
+                    button.set_label(&app.tr(if hidden { "带信息" } else { "仅视频" }));
+                    for button in &controls {
+                        button.set_visible(!hidden);
+                    }
+                    if let Some(w) = cursor.window.upgrade() {
+                        let label = if hidden {
+                            app.tr("短视频")
+                        } else {
+                            title.clone()
+                        };
+                        w.set_title(Some(&label));
+                    }
+                });
+                nav.append(&clean);
+            }
             root.append(&nav);
             let cursor = self.clone();
             let wheel = gtk::EventControllerScroll::new(
@@ -246,7 +285,10 @@ impl Cursor {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let cursor = self.clone();
         let image = frame.image;
-        keys.connect_key_pressed(move |_, key, _, _| {
+        keys.connect_key_pressed(move |_, key, _, flags| {
+            if !flags.is_empty() {
+                return glib::Propagation::Proceed;
+            }
             match key {
                 gdk::Key::Page_Up | gdk::Key::Up => cursor.step(-1),
                 gdk::Key::Page_Down | gdk::Key::Down => cursor.step(1),

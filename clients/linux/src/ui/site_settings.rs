@@ -647,7 +647,11 @@ impl FavoritesFeed {
         self.loading.set(true);
         let page_num = self.next_page.get();
         let cursor = self.cursor.borrow().clone();
-        loading(&self.footer, &self.shell.app);
+        if self.total_shown.get() == 0 {
+            loading(&self.footer, &self.shell.app);
+        } else {
+            inline_loading(&self.footer, &self.shell.app);
+        }
 
         let mut args = json!({"page": page_num, "cursor": cursor});
         if let Some(f) = &self.folder {

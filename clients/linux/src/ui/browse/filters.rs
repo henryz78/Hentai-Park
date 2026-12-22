@@ -270,7 +270,7 @@ impl Editor {
                     continue;
                 }
             }
-            loading(&field, &c.shell.app);
+            inline_loading(&field, &c.shell.app);
             let (service, source, editor, option) = (
                 c.shell.app.service.clone(),
                 string(&c.manifest, "key"),

@@ -11,6 +11,9 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -41,6 +44,13 @@ internal object PlayerProfiles {
         val profiles = ProfileStore.getInstance()
         val inactive = profiles.allProfileNames.filter { temporary(it) && it !in active }
         for (name in inactive) {
+            // 先清理临时配置内的 Cookie 与 WebStorage，再删除配置（对齐 v0.15.6 WebVideoProfiles）
+            try {
+                profiles.getProfile(name)?.let { profile ->
+                    runCatching { profile.cookieManager.removeAllCookies(null) }
+                    runCatching { profile.webStorage.deleteAllData() }
+                }
+            } catch (_: Exception) {}
             // 部分 WebView 会延迟到进程退出才释放已载入的配置。
             try { profiles.deleteProfile(name) } catch (_: IllegalStateException) { continue }
         }
@@ -114,6 +124,7 @@ private const val pauseDocumentMedia = """
 internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferences, savedPosition: Double?, savedPaused: Boolean,
                       onPosition: (Double, Boolean) -> Unit, onFullscreen: (Boolean) -> Unit, onFailure: (String) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val appLocked = LocalAppLocked.current
     val active = remember(target) { AtomicBoolean(true) }
     DisposableEffect(target) {
         onDispose { synchronized(active) { active.set(false); target.close() } }
@@ -131,6 +142,7 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
     var document by remember(target) { mutableIntStateOf(0) }
     var backgroundDocument by remember(target) { mutableIntStateOf(-1) }
     var initialized by remember(target) { mutableStateOf(false) }
+    var loadProgress by remember(target) { mutableIntStateOf(0) }
     val context = LocalContext.current
     LaunchedEffect(browser, document, source, prefs.confirmed) {
         val view = browser ?: return@LaunchedEffect
@@ -168,10 +180,10 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
     BackHandler(enabled = fullscreenView != null) { exitFullscreen() }
     val visible by lifecycle.currentStateFlow.collectAsState()
     val positionCallback by rememberUpdatedState(onPosition)
-    LaunchedEffect(browser, document, visible.isAtLeast(Lifecycle.State.STARTED)) {
+    LaunchedEffect(browser, document, visible.isAtLeast(Lifecycle.State.STARTED), appLocked) {
         val view = browser ?: return@LaunchedEffect
         if (document == 0) return@LaunchedEffect
-        if (!visible.isAtLeast(Lifecycle.State.STARTED)) {
+        if (!visible.isAtLeast(Lifecycle.State.STARTED) || appLocked) {
             view.evaluateMediaScript(pauseDocumentMedia)
             backgroundDocument = document
             // 切后台保留当前文档。返回时由网页决定是否继续，重建文档才恢复快照。
@@ -211,8 +223,9 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
             delay(1000)
         }
     }
-    AndroidView(factory = { context ->
-        WebView(context).apply {
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+        AndroidView(factory = { context ->
+            WebView(context).apply {
             val view = this
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             try {
@@ -230,8 +243,24 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
                     javaScriptCanOpenWindowsAutomatically = false
                 }
                 WebViewCompat.getProfile(view).cookieManager.setAcceptThirdPartyCookies(view, false)
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    runCatching {
+                        WebViewCompat.addDocumentStartJavaScript(
+                            view,
+                            """
+                                document.addEventListener('visibilitychange', () => {
+                                  if (document.hidden) document.querySelectorAll('video,audio').forEach(m => m.pause());
+                                }, true);
+                            """.trimIndent(),
+                            setOf("*"),
+                        )
+                    }
+                }
                 setDownloadListener { _, _, _, _, _ -> }
                 webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        loadProgress = newProgress.coerceIn(0, 100)
+                    }
                     override fun onShowCustomView(customView: View, callback: CustomViewCallback) {
                         if (fullscreenView != null || !active.get()) {
                             callback.onCustomViewHidden()
@@ -285,6 +314,14 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
                     override fun onReceivedError(view: WebView, req: WebResourceRequest, error: WebResourceError) {
                         if (active.get() && req.isForMainFrame) onFailure("媒体播放失败")
                     }
+                    override fun onReceivedHttpError(view: WebView, req: WebResourceRequest, errorResponse: WebResourceResponse) {
+                        if (active.get() && req.isForMainFrame && errorResponse.statusCode >= 400) {
+                            val cfMitigated = errorResponse.responseHeaders?.entries?.any {
+                                it.key.equals("cf-mitigated", true) && it.value.contains("challenge", true)
+                            } == true
+                            if (!cfMitigated) onFailure("媒体播放失败")
+                        }
+                    }
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                         onFailure("媒体播放失败")
                         return true
@@ -305,15 +342,34 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
         browser = null
         profile?.let { PlayerProfiles.release(it, view.context.applicationContext) }
     }, modifier = Modifier.fillMaxSize())
-    fullscreenView?.let { customView ->
-        AndroidView(factory = { context ->
-            FrameLayout(context).apply {
-                setBackgroundColor(android.graphics.Color.BLACK)
-                addView(customView, FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-                ))
+        if (loadProgress in 0..99) {
+            if (loadProgress == 0) {
+                androidx.compose.material3.LinearProgressIndicator(
+                    modifier = Modifier
+                        .align(androidx.compose.ui.Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(3.dp),
+                )
+            } else {
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { loadProgress / 100f },
+                    modifier = Modifier
+                        .align(androidx.compose.ui.Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(3.dp),
+                )
             }
-        }, onRelease = { it.removeAllViews() }, modifier = Modifier.fillMaxSize())
+        }
+        fullscreenView?.let { customView ->
+            AndroidView(factory = { context ->
+                FrameLayout(context).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    addView(customView, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                    ))
+                }
+            }, onRelease = { it.removeAllViews() }, modifier = Modifier.fillMaxSize())
+        }
     }
 
 }

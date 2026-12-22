@@ -24,17 +24,18 @@ impl Tile {
         if self.started.replace(true) {
             return;
         }
-        loading(&self.status, &app);
+        inline_loading(&self.status, &app);
         let tile = self.clone();
         let index = self.position;
         let crop = app.pref_bool("readerCrop");
+        let filter = PageFilter::read(&app);
         self.scope.run(
             move |r| {
-                Pixels::decode(
+                Pixels::page(
                     images
                         .image(index, crop, false, r)
                         .map_err(|_| "加载失败")?,
-                    false,
+                    filter,
                 )
             },
             move |result| {
@@ -100,7 +101,7 @@ pub(super) fn show(
     }));
     let index_label = label(&format!("{} / {count}", start + 1));
     toolbar.append(&index_label);
-    content.append(&toolbar);
+
     let status = column(2);
     content.append(&status);
     let items = gtk::StringList::new(&[]);
@@ -148,7 +149,14 @@ pub(super) fn show(
         .child(&list)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
-    content.append(&scroll);
+    let chrome = super::mount_canvas(&content, &scroll, &toolbar);
+    let scroll_target = scroll.downgrade();
+    super::attach_taps(&scroll, &chrome, &app, 0, move |step| {
+        if let Some(view) = scroll_target.upgrade() {
+            let adj = view.vadjustment();
+            adj.set_value(adj.value() + f64::from(step) * adj.page_size() * 0.9);
+        }
+    });
     let weak_list = list.downgrade();
     let weak = scroll.downgrade();
     let entries = bound.clone();

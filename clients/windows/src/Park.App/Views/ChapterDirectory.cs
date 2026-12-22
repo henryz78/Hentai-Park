@@ -109,6 +109,8 @@ internal static class ChapterDirectory
                 else
                 {
                     if (action.SelectedIndex == 2) chosen = detail.EffectiveChapters.TakeWhile(ch => !ids.Contains(ch.Id)).ToList();
+                    // 先处理已排队的进度，避免迟到的写入覆盖本次标记。
+                    await AppHost.Instance.Library.FlushAsync();
                     await AppHost.Instance.Database.MarkChaptersReadAsync(detail.Item.Source, detail.Item.Id, chosen, action.SelectedIndex != 1);
                 }
                 await refresh();

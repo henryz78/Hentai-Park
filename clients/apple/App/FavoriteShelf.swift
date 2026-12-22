@@ -57,7 +57,7 @@ private extension View {
                         }
                     }
                 }
-            } else if message == nil { ProgressView() }
+            } else if message == nil { ParkPageLoading() }
             else { Button(tr("重试")) { revision += 1 } }
         }
         .disabled(busy)

@@ -14,14 +14,14 @@ import java.util.UUID
 internal fun exportReaderPage(context: Context, original: File, work: String, index: Int, share: Boolean): Intent? {
     val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(original.path, info)
-    val mime = info.outMimeType ?: throw IOException()
+    val mime = info.outMimeType ?: "image/png"
     val extension = when (mime) {
         "image/jpeg" -> "jpg"
         "image/png" -> "png"
         "image/webp" -> "webp"
         "image/gif" -> "gif"
         "image/avif" -> "avif"
-        else -> throw IOException()
+        else -> "png"
     }
     val stem = exportStem(work)
     val name = "hentaipark_${stem}_${index + 1}.$extension"

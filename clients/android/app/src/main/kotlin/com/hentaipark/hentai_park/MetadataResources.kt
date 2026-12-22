@@ -129,7 +129,7 @@ internal fun MetadataMagnets(source:String,id:String,prefs:ReaderPreferences,rea
         val list=rows
         when {
             error!=null -> SourceReadFailure(source,error!!,prefs){attempt++}
-            list==null -> CircularProgressIndicator()
+            list==null -> InlineLoading()
             list.isEmpty() -> Text(prefs.tr("暂无磁链资源"))
             else -> for(row in list) {
                 Text(row.name,style=MaterialTheme.typography.titleSmall)
@@ -247,32 +247,41 @@ internal fun MetadataPage(store:ProgressStore,prefs:ReaderPreferences,initialSou
     fun submit(word:String) { query=word;term=word.trim();id=null;results=null;error=null;attempt++ }
     val selected=id
     BackHandler(selected!=null && results!=null){id=null}
+    var hideMetadataBar by remember { mutableStateOf(false) }
+    val parentToolbar = LocalReaderToolbar.current
+    CompositionLocalProvider(LocalReaderToolbar provides { hide ->
+        hideMetadataBar = hide
+        parentToolbar?.invoke(hide)
+    }) {
     Column(Modifier.fillMaxSize()){
-        ParkSearchInput(query, { if (it.isEmpty()) submit("") else query = it },
-            prefs.tr("搜索作品资料"), Modifier.padding(horizontal = ParkGap.page, vertical = 4.dp)) { submit(query) }
-        Row(Modifier.padding(horizontal = ParkGap.page)) {
-            if (query.isEmpty() && selected != null) ParkTool(prefs.tr("清空"), R.drawable.close_action) { submit("") }
-            val options=sites.filter { r->r.optBoolean("metadataDetail") && (r.optString("key")==initialSource || r.optBoolean("metadataSearch")) &&
-                (r.optString("category")==category || category in r.optJSONArray("rankingCategories").strings())}
-            if(options.size>1) Box {
-                ParkMenuChip(prefs.tr("资料来源"), source != initialSource, { menu = true })
-                DropdownMenu(menu,{menu=false}) {for(row in options) DropdownMenuItem(text={Text(row.optString("name"))},onClick={
-                    menu=false
-                    val key=row.getString("key")
-                    if(key!=source){source=key;term=query.trim();id=initialId.takeIf {key==initialSource};results=null;attempt++}
-                })}
+        if (!hideMetadataBar) {
+            ParkSearchInput(query, { if (it.isEmpty()) submit("") else query = it },
+                prefs.tr("搜索作品资料"), Modifier.padding(horizontal = ParkGap.page, vertical = 4.dp)) { submit(query) }
+            Row(Modifier.padding(horizontal = ParkGap.page)) {
+                if (query.isEmpty() && selected != null) ParkTool(prefs.tr("清空"), R.drawable.close_action) { submit("") }
+                val options=sites.filter { r->r.optBoolean("metadataDetail") && (r.optString("key")==initialSource || r.optBoolean("metadataSearch")) &&
+                    (r.optString("category")==category || category in r.optJSONArray("rankingCategories").strings())}
+                if(options.size>1) Box {
+                    ParkMenuChip(prefs.tr("资料来源"), source != initialSource, { menu = true })
+                    DropdownMenu(menu,{menu=false}) {for(row in options) DropdownMenuItem(text={Text(row.optString("name"))},onClick={
+                        menu=false
+                        val key=row.getString("key")
+                        if(key!=source){source=key;term=query.trim();id=initialId.takeIf {key==initialSource};results=null;attempt++}
+                    })}
+                }
             }
         }
         when {
             setupError!=null->SourceReadFailure(source,setupError!!,prefs){baseAttempt++}
-            current==null->CircularProgressIndicator()
+            current==null->PageLoading()
             selected!=null->key(source,selected){OnlineDetail(store,source,selected,seed,true,current,if(source==initialSource)initialImages else images,prefs,sites,
                 metadataContext=origin.takeIf {source==initialSource && selected==initialId},openSite={menu=true},openRelated={})}
             error!=null->SourceReadFailure(source,error!!,prefs){attempt++}
-            term.isBlank()->Text(prefs.tr("搜索作品资料"))
-            results==null->CircularProgressIndicator()
-            results!!.isEmpty()->Text(prefs.tr("未找到作品资料"))
+            term.isBlank()->Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) { Text(prefs.tr("搜索作品资料")) }
+            results==null->PageLoading()
+            results!!.isEmpty()->Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) { Text(prefs.tr("未找到作品资料")) }
             else->LazyColumn {items(results.orEmpty()){row->TextButton(onClick={id=row.getString("id")}){Text(row.getString("code")+" · "+row.getString("title"))}}}
         }
+    }
     }
 }

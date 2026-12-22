@@ -369,6 +369,61 @@ impl TavernOutput for Output {
     }
 }
 
+async fn edit_message(shell: &Shell, original: &str) -> Option<String> {
+    let dialog = gtk::Window::builder()
+        .title(shell.tr("编辑消息"))
+        .transient_for(&shell.window)
+        .modal(true)
+        .destroy_with_parent(true)
+        .default_width(480)
+        .default_height(320)
+        .build();
+    let body = column(12);
+    margins(&body, 16);
+    let view = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .build();
+    let buffer = view.buffer();
+    buffer.set_text(original);
+    body.append(
+        &gtk::ScrolledWindow::builder()
+            .child(&view)
+            .vexpand(true)
+            .build(),
+    );
+    let controls = row(8);
+    controls.set_halign(gtk::Align::End);
+    let (tx, rx) = futures_channel::oneshot::channel();
+    let answer = Rc::new(RefCell::new(Some(tx)));
+    let save = answer.clone();
+    let weak = dialog.downgrade();
+    controls.append(&button(&shell.tr("取消"), move || {
+        if let Some(dialog) = weak.upgrade() {
+            dialog.close();
+        }
+    }));
+    controls.append(&button(&shell.tr("保存"), move || {
+        let text = buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), true)
+            .to_string();
+        if !text.trim().is_empty() {
+            if let Some(tx) = save.borrow_mut().take() {
+                let _ = tx.send(text);
+            }
+        }
+    }));
+    dialog.connect_hide(move |_| {
+        answer.borrow_mut().take();
+    });
+    body.append(&controls);
+    dialog.set_child(Some(&body));
+    dialog.present();
+    view.grab_focus();
+    let result = rx.await.ok();
+    dialog.close();
+    result
+}
+
 fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>) {
     let chat = match result {
         Ok(c) => c,
@@ -440,34 +495,51 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
         });
     });
     page.body.append(&save);
-    let session_actions = row(8);
-    let branch = gtk::Button::with_label(&shell.tr("从此处创建分支"));
-    let rollback = gtk::Button::with_label(&shell.tr("回滚上一条"));
-    session_actions.append(&branch);
-    session_actions.append(&rollback);
+    let picker = gtk::DropDown::from_strings(&[]);
+    picker.set_tooltip_text(Some(&shell.tr("消息操作")));
+    let snapshot = Rc::new(RefCell::new(Arc::new(Value::Null)));
+    let session_actions = column(8);
+    let selected_actions = row(8);
+    let generation = row(8);
+    session_actions.append(&picker);
+    session_actions.append(&selected_actions);
+    session_actions.append(&generation);
     page.body.append(&session_actions);
     let c = chat.clone();
     let h = history.clone();
+    let selected = picker.clone();
+    let loaded = snapshot.clone();
     page.scope.run(
         move |_| parse(&c.document().map_err(|_| "加载失败")?),
         move |result| {
             if let Ok(doc) = result {
-                messages(&h, &doc);
+                messages(&h, doc, &selected, &loaded);
             }
         },
     );
+    let branch = gtk::Button::with_label(&shell.tr("从此处创建分支"));
+    selected_actions.append(&branch);
     {
-        let (s, p, c) = (shell.clone(), page.clone(), chat.clone());
+        let (s, p, c, picker, snapshot) = (
+            shell.clone(),
+            page.clone(),
+            chat.clone(),
+            picker.clone(),
+            snapshot.clone(),
+        );
         branch.connect_clicked(move |_| {
-            let (s, p, c) = (s.clone(), p.clone(), c.clone());
-            p.scope.clone().run(
+            let (s, c) = (s.clone(), c.clone());
+            let index = picker.selected();
+            let expected = snapshot.borrow().clone();
+            p.scope.run(
                 move |_| {
                     let doc = parse(&c.document().map_err(|_| "加载失败")?)?;
-                    let index = rows(&doc["messages"])
-                        .len()
-                        .checked_sub(1)
-                        .ok_or("暂无可分支的消息")?;
-                    c.branch(index as u32).map_err(|_| "操作失败，请重试")
+                    if doc["messages"] != expected["messages"]
+                        || index as usize >= rows(&doc["messages"]).len()
+                    {
+                        return Err("暂无可分支的消息");
+                    }
+                    c.branch(index).map_err(|_| "操作失败，请重试")
                 },
                 move |result| match result {
                     Ok(next_chat) => {
@@ -479,32 +551,101 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
             );
         });
     }
-    {
-        let (s, p, c, h) = (shell.clone(), page.clone(), chat.clone(), history.clone());
-        rollback.connect_clicked(move |_| {
-            let (s, p, c, h) = (s.clone(), p.clone(), c.clone(), h.clone());
-            p.scope.clone().run(
-                move |_| {
-                    let doc = parse(&c.document().map_err(|_| "加载失败")?)?;
-                    let messages = rows(&doc["messages"]);
-                    let index = messages.len().checked_sub(1).ok_or("暂无可回滚的消息")?;
-                    let op = json!({"action":"truncate","index":index,"keep":false,"expected":messages[index]});
-                    parse(&c.change(op.to_string()).map_err(|_| "操作失败，请重试")?)
-                },
-                move |result| match result {
-                    Ok(doc) => messages(&h, &doc),
-                    Err(e) => s.toast(&s.tr(e)),
-                },
-            );
+    for (title, keep, edit) in [
+        ("编辑消息", None, true),
+        ("回滚到此处", Some(true), false),
+        ("删除", Some(false), false),
+        ("切换候选回复", None, false),
+    ] {
+        let action = gtk::Button::with_label(&shell.tr(title));
+        selected_actions.append(&action);
+        let (s, p, c, h, picker, snapshot) = (
+            shell.clone(),
+            page.clone(),
+            chat.clone(),
+            history.clone(),
+            picker.clone(),
+            snapshot.clone(),
+        );
+        let update = {
+            let (snapshot, action) = (snapshot.clone(), action.downgrade());
+            move |picker: &gtk::DropDown| {
+                let Some(action) = action.upgrade() else {
+                    return;
+                };
+                let index = picker.selected() as usize;
+                let doc = snapshot.borrow();
+                let count = rows(&doc["messages"]).len();
+                action.set_sensitive(
+                    index < count
+                        && match keep {
+                            Some(true) => index + 1 < count,
+                            Some(false) => true,
+                            None => {
+                                edit || !rows(&doc["alternatives"][index.to_string()]).is_empty()
+                            }
+                        },
+                );
+            }
+        };
+        update(&picker);
+        picker.connect_selected_notify(update);
+        let actions = session_actions.downgrade();
+        let send = send.clone();
+        action.connect_clicked(move |_| {
+            let Some(actions) = actions.upgrade() else { return; };
+            let index=picker.selected() as usize;
+            let expected=snapshot.borrow().clone();
+            let (s,p,c,h,picker,snapshot,actions,send)=(s.clone(),p.clone(),c.clone(),h.clone(),picker.clone(),snapshot.clone(),actions.clone(),send.clone());
+            let token=p.scope.token();
+            glib::spawn_future_local(async move {
+                let mut text=String::new();
+                if edit {
+                    let Some(value)=edit_message(&s, &string(&expected["messages"][index],"content")).await else {return;};
+                    text=value;
+                } else if let Some(retain)=keep {
+                    let dlg=gtk::AlertDialog::builder()
+                        .message(s.tr(if retain {"回滚到此处？"} else {"删除消息？"}))
+                        .detail(s.tr(if retain {"保留此条消息，删除后续消息。若要保留原对话，请选择从此处分支。"} else {"将删除此条及后续消息。"}))
+                        .buttons([s.tr("取消"),s.tr(if retain {"回滚"} else {"删除"})])
+                        .cancel_button(0).default_button(0).build();
+                    if dlg.choose_future(Some(&s.window)).await != Ok(1) {return;}
+                }
+                if !p.scope.current(&token) {return;}
+                actions.set_sensitive(false);
+                send.set_sensitive(false);
+                p.scope.run(move |_| {
+                    let doc=parse(&c.document().map_err(|_|"加载失败")?)?;
+                    if doc["messages"]!=expected["messages"] || doc["alternatives"]!=expected["alternatives"] {
+                        return Err("操作失败，请重试");
+                    }
+                    let op=if edit {
+                        json!({"action":"editMessage","index":index,"expected":doc["messages"][index],"text":text})
+                    } else if let Some(retain)=keep {
+                        json!({"action":"truncate","index":index,"keep":retain,"expected":doc["messages"][index]})
+                    } else { json!({"action":"alternative","index":index}) };
+                    parse(&c.change(op.to_string()).map_err(|_|"操作失败，请重试")?)
+                },move |result|{
+                    actions.set_sensitive(true);
+                    send.set_sensitive(true);
+                    match result {
+                        Ok(doc)=>{messages(&h,doc,&picker,&snapshot);if keep.is_none(){picker.set_selected(index as u32);}},
+                        Err(e)=>s.toast(&s.tr(e)),
+                    }
+                });
+            });
         });
     }
     let regenerate = gtk::Button::with_label(&shell.tr("重新生成"));
     let summary = gtk::Button::with_label(&shell.tr("生成会话摘要"));
-    session_actions.append(&regenerate);
-    session_actions.append(&summary);
+    let continuation = gtk::Button::with_label(&shell.tr("续写"));
+    generation.append(&regenerate);
+    generation.append(&continuation);
+    generation.append(&summary);
     for (trigger, mode) in [
         (send.clone(), "reply"),
         (regenerate, "regenerate"),
+        (continuation, "continuation"),
         (summary, "summary"),
     ] {
         let (shell, chat, page, base, model, key, input, state, config, history, send, actions) = (
@@ -519,9 +660,11 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
             config.clone(),
             history.clone(),
             send.clone(),
-            session_actions.clone(),
+            session_actions.downgrade(),
         );
+        let (picker, snapshot) = (picker.clone(), snapshot.clone());
         trigger.connect_clicked(move |_| {
+        let (picker,loaded)=(picker.clone(),snapshot.clone());
         let (endpoint, model, key, text) = (
             base.text().to_string(),
             model.text().to_string(),
@@ -545,7 +688,7 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
             send.clone(),
             shell.clone(),
         );
-        let actions=actions.clone();
+        let Some(actions)=actions.upgrade() else {return;};
         actions.set_sensitive(false);
         send.set_sensitive(false);
         input.set_editable(false);
@@ -620,7 +763,7 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
                         }));
                     }
                     Ok((doc, generated,None)) => {
-                        messages(&history, &doc);
+                        messages(&history, doc, &picker, &loaded);
                         if mode=="reply" && generated.is_ok(){input.set_text("");}
                         state.set_text(&generated.err().map(|e| s.tr(e)).unwrap_or_default());
                     }
@@ -632,8 +775,31 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
     }
 }
 
-fn messages(history: &gtk::Box, doc: &Value) {
+fn messages(
+    history: &gtk::Box,
+    doc: Value,
+    picker: &gtk::DropDown,
+    snapshot: &RefCell<Arc<Value>>,
+) {
     clear(history);
+    let doc = Arc::new(doc);
+    *snapshot.borrow_mut() = doc.clone();
+    let choices = gtk::StringList::new(&[]);
+    for (index, message) in rows(&doc["messages"]).iter().enumerate() {
+        let excerpt = string(message, "content")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(32)
+            .collect::<String>();
+        choices.append(&format!("{} · {}", index + 1, excerpt));
+    }
+    picker.set_model(Some(&choices));
+    if choices.n_items() > 0 {
+        picker.set_selected(choices.n_items() - 1);
+    }
+    picker.notify("selected");
     for message in rows(&doc["messages"]) {
         let user = message["role"] == "user";
         let block = column(6);

@@ -240,7 +240,7 @@ internal fun SubscriptionContent(store:ProgressStore,prefs:ReaderPreferences,tar
         }
         when {
             failure!=null -> Failure(failure!!,prefs::tr){attempt++}
-            needsQuery && query==null -> CircularProgressIndicator()
+            needsQuery && query==null -> PageLoading()
             else -> {
                 val entry=remember(selected){selected?.let(::JSONObject)}
                 SiteBrowser(store,prefs,source,entry?.getString("id") ?: value.takeIf { dimension=="work" },entry,

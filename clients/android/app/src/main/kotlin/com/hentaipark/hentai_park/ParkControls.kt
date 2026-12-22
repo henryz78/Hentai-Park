@@ -29,6 +29,21 @@ import androidx.compose.ui.unit.dp
 
 internal val LocalParkPreferences = staticCompositionLocalOf<ReaderPreferences> { error("Missing Park preferences") }
 
+// 仅用于有明确高度的页面或内容区，分页和缩略图保留局部进度。
+@Composable
+internal fun PageLoading() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(Modifier.size(36.dp), strokeWidth = 3.dp)
+    }
+}
+
+@Composable
+internal fun InlineLoading() {
+    Box(Modifier.fillMaxWidth().padding(vertical = ParkGap.m), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+    }
+}
+
 @Composable
 internal fun RowScope.ParkBarTitle(title: String, modifier: Modifier = Modifier) {
     Text(title, modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,

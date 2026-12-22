@@ -926,6 +926,12 @@ function GameSurface({ game, onClose }: { game: GameView; onClose: () => void })
   const image = useRef<HTMLImageElement | null>(null);
   const [frame, setFrame] = useState('');
   const [error, setError] = useState('');
+  const [full, setFull] = useState(false);
+  useEffect(() => {
+    const update = () => setFull(document.fullscreenElement?.classList.contains('game-surface') === true);
+    document.addEventListener('fullscreenchange', update);
+    return () => document.removeEventListener('fullscreenchange', update);
+  }, []);
   const [showPad, setShowPad] = useState(() => typeof matchMedia === 'function' && matchMedia('(any-pointer: coarse)').matches);
 
   useEffect(() => {
@@ -979,6 +985,19 @@ function GameSurface({ game, onClose }: { game: GameView; onClose: () => void })
     for (const k of held.current) input({ action: 'keyUp', key: k });
     held.current.clear();
   };
+
+  useEffect(() => {
+    const suspend = () => release();
+    window.addEventListener('blur', suspend);
+    window.addEventListener('hp:app-locked', suspend);
+    document.addEventListener('visibilitychange', suspend);
+    return () => {
+      window.removeEventListener('blur', suspend);
+      window.removeEventListener('hp:app-locked', suspend);
+      document.removeEventListener('visibilitychange', suspend);
+      suspend();
+    };
+  }, [game]);
 
   const key = (event: React.KeyboardEvent) => {
     event.preventDefault();
@@ -1038,6 +1057,7 @@ function GameSurface({ game, onClose }: { game: GameView; onClose: () => void })
 
   return (
     <section className="game-surface" aria-label={t('在线游戏画面')}>
+      <div className="game-canvas">
       {frame ? (
         <img
           ref={image}
@@ -1057,6 +1077,7 @@ function GameSurface({ game, onClose }: { game: GameView; onClose: () => void })
             input({ action: 'pointerDown', ...pointer(e) });
           }}
           onPointerUp={(e) => input({ action: 'pointerUp', ...pointer(e) })}
+          onPointerCancel={(e) => input({ action: 'pointerUp', ...pointer(e) })}
           onPointerMove={(e) => {
             if (performance.now() - lastPointer.current < 33) return;
             lastPointer.current = performance.now();
@@ -1127,7 +1148,17 @@ function GameSurface({ game, onClose }: { game: GameView; onClose: () => void })
         </div>
       ) : null}
 
+      </div>
       <div className="action-row" style={{ marginTop: 12 }}>
+        {document.fullscreenEnabled && <button type="button" className="chip" onClick={async event=>{
+          const surface=event.currentTarget.closest('.game-surface');
+          if(!surface)return;
+          release();
+          try {
+            if(document.fullscreenElement===surface)await document.exitFullscreen();
+            else await surface.requestFullscreen();
+          }catch{setError(t('全屏不可用'));}
+        }}>{t(full ? '退出全屏' : '全屏')}</button>}
         <button type="button" className="chip" aria-pressed={showPad} onClick={() => {
           release();
           setShowPad((value) => !value);

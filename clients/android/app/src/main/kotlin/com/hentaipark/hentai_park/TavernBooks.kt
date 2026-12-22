@@ -99,7 +99,7 @@ internal fun TavernBooks(store:ProgressStore,prefs:ReaderPreferences,linked:JSON
                         val options=sites
                         when {
                             siteError -> Failure("加载失败",prefs::tr){siteAttempt++}
-                            options==null -> CircularProgressIndicator()
+                            options==null -> PageLoading()
                             options.isEmpty() -> Text(prefs.tr("没有可用站点，请先启用或添加。"))
                             else -> LazyColumn {items(options){row->TextButton(onClick={
                                 prior=ArrayList(rows.orEmpty().map{it.id});source=row.getString("key");choose=false

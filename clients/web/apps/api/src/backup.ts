@@ -314,6 +314,33 @@ function upsert(db: DatabaseSync, descriptor: Table, row: Row) {
     db.prepare(`INSERT INTO ${descriptor.table}(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')}) ON CONFLICT(${descriptor.key.join(',')}) ${conflict}`).run(...columns.map(column => row[column]) as SQLInputValue[]);
 }
 export function exportBackup(db: DatabaseSync, include: string[] = defaults, privateSnapshots?:Record<string,Row>,sourceSettingsSnapshots?:Record<string,{settings:Row;updatedAt:string}>,connectionSecretSnapshots?:TavernConnectionSecretSnapshot[]): Row {
+    return buildBackup(db, include, undefined, privateSnapshots, sourceSettingsSnapshots, connectionSecretSnapshots);
+}
+
+// Use the ordinary Web backup envelope and field validators. Only read the
+// selected conversation and its required assets, never sibling sessions or secrets.
+export function exportConversation(db: DatabaseSync, assetId: string, id: string, version: number): Row {
+    db.exec('SAVEPOINT conversation_export');
+    try {
+        const current = db.prepare('SELECT settings_json,version FROM tavern_conversations WHERE asset_id=? AND conversation_id=?').get(assetId, id);
+        if (!current || current.version !== version) {
+            throw Object.assign(new Error('Conversation changed'), { statusCode: 409, code: 'CONFLICT' });
+        }
+        const settings = JSON.parse(String(tavernSettings(current.settings_json, 'settings_json')));
+        const assets = new Set<string>([assetId, ...settings.castIds ?? [], ...settings.worldbookIds ?? []]);
+        if (settings.speakerId) assets.add(settings.speakerId);
+        const payload = buildBackup(db, ['tavernAssets', 'tavernConversations'], { id, assets: [...assets] });
+        if ((payload.tavernAssets as Row[]).length !== assets.size) invalid('tavernAssets.reference');
+        if (Buffer.byteLength(JSON.stringify(payload)) > 128 * 1024 * 1024 - 4096) invalid('backup.size');
+        return payload;
+    } finally {
+        db.exec('RELEASE conversation_export');
+    }
+}
+
+function buildBackup(db: DatabaseSync, include: string[], conversation?: { id: string; assets: string[] },
+    privateSnapshots?: Record<string,Row>, sourceSettingsSnapshots?: Record<string,{settings:Row;updatedAt:string}>,
+    connectionSecretSnapshots?: TavernConnectionSecretSnapshot[]): Row {
     const selected = includes(include);
     if (selected.includes('tavernEdits') && db.prepare(
         'SELECT 1 FROM tavern_edits e LEFT JOIN tavern_assets a ON a.asset_id=e.asset_id WHERE a.asset_id IS NULL LIMIT 1',
@@ -351,7 +378,12 @@ export function exportBackup(db: DatabaseSync, include: string[] = defaults, pri
             continue;
         }
         const descriptor = tables[name]!;
-        const rows:Row[] = name==='accounts'&&privateSnapshots?Object.entries(privateSnapshots).map(([source,state])=>({source,account_json:JSON.stringify(state),updated_at:new Date().toISOString()})):name==='sourceSettings'&&sourceSettingsSnapshots?Object.entries(sourceSettingsSnapshots).map(([source,state])=>({source,settings_json:JSON.stringify(state.settings),updated_at:state.updatedAt})):db.prepare(`SELECT ${Object.keys(descriptor.fields).join(',')} FROM ${descriptor.table}`).all() as unknown as Row[];
+        const select = `SELECT ${Object.keys(descriptor.fields).join(',')} FROM ${descriptor.table}`;
+        const rows:Row[] = conversation && name === 'tavernAssets'
+            ? db.prepare(select + ' WHERE asset_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(conversation.assets))
+            : conversation && name === 'tavernConversations'
+            ? db.prepare(select + ' WHERE conversation_id=?').all(conversation.id)
+            : name==='accounts'&&privateSnapshots?Object.entries(privateSnapshots).map(([source,state])=>({source,account_json:JSON.stringify(state),updated_at:new Date().toISOString()})):name==='sourceSettings'&&sourceSettingsSnapshots?Object.entries(sourceSettingsSnapshots).map(([source,state])=>({source,settings_json:JSON.stringify(state.settings),updated_at:state.updatedAt})):db.prepare(select).all() as unknown as Row[];
         payload[name] = rows.filter(row => name !== 'settings' || !String(row.key).startsWith('__') && !sensitive.test(String(row.key))).filter(row => name !== 'eventReadStates' || !!db.prepare('SELECT 1 FROM subscription_events WHERE event_id=?').get(String(row.event_id))).map(row => {
             const result:Row = { ...row };
             if(name==='works' && result.category==='') result.category=portableCategory(String(result.source));

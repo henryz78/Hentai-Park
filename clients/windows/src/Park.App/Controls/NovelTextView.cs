@@ -81,6 +81,15 @@ internal sealed class NovelTextView : UserControl
         viewer.ViewChanged += (_, args) => { if (!args.IsIntermediate) SavePosition(); };
     }
 
+    internal bool TurnPage(int direction)
+    {
+        if (restoring || viewer.ViewportHeight <= 0) return true;
+        var next = Math.Clamp(viewer.VerticalOffset + direction * viewer.ViewportHeight * .9, 0, viewer.ScrollableHeight);
+        if (Math.Abs(next - viewer.VerticalOffset) < .5) return false;
+        viewer.ChangeView(null, next, null, true);
+        return true;
+    }
+
     internal bool Advance(double pixels)
     {
         if (restoring) return true;

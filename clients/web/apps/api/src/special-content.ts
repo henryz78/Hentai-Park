@@ -20,6 +20,7 @@ import {fromRandomAccessReaderPromise,RandomAccessReader} from 'yauzl';
 import {mkdtemp,open,rm,writeFile,type FileHandle} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {crc32} from 'node:zlib';
+import { exportConversation } from './backup.js';
 type Row=Record<string,unknown>;
 const LIMIT=12*1024*1024;
 const CHARX_LIMIT = 192 * 1024 * 1024;
@@ -303,6 +304,13 @@ export function registerSpecialRoutes(app:FastifyInstance,catalog:SourceCatalog,
  }const png=input.pngBase64?Buffer.from(contentText(input.pngBase64,LIMIT*2),'base64'):undefined,asset=parseTavernAsset(input,png);return library.save('local',contentText(input.workId??randomUUID(),512),{...asset,...(png?{originalPng:png.toString('base64')}:{})});});
  app.get('/api/v1/tavern/assets/:assetId/conversations',async r=>({items:library.conversations(contentText(p(r).assetId,128))}));
  app.post('/api/v1/tavern/assets/:assetId/conversations',async r=>library.saveConversation(contentText(p(r).assetId,128),body(r)));
+ app.post('/api/v1/tavern/assets/:assetId/conversations/:conversationId/export',async (r,reply)=>{
+  if(db.prepare("SELECT 1 FROM app_settings WHERE key='incognito' AND value_json='true'").get())throw contentError('INCOGNITO',403);
+  const version=body(r).version;
+  if(typeof version!=='number'||!Number.isSafeInteger(version))throw contentError('BAD_REQUEST',400);
+  reply.header('cache-control','private, no-store');
+  return exportConversation(db,contentText(p(r).assetId,128),contentText(p(r).conversationId,128),version);
+ });
  app.delete('/api/v1/tavern/assets/:assetId/conversations/:conversationId',async r=>{const input=body(r);return library.removeConversation(contentText(p(r).assetId,128),contentText(p(r).conversationId,128),input.version===undefined?undefined:Number(input.version));});
  function trackGeneration(r:FastifyRequest, raw:import('node:http').ServerResponse, connectionId:unknown){
   const owner=options.sessionId(r),owned=generations.get(owner)??new Set<AbortController>();

@@ -196,6 +196,7 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                 }
             }
             "阅读" -> {
+                val comic = prefs.comicOptions
                 SettingsGroup {
                     val directions = listOf("上下滚动（条漫）","左右翻页（从左到右）","左右翻页（日漫，从右到左）")
                     SettingChoice(prefs.tr("默认阅读模式"), prefs.readerMode, directions.mapIndexed { i, key -> i to prefs.tr(key) }.toMap(), !saving) {
@@ -203,6 +204,12 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                     }
                     SettingsDivider()
                     SettingChoice(prefs.tr("双页显示"), prefs.readerDual, mapOf("off" to prefs.tr("关闭"), "landscape" to prefs.tr("横屏时"), "always" to prefs.tr("总是")), !saving) { save { prefs.dualMode(it) } }
+                    SettingsDivider()
+                    SettingsSwitch(prefs.tr("点击屏幕边缘翻页"), comic.flag("tapToPage"), !saving) { save { comic.set("tapToPage", it) } }
+                    SettingsDivider()
+                    SettingsSwitch(prefs.tr("音量键翻页"), comic.flag("volumeKeyPaging"), !saving) { save { comic.set("volumeKeyPaging", it) } }
+                    SettingsDivider()
+                    SettingsSwitch(prefs.tr("阅读时保持屏幕常亮"), comic.flag("keepScreenOn"), !saving) { save { comic.set("keepScreenOn", it) } }
                     SettingsDivider()
                     SettingChoice(prefs.tr("预加载页数"), prefs.preloadPages, (0..10).associateWith(Int::toString), !saving) {
                         save { prefs.setComicPreload(it) }

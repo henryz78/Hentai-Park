@@ -192,7 +192,7 @@ export function KeepAliveView({
   }, [active]);
 
   return (
-    <div hidden={!active} aria-hidden={!active || undefined} style={active ? undefined : { display: 'none' }}>
+    <div className="root-page" hidden={!active} aria-hidden={!active || undefined} style={active ? undefined : { display: 'none' }}>
       {children}
     </div>
   );

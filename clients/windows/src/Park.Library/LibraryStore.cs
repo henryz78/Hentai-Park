@@ -37,6 +37,7 @@ public sealed record MigrationResult(bool Completed, bool KeptOriginalFavorite, 
 public sealed class LibraryStore
 {
     private readonly ParkDatabase _db;
+    private readonly Func<string, string?>? _sourceType;
     private readonly SemaphoreSlim _queueGate = new(1, 1);
     private readonly Queue<Func<CancellationToken, Task>> _pendingWrites = new();
 
@@ -45,10 +46,15 @@ public sealed class LibraryStore
 
     public ParkDatabase Database => _db;
 
-    public LibraryStore(ParkDatabase db)
+    public LibraryStore(ParkDatabase db, Func<string, string?>? sourceType = null)
     {
         _db = db;
+        _sourceType = sourceType;
     }
+
+    // 旧版快照可能没有类型。仅在缺失时查站点清单，保留作品自己声明的媒体类型。
+    private WorkItem ReadWork(string source, JsonObject item) =>
+        WorkItem.FromJson(source, item, item["mediaKind"] is null ? _sourceType?.Invoke(source) : null);
 
     public async Task FlushAsync(CancellationToken ct = default)
     {
@@ -262,7 +268,7 @@ public sealed class LibraryStore
 
                 var jsonStr = reader.GetString(2);
                 var obj = JsonNode.Parse(jsonStr) as JsonObject ?? [];
-                var work = WorkItem.FromJson(src, obj);
+                var work = ReadWork(src, obj);
                 long? favAt = reader.IsDBNull(3) ? null : reader.GetInt64(3);
 
                 var cats = new List<string>();
@@ -363,6 +369,23 @@ public sealed class LibraryStore
         CollectionChanged?.Invoke(LibraryCollection.Categories);
     }
 
+    // 时钟回拨或还原备份后，队首可能一直重放同一个过期时间。仅冲突时读取对应进度并重试一次。
+    private async Task SaveProgressAsync(ChapterKey key, long now, Func<ChapterProgress, long?> timestamp,
+        Func<long, Task> save, CancellationToken ct)
+    {
+        try
+        {
+            await save(now).ConfigureAwait(false);
+        }
+        catch (StorageException.Conflict)
+        {
+            var saved = await _db.Progress.ReadAsync(key, ct).ConfigureAwait(false);
+            if (saved is null || timestamp(saved) is not long previous || previous < now || previous == long.MaxValue)
+                throw;
+            await save(previous + 1).ConfigureAwait(false);
+        }
+    }
+
     public async Task RecordReadingProgressAsync(
         WorkItem item,
         string chapterId,
@@ -378,7 +401,10 @@ public sealed class LibraryStore
         await EnqueueWriteAsync(async token =>
         {
             await _db.WriteTransactionAsync((conn, tx) => UpsertWorkSnapshotAsync(conn,tx,item,token),token).ConfigureAwait(false);
-            await _db.Progress.TurnPageAsync(new PageTurn(new ChapterKey(item.Source,item.Id,chapterId),chapterId,chapterTitle,lastPage,pageCount,now),token).ConfigureAwait(false);
+            var key = new ChapterKey(item.Source, item.Id, chapterId);
+            await SaveProgressAsync(key, now, p => p.PageUpdatedMs,
+                time => _db.Progress.TurnPageAsync(
+                    new PageTurn(key, chapterId, chapterTitle, lastPage, pageCount, time), token), token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
         WorkChanged?.Invoke(item.Uid);
@@ -405,7 +431,13 @@ public sealed class LibraryStore
         {
             if (!settings.MaySavePlayback(scope)) return;
             await _db.WriteTransactionAsync((conn, tx) => UpsertWorkSnapshotAsync(conn,tx,item,token),token).ConfigureAwait(false);
-            await _db.Progress.SavePositionAsync(new MediaPosition(new ChapterKey(item.Source,item.Id,chapterId),chapterTitle,Math.Max(0,positionSeconds),durationSeconds>0 ? durationSeconds : null,now),token).ConfigureAwait(false);
+            var key = new ChapterKey(item.Source, item.Id, chapterId);
+            var position = new MediaPosition(key, chapterTitle, Math.Max(0, positionSeconds),
+                durationSeconds > 0 ? durationSeconds : null, now);
+            await SaveProgressAsync(key, now, p => p.PositionUpdatedMs,
+                time => settings.MaySavePlayback(scope)
+                    ? _db.Progress.SavePositionAsync(position with { UpdatedMs = time }, token)
+                    : Task.CompletedTask, token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
         WorkChanged?.Invoke(item.Uid);
@@ -557,7 +589,7 @@ public sealed class LibraryStore
                 var obj = JsonNode.Parse(r.GetString(8)) as JsonObject ?? [];
                 obj["id"] = r.GetString(1);
                 list.Add(new HistoryEntry(
-                    WorkItem.FromJson(src, obj),
+                    ReadWork(src, obj),
                     r.GetInt64(2),
                     r.IsDBNull(3) ? null : r.GetString(3),
                     r.IsDBNull(4) ? null : r.GetString(4),
@@ -725,7 +757,12 @@ public sealed class LibraryStore
             ON CONFLICT(source, id) DO UPDATE SET
                 title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE works.title END,
                 cover = CASE WHEN excluded.cover <> '' THEN excluded.cover ELSE works.cover END,
-                json = excluded.json;
+                json = CASE
+                    WHEN json_extract(excluded.json, '$.mediaKind') IS NOT NULL THEN excluded.json
+                    WHEN NOT json_valid(works.json) THEN excluded.json
+                    WHEN json_type(works.json, '$.mediaKind') = 'text'
+                        THEN json_set(excluded.json, '$.mediaKind', json_extract(works.json, '$.mediaKind'))
+                    ELSE excluded.json END;
             """;
         cmd.Parameters.AddWithValue("$src", item.Source);
         cmd.Parameters.AddWithValue("$id", item.Id);

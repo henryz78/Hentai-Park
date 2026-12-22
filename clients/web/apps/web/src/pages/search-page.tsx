@@ -1,7 +1,7 @@
 // 从地址栏恢复搜索条件，分别处理分组与混合分页。人工验证完成后只更新失败来源。
 import { useResultFilters } from '../result-filters.js';
 import { useContext, useEffect, useRef, useState } from 'react';
-import { Button, StatusMessage } from '@hentai-park/design-system';
+import { AdaptiveSheet, Button, StatusMessage } from '@hentai-park/design-system';
 import type { WorkTag } from '@hentai-park/domain-model';
 import {
   // 仅展示协议允许的错误码，未知异常不复制异常正文。
@@ -24,7 +24,6 @@ import {
 import { SourceCatalog, SourceNames, navigateClick, searchSelectionQuery } from '../app/app-context.js';
 import { ContentShelf, categoryLabels } from '../browse-ui.js';
 import { CoverImage } from '../cover-image.js';
-import { FilePicker } from '../file-picker.js';
 import { t } from '../i18n.js';
 import { useSharedState } from '../native.js';
 import { PageHeader, StateView, errorMessage, useAsync } from '../page-ui.js';
@@ -77,17 +76,13 @@ async function normalizeSearchImage(file: File, signal: AbortSignal) {
   }
 }
 
-function classifyReverseGroup(sourceKey: string, manifest?: Record<string, unknown>): 'anime' | 'manga' | 'illust' | 'general' {
-  const id = (sourceKey + ' ' + String(manifest?.name ?? '')).toLowerCase();
-  if (/trace|anime|whatanime/.test(id)) return 'anime';
-  if (/eh|e-hentai|nhentai|hitomi|manga|comic|ascii2d/.test(id)) return 'manga';
-  if (/saucenao|iqdb|danbooru|pixiv|illust/.test(id)) return 'illust';
-  return 'general';
-}
+const reverseGroups = [['general', '通用'], ['gallery', '本子'], ['anime', '里番'], ['jav', 'JAV']] as const;
 
 export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) {
   const sourceNames = useContext(SourceNames);
   const services = useAsync(() => allPages(api.sources), []);
+  const picker = useRef<HTMLInputElement>(null);
+  const [serviceInfo, setServiceInfo] = useState<{name: string; note: string}>();
   const [source, setSource] = useState(
     new URLSearchParams(window.location.search).get('mode') === 'reverse'
       ? new URLSearchParams(window.location.search).get('source') ?? ''
@@ -99,13 +94,13 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [items, setItems] = useState<ReverseMatch[]>([]);
-  const [cursor, setCursor] = useState<string | null>();
+  const [activeService, setActiveService] = useState<string>();
   const [error, setError] = useState('');
   const [lightbox, setLightbox] = useState<{ items: LightboxMediaItem[]; index: number; title: string }>();
   const controller = useRef<AbortController | undefined>(undefined);
   const generation = useRef(0);
   const [chosenSources, setChosenSources] = useState<string[]>([]);
-  const cursors = useRef(new Map<string, string | null>());
+  const [cursors, setCursors] = useState(new Map<string, string | null>());
 
   const available = (services.data ?? []).filter(
     (item) => item.installed !== false && item.enabled && (item.manifest?.capabilities as Record<string, boolean> | undefined)?.reverseSearch === true,
@@ -135,14 +130,24 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
     return () => URL.revokeObjectURL(url);
   }, [file]);
 
-  const acceptPreparedFile = async (next: File) => {
+  const selected = available.map(item => item.source).filter(key => chosenSources.includes(key) || key === source);
+  const resultServices = available.filter(item => cursors.get(item.source) || items.some(row => row.source === item.source));
+  const currentService = resultServices.find(item => item.source === activeService)?.source ?? resultServices[0]?.source;
+
+  const resetResults = () => {
     cancel();
-    const id = generation.current;
+    setCursors(new Map());
     setItems([]);
-    setCursor(undefined);
+    setActiveService(undefined);
     setError('');
     setMessage('');
-    setFile(undefined);
+    setLightbox(undefined);
+  };
+
+  const acceptPreparedFile = async (next: File) => {
+    const id = ++generation.current;
+    controller.current?.abort();
+    setBusy(false);
     if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(next.type)) {
       setError(t('请选择PNG、JPEG、WebP或GIF图片'));
       return;
@@ -151,33 +156,39 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
       const bitmap = await createImageBitmap(next);
       bitmap.close();
       if (id !== generation.current) return;
+      resetResults();
       setFile(next);
-      setMessage(t('图片已准备，选择服务后点击搜索才会上传。'));
     } catch {
       if (id === generation.current) setError(t('浏览器无法处理图片'));
     }
   };
 
-  const openCropFor = (next: File) => {
-    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(next.type)) {
-      setError(t('请选择PNG、JPEG、WebP或GIF图片'));
-      return;
-    }
-    setRawCropFile(next);
+  const paste = async () => {
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(type => type.startsWith('image/'));
+        if (type) {
+          await acceptPreparedFile(new File([await item.getType(type)], 'clipboard', {type}));
+          return;
+        }
+      }
+    } catch { /* Browsers may restrict clipboard access. */ }
+    setError(t('剪贴板没有可粘贴的图片'));
   };
 
-  const selectGroup = (group: 'all' | 'illust' | 'manga' | 'anime' | 'general') => {
-    cancel();
-    const matched =
-      group === 'all'
-        ? available.map((item) => item.source)
-        : available.filter((item) => classifyReverseGroup(item.source, item.manifest) === group).map((item) => item.source);
+  const selectGroup = (keys: string[]) => {
+    resetResults();
     setSource('');
-    setChosenSources(matched);
+    setChosenSources(keys.every(key => selected.includes(key))
+      ? selected.filter(key => !keys.includes(key)) : [...new Set([...selected, ...keys])]);
   };
+
+  const selectButton = (keys: string[]) => <button className="reverse-toggle" disabled={busy}
+    onClick={() => selectGroup(keys)}>{t(keys.every(key => selected.includes(key)) ? '取消全选' : '全选')}</button>;
 
   const submit = async (more = false) => {
-    if (!more && (!file || (!source && !chosenSources.length))) return;
+    const cursor = currentService && cursors.get(currentService);
+    if (more ? !cursor : (!file || !selected.length)) return;
     cancel();
     const id = ++generation.current;
     const abort = new AbortController();
@@ -187,18 +198,18 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
     setMessage(t('正在处理本次反搜…'));
     if (!more) {
       setItems([]);
-      setCursor(undefined);
+      setActiveService(undefined);
+      setCursors(new Map());
     }
     try {
-      const selected = chosenSources.length ? chosenSources : source ? [source] : [];
       const contentBase64 = more ? '' : await normalizeSearchImage(file!, abort.signal);
-      if (!more) cursors.current.clear();
-      const pending = more ? selected.filter((key) => cursors.current.get(key)) : selected;
+      const next = more ? new Map(cursors) : new Map<string, string | null>();
+      const pending = more ? [currentService!] : selected;
       const settled = await Promise.allSettled(
         pending.map(async (src) => ({
           source: src,
           result: await api.reverseSearch(
-            more ? { cursor: cursors.current.get(src)! } : { source: src, contentBase64, mimeType: 'image/png' },
+            more ? { cursor: cursor! } : { source: src, contentBase64, mimeType: 'image/png' },
             abort.signal,
           ),
         })),
@@ -209,13 +220,13 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
       for (const [index, result] of settled.entries()) {
         if (result.status === 'fulfilled') {
           fresh.push(...result.value.result.items);
-          cursors.current.set(result.value.source, result.value.result.page.nextCursor);
+          next.set(result.value.source, result.value.result.page.nextCursor);
         } else {
           failures.push(pending[index] + ': ' + errorMessage(result.reason));
         }
       }
       setItems((value) => (more ? [...value, ...fresh] : fresh));
-      setCursor([...cursors.current.values()].some(Boolean) ? 'multiple' : null);
+      setCursors(next);
       setError(failures.join(' · '));
       setMessage(fresh.length ? t('已返回出处候选，请核对原站信息。') : t('该服务没有找到匹配候选。'));
     } catch (reason) {
@@ -246,100 +257,74 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
       onDrop={(event) => {
         event.preventDefault();
         const next = event.dataTransfer.files[0];
-        if (next) openCropFor(next);
+        if (next) void acceptPreparedFile(next);
       }}
       onPaste={(event) => {
         const next = Array.from(event.clipboardData.files).find((item) => item.type.startsWith('image/'));
         if (next) {
           event.preventDefault();
-          openCropFor(next);
+          void acceptPreparedFile(next);
         }
       }}
     >
-      <p>{t('候选只用于核对出处，可拖拽或粘贴图片，裁剪主体后再上传检索。')}</p>
-      <p>{t('点击搜索后，图片会经本实例上传至所选服务。请勿上传私人或敏感图片。')}</p>
-
-      {available.length > 1 ? (
-        <div className="action-row" style={{ flexBasis: '100%', margin: 0 }}>
-          {(
-            [
-              ['all', '全部引擎'],
-              ['illust', '二次元插画'],
-              ['manga', '漫画本子'],
-              ['anime', '番剧动画'],
-              ['general', '通用引擎'],
-            ] as const
-          ).map(([group, label]) => (
-            <button key={group} type="button" className="chip" disabled={busy} onClick={() => selectGroup(group)}>
-              {t(label)}
-            </button>
-          ))}
-        </div>
-      ) : null}
-
-      <div className="multi-pill-group" style={{ flexBasis: '100%' }}>
-        {available.map((item) => {
-          const checked = chosenSources.includes(item.source) || (!chosenSources.length && source === item.source);
-          return (
-            <button
-              key={item.source}
-              type="button"
-              className={`chip ${checked ? 'active' : ''}`}
-              aria-pressed={checked}
-              disabled={busy}
-              onClick={() => {
-                cancel();
-                setSource('');
-                setChosenSources((prev) => {
-                  const seed = prev.length ? prev : source ? [source] : [];
-                  return seed.includes(item.source) ? seed.filter((x) => x !== item.source) : [...seed, item.source];
-                });
-              }}
-            >
-              {String(item.manifest?.name ?? item.source)}
-            </button>
-          );
+      <header>
+        <h2>{t('寻找图片出处')}</h2>
+        <p>{t('从截图或插画查找出处，再用作品名或番号搜索资源')}</p>
+      </header>
+      <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp,image/gif"
+        onChange={event => {
+          const next = event.target.files?.[0];
+          if (next) void acceptPreparedFile(next);
+          event.target.value = '';
+        }} />
+      <button className="reverse-picker" aria-label={t('选择图片')} onClick={() => picker.current?.click()}>
+        {preview ? <img className="reverse-preview" src={preview} alt={t('本次反搜图片预览')} /> : <>
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/>
+            <path d="m4 18 5-5 3 3 4-5 5 6" strokeLinejoin="round"/>
+          </svg>
+          <strong>{t('选择图片')}</strong>
+          <small>{t('支持截图、插画和照片')}</small>
+        </>}
+      </button>
+      <div className="reverse-tools">
+        <button className="reverse-toggle" onClick={() => void paste()}>{t('粘贴图片')}</button>
+        {file && <>
+          <button className="reverse-toggle" onClick={() => setRawCropFile(file)}>{t('裁剪图片')}</button>
+          <button className="reverse-toggle" onClick={() => {resetResults(); setFile(undefined);}}>{t('移除图片')}</button>
+        </>}
+        <ReverseHistory file={file} source={selected[0]} onLoadFile={(f) => void acceptPreparedFile(f)} />
+      </div>
+      {available.length > 0 && <>
+        <div className="reverse-heading"><h3>{t('选择服务（可多选）')}</h3>{selectButton(available.map(item => item.source))}</div>
+        {reverseGroups.map(([group, label]) => {
+          const members = available.filter(item => {
+            const category = item.manifest?.reverseSearchCategory;
+            return (reverseGroups.some(([key]) => key === category) ? category : 'general') === group;
+          });
+          if (!members.length) return null;
+          return <section className="reverse-group" key={group}>
+            <div className="reverse-heading"><h4>{t(label)}</h4>{selectButton(members.map(item => item.source))}</div>
+            <div className="reverse-engines">{members.map(({source: key, manifest}) => {
+              const checked = selected.includes(key);
+              const name = String(manifest?.name ?? key);
+              const note = [typeof manifest?.description === 'string' && manifest.description,
+                (manifest?.network as {vpnHint?: boolean})?.vpnHint && t('在中国大陆访问可能需要 VPN 或代理')].filter(Boolean).join(' · ');
+              return <button key={key} aria-pressed={checked} title={note || undefined} disabled={busy}
+                onContextMenu={event => {if (note) {event.preventDefault(); setServiceInfo({name, note});}}}
+                onClick={() => selectGroup([key])}>
+                <span aria-hidden="true">{checked ? '✓' : ''}</span>{name}
+              </button>;
+            })}</div>
+          </section>;
         })}
-      </div>
-
-      <div className="action-row" style={{ flexBasis: '100%', margin: 0 }}>
-        <FilePicker
-          label={t('选择图片')}
-          id="reverse-search-file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          onChange={(event) => {
-            const next = event.target.files?.[0];
-            if (next) openCropFor(next);
-            event.target.value = '';
-          }}
-        />
-        {file ? (
-          <button type="button" className="chip" onClick={() => setRawCropFile(file)}>
-            {t('重新裁剪')}
-          </button>
-        ) : null}
-        <button
-          className="primary-link"
-          disabled={busy || !file || (!source && !chosenSources.length)}
-          onClick={() => void submit()}
-        >
-          {t('搜索图片')}
-        </button>
-        {busy ? (
-          <button
-            className="chip"
-            onClick={() => {
-              cancel();
-              setMessage(t('本次反搜已取消，可重新提交。'));
-            }}
-          >
-            {t('取消反搜')}
-          </button>
-        ) : null}
-      </div>
-
-      {preview ? <img className="reverse-preview" src={preview} alt={t('本次反搜图片预览')} /> : null}
-      <ReverseHistory file={file} source={source || chosenSources[0]} onLoadFile={(f) => void acceptPreparedFile(f)} />
+        <p>{t('点击搜索后，图片会经本实例上传至所选服务。请勿上传私人或敏感图片。')}</p>
+        {busy ? <button onClick={() => {cancel(); setMessage(t('本次反搜已取消，可重新提交。'));}}>{t('取消反搜')}</button>
+          : <button className="primary-link" disabled={!file || !selected.length} onClick={() => void submit()}>{t('开始反搜')}</button>}
+      </>}
+      {serviceInfo && <AdaptiveSheet open title={serviceInfo.name} closeLabel={t('关闭')} onClose={() => setServiceInfo(undefined)}>
+        <p>{serviceInfo.note}</p>
+      </AdaptiveSheet>}
 
       <ImageCropModal
         file={rawCropFile}
@@ -358,6 +343,7 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
       ) : !services.loading && !available.length ? (
         <StatusMessage title={t('暂无可用反搜服务')}>
           {t('请先在站点管理中安装并启用支持图片反搜的服务。')}
+          <a href="/sites" onClick={event => navigateClick(event, navigate, '/sites')}>{t('站点管理')}</a>
         </StatusMessage>
       ) : null}
       {message ? <p role="status">{message}</p> : null}
@@ -367,9 +353,15 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
         </StatusMessage>
       ) : null}
 
-      {items.length ? (
+      {currentService ? (
         <div className="reverse-results">
-          {items.map((item, index) => {
+          {resultServices.length > 1 && <div className="reverse-engines">
+            {resultServices.map(({source, manifest}) => <button key={source} disabled={busy}
+              aria-pressed={currentService === source} onClick={() => setActiveService(source)}>
+              {String(manifest?.name ?? sourceNames[source] ?? source)}
+            </button>)}
+          </div>}
+          {items.filter(item => item.source === currentService).map((item, index) => {
             const href = item.keyword ? '/search?q=' + encodeURIComponent(item.keyword) + '&scope=all' : undefined;
             const original = safeUrl(item.url);
             return (
@@ -450,7 +442,7 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
           })}
         </div>
       ) : null}
-      {cursor ? (
+      {currentService && cursors.get(currentService) ? (
         <button className="chip" disabled={busy} onClick={() => void submit(true)}>
           {t('查看全部结果')}
         </button>

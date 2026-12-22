@@ -12,7 +12,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.combinedClickable
@@ -69,6 +70,54 @@ private data class DetailTag(val name: String, val keyword: String, val filters:
                              val url: String? = null, val count: Int? = null, val author: Boolean = false, val searchTerm: String? = null)
 
 @Composable
+private fun DetailActionTag(
+    tag: DetailTag, source: String, translationOverride: Boolean?, prefs: ReaderPreferences,
+    selecting: Boolean, selected: List<String>, detail: JSONObject,
+    onSelection: (List<String>) -> Unit, navigate: (JSONObject) -> Unit, showMenu: () -> Unit,
+) {
+    val displayed = translatedTagName(source, tag.name, tag.namespace,
+        !tag.author && tag.namespace.lowercase() !in properNameNamespaces, translationOverride, prefs)
+    val term = tag.searchTerm.takeIf { selecting }
+    val chosen = term != null && term in selected
+    val next = when {
+        term == null -> selected
+        chosen -> selected - term
+        else -> selected + term
+    }
+    val allowed = term == null || chosen || (next.size <= detail.optInt("tagSearchMaxTerms", Int.MAX_VALUE) &&
+        next.joinToString(" ").length <= detail.optInt("tagSearchMaxLength", Int.MAX_VALUE))
+    val interaction = if (term != null) {
+        Modifier.selectable(selected = chosen, enabled = allowed, role = Role.Checkbox) { onSelection(next) }
+    } else Modifier.combinedClickable(
+        onClick = {
+            navigate(tag.url?.let {
+                JSONObject().put("type", "link").put("url", it).apply {
+                    if (tag.author) put("author", tag.name)
+                }
+            } ?: searchDestination(tag.keyword, tag.filters))
+        },
+        onLongClick = showMenu,
+    )
+    Surface(
+        modifier = Modifier.alpha(if (allowed) 1f else .38f),
+        shape = CircleShape,
+        color = if (chosen) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = if (chosen) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+    ) {
+        Row(interaction.defaultMinSize(minWidth = 32.dp, minHeight = 28.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ParkGap.xs)) {
+            if (chosen) Icon(painterResource(R.drawable.check_action), null, Modifier.size(14.dp))
+            Text(displayed, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium)
+            tag.count?.let { count ->
+                Text(count.toString(), style = MaterialTheme.typography.labelSmall,
+                    color = LocalContentColor.current.copy(alpha = .75f))
+            }
+        }
+    }
+}
+
+@Composable
 internal fun DetailTags(store: ProgressStore, source: String, site: JSONObject, detail: JSONObject,
                         prefs: ReaderPreferences, translationOverride: Boolean?, navigate: (JSONObject) -> Unit) {
     val context = LocalContext.current
@@ -123,15 +172,6 @@ internal fun DetailTags(store: ProgressStore, source: String, site: JSONObject, 
         selected = ArrayList(selected.filter { it in available })
         if (available.size < 2) selecting = false
     }
-    if (available.size >= 2) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (selecting) FilledTonalButton(enabled = selected.size >= 2, onClick = {
-            val first = groups.asSequence().flatMap { it.second.asSequence() }.firstOrNull { it.searchTerm == selected.first() }
-            if (first != null) navigate(searchDestination(selected.joinToString(" "), first.filters))
-        }) { Text(prefs.tr("搜索（{count}）", mapOf("count" to selected.size.toString()))) }
-        TextButton(onClick = { selecting = !selecting; selected = arrayListOf() }) {
-            Text(prefs.tr(if (selecting) "取消" else "多选标签"))
-        }
-    }
     val visibleGroups = remember(groups) { mutableStateMapOf<Int,Boolean>() }
     DictionaryGuide(prefs,source,site.optString("name",source),
         (translationOverride ?: prefs.autoTranslate) && visibleGroups.values.any { it })
@@ -139,62 +179,65 @@ internal fun DetailTags(store: ProgressStore, source: String, site: JSONObject, 
     val measurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelMedium
     val density = LocalDensity.current
-    val labelWidth = remember(labels, measurer, labelStyle, density) {
-        val widest = labels.maxOfOrNull { measurer.measure(it, labelStyle, maxLines = 1).size.width } ?: 0
-        with(density) { widest.toDp().coerceIn(40.dp, 84.dp) }
+    val rows = remember(groups, selecting) {
+        groups.mapIndexedNotNull { index, (_, tags) ->
+            val visible = if (selecting) tags.filter { it.searchTerm != null } else tags
+            if (visible.isEmpty()) null else index to visible
+        }
     }
-    for ((index,group) in groups.withIndex()) {
-        val label = labels[index]
-        val tags = if (selecting) group.second.filter { it.searchTerm != null } else group.second
-        if (tags.isEmpty()) continue
-        Row(Modifier.fillMaxWidth().onGloballyPositioned {
-            val bounds = it.boundsInWindow()
-            visibleGroups[index] = bounds.width > 0 && bounds.height > 0
-        }, horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.width(labelWidth).heightIn(min = 28.dp), contentAlignment = Alignment.CenterStart) {
-                Text(label, style = labelStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val labelWidth = remember(labels, rows, measurer, labelStyle, density) {
+        val widest = rows.maxOfOrNull { (index, _) -> measurer.measure(labels[index], labelStyle, maxLines = 1).size.width } ?: 0
+        with(density) { (widest.toDp() + 12.dp).coerceAtLeast(48.dp) }
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (available.size >= 2) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (selecting) FilledTonalButton(enabled = selected.size >= 2, onClick = {
+                val first = groups.asSequence().flatMap { it.second.asSequence() }.firstOrNull { it.searchTerm == selected.first() }
+                if (first != null) navigate(searchDestination(selected.joinToString(" "), first.filters))
+            }) { Text(prefs.tr("搜索（{count}）", mapOf("count" to selected.size.toString()))) }
+            ParkTool(prefs.tr(if (selecting) "取消" else "多选标签"),
+                if (selecting) R.drawable.close_action else R.drawable.select_action) {
+                selecting = !selecting
+                selected = arrayListOf()
             }
-            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (tag in tags) {
-                    val chosen = selecting && tag.searchTerm in selected
-                    val displayed = translatedTagName(source, tag.name, tag.namespace,
-                        !tag.author && tag.namespace.lowercase() !in properNameNamespaces, translationOverride, prefs)
-                    val term = tag.searchTerm
-                    val interaction = if (selecting && term != null) {
-                        val checked = term in selected
-                        val next = if (checked) selected - term else selected + term
-                        val allowed = checked || (next.size <= detail.optInt("tagSearchMaxTerms",Int.MAX_VALUE) &&
-                            next.joinToString(" ").length <= detail.optInt("tagSearchMaxLength",Int.MAX_VALUE))
-                        Modifier.selectable(selected=checked, enabled=allowed, role=Role.Checkbox) { selected = ArrayList(next) }
-                    } else Modifier.combinedClickable(
-                        onClick={ navigate(tag.url?.let {
-                            JSONObject().put("type","link").put("url",it).apply {
-                                if (tag.author) put("author",tag.name)
-                            }
-                        } ?: searchDestination(tag.keyword,tag.filters)) },
-                        onLongClick={failure=null; menu=tag})
-                    Surface(
-                        shape = CircleShape,
-                        color = if (chosen) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                        contentColor = if (chosen) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-                    ) {
-                        Row(interaction.heightIn(min = 28.dp).padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(ParkGap.xs)) {
-                            Text(displayed, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            tag.count?.let { count ->
-                                Text(count.toString(), style = MaterialTheme.typography.labelSmall,
-                                    color = LocalContentColor.current.copy(alpha = .75f))
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stacked = labelWidth > maxWidth / 3
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for ((index, tags) in rows) key(index) {
+                    val position = Modifier.fillMaxWidth().onGloballyPositioned {
+                        val bounds = it.boundsInWindow()
+                        visibleGroups[index] = bounds.width > 0 && bounds.height > 0
+                    }
+                    DisposableEffect(index) { onDispose { visibleGroups.remove(index) } }
+                    val label: @Composable (Modifier) -> Unit = { modifier ->
+                        Text(labels[index], modifier, style = labelStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    val chips: @Composable (Modifier) -> Unit = { modifier ->
+                        FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (tag in tags) {
+                                DetailActionTag(tag, source, translationOverride, prefs, selecting, selected, detail,
+                                    onSelection = { selected = ArrayList(it) }, navigate = navigate,
+                                    showMenu = { failure = null; menu = tag })
                             }
                         }
+                    }
+                    if (stacked) Column(position, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        label(Modifier)
+                        chips(Modifier.fillMaxWidth())
+                    } else Row(position) {
+                        label(Modifier.width(labelWidth).padding(top = 4.dp, end = 8.dp))
+                        chips(Modifier.weight(1f))
                     }
                 }
             }
         }
+        detail.optString("uploader").takeIf(String::isNotBlank)?.let {
+            Text(prefs.tr("上传者")+" · "+it, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
-    detail.optString("uploader").takeIf(String::isNotBlank)?.let { Text(prefs.tr("上传者")+" · "+it) }
     menu?.let { tag ->
         val scoped = tag.namespace.takeIf(String::isNotEmpty)?.let { "$it:${tag.name}" }
         fun save(message: String, operation: suspend () -> Unit) {
@@ -357,7 +400,7 @@ internal fun DetailDestination(store: ProgressStore, prefs: ReaderPreferences, s
         catch(e:Exception){ error=sourceMessage(e) }
     }
     error?.let { SourceReadFailure(source,it,prefs){attempt++};return }
-    val page=target ?: run { CircularProgressIndicator();return }
+    val page=target ?: run { PageLoading();return }
     val keyword=page.optString("keyword")
     if(page.getString("type") in setOf("domain","allSites")) {
         val allSites=page.getString("type")=="allSites"

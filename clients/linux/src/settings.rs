@@ -154,6 +154,61 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     let crop = gtk::CheckButton::with_label(&app.tr("裁剪白边"));
     crop.set_active(app.pref_bool("readerCrop"));
     reading.append(&crop);
+    let split = gtk::CheckButton::with_label(&app.tr("拆分宽页"));
+    split.set_active(app.pref_bool("readerSplitWide"));
+    reading.append(&split);
+    let tap = gtk::CheckButton::with_label(&app.tr("点击翻页"));
+    tap.set_active(app.pref_bool("tapToPage"));
+    reading.append(&tap);
+    let layouts = [
+        "自动（随阅读模式）",
+        "左右分区",
+        "L 形",
+        "Kindle 式",
+        "边缘",
+        "已关闭",
+    ]
+    .map(|s| app.tr(s));
+    let tap_layout =
+        gtk::DropDown::from_strings(&layouts.iter().map(String::as_str).collect::<Vec<_>>());
+    tap_layout.set_selected(app.pref_i64("readerTapLayout").unwrap_or(0).clamp(0, 5) as u32);
+    field_row(&reading, &app.tr("点击区域"), &tap_layout);
+    let invert_h = gtk::CheckButton::with_label(&app.tr("左右反转点击区域"));
+    let invert_v = gtk::CheckButton::with_label(&app.tr("上下反转点击区域"));
+    invert_h.set_active(app.pref_bool("readerTapInvertH"));
+    invert_v.set_active(app.pref_bool("readerTapInvertV"));
+    for control in [&invert_h, &invert_v] {
+        reading.append(control);
+        tap.bind_property("active", control, "sensitive")
+            .sync_create()
+            .build();
+    }
+    tap.bind_property("active", &tap_layout, "sensitive")
+        .sync_create()
+        .build();
+    let grayscale = gtk::CheckButton::with_label(&app.tr("灰度"));
+    grayscale.set_active(app.pref_bool("readerGrayscale"));
+    reading.append(&grayscale);
+    let invert = gtk::CheckButton::with_label(&app.tr("反色"));
+    invert.set_active(app.pref_bool("readerInvert"));
+    reading.append(&invert);
+    let dim = gtk::SpinButton::with_range(0., 80., 5.);
+    dim.set_value(app.pref_f64("readerDim").unwrap_or_default() * 100.);
+    field_row(&reading, &format!("{} (%)", app.tr("调暗")), &dim);
+    let warm = gtk::SpinButton::with_range(0., 50., 5.);
+    warm.set_value(app.pref_f64("readerWarm").unwrap_or_default() * 100.);
+    field_row(&reading, &format!("{} (%)", app.tr("护眼（暖色）")), &warm);
+    let reset = gtk::Button::with_label(&app.tr("重置滤镜"));
+    {
+        let (gray, inverse, d, w) = (grayscale.clone(), invert.clone(), dim.clone(), warm.clone());
+        reset.connect_clicked(move |_| {
+            gray.set_active(false);
+            inverse.set_active(false);
+            d.set_value(0.);
+            w.set_value(0.);
+        });
+    }
+    reading.append(&reset);
     let reader_modes = [
         app.tr("上下滚动（条漫）"),
         app.tr("左右翻页（从左到右）"),
@@ -406,6 +461,15 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 ("gridColumns".into(), json!(chosen_cols)),
                 ("dataSavingMode".into(), json!(mode)),
                 ("readerCrop".into(), json!(crop.is_active())),
+                ("readerSplitWide".into(), json!(split.is_active())),
+                ("tapToPage".into(), json!(tap.is_active())),
+                ("readerTapLayout".into(), json!(tap_layout.selected())),
+                ("readerTapInvertH".into(), json!(invert_h.is_active())),
+                ("readerTapInvertV".into(), json!(invert_v.is_active())),
+                ("readerGrayscale".into(), json!(grayscale.is_active())),
+                ("readerInvert".into(), json!(invert.is_active())),
+                ("readerDim".into(), json!(dim.value() / 100.)),
+                ("readerWarm".into(), json!(warm.value() / 100.)),
                 ("readerMode".into(), json!(chosen_reader)),
                 ("preloadPages".into(), json!(chosen_preload)),
                 ("novelFontSize".into(), json!(chosen_novel_size)),

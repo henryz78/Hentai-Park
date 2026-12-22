@@ -20,6 +20,7 @@ internal sealed class RankingsView : UserControl
     private readonly RankingBoard _board;
     private readonly FlowWrapPanel _filters = new();
     private readonly StackPanel _rows = new() { Spacing = 12 };
+    private readonly ProgressRing _initialLoad = ParkKit.PageLoading();
     private readonly StackPanel _footer = new() { Spacing = 8 };
     private readonly Dictionary<string, Func<JsonNode?>> _values = [];
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
@@ -40,7 +41,8 @@ internal sealed class RankingsView : UserControl
         body.Children.Add(_filters);
         body.Children.Add(_rows);
         body.Children.Add(_footer);
-        Content = new ScrollViewer { Content = body };
+        _initialLoad.Visibility = Visibility.Collapsed;
+        Content = new Grid { Children = { new ScrollViewer { Content = body }, _initialLoad } };
         Loaded += (_, _) =>
         {
             _lifetime = new CancellationTokenSource();
@@ -55,6 +57,7 @@ internal sealed class RankingsView : UserControl
             if (_pending != null)
             {
                 _pending = null;
+                _initialLoad.Visibility = Visibility.Collapsed;
                 _footer.Children.Clear();
                 _footer.Children.Add(ParkKit.TonalButton(L.Tr("重试"), onClick: () => _ = LoadAsync()));
             }
@@ -127,7 +130,9 @@ internal sealed class RankingsView : UserControl
         using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _pending = request;
         _footer.Children.Clear();
-        _footer.Children.Add(new ProgressRing { IsActive = true, Width = 32, Height = 32 });
+        if (_rows.Children.Count == 0) _initialLoad.Visibility = Visibility.Visible;
+        else _footer.Children.Add(new ProgressRing
+            { IsActive = true, Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Center });
         try
         {
             var sources = AppHost.Instance.Sources;
@@ -180,7 +185,11 @@ internal sealed class RankingsView : UserControl
         }
         finally
         {
-            if (ReferenceEquals(request, _pending)) _pending = null;
+            if (ReferenceEquals(request, _pending))
+            {
+                _pending = null;
+                _initialLoad.Visibility = Visibility.Collapsed;
+            }
         }
     }
 

@@ -487,6 +487,19 @@ impl Shell {
 
 fn loading(target: &gtk::Box, app: &App) {
     clear(target);
+    let spinner = gtk::Spinner::new();
+    spinner.update_property(&[gtk::accessible::Property::Label(&app.tr("加载中…"))]);
+    spinner.set_size_request(32, 32);
+    spinner.set_halign(gtk::Align::Center);
+    spinner.set_valign(gtk::Align::Center);
+    // Expand only the temporary child so the next contents keep their own layout.
+    spinner.set_vexpand(true);
+    spinner.start();
+    target.append(&spinner);
+}
+
+fn inline_loading(target: &gtk::Box, app: &App) {
+    clear(target);
     let line = row(8);
     line.set_halign(gtk::Align::Center);
     line.set_margin_top(24);

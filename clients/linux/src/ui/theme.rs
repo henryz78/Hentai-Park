@@ -213,6 +213,46 @@ button.park-tab-active:hover {{
     background-color: {accent_soft};
 }}
 
+flowbox.park-tags > flowboxchild {{
+    padding: 0;
+    margin: 0;
+}}
+
+button.park-action-tag, button.park-service {{
+    border: none;
+    box-shadow: none;
+    background: {high};
+    color: {on_surface};
+    border-radius: 999px;
+    padding: 4px 8px;
+    min-height: 20px;
+    font-size: 0.92em;
+    font-weight: 500;
+}}
+
+button.park-service {{
+    border-radius: 10px;
+    min-height: 24px;
+    padding: 5px 12px;
+}}
+
+button.park-service:checked, button.park-action-tag:checked {{
+    background: {accent_soft};
+    color: {accent_soft_fg};
+}}
+
+button.park-reverse-picker {{
+    border: 1px solid {outline};
+    border-radius: 16px;
+    background: {high};
+    min-height: 150px;
+    padding: 0;
+}}
+
+button.park-action-tag:hover, button.park-service:hover, button.park-reverse-picker:hover {{
+    background: {highest};
+}}
+
 button.park-chip {{
     border-radius: 999px;
     padding: 3px 11px;

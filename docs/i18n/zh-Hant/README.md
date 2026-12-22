@@ -18,7 +18,7 @@
 
 ## 下載與平台
 
-- **穩定版**：[v0.15.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.15.6)
+- **穩定版**：[v0.18.0](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.18.0)
 - **體驗版**：[v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
 
 HentaiPark 最初只為 Android 手機開發。**目前唯一推薦日常使用的是 Android 手機版。** 只有手機版的介面配置和操作體驗經過實機測試與反覆微調。Android 平板和其他各端都還在原型驗證階段。
@@ -26,8 +26,8 @@ HentaiPark 最初只為 Android 手機開發。**目前唯一推薦日常使用�
 - **Android 手機、Android 平板**：兩者皆可安裝 Android 7.0+ APK，多數裝置選 `arm64-v8a`。平板的大螢幕配置與操作仍在驗證中。
 - **iPhone、iPad**：iOS 或 iPadOS 15 以上可試用，IPA 須簽署後才能安裝。
 - **Windows**：依裝置選擇 x64 或 ARM64 安裝程式或可攜式 ZIP。
-- **macOS**：原生用戶端仍在開發，目前發布頁尚未提供 macOS 安裝套件。
-- **Linux** 在 Ubuntu 26.04 x86_64 上可[自行建置與安裝](../../linux/DEVELOPMENT.md)原生預覽版，發布頁尚未提供套件。
+- **macOS** 12 以上可下載通用 ZIP，支援 Apple 晶片和 Intel。
+- **Linux** Ubuntu 26.04 x86_64 可下載 DEB 預覽套件，也可[自行建置與安裝](../../linux/DEVELOPMENT.md)。
 - **Web**：可[自行架設](../../../clients/web/DEPLOYMENT.md)供一人使用，遠端存取需要執行個體的登入憑證，建議使用 HTTPS，可信任的私人網路也可透過 HTTP 直連。各端之間沒有自動同步。
 
 [平台說明與安裝方式](PLATFORMS.md)

@@ -322,7 +322,7 @@ struct ParkApp: App {
                 }
             } else if access.failed {
                 Button(access.tr("重试")) { Task { await access.load() } }
-            } else { ProgressView() }
+            } else { ParkPageLoading() }
         }
         #if os(macOS)
         .background(DesktopWindowActivity(main: $mainWindow))
@@ -1183,7 +1183,7 @@ private enum LibraryDestination {
             VStack {
                 Button(access.tr("返回"), action: back)
                 if model.session == nil && !model.failed {
-                    ProgressView()
+                    ParkPageLoading()
                 } else {
                     Text(access.tr("加载失败"))
                     Button(access.tr("重试")) { retry += 1 }
@@ -1406,36 +1406,9 @@ private extension UIWindow {
 
     var body: some View {
         VStack(spacing: 0) {
-            if controlsVisible {
-                HStack(spacing: 10) {
-                    if showBack {
-                        Button(action: back) {
-                            Image(systemName: "arrow.left")
-                        }
-                        .buttonStyle(ParkCircleGlassButtonStyle())
-                        .accessibilityLabel(Text(tr("返回")))
-                    }
-                    Text(work.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Spacer()
-                    if count > 0 {
-                        Text("\(current + 1)/\(count)")
-                            .font(.caption.weight(.medium).monospacedDigit())
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .parkGlassCard(cornerRadius: 16)
-                    }
-                    modeMenu
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
-            if modeError {
-                Button(tr("保存失败，请重试")) { modeError = false; settingsRevision += 1 }
-            }
             if failed {
                 Text(tr("加载失败"))
                 Button(tr("重试")) { retry += 1 }
-                Spacer()
             } else if readingSettings?.effective == .vertical, let images, count > 0 {
                 ComicPageStrip(session: session, images: images, appearance: appearance, count: count, aspects: pageAspects,
                                initial: current, jump: scrollTarget, tr: tr,
@@ -1496,7 +1469,43 @@ private extension UIWindow {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("reader-viewport")
                 .task(id:visibleRead?.token){await saveVisiblePage()}
-            } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else { ParkPageLoading() }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if controlsVisible {
+                HStack(spacing: 10) {
+                    if showBack {
+                        Button(action: back) {
+                            Image(systemName: "arrow.left")
+                        }
+                        .buttonStyle(ParkCircleGlassButtonStyle())
+                        .accessibilityLabel(Text(tr("返回")))
+                    }
+                    Text(work.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Spacer()
+                    if count > 0 {
+                        Text("\(Int(sliderPage ?? Double(current)) + 1)/\(count)")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .parkGlassCard(cornerRadius: 16)
+                    }
+                    modeMenu
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                .padding(8)
+            }
+        }
+        .overlay {
+            if modeError {
+                Button(tr("保存失败，请重试")) { modeError = false; settingsRevision += 1 }
+                    .buttonStyle(ParkGlassPillButtonStyle())
+            }
+        }
+        .overlay(alignment: .bottom) {
             if controlsVisible {
                 HStack(spacing: 12) {
                     Button { advance(-1) } label: { Image(systemName: "chevron.left") }
@@ -1543,9 +1552,11 @@ private extension UIWindow {
                 }
                 .environment(\.layoutDirection, readingSettings?.effective == .rightToLeft ? .rightToLeft : .leftToRight)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                .padding(8)
             } else if appearance?.showPageNumber != false && count > 0 {
-                Text("\(current + 1) / \(count)").font(.caption).monospacedDigit()
+                Text("\(current + 1) / \(count)").font(.caption).monospacedDigit().padding(6).background(.regularMaterial, in: Capsule()).padding(8).allowsHitTesting(false)
             }
         }
         #if os(iOS)
@@ -2667,20 +2678,19 @@ private struct MissingRestoredSite:Identifiable {
             HStack{Text(tr("内置站点")).font(.headline);Spacer();Button(tr("返回"),action:close)}
             Text(verbatim:item.id).font(.caption).textSelection(.enabled)
             ScrollView {VStack(alignment:.leading,spacing:10) {
-                if loading {ProgressView()}
-                else if let review {reviewFields(review)}
-                else if let candidate {
+                if !loading, let review {reviewFields(review)}
+                else if !loading, let candidate {
                     Text(verbatim:candidate.name).font(.title3)
                     Text(tr("版本")+" · "+candidate.version)
                     Text(tr("只在隔离环境中运行内置插件的注册代码；不会安装插件或访问备份中的网址。")).font(.caption)
                     Button(tr("检查内置插件")){inspect(candidate)}
-                } else if !failed {Text(tr("站点未安装"))}
+                } else if !loading && !failed {Text(tr("站点未安装"))}
                 if failed {
                     Text(tr("操作失败，请重试"))
                     if candidate == nil && review == nil { Button(tr("重试")){attempt += 1} }
                 }
                 if busy {ProgressView()}
-            }.frame(maxWidth:.infinity,alignment:.leading)}
+            }.frame(maxWidth:.infinity,alignment:.leading)}.parkPageLoading(loading)
             Button(tr("跳过"),action:resolved)
         }.padding().disabled(busy)
         .interactiveDismissDisabled(busy)

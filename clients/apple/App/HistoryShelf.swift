@@ -296,7 +296,7 @@ import SwiftUI
                     }.buttonStyle(.plain)
                 }
                 if loading {
-                    ProgressView()
+                    if !items.isEmpty { ProgressView().frame(maxWidth: .infinity) }
                 } else if let error {
                     Text(tr(error))
                     if error == "登录后可使用原站收藏" {
@@ -306,7 +306,7 @@ import SwiftUI
                 } else if next {
                     Button(tr("加载更多")) { request(append: true) }
                 } else if items.isEmpty { Text(tr("暂无内容")) }
-            }
+            }.parkPageLoading(loading && items.isEmpty)
         }
         .onChange(of: folder) { _ in
             clearPage()

@@ -129,6 +129,25 @@ enum ParkPalette {
     }
 }
 
+// MARK: - Page loading
+
+struct ParkPageLoading: View {
+    var body: some View {
+        ProgressView()
+            .progressViewStyle(.circular)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+extension View {
+    // A List row or scroll child has no viewport height to center against.
+    func parkPageLoading(_ loading: Bool) -> some View {
+        overlay {
+            if loading { ParkPageLoading().allowsHitTesting(false) }
+        }
+    }
+}
+
 // MARK: - Toast System
 
 @MainActor final class ParkToastCenter: ObservableObject {

@@ -1,3 +1,4 @@
+import { acceptsReaderKey } from './reader-input.js';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { t } from './i18n.js';
 import { usePreferences, useWakeLock } from './preferences.js';
@@ -212,10 +213,7 @@ export function ImageReaderLayout({
 
   useEffect(() => {
     const keyboard = (e: KeyboardEvent) => {
-      if (
-        e.defaultPrevented ||
-        (e.target instanceof Element && e.target.closest('input,textarea,select,button,a,[contenteditable="true"],dialog'))
-      ) {
+      if ((chrome.mobile && chrome.open) || !acceptsReaderKey(e, root.current)) {
         return;
       }
       if (['ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(e.key)) {
@@ -231,7 +229,7 @@ export function ImageReaderLayout({
     };
     window.addEventListener('keydown', keyboard);
     return () => window.removeEventListener('keydown', keyboard);
-  }, [select, start, step, rtl, half, aspects, p.readerSplitWide]);
+  }, [chrome.mobile, chrome.open, layout, select, start, step, rtl, half, aspects, p.readerSplitWide]);
 
   useEffect(() => {
     if (!prefs.ready || effectiveMode !== 'vertical' || layout !== 'scroll') return;
@@ -271,8 +269,7 @@ export function ImageReaderLayout({
       userScrolling.current = event.button === 1 || event.clientX >= document.documentElement.clientWidth;
     };
     const keyboard = (event: KeyboardEvent) => {
-      if (!event.defaultPrevented && ['ArrowUp', 'ArrowDown', 'Home', 'End', ' '].includes(event.key)
-        && !(event.target instanceof Element && event.target.closest('input,textarea,select,button,a,[contenteditable="true"],dialog'))) begin();
+      if (acceptsReaderKey(event, root.current) && ['ArrowUp', 'ArrowDown', 'Home', 'End', ' '].includes(event.key)) begin();
     };
     const end = () => {
       if (frame) cancelAnimationFrame(frame);

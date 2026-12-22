@@ -7,6 +7,7 @@ import {useSharedState} from './native.js';
 import {workIdentityKey} from '@hentai-park/domain-model';
 
 export default function ShortVideoPage({ source, manifest, navigate, renderReader }: { source: string; manifest: Record<string, unknown>; navigate: (href: string) => void; renderReader: (parts: string[],active:boolean) => ReactNode }) {
+  const [clean,setClean]=useState(false);
   const prefs=usePreferences();
   const params = new URLSearchParams(window.location.search);
   const feed = params.get('feed') ?? undefined, link = params.get('link') ?? undefined, filters = params.get('filters') ?? undefined;
@@ -31,9 +32,25 @@ export default function ShortVideoPage({ source, manifest, navigate, renderReade
   const nextPage = () => { if (nextCursor) { trail.current.push({cursor,work:items.at(-1)?.workId}); navigate(href(undefined,nextCursor)); } };
   const previousPage = () => { const previous = trail.current.pop(); if (previous) navigate(href(previous.work,previous.cursor ?? null)); };
   const step = (direction: number) => { if (listLoading || list.error) return; if (direction < 0) { if (previous) navigate(previous); else previousPage(); } else if (next) navigate(next); else nextPage(); };
+  const advanceFrom = useRef<string | undefined>(undefined);
+  const lastWheel = useRef(-Infinity);
   const stepRef = useRef(step); stepRef.current = step;
   const surface = useRef<HTMLElement>(null), touch = useRef<{x:number;y:number} | null>(null);
-  useEffect(() => { surface.current?.focus({preventScroll:true}); }, [workId]);
+  useEffect(() => {
+    const page = surface.current;
+    if(!page || !workId) return;
+    page.focus({preventScroll:true});
+    if(!advanceFrom.current || advanceFrom.current===workId)return;
+    const resume = () => {
+      const video=page.querySelector<HTMLVideoElement>('[data-short-video]:not([hidden]) video');
+      if(!video || !video.readyState || !advanceFrom.current)return;
+      advanceFrom.current=undefined;
+      if(!document.hidden && !page.closest('[inert]'))void video.play().catch(()=>{});
+    };
+    page.addEventListener('loadedmetadata',resume,true);
+    resume();
+    return ()=>page.removeEventListener('loadedmetadata',resume,true);
+  }, [workId]);
   const isInteractive = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest('input,textarea,select,button,a,video,audio,[contenteditable="true"],[role="slider"],[role="dialog"]'));
   const blocksSwipe = (target: EventTarget | null) => target instanceof Element && (Boolean(target.closest('input,textarea,select,button,a,[contenteditable="true"],[role="slider"],[role="dialog"],.media-control-layer,.media-settings')));
   useEffect(() => {
@@ -41,11 +58,29 @@ export default function ShortVideoPage({ source, manifest, navigate, renderReade
     window.addEventListener('keydown',key); return ()=>window.removeEventListener('keydown',key);
   }, []);
   const follow = (event: React.MouseEvent<HTMLAnchorElement>) => { if (event.button!==0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); navigate(event.currentTarget.getAttribute('href')!); };
-  return <section ref={surface} className="short-video-page" tabIndex={0} aria-label={t('短视频浏览')} onTouchStart={event=>{if(event.touches.length!==1 || blocksSwipe(event.target)) {touch.current=null;return;} const point=event.touches[0]!;touch.current={x:point.clientX,y:point.clientY};}} onTouchEnd={event=>{const start=touch.current;touch.current=null;const point=event.changedTouches[0];if(!start || !point || event.touches.length)return;const dy=point.clientY-start.y,dx=point.clientX-start.x;if(Math.abs(dy)>90 && Math.abs(dy)>Math.abs(dx)*2)step(dy<0?1:-1);}} onTouchCancel={()=>{touch.current=null;}}>
+  return <section
+    onEndedCapture={event=>{
+      if(!(event.target instanceof HTMLVideoElement) || !event.target.closest('[data-short-video]:not([hidden])') ||
+         listLoading || list.error || (!next&&!nextCursor) || document.hidden || event.currentTarget.closest('[inert]') ||
+         event.currentTarget.querySelector('[data-short-video]:not([hidden]) .media-settings:not([hidden])'))return;
+      advanceFrom.current=workId;
+      step(1);
+    }}
+    onWheel={event=>{
+      if(event.ctrlKey||event.altKey||event.metaKey||event.shiftKey||blocksSwipe(event.target)||
+         document.fullscreenElement||!(event.target instanceof HTMLVideoElement)||Math.abs(event.deltaY)<30)return;
+      const now=performance.now();
+      if(now-lastWheel.current<450)return;
+      lastWheel.current=now;
+      step(event.deltaY>0?1:-1);
+    }}
+    data-clean={clean} ref={surface} className="short-video-page" tabIndex={0} aria-label={t('短视频浏览')} onTouchStart={event=>{if(document.fullscreenElement || event.touches.length!==1 || blocksSwipe(event.target)) {touch.current=null;return;} const point=event.touches[0]!;touch.current={x:point.clientX,y:point.clientY};}} onTouchEnd={event=>{const start=touch.current;touch.current=null;const point=event.changedTouches[0];if(!start || !point || event.touches.length)return;const dy=point.clientY-start.y,dx=point.clientX-start.x;if(Math.abs(dy)>90 && Math.abs(dy)>Math.abs(dx)*2)step(dy<0?1:-1);}} onTouchCancel={()=>{touch.current=null;}}>
     <header className="short-video-header"><h1>{String(manifest.name ?? source)}</h1><nav className="action-row" aria-label={t('短视频导航')}><a href={href(workId,cursor,true)} onClick={follow}>{t('列表')}</a>{workId ? <a href={'/work/'+[source,workId].map(encodeURIComponent).join('/')} onClick={follow}>{t('作品详情')}</a> : null}</nav></header>
     <StateView loading={listLoading && !requestedWork} error={requestedWork ? undefined : list.error} empty={!items.length && !workId}>{prefs.ready?(index>=0?items.slice(Math.max(0,index-Number(prefs.settings.shortVideoRetainedCount)),index+1+Number(prefs.settings.shortVideoPreloadCount)).map(item=><ShortVideoSlot key={item.workId} source={source} workId={item.workId} active={item.workId===workId} renderReader={renderReader}/>):workId?<ShortVideoSlot key={workId} source={source} workId={workId} active renderReader={renderReader}/>:null):null}</StateView>
     {requestedWork && list.error ? <StateView loading={false} error={list.error} empty={false}>{null}</StateView> : null}
-    {!listLoading && (!list.error || requestedWork) ? <nav className="short-video-controls" aria-label={t('切换短视频')}>{previous ? <a className="chip" href={previous} onClick={follow}>{t('上一条')}</a> : trail.current.length ? <button className="chip" disabled={Boolean(list.error)} onClick={previousPage}>{t('上一页')}</button> : <button className="chip" disabled>{t('上一条')}</button>}<span role="status">{index>=0 ? (index+1)+' / '+items.length : t('单条播放')}</span>{next ? <a className="chip" href={next} onClick={follow}>{t('下一条')}</a> : nextCursor ? <button className="chip" onClick={nextPage}>{t('加载下一页')}</button> : <button className="chip" disabled>{t(list.error ? '下一条' : '已到末尾')}</button>}</nav> : null}
+    {!listLoading && (!list.error || requestedWork) ? <nav className="short-video-controls" aria-label={t('切换短视频')}>
+      {workId && <button type="button" className="chip short-video-floating-toggle" aria-pressed={clean} onClick={()=>setClean(!clean)}>{t(clean?'带信息':'仅视频')}</button>}
+      {previous ? <a className="chip" href={previous} onClick={follow}>{t('上一条')}</a> : trail.current.length ? <button className="chip" disabled={Boolean(list.error)} onClick={previousPage}>{t('上一页')}</button> : <button className="chip" disabled>{t('上一条')}</button>}<span role="status">{index>=0 ? (index+1)+' / '+items.length : t('单条播放')}</span>{next ? <a className="chip" href={next} onClick={follow}>{t('下一条')}</a> : nextCursor ? <button className="chip" onClick={nextPage}>{t('加载下一页')}</button> : <button className="chip" disabled>{t(list.error ? '下一条' : '已到末尾')}</button>}</nav> : null}
   </section>;
 }
 

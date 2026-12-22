@@ -97,7 +97,7 @@ import UIKit
               }
             }.buttonStyle(.borderless)
           }
-        } else { ProgressView() }
+        } else { ParkPageLoading() }
       }
       .task(id: retry) {
         repeat {

@@ -47,7 +47,7 @@ internal fun TavernConversation(store:ProgressStore,prefs:ReaderPreferences,id:S
     }
     BackHandler {leave()}
     val handle=chat
-    if(handle==null){if(failed)Failure("加载失败",prefs::tr){retry++} else CircularProgressIndicator();return}
+    if(handle==null){if(failed)Failure("加载失败",prefs::tr){retry++} else PageLoading();return}
     ChatPane(store,prefs,handle,leave)
 }
 

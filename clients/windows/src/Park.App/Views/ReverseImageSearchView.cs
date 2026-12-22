@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -33,11 +34,13 @@ namespace Park.App.Views;
 internal sealed class ReverseImageSearchView : UserControl
 {
     private readonly MainWindow _host;
-    private readonly Image _preview = new() { MaxHeight = 180 };
+    private readonly Image _preview = new() { Height = 220, Stretch = Stretch.Uniform };
     private readonly TextBlock _status = Label("");
     private readonly StackPanel _results = new() { Spacing = 12 };
-    private readonly List<(InstalledSourceRecord Source, CheckBox Choice)> _services = [];
+    private readonly List<(InstalledSourceRecord Source, ToggleButton Choice)> _services = [];
     private readonly List<ReverseCandidates> _queries = [];
+    private readonly StackPanel _placeholder = new() { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
+    private readonly List<Action> _updateGroups = [];
     private readonly Button _search;
     private readonly Button _remove;
     private readonly Button _crop;
@@ -51,11 +54,20 @@ internal sealed class ReverseImageSearchView : UserControl
     {
         _host = host;
         var body = new StackPanel { MaxWidth = 840, Spacing = 14, Padding = new Thickness(24, 18, 24, 36) };
-        body.Children.Add(ParkKit.SerifHeader(L.Tr("图片反搜"), 26));
-        var input = new StackPanel { Spacing = 6, AllowDrop = true, Background = ParkTheme.Current.Card, Padding = new Thickness(16) };
-        input.Children.Add(Label(L.Tr("拖入图片或使用粘贴快捷键，也可点击选择")));
-        input.Children.Add(_preview);
-        input.Children.Add(ParkKit.TonalButton(L.Tr("选择图片"), onClick: async () => await ChooseFileAsync()));
+        var colors = ParkTheme.Current;
+        body.Children.Add(ParkKit.SerifHeader(L.Tr("寻找图片出处"), 26));
+        body.Children.Add(Label(L.Tr("从截图或插画查找出处，再用作品名或番号搜索资源")));
+        _placeholder.Children.Add(new FontIcon { Glyph = "\uEB9F", FontSize = 38, Foreground = colors.OnSurfaceVariant });
+        _placeholder.Children.Add(new TextBlock { Text = L.Tr("选择图片"), FontSize = 17, HorizontalAlignment = HorizontalAlignment.Center });
+        _placeholder.Children.Add(Label(L.Tr("拖入图片或使用粘贴快捷键，也可点击选择")));
+        var area = new Grid();
+        area.Children.Add(_placeholder);
+        area.Children.Add(_preview);
+        var input = new Button { AllowDrop = true, Content = area, MinHeight = 156, Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Background = colors.Card, CornerRadius = new CornerRadius(16), BorderBrush = colors.OutlineVariant };
+        AutomationProperties.SetName(input, L.Tr("选择图片"));
+        input.Click += async (_, _) => await ChooseFileAsync();
         input.DragOver += (_, e) => e.AcceptedOperation = DataPackageOperation.Copy;
         input.Drop += async (_, e) =>
         {
@@ -72,25 +84,66 @@ internal sealed class ReverseImageSearchView : UserControl
         };
         KeyboardAccelerators.Add(paste);
         body.Children.Add(input);
-        _crop = ParkKit.TonalButton(L.Tr("裁剪图片"), onClick: async () => await CropAsync());
-        body.Children.Add(_crop);
-        _remove = ParkKit.TonalButton(L.Tr("移除图片"), onClick: ClearImage);
-        body.Children.Add(_remove);
-        body.Children.Add(Label(L.Tr("选择服务（可多选）")));
+        var tools = new FlowWrapPanel();
+        tools.Children.Add(ParkKit.TonalButton(L.Tr("粘贴图片"), "\uE77F", onClick: async () =>
+        {
+            try { await AcceptDataAsync(Clipboard.GetContent()); }
+            catch { _status.Text = L.Tr("剪贴板没有可粘贴的图片"); }
+        }));
+        _crop = ParkKit.TonalButton(L.Tr("裁剪图片"), "\uE7A8", onClick: async () => await CropAsync());
+        tools.Children.Add(_crop);
+        _remove = ParkKit.TonalButton(L.Tr("移除图片"), "\uE74D", onClick: ClearImage);
+        tools.Children.Add(_remove);
+        body.Children.Add(tools);
         var sources = AppHost.Instance.Sources.AllSources.Where(s => s.Enabled && s.Manifest.Capabilities.ReverseSearch).ToArray();
+        void Heading(string label, InstalledSourceRecord[] members, bool primary = false)
+        {
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var title = Label(label);
+            title.FontSize = primary ? 18 : 14;
+            title.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(title);
+            var all = new Button { BorderThickness = new Thickness(0), Background = colors.Surface };
+            var keys = members.Select(site => site.Key).ToHashSet();
+            var choices = _services.Where(pair => keys.Contains(pair.Source.Key)).Select(pair => pair.Choice);
+            bool Complete() => choices.All(choice => choice.IsChecked == true);
+            _updateGroups.Add(() => all.Content = L.Tr(Complete() ? "取消全选" : "全选"));
+            all.Click += (_, _) =>
+            {
+                var next = !Complete();
+                foreach (var choice in choices) choice.IsChecked = next;
+            };
+            Grid.SetColumn(all, 1);
+            row.Children.Add(all);
+            body.Children.Add(row);
+        }
+        if (sources.Length != 0) Heading(L.Tr("选择服务（可多选）"), sources, true);
         foreach (var group in PublicContract.ReverseSearchCategories)
         {
             var members = sources.Where(s => s.ReverseSearchCategory == group).ToArray();
             if (members.Length == 0) continue;
-            body.Children.Add(Label(L.Tr(group switch { "anime" => "里番", "gallery" => "本子", "jav" => "JAV", _ => "通用" })));
+            Heading(L.Tr(group switch { "anime" => "里番", "gallery" => "本子", "jav" => "JAV", _ => "通用" }), members);
+            var options = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
             foreach (var source in members)
             {
-                var choice = new CheckBox { Content = source.Manifest.Name };
+                var manifest = source.Manifest;
+                var choice = new ToggleButton { Content = manifest.Name, MinHeight = 34, CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(12, 6, 12, 6), BorderThickness = new Thickness(0) };
+                var note = L.TranslatePlugin(manifest.I18n, manifest.Description);
+                if (manifest.VpnHint) note = (note + "\n" + L.Tr("在中国大陆访问可能需要 VPN 或代理")).Trim();
+                if (note.Length > 0)
+                {
+                    ToolTipService.SetToolTip(choice, note);
+                    choice.ContextFlyout = new Flyout { Content = Label(note) };
+                }
                 _services.Add((source, choice));
                 choice.Checked += (_, _) => InvalidateQuery();
                 choice.Unchecked += (_, _) => InvalidateQuery();
-                body.Children.Add(choice);
+                options.Children.Add(choice);
             }
+            body.Children.Add(options);
         }
         if (_services.Count == 0) body.Children.Add(Label(L.Tr("没有启用的反搜服务")));
         body.Children.Add(Label(L.Tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片")));
@@ -98,7 +151,8 @@ internal sealed class ReverseImageSearchView : UserControl
         _cancel = ParkKit.TonalButton(L.Tr("取消"), onClick: InvalidateQuery);
         var history = ParkKit.TonalButton(L.Tr("反搜历史"), onClick: async () => await HistoryAsync());
         history.Visibility = AppSettings.Instance.Incognito ? Visibility.Collapsed : Visibility.Visible;
-        body.Children.Add(history);
+        tools.Children.Add(history);
+        _search.HorizontalAlignment = _cancel.HorizontalAlignment = HorizontalAlignment.Stretch;
         body.Children.Add(_search);
         body.Children.Add(_cancel);
         body.Children.Add(_status);
@@ -112,6 +166,10 @@ internal sealed class ReverseImageSearchView : UserControl
 
     private void UpdateActions()
     {
+        foreach (var update in _updateGroups) update();
+        _placeholder.Visibility = _png is null ? Visibility.Visible : Visibility.Collapsed;
+        _preview.Visibility = _png is null ? Visibility.Collapsed : Visibility.Visible;
+        _search.Visibility = _busy ? Visibility.Collapsed : Visibility.Visible;
         _search.IsEnabled = !_busy && _png is not null && _services.Any(s => s.Choice.IsChecked == true);
         _remove.Visibility = _png is null ? Visibility.Collapsed : Visibility.Visible;
         _crop.Visibility = _remove.Visibility;
@@ -165,8 +223,7 @@ internal sealed class ReverseImageSearchView : UserControl
 
     private async Task SetImageAsync(Func<Task<IRandomAccessStream>> open)
     {
-        ClearImage();
-        var revision = _imageRevision;
+        var revision = ++_imageRevision;
         try
         {
             using var stream = await open();
@@ -202,7 +259,7 @@ internal sealed class ReverseImageSearchView : UserControl
                 if (revision != _imageRevision) return;
                 _png = bytes;
                 _preview.Source = preview;
-                UpdateActions();
+                InvalidateQuery();
                 return;
             }
         }
@@ -333,8 +390,7 @@ internal sealed class ReverseImageSearchView : UserControl
             {
                 var row = rows[list.SelectedIndex];
                 var bytes = history.Picture(row["id"]!.ToString());
-                foreach (var (source,choice) in _services)
-                    choice.IsChecked = row["sources"]!.AsArray().Any(s => s?.ToString() == source.Key);
+                var before = _png;
                 await SetImageAsync(async () =>
                 {
                     var stream = new InMemoryRandomAccessStream();
@@ -342,6 +398,9 @@ internal sealed class ReverseImageSearchView : UserControl
                     stream.Seek(0);
                     return stream;
                 });
+                if (!ReferenceEquals(before, _png))
+                    foreach (var (source, choice) in _services)
+                        choice.IsChecked = row["sources"]!.AsArray().Any(s => s?.ToString() == source.Key);
             }
         }
         catch { _status.Text = L.Tr("加载失败"); }

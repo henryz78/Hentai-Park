@@ -4,6 +4,8 @@ import android.animation.ValueAnimator
 import android.os.Build
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,7 +18,11 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun ReaderBackPreview(back: () -> Unit, previous: @Composable () -> Unit, reader: @Composable () -> Unit) {
+internal fun ReaderBackPreview(
+    back: () -> Unit,
+    previous: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) },
+    reader: @Composable () -> Unit,
+) {
     var progress by remember { mutableFloatStateOf(0f) }
     var leftEdge by remember { mutableStateOf(true) }
     PredictiveBackHandler { events ->

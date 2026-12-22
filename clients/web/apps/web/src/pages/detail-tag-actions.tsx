@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AdaptiveSheet, showToast } from '@hentai-park/design-system';
 import type { WorkTag } from '@hentai-park/domain-model';
 import { api, request } from '../api.js';
@@ -7,42 +7,90 @@ import { t, useLanguage } from '../i18n.js';
 import { TranslatedTag, useTagTranslation } from '../language-tools.js';
 import { errorMessage } from '../page-ui.js';
 
-export function DetailTag({tag, navigate, more}: {tag: WorkTag; navigate: (path: string) => void; more: () => void}) {
-  const name = <TranslatedTag {...tag} />;
-  return <span className="detail-tag" onContextMenu={event => {event.preventDefault(); more();}}>
-    {canSearchTag(tag) ? <>
-      <a className="chip" href={tagHref(tag)} onClick={event => navigateClick(event, navigate, tagHref(tag))}>{name}</a>
-      <button type="button" className="chip" aria-label={t('更多') + ' · ' + tag.label} onClick={more}>…</button>
-    </> : <button type="button" className="chip" onClick={more}>{name}</button>}
-  </span>;
+const NAMESPACE_LABELS: Record<string, string> = {
+  female: '女性标签',
+  male: '男性标签',
+  artist: '画师 / 作者',
+  group: '社团',
+  parody: '原作',
+  character: '角色',
+  language: '语言',
+  cosplayer: '出演',
+  mixed: '混合',
+  other: '其他标签',
+};
+
+function TagName({ tag }: { tag: WorkTag }) {
+  return <><span><TranslatedTag {...tag} /></span>{tag.count !== undefined && <small>{tag.count.toLocaleString()}</small>}</>;
 }
 
-export function CombinedTagSearch({ tags, maxTerms, maxLength, navigate }: {
+export function DetailTags({ tags, maxTerms, maxLength, navigate, more, authors }: {
   tags: readonly WorkTag[]; maxTerms?: number; maxLength?: number; navigate: (path: string) => void;
+  more: (tag: WorkTag) => void; authors?: React.ReactNode;
 }) {
+  const grid = useRef<HTMLDivElement>(null);
+  const [stacked, setStacked] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [order, setOrder] = useState<string[]>([]);
   const terms = new Map<string, WorkTag>();
   for (const tag of tags) if (tag.searchTerm && !terms.has(tag.searchTerm)) terms.set(tag.searchTerm, tag);
-  if (terms.size < 2 || (maxTerms ?? 2) < 2) return null;
+  const groups = new Map<string, WorkTag[]>();
+  for (const tag of tags) {
+    if (selecting && !tag.searchTerm) continue;
+    const name = tag.groupLabel ? t(tag.groupLabel) : tag.namespace ? t(NAMESPACE_LABELS[tag.namespace] ?? tag.namespace) : t('标签');
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name)!.push(tag);
+  }
+  useLayoutEffect(() => {
+    const container = grid.current;
+    if (!container) return;
+    const labels = Array.from(container.querySelectorAll('small.tag-group-title'));
+    const measure = () => setStacked(Math.max(48, ...labels.map(label => label.scrollWidth + 12)) > container.clientWidth / 3);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    labels.forEach(label => observer.observe(label));
+    return () => observer.disconnect();
+  }, [tags, selecting, authors]);
+  if (!tags.length && !authors) return null;
   const selected = order.filter(term => terms.has(term));
   const max = Math.min(maxLength ?? 512, 512);
   const fits = (next: string[]) => next.length <= (maxTerms ?? terms.size) && next.join(' ').length <= max;
   const close = () => { setSelecting(false); setOrder([]); };
-  if (!selecting) return <button type="button" className="chip" onClick={() => {setOrder([]);setSelecting(true);}}>{t('多选标签')}</button>;
-  return <fieldset className="tag-row"><legend>{t('多选标签')}</legend>
-    {[...terms].map(([term, tag]) => {
-      const checked = selected.includes(term);
-      const next = checked ? selected.filter(item => item !== term) : [...selected, term];
-      return <label key={term}><input type="checkbox" checked={checked} disabled={!checked && !fits(next)}
-        onChange={() => setOrder(next)} /><TranslatedTag {...tag} /></label>;
-    })}
-    <button type="button" className="chip" onClick={close}>{t('取消')}</button>
-    <button type="button" className="primary-link" disabled={selected.length < 2 || !fits(selected)} onClick={() => {
-      const first = terms.get(selected[0]);
-      if (first) { const href = tagHref({...first, keyword:selected.join(' ')}); close(); navigate(href); }
-    }}>{t('搜索')}</button>
-  </fieldset>;
+  return <div className="detail-tags">
+    {terms.size >= 2 && (maxTerms ?? 2) >= 2 && <div className="tag-tools">
+      {selecting && <button type="button" className="primary-link" disabled={selected.length < 2 || !fits(selected)} onClick={() => {
+        const first = terms.get(selected[0]);
+        if (first) { const href = tagHref({...first, keyword:selected.join(' ')}); close(); navigate(href); }
+      }}>{t('搜索（{count}）', { count: String(selected.length) })}</button>}
+      <button type="button" className="chip" onClick={selecting ? close : () => setSelecting(true)}>
+        {selecting ? t('取消') : t('多选标签')}
+      </button>
+    </div>}
+    <div ref={grid} className="tag-groups" data-stacked={stacked}>
+      {!selecting && authors}
+      {[...groups].map(([name, entries]) => <div key={name} className="tag-group">
+        <div className="tag-heading"><small className="tag-group-title">{name}</small></div>
+        <div className="tag-values">{entries.map((tag, index) => {
+          if (selecting) {
+            const term = tag.searchTerm!;
+            const checked = selected.includes(term);
+            const next = checked ? selected.filter(item => item !== term) : [...selected, term];
+            return <button key={index} type="button" className="tag-choice" aria-pressed={checked}
+              disabled={!checked && !fits(next)} onClick={() => setOrder(next)}>
+              {checked && <span aria-hidden="true">✓</span>}<TagName tag={tag} />
+            </button>;
+          }
+          return <span key={index} className="detail-tag action-tag" onContextMenu={event => {event.preventDefault(); more(tag);}}>
+            {canSearchTag(tag) ? <>
+              <a className="action-tag-link" href={tagHref(tag)} onClick={event => navigateClick(event, navigate, tagHref(tag))}><TagName tag={tag} /></a>
+              <button type="button" className="action-tag-more" aria-label={t('更多') + ' · ' + tag.label} onClick={() => more(tag)}>…</button>
+            </> : <button type="button" className="action-tag-link" onClick={() => more(tag)}><TagName tag={tag} /></button>}
+          </span>;
+        })}</div>
+      </div>)}
+    </div>
+  </div>;
 }
 
 export function DetailTagActions({tag, subscribable, navigate, close}: {

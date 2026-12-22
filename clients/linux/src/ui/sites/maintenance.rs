@@ -6,6 +6,19 @@ pub(super) fn batch(shell: Rc<Shell>, entries: &Value) {
     let page = shell.page(&shell.tr("批量操作"), false);
     let actions = row(6);
     page.body.append(&actions);
+    let domains = park_ffi::discovery_domains(Vec::new(), "all".into(), "all".into());
+    let mut labels = vec![shell.tr("默认")];
+    labels.extend(
+        domains
+            .iter()
+            .map(|id| shell.tr(crate::app::category_name(id))),
+    );
+    let category =
+        gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+    let grouping = row(6);
+    grouping.append(&category);
+    page.body.append(&grouping);
+    let mut personal = Vec::new();
     let mut choices = Vec::new();
     let all = gtk::CheckButton::with_label(&shell.tr("全选"));
     page.body.append(&all);
@@ -13,15 +26,124 @@ pub(super) fn batch(shell: Rc<Shell>, entries: &Value) {
         let key = string(entry, "key");
         let check = gtk::CheckButton::with_label(entry["name"].as_str().unwrap_or(&key));
         page.body.append(&check);
+        if !park_storage::plugins::is_official(entry) {
+            personal.push((key.clone(), check.clone(), entry.to_string()));
+        }
         choices.push((key, check));
+    }
+    if !personal.is_empty() {
+        let (s, p) = (shell.clone(), page.clone());
+        let remove = button(&shell.tr("卸载"), move || {
+            let items: Vec<_> = personal
+                .iter()
+                .filter(|(_, check, _)| check.is_active())
+                .map(|(key, check, row)| (key.clone(), check.clone(), row.clone()))
+                .collect();
+            if items.is_empty() {
+                return;
+            }
+            let (s, p) = (s.clone(), p.clone());
+            let token = p.scope.token();
+            glib::spawn_future_local(async move {
+                let names = items
+                    .iter()
+                    .map(|(key, _, _)| key.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let dialog=gtk::AlertDialog::builder()
+                    .message(s.tr("卸载所选第三方站点？"))
+                    .detail(format!("{}\n{}",s.tr("这个站点的设置、登录信息与 Cookie 都会被删除。书架中的收藏与下载不受影响。"),names))
+                    .buttons([s.tr("取消"),s.tr("卸载")]).cancel_button(0).default_button(0).build();
+                if dialog.choose_future(Some(&s.window)).await != Ok(1) || !p.scope.current(&token)
+                {
+                    return;
+                }
+                let service = s.app.service.clone();
+                let host = s.app.browser.clone();
+                let expected = items
+                    .iter()
+                    .map(|(_, _, row)| row.clone())
+                    .collect::<Vec<_>>();
+                p.body.set_sensitive(false);
+                p.scope.clone().run(
+                    move |request| {
+                        let mut completed = 0;
+                        for row in expected {
+                            let result = service
+                                .preview_installed_plugin(
+                                    row,
+                                    "uninstall".into(),
+                                    None,
+                                    VERSION.into(),
+                                    request.clone(),
+                                )
+                                .and_then(|offer| {
+                                    service.confirm_plugin(
+                                        offer,
+                                        Box::new(host.clone()),
+                                        request.clone(),
+                                    )
+                                });
+                            if let Err(e) = result {
+                                return Ok((completed, Some(source_error(e))));
+                            }
+                            completed += 1;
+                        }
+                        Ok((completed, None))
+                    },
+                    move |result| {
+                        p.body.set_sensitive(true);
+                        match result {
+                            Ok((_, None)) => manage(s),
+                            Ok((completed, Some(error))) => {
+                                for (_, check, _) in items.iter().take(completed) {
+                                    check.set_active(false);
+                                    check.set_sensitive(false);
+                                }
+                                p.body.prepend(&label(&format!(
+                                    "{} / {} · {} · {}",
+                                    completed,
+                                    items.len(),
+                                    items[completed].0,
+                                    s.tr(error)
+                                )));
+                            }
+                            Err(e) => s.toast(&s.tr(e)),
+                        }
+                    },
+                );
+            });
+        });
+        remove.add_css_class("destructive-action");
+        grouping.append(&remove);
     }
     let choices = Rc::new(choices);
     let checks = choices.clone();
     all.connect_toggled(move |all| {
         for (_, item) in checks.iter() {
-            item.set_active(all.is_active())
+            item.set_active(item.is_sensitive() && all.is_active())
         }
     });
+    let (s, p, selected) = (shell.clone(), page.clone(), choices.clone());
+    grouping.append(&button(&shell.tr("选择分类"), move || {
+        let keys: Vec<_> = selected
+            .iter()
+            .filter(|(_, c)| c.is_active())
+            .map(|(k, _)| k.clone())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let domain = category
+            .selected()
+            .checked_sub(1)
+            .and_then(|i| domains.get(i as usize))
+            .cloned();
+        let service = s.app.service.clone();
+        act(s.clone(), p.clone(), move |request| {
+            service.edit_plugins(keys, "category".into(), domain, request)
+        });
+    }));
     for (name, action) in [
         ("启用", "enable"),
         ("停用", "disable"),

@@ -528,6 +528,7 @@ export function ReaderContent({
   mediaKind,
   formatHint,
   playbackOptions,
+  episodes,
   navigate,
   token,
   mediaError,
@@ -543,6 +544,7 @@ export function ReaderContent({
   mediaKind: string;
   formatHint?: string;
   playbackOptions?: ReactNode;
+  episodes?: ReactNode;
   navigate?:(to:string)=>void;
   token?: string;
   mediaError?: string;
@@ -560,9 +562,10 @@ export function ReaderContent({
   const mediaRef = useRef<HTMLMediaElement | null>(null);
 
   useEffect(() => {
-    setRate(Number(prefs.settings.playbackRate));
-    if (mediaRef.current) mediaRef.current.playbackRate = Number(prefs.settings.playbackRate);
-  }, [prefs.settings.playbackRate]);
+    const preferred = reader.category === 'live' ? 1 : Number(prefs.settings.playbackRate);
+    setRate(preferred);
+    if (mediaRef.current) { mediaRef.current.defaultPlaybackRate = preferred; mediaRef.current.playbackRate = preferred; }
+  }, [prefs.settings.playbackRate, reader.category]);
 
   useEffect(() => {
     const hidden = () => {
@@ -679,7 +682,7 @@ export function ReaderContent({
   const attachMedia = useCallback(
     (element: HTMLMediaElement | null) => {
       mediaRef.current = element;
-      if (element) element.playbackRate = currentRate.current;
+      if (element) { element.defaultPlaybackRate = currentRate.current; element.playbackRate = currentRate.current; }
       setMedia(element);
     },
     [setMedia],
@@ -695,8 +698,10 @@ export function ReaderContent({
       release = ownMediaControls({
         play: () => void media.play().catch(() => {}),
         pause: () => media.pause(),
-        seekbackward: () => { media.currentTime = Math.max(0, media.currentTime - 10); },
-        seekforward: () => { media.currentTime += 10; },
+        ...(reader.category !== 'live' && {
+          seekbackward: () => { media.currentTime = Math.max(0, media.currentTime - 10); },
+          seekforward: () => { media.currentTime += 10; },
+        }),
       });
     };
     if (!media.paused) attach();
@@ -705,7 +710,7 @@ export function ReaderContent({
       media.removeEventListener('play',attach);
       release?.();
     };
-  }, [playback, token, mediaKind]);
+  }, [playback, token, mediaKind, reader.category]);
 
   /* Direct format-hinted attachment: eliminates blocking HEAD probe when `format` is already known! */
   useEffect(() => {
@@ -766,6 +771,7 @@ export function ReaderContent({
         {prefs.error ? <p role="status">{prefs.error}</p> : null}
         {controlNotice}
         <MediaSurface
+          live={reader.category === 'live'}
           audio={audio}
           title={reader.workTitle || reader.title}
           subtitle={reader.title}
@@ -777,7 +783,7 @@ export function ReaderContent({
           settings={
             <>
               <div className="reader-controls">
-                <label>
+                {reader.category !== 'live' && <label>
                   {t('播放速度')}
                   <select
                     aria-label={t('播放速度')}
@@ -795,7 +801,7 @@ export function ReaderContent({
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
                 {!audio &&
                 token &&
                 !mediaError &&
@@ -812,6 +818,7 @@ export function ReaderContent({
                   </button>
                 ) : null}
               </div>
+              {episodes}
               {playbackOptions}
             </>
           }
@@ -982,6 +989,7 @@ export function ReaderPage({
   const source = decodeURIComponent(parts[0] ?? '');
   const workId = decodeURIComponent(parts[1] ?? '');
   const chapterId = decodeURIComponent(parts[2] ?? '');
+  const [adjacent, setAdjacent] = useState<{previous?:string;next?:string}>({});
   const [attempt, setAttempt] = useState(0);
   const [showBlocked, setShowBlocked] = useState(false);
   const progressKey = chapterIdentityKey({ source, workId, chapterId });
@@ -1277,14 +1285,16 @@ export function ReaderPage({
 
       <StateView loading={state.loading} error={state.error} empty={false}>
         {reader && !reader.webPlayer && !['video', 'voice'].includes(reader.mediaKind) && !embedded ? (
-          <ReaderNavigation source={source} workId={workId} chapterId={chapterId} />
+          <ReaderNavigation source={source} workId={workId} chapterId={chapterId}
+            onAdjacent={reader.mediaKind==='novel' ? setAdjacent : undefined} />
         ) : null}
         <section className={'reader-canvas reader-kind-' + (reader?.mediaKind ?? 'loading')}>
           {playbackNotice ? <p role="status">{playbackNotice}</p> : null}
           {reader?.webPlayer ? (
-            <ControlledWebPlayer key={reader.webPlayer.playerId} player={reader.webPlayer} onRetry={() => setAttempt((value) => value + 1)} />
+            <ControlledWebPlayer live={reader.category === 'live'} key={reader.webPlayer.playerId} player={reader.webPlayer} onRetry={() => setAttempt((value) => value + 1)} />
           ) : reader?.mediaKind === 'novel' ? (
-            <NovelReader reader={reader} initialOffset={reader.textOffset ?? 0} onOffsetChange={persistText} />
+            <NovelReader reader={reader} initialOffset={reader.textOffset ?? 0} onOffsetChange={persistText}
+              adjacent={adjacent} navigate={navigate} />
           ) : reader?.blocks || reader?.offlineContent?.blocks ? (
             <ArticleContent
               visible={active}
@@ -1304,6 +1314,8 @@ export function ReaderPage({
               reader={reader}
               mediaKind={reader.mediaKind}
               formatHint={selectedMedia?.format ?? reader.format}
+              episodes={!embedded && reader.mediaKind === 'video' && reader.category !== 'live' && !mediaError
+                ? <ReaderNavigation source={source} workId={workId} chapterId={chapterId} video /> : undefined}
               playbackOptions={
                 reader.mediaAuthorization &&
                 ['video', 'voice'].includes(reader.mediaKind) &&
@@ -1347,8 +1359,10 @@ export function ReaderPage({
             />
           ) : null}
         </section>
-        {reader && !reader.webPlayer && (['video', 'voice'].includes(reader.mediaKind) || (reader.offlineContent && reader.mediaKind === 'comic')) && !embedded ? (
-          <ReaderNavigation source={source} workId={workId} chapterId={chapterId} />
+        {reader && reader.category !== 'live' && !embedded && (reader.mediaKind === 'voice' ||
+          (reader.mediaKind === 'video' && (reader.webPlayer || reader.offlineContent || mediaError || !reader.mediaAuthorization)) ||
+          (reader.offlineContent && reader.mediaKind === 'comic')) ? (
+          <ReaderNavigation source={source} workId={workId} chapterId={chapterId} video={reader.mediaKind === 'video'} voice={reader.mediaKind === 'voice'} />
         ) : null}
         {reader?.category === 'live' ? (
           <div className="live-tools">

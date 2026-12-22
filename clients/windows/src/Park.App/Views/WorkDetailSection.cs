@@ -110,7 +110,7 @@ internal static class WorkDetailSection
                     if (comments) added.Add(CommentWithReplies(row));
                     else
                     {
-                        var work = WorkItem.FromJson(detail.Item.Source, row, detail.Item.MediaKind);
+                        var work = WorkItem.FromJson(detail.Item.Source, row, source?.Type);
                         if (!AppHost.Instance.CurrentBlockEngine.IsBlocked(work)) added.Add(WorkCardBuilder.CreateListRow(work, navigation));
                     }
                 }

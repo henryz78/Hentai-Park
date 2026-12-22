@@ -148,7 +148,7 @@ private fun JoinedTargetPicker(source:String,prefs:ReaderPreferences,communities
                     TextButton(onClick={open(id,label)}) {Text(label)}
                 }
                 item {
-                    if(loading) CircularProgressIndicator()
+                    if(loading) InlineLoading()
                     else if(error.isNotBlank()) Failure(error,prefs::tr) {
                         if(error=="分页链接无效") {cursor=null;next=null}
                         revision++

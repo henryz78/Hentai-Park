@@ -242,7 +242,7 @@ fn books(shell: Rc<Shell>, root: String) {
     refresh.connect_clicked(move |_| {
         let (folder, s, dest) = (root.clone(), s.clone(), list.clone());
         p.scope.cancel();
-        loading(&dest, &s.app);
+        inline_loading(&dest, &s.app);
         p.scope.run(move |_| scan(Path::new(&folder), true), {
             let root = root.clone();
             move |r: UiResult<Vec<String>>| {

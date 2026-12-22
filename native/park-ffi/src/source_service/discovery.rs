@@ -236,7 +236,7 @@ impl SourceService {
                         "rankingCategories":manifest["rankings"].as_array().into_iter().flatten()
                             .filter_map(|board| board["category"].as_str()).collect::<Vec<_>>(),
                         "metadata":manifest["metadataOnly"], "reverse":manifest["capabilities"]["reverseSearch"],
-                        "reverseCategory":manifest["reverseSearchCategory"]
+                        "reverseCategory":manifest["reverseSearchCategory"], "vpnHint":manifest["network"]["vpnHint"]
                     });
                     for key in ["favorites", "favoriteFolders", "favoriteTarget"] {
                         site[key] = manifest["capabilities"][key].clone();

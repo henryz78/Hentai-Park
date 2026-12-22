@@ -25,7 +25,7 @@ internal static class WorkInformation
             using var request = new CancellationTokenSource();
             loading = request;
             host.Children.Clear();
-            host.Children.Add(new ProgressRing { IsActive = true, Width = 38, Height = 38 });
+            host.Children.Add(ParkKit.PageLoading());
             try
             {
                 var data = await AppHost.Instance.Sources.FetchMetadataAsync(work.Source, work.Id,

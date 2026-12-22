@@ -60,7 +60,7 @@ import ParkCore
           } else if failed {
             Text(tr("离线文件不可用，请检查存储位置后重试"))
             Button(tr("重试")) { attempt += 1 }
-          } else { ProgressView() }
+          } else { ParkPageLoading() }
         }
       }
     }.task(id: attempt) {
@@ -166,7 +166,7 @@ import ParkCore
     Group {
       if let text { ScrollView { Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) } }
       else if failed { Button(tr("重试")) { attempt += 1 } }
-      else { ProgressView() }
+      else { ParkPageLoading() }
     }.task(id: attempt) {
       do {
         failed = false

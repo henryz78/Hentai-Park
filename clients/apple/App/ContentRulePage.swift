@@ -35,7 +35,7 @@ private struct AppleRuleConfirmation:Identifiable {
             }.padding(.horizontal).disabled(busy)
             if let failed { Text(tr(failed)).padding(.horizontal) }
             if let rules { list(rules) }
-            else if failed == nil { ProgressView() }
+            else if failed == nil { ParkPageLoading() }
         }
         .task(id:tick){await reload()}
         .sheet(item:$editor){draft in

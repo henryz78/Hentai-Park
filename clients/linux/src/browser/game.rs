@@ -87,7 +87,10 @@ async fn mount(
     });
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 6);
     view.set_vexpand(true);
-    layout.append(&view);
+    let stage = gtk::Overlay::new();
+    stage.set_child(Some(&view));
+    stage.set_vexpand(true);
+    layout.append(&stage);
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Automatic)
         .vscrollbar_policy(gtk::PolicyType::Never)
@@ -107,8 +110,31 @@ async fn mount(
         }));
     });
     bar.append(&toggle);
-    bar.append(&pad);
+    let overlay = gtk::ScrolledWindow::builder()
+        .child(&pad)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::End)
+        .build();
+    pad.set_halign(gtk::Align::Center);
+    pad.bind_property("visible", &overlay, "visible")
+        .sync_create()
+        .build();
+    stage.add_overlay(&overlay);
+    let full = gtk::Button::with_label(&app.tr("全屏"));
+    let win = window.downgrade();
+    full.connect_clicked(move |_| {
+        if let Some(w) = win.upgrade() {
+            if w.is_fullscreen() {
+                w.unfullscreen();
+            } else {
+                w.fullscreen();
+            }
+        }
+    });
+    bar.append(&full);
     let origin = url.origin().ascii_serialization();
+    let ctrl = Rc::new(Cell::new(false));
     for (caption, key) in [
         ("←", "ArrowLeft"),
         ("↑", "ArrowUp"),
@@ -118,6 +144,7 @@ async fn mount(
         ("X", "x"),
         ("Enter", "Enter"),
         ("Esc", "Escape"),
+        ("Ctrl", "Control"),
     ] {
         let b = gtk::Button::with_label(caption);
         b.set_focusable(false);
@@ -125,21 +152,33 @@ async fn mount(
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (v, o) = (view.downgrade(), origin.clone());
         let held = Rc::new(Cell::new(false));
+        let control = ctrl.clone();
         let fire = Rc::new(move |down| {
             if held.replace(down) == down {
                 return;
             }
             let Some(v) = v.upgrade() else { return };
-            let params = json!({"origin":o,"key":key,"down":down});
+            if key == "Control" {
+                control.set(down);
+            }
+            let params = json!({"origin":o,"key":key,"down":down,"ctrl":control.get()});
             glib::spawn_future_local(async move {
-                let _=evaluate(&v,r#"const {origin,key,down}=JSON.parse(payload);
-                if(location.origin===origin)(document.activeElement||document.body).dispatchEvent(new KeyboardEvent(down?'keydown':'keyup',{key,code:key.length===1?'Key'+key.toUpperCase():key,bubbles:true,cancelable:true}));return 'ok'"#,&params).await;
+                let _=evaluate(&v,r#"const {origin,key,down,ctrl}=JSON.parse(payload);
+                if(location.origin===origin)(document.activeElement||document.body).dispatchEvent(new KeyboardEvent(down?'keydown':'keyup',{key,code:key==='Control'?'ControlLeft':key.length===1?'Key'+key.toUpperCase():key,ctrlKey:ctrl,bubbles:true,cancelable:true}));return 'ok'"#,&params).await;
             });
         });
         let press = fire.clone();
         click.connect_pressed(move |_, _, _, _| press(true));
         let release = fire.clone();
         click.connect_released(move |_, _, _, _| release(false));
+        let hide = fire.clone();
+        b.connect_unmap(move |_| hide(false));
+        let blur = fire.clone();
+        window.connect_is_active_notify(move |w| {
+            if !w.is_active() {
+                blur(false);
+            }
+        });
         click.connect_cancel(move |_, _| fire(false));
         b.add_controller(click);
         pad.append(&b);

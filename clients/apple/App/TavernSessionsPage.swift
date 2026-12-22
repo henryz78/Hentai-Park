@@ -367,7 +367,7 @@ private struct SessionFile: FileDocument {
                         }
                     }
                 }
-            } else if failure == nil { ProgressView() }
+            } else if failure == nil { ParkPageLoading() }
         }
         .disabled(busy).interactiveDismissDisabled(busy || dirty)
         .sheet(item:$messageTarget) { editPanel($0) }

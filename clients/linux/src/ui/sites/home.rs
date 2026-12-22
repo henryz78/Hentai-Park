@@ -120,6 +120,7 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
         }));
     }
     body.append(&controls);
+    let titles = Rc::new(Titles::default());
     let order = serde_json::from_value(app.pref("domainOrder")).unwrap_or_default();
     let domains = park_ffi::discovery_domains(
         order,
@@ -224,6 +225,7 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
             let status = row(6);
             body.append(&status);
             let shelf = Rc::new(Shelf {
+                titles: titles.clone(),
                 site: Rc::new(site.clone()),
                 viewport,
                 strip,
@@ -241,9 +243,22 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
     if shelves.is_empty() {
         return;
     }
+    let translate = gtk::ToggleButton::with_label(&shell.tr("翻译当前页面"));
+    let (s, translator) = (shell.clone(), titles.clone());
+    translate.connect_toggled(move |button| {
+        let enabled = button.is_active();
+        button.set_label(&s.tr(if enabled {
+            "显示原文"
+        } else {
+            "翻译当前页面"
+        }));
+        translator.toggle(&s, enabled);
+    });
+    controls.append(&translate);
     let (s, p, token) = (shell.clone(), page.clone(), page.scope.token());
     glib::timeout_add_local(Duration::from_millis(150), move || {
         if !p.scope.current(&token) {
+            titles.scope.cancel();
             for shelf in &shelves {
                 shelf.scope.cancel();
             }
@@ -291,7 +306,114 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
     });
 }
 
+// Keep originals in the work model, snapshot, menus and tooltip. Only
+// translated labels live here, scoped to this visit to Discover.
+#[derive(Default)]
+struct Titles {
+    enabled: Cell<bool>,
+    busy: Cell<bool>,
+    warned: Cell<bool>,
+    scope: Scope,
+    labels: RefCell<HashMap<String, Vec<glib::WeakRef<gtk::Label>>>>,
+    pending: RefCell<VecDeque<String>>,
+    cache: RefCell<HashMap<String, String>>,
+}
+
+impl Titles {
+    fn register(self: &Rc<Self>, shell: &Rc<Shell>, label: &gtk::Label) {
+        let original = label.text().to_string();
+        if original.trim().is_empty() {
+            return;
+        }
+        let first = {
+            let mut labels = self.labels.borrow_mut();
+            let group = labels.entry(original.clone()).or_default();
+            group.push(label.downgrade());
+            group.len() == 1
+        };
+        if self.enabled.get() {
+            if let Some(text) = self.cache.borrow().get(&original) {
+                label.set_text(text);
+            } else if first {
+                self.pending.borrow_mut().push_back(original);
+                self.next(shell);
+            }
+        }
+    }
+    fn toggle(self: &Rc<Self>, shell: &Rc<Shell>, enabled: bool) {
+        self.scope.cancel();
+        self.busy.set(false);
+        self.warned.set(false);
+        self.enabled.set(enabled);
+        self.pending.borrow_mut().clear();
+        self.labels.borrow_mut().retain(|original, labels| {
+            labels.retain(|l| l.upgrade().is_some_and(|label| label.parent().is_some()));
+            if labels.is_empty() {
+                return false;
+            }
+            let cache = self.cache.borrow();
+            let translated = cache.get(original).filter(|_| enabled);
+            for label in labels.iter().filter_map(|l| l.upgrade()) {
+                label.set_text(translated.unwrap_or(original));
+            }
+            if enabled && translated.is_none() {
+                self.pending.borrow_mut().push_back(original.clone());
+            }
+            true
+        });
+        self.next(shell);
+    }
+    fn next(self: &Rc<Self>, shell: &Rc<Shell>) {
+        if self.busy.get() || !self.enabled.get() {
+            return;
+        }
+        let Some(original) = self.pending.borrow_mut().pop_front() else {
+            return;
+        };
+        self.busy.set(true);
+        let target = match shell.app.locale().as_str() {
+            "zh-Hans" => "zh-CN",
+            "zh-Hant" => "zh-TW",
+            other => other,
+        }
+        .to_owned();
+        let (source, service, s, t) = (
+            original.clone(),
+            shell.app.service.clone(),
+            shell.clone(),
+            self.clone(),
+        );
+        self.scope.run(
+            move |r| {
+                service
+                    .translate_text(source, target, r)
+                    .map_err(source_error)
+            },
+            move |result| {
+                t.busy.set(false);
+                match result {
+                    Ok(text) if !text.trim().is_empty() => {
+                        if let Some(labels) = t.labels.borrow().get(&original) {
+                            for label in labels.iter().filter_map(|l| l.upgrade()) {
+                                label.set_text(&text);
+                            }
+                        }
+                        t.cache.borrow_mut().insert(original, text);
+                    }
+                    _ => {
+                        if !t.warned.replace(true) {
+                            s.toast(&s.tr("翻译失败，请重试"));
+                        }
+                    }
+                }
+                t.next(&s);
+            },
+        );
+    }
+}
+
 struct Shelf {
+    titles: Rc<Titles>,
     site: Rc<Value>,
     viewport: gtk::ScrolledWindow,
     strip: gtk::Box,
@@ -406,11 +528,25 @@ impl Shelf {
             if id.is_empty() || !self.state.borrow_mut().seen.insert(id) {
                 continue;
             }
-            self.strip.append(&browse::build_work_card(
-                shell, &self.site, item, w, h, false, &covers,
-            ));
+            self.append_card(shell, item, w, h, &covers);
         }
         browse::load_source_covers(&shell.app, &self.scope, source, covers, Default::default());
+    }
+
+    fn append_card(
+        &self,
+        shell: &Rc<Shell>,
+        item: &Value,
+        w: i32,
+        h: i32,
+        covers: &browse::Covers,
+    ) {
+        let (card, label) =
+            browse::work_card_with_title(shell, &self.site, item, w, h, false, covers);
+        self.strip.append(&card);
+        if label.parent().is_some() {
+            self.titles.register(shell, &label);
+        }
     }
 
     fn ready(&self) -> bool {
@@ -460,7 +596,7 @@ impl Shelf {
             json!([self.site["entryFeed"]["key"], {"page": st.cursors.len()+1,
                 "cursor":st.cursors.last(), "options":{}, "common":{}}])
         };
-        loading(&self.status, &shell.app);
+        inline_loading(&self.status, &shell.app);
         let (s, shelf) = (shell.clone(), self.clone());
         let mut child = page.clone();
         child.scope = self.scope.clone();
@@ -543,9 +679,7 @@ impl Shelf {
                     .get_or_insert_with(|| browse::card_dimensions(&shelf.site, &items));
                 let covers = browse::Covers::default();
                 for item in items {
-                    let card =
-                        browse::build_work_card(&s, &shelf.site, &item, w, h, false, &covers);
-                    shelf.strip.append(&card);
+                    shelf.append_card(&s, &item, w, h, &covers);
                 }
                 browse::load_source_covers(
                     &s.app,

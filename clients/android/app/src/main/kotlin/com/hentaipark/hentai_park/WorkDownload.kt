@@ -120,7 +120,7 @@ internal fun WorkDownload(
         AlertDialog(onDismissRequest = { if (!busy) requested = emptyList() },
             title = { Text(prefs.tr("选择下载线路")) },
             text = { LazyColumn {
-                if (lines == null && failure == null) item { CircularProgressIndicator() }
+                if (lines == null && failure == null) item { InlineLoading() }
                 items(options.size) { index ->
                     TextButton(enabled = !busy, onClick = { save(requested, lines, index.toUInt()) }) {
                         Text(options[index].label)
@@ -177,26 +177,87 @@ internal fun DetailDownload(store: ProgressStore, book: DownloadBook, episodes: 
 
 
 @Composable
-internal fun BundleDownload(store:ProgressStore,prefs:ReaderPreferences,book:DownloadBook,
-                            node:JSONObject?=null,scope:JSONObject?=null) {
-    val context=LocalContext.current
-    val jobs=rememberCoroutineScope()
+internal fun BundleDownload(
+    store: ProgressStore,
+    prefs: ReaderPreferences,
+    book: DownloadBook,
+    node: JSONObject? = null,
+    scope: JSONObject? = null,
+    tint: androidx.compose.ui.graphics.Color? = null,
+) {
+    val context = LocalContext.current
+    val jobs = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(false) }
-    Column {
-        IconButton(enabled=!busy,onClick={
-            busy=true;error=false
-            jobs.launch {
-                try {
-                    withContext(NonCancellable+Dispatchers.IO) {
-                        store.enqueueAttachmentBundle(book,node?.toString(),scope?.toString(),downloadDirectory(context,prefs.downloadDirectory))
-                        DownloadChanges.notifyQueued()
+    var revision by remember { mutableIntStateOf(0) }
+    var confirm by remember { mutableStateOf<Long?>(null) }
+
+    val taskState by produceState<DetailDownloadTask?>(null, book.source, book.work, node, revision, DownloadChanges.revision) {
+        value = if (node != null) null else runCatching {
+            withContext(Dispatchers.IO) { store.detailDownloadTask(book.source, book.work) }
+        }.getOrNull()
+    }
+
+    val iconRes = when {
+        taskState?.completed == true -> R.drawable.download_done
+        taskState != null -> R.drawable.check_action
+        else -> R.drawable.nav_downloads
+    }
+    val label = prefs.tr(if (taskState != null) "移除下载项" else "下载")
+    val iconTint = tint ?: LocalContentColor.current
+
+    IconButton(
+        enabled = !busy,
+        onClick = {
+            val activeTask = taskState
+            if (activeTask != null) {
+                confirm = activeTask.createdAt
+            } else {
+                busy = true
+                jobs.launch {
+                    try {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            store.enqueueAttachmentBundle(book, node?.toString(), scope?.toString(), downloadDirectory(context, prefs.downloadDirectory))
+                            DownloadChanges.notifyQueued()
+                        }
+                        Toast.makeText(context, prefs.tr("已加入下载队列"), Toast.LENGTH_SHORT).show()
+                        revision++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Toast.makeText(context, prefs.tr("下载失败"), Toast.LENGTH_SHORT).show()
+                    } finally {
+                        busy = false
                     }
-                    Toast.makeText(context,prefs.tr("已加入下载队列"),Toast.LENGTH_SHORT).show()
-                } catch(e:CancellationException) {throw e}
-                catch(_:Exception) {error=true} finally {busy=false}
+                }
             }
-        }) {Icon(androidx.compose.ui.res.painterResource(R.drawable.nav_downloads),prefs.tr("下载"))}
-        if(error) Text(prefs.tr("下载失败"))
+        },
+    ) {
+        Icon(androidx.compose.ui.res.painterResource(iconRes), label, tint = iconTint)
+    }
+
+    confirm?.let { identity ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(prefs.tr("移除下载项")) },
+            text = { Text(prefs.tr("从下载列表移除「{title}」并删除已下载内容？", mapOf("title" to book.title))) },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text(prefs.tr("取消")) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    busy = true
+                    jobs.launch {
+                        try {
+                            withContext(Dispatchers.IO) { store.deleteConfirmedDownload(book.source, book.work, identity) }
+                            DownloadChanges.notifyQueued()
+                        } catch (_: StorageException) {
+                            Toast.makeText(context, prefs.tr("删除失败，请重试"), Toast.LENGTH_SHORT).show()
+                        } finally {
+                            busy = false
+                            revision++
+                        }
+                    }
+                }) { Text(prefs.tr("删除")) }
+            },
+        )
     }
 }

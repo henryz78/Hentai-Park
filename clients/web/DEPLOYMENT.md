@@ -6,7 +6,7 @@ Web 仍处于 Beta 阶段。一个实例供一人使用，知道实例凭据的�
 
 ## 选择镜像
 
-Compose 默认从 Docker Hub 拉取稳定版 `drdon1234/hentai-park:latest`。从 0.17.6 起，也可以把 `image` 设为 `ghcr.io/twobirdsfly/hentai-park:0.17.6`，或通过 `WEB_IMAGE` 指定完整地址。Docker Hub 的同版本地址是 `drdon1234/hentai-park:0.17.6`。版本标签不带 `v`。体验版不更新 `latest`，首次稳定版双发布前请在 GHCR 使用明确的版本号。
+Compose 默认从 Docker Hub 拉取稳定版 `drdon1234/hentai-park:latest`。也可以把 `image` 设为 `ghcr.io/twobirdsfly/hentai-park:latest`，或通过 `WEB_IMAGE` 指定完整地址。要固定版本，可用 `drdon1234/hentai-park:0.18.0` 或 `ghcr.io/twobirdsfly/hentai-park:0.18.0`。版本标签不带 `v`。体验版不更新 `latest`。
 
 ## 用一份 Compose 文件启动
 

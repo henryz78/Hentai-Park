@@ -1,3 +1,5 @@
+import {PageLoading} from './page-ui.js';
+import {restoreAlbum} from './voice-timeline.js';
 import {ThumbnailPanel} from './thumbnail-panel.js';
 import {confirmAction} from '@hentai-park/design-system';
 import {MediaLightboxModal} from './shared/media-lightbox.js';
@@ -34,7 +36,7 @@ async function resolveContentAddress(source:string,address:string,signal:AbortSi
   return external.href;
 }
 
-function WorkAuthors({work,source,navigate}:{work:Row;source:string;navigate?:(href:string)=>void}){
+export function WorkAuthors({work,source,navigate}:{work:Row;source:string;navigate?:(href:string)=>void}){
  const spec=work.authorSearch as Row|undefined;
  const authors=Array.isArray(work.authors)?work.authors.flatMap(a=>typeof a==='string'?[a]:a&&typeof a==='object'?[String(a.name??a.label??'')]:[]).filter(Boolean):[];
  const tags=Array.isArray(work.tags)?work.tags:[];
@@ -55,13 +57,15 @@ function WorkAuthors({work,source,navigate}:{work:Row;source:string;navigate?:(h
    }catch(reason){if(!controller.signal.aborted)setError(errorText(reason));}
    finally{if(current.current===controller&&!controller.signal.aborted)setBusy(false);}
  }
- return <div className="tag-row"><span>{t("作者")}</span>{names.map(name=>{
-   if(link)return <button type="button" key={name} className="chip" disabled={busy} onClick={()=>void follow(link,name)}>{name}</button>;
+ return <div className="tag-group">
+   <div className="tag-heading"><small className="tag-group-title">{t("作者")}</small></div>
+   <div className="tag-values">{names.map(name=>{
+   if(link)return <button type="button" key={name} className="tag-choice" disabled={busy} onClick={()=>void follow(link,name)}>{name}</button>;
    const params=new URLSearchParams({source,q:String(spec?.keyword??name),scope:'all'});
    if(spec?.filters)params.set('filters',JSON.stringify(spec.filters));
    const href='/search?'+params;
-   return <a className="chip navigation-link" key={name} href={href} onClick={e=>{if(navigate&&e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey){e.preventDefault();navigate(href);}}}>{name}</a>;
- })}{error?<p role="alert">{error}</p>:null}</div>;
+   return <a className="tag-choice navigation-link" key={name} href={href} onClick={e=>{if(navigate&&e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey){e.preventDefault();navigate(href);}}}>{name}</a>;
+ })}{error?<p role="alert">{error}</p>:null}</div></div>;
 }
 export function WorkDetails({work,source,workId,navigate,readHref}:WorkDetailsProps){const caps=(work.capabilities??{}) as Record<string,boolean>,base='/api/v1/works/'+[source,workId].map(enc).join('/'),images=useContent<{images:Array<{mediaAuthorization:MediaTokenRequest;thumbnailAuthorization:MediaTokenRequest}>;thumbnails?:import("./thumbnail-panel.js").Thumbnail[]}>(base+'/content');const [image,setImage]=useState<number>();useEffect(()=>{setImage(undefined);},[base]);const magnets=useContent<Page>(caps.metadataMagnets?base+'/magnets':undefined);
  const open=(href:string,event:React.MouseEvent<HTMLAnchorElement>)=>{if(navigate&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey&&event.button===0){event.preventDefault();navigate(href);}};
@@ -69,7 +73,7 @@ export function WorkDetails({work,source,workId,navigate,readHref}:WorkDetailsPr
  const domain=useContext(SourceCatalog).data?.find(record=>record.source===source)?.manifest?.category;
  const searchEdition=(key:'source'|'category',scope:string)=>'/search?'+new URLSearchParams({q:code,scope:'all',[key]:scope});
  const commentContext=typeof work.sourceUrl==='string' && /^https?:\/\//.test(work.sourceUrl) ? {url:work.sourceUrl} : {};
- return <section className="section-block" aria-label={t("完整作品资料")}>{Array.isArray(work.editions)&&work.editions.length?<p>{t("版本：")}{work.editions.map(String).join(' · ')}</p>:null}<WorkAuthors work={work} source={source} navigate={navigate}/>
+ return <section className="section-block" aria-label={t("完整作品资料")}>{Array.isArray(work.editions)&&work.editions.length?<p>{t("版本：")}{work.editions.map(String).join(' · ')}</p>:null}
  {images.data?<ThumbnailPanel initialItems={images.data.thumbnails??[]} readHref={readHref} navigate={navigate} source={source} workId={workId} available={caps.thumbnails===true} total={typeof work.thumbnailsTotal==='number'?work.thumbnailsTotal:undefined}/>:null}{['series','variants','related','relatedSections'].map(key=>work[key]===undefined?null:<details key={key}><summary>{key==='series'?t("系列"):key==='variants'?t("其他版本"):t("相关作品")}</summary><RelatedEntries source={source} value={work[key]} navigate={navigate} versionNames={key==="variants"}/></details>)}
  {code?<div className="action-row">
    {caps.search?<a className="chip navigation-link" href={searchEdition('source',source)} onClick={e=>open(e.currentTarget.getAttribute('href')!,e)}>{t("站内查找版本")}</a>:null}
@@ -122,7 +126,7 @@ export function CommentLinkDestination() {
     return ()=>controller.abort();
   },[attempt]);
   if(error)return <div role="alert"><p>{error}</p><button type="button" onClick={()=>setAttempt(n=>n+1)}>{t('重试')}</button></div>;
-  return <p role="status">{t('正在加载')}</p>;
+  return <PageLoading />;
 }
 
 function CommentLink({source,address,children}:{source:string;address:string;children:ReactNode}) {
@@ -270,12 +274,23 @@ function RelatedPanel({source,workId,navigate}:{source:string;workId:string;navi
  return <section className="related-works"><h2>{t("相关作品")}</h2>{result.loading?<p role="status">{t("正在读取相关作品")}</p>:result.error?<p role="status">{result.error}<button className="chip" onClick={result.retry}>{t("重试相关作品")}</button></p>:<ul>{rows.map(work=>{const href='/work/'+[String(work.source??source),String(work.workId??work.id)].map(enc).join('/');return <li key={href}><a href={href} onClick={e=>{if(navigate&&e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){e.preventDefault();navigate(href);}}}>{String(work.title)}</a></li>;})}</ul>}{(last??result.data)?.hasNext?<button className="chip" disabled={busy} onClick={()=>void more()}>{t("继续读取相关作品")}</button>:null}{error?<p role="status">{error}</p>:null}</section>;
 }
 function InteractionPanel({source,workId}:{source:string;workId:string}){const path='/api/v1/works/'+[source,workId].map(enc).join('/')+'/interaction';const state=useContent<{result:unknown}>(path);const [error,setError]=useState(''),[busy,setBusy]=useState(false);const states=Array.isArray(state.data?.result)?state.data.result:[];const act=async(type:string,value:unknown)=>{if(!await confirmAction(t("将向原站提交")+(type==='favorite'?t("收藏变更"):t("评分变更"))+t("，继续？")))return;setBusy(true);try{await request(path,{method:'POST',body:JSON.stringify({confirmed:true,request:{type,value}})});state.retry();setError('');}catch(error){setError(errorText(error));}finally{setBusy(false);}};return <section><h2>{t("原站互动")}</h2><p>{t("此操作提交到原站，与应用书架独立。")}</p>{state.loading?<p role="status">{t("正在读取原站状态")}</p>:state.error?<p role="status">{state.error}<button className="chip" onClick={state.retry}>{t("重试原站状态")}</button></p>:states.map((raw,index)=>{const item=raw as Row;return item.type==='favorite'?<button className="chip" key={index} disabled={busy} onClick={()=>void act('favorite',!item.value)}>{item.value?t("取消原站收藏"):t("在原站收藏")}</button>:item.type==='like'?<button className="chip" key={index} disabled={busy} onClick={()=>void act('like',!item.value)}>{item.value?t("取消点赞"):t("点赞")}</button>:item.type==='rating'?<label key={index}>{t("原站评分 ")}<select disabled={busy} value={item.value===null?'':String(item.value??'')} onChange={e=>{if(e.target.value)void act('rating',Number(e.target.value));}}><option value="">{t("尚未评分")}</option>{[.5,1,1.5,2,2.5,3,3.5,4,4.5,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label>:<PublicFacts key={index} value={item}/>;})}{error?<p role="alert">{error}</p>:null}</section>;}
-export function ReaderNavigation({source,workId,chapterId,children}:{source:string;workId:string;chapterId:string;children?:ReactNode}){
+export function ReaderNavigation({source,workId,chapterId,children,voice,video,onAdjacent}:{
+ voice?:boolean;video?:boolean;onAdjacent?:(links:{previous?:string;next?:string})=>void;source:string;workId:string;chapterId:string;children?:ReactNode}){
  const directory=useRef<HTMLDialogElement>(null),directoryTrigger=useRef<HTMLButtonElement>(null),directoryTitle=useId();
- type Chapter={chapterId:string;title:string};type Navigation={previous:Chapter|null;next:Chapter|null;items:Chapter[];page:{nextCursor:string|null}};
+ type Chapter={chapterId:string;title:string;duration?:number|null;nodeType?:string|null};type Navigation={previous:Chapter|null;next:Chapter|null;items:Chapter[];page:{nextCursor:string|null}};
  const base='/api/v1/works/'+[source,workId].map(enc).join('/')+'/navigation/'+enc(chapterId),chapters=useContent<Navigation>(base),[extra,setExtra]=useState<Chapter[]>([]),[cursor,setCursor]=useState<string|null>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),active=useRef<AbortController|undefined>(undefined);
  useEffect(()=>{setExtra([]);setCursor(undefined);setError('');return()=>active.current?.abort();},[base]);
+ useEffect(()=>{
+   if(voice && chapters.data?.items)restoreAlbum(source,workId,chapterId,[...chapters.data.items,...extra]);
+ },[source,workId,chapterId,voice,chapters.data,extra]);
  const nextCursor=cursor===undefined?chapters.data?.page.nextCursor:cursor,more=async()=>{if(!nextCursor)return;const c=new AbortController();active.current?.abort();active.current=c;setBusy(true);try{const result=await request<Navigation>(base+'?cursor='+enc(nextCursor),{signal:c.signal});if(!c.signal.aborted){setExtra(prior=>[...prior,...result.items]);setCursor(result.page.nextCursor);setError('');}}catch(error){if(!c.signal.aborted)setError(errorText(error));}finally{if(!c.signal.aborted)setBusy(false);}};
  const rows=[...(chapters.data?.items??[]),...extra],href=(id:string)=>(window.location.pathname.startsWith('/watch/')?'/watch/':'/read/')+[source,workId,id].map(enc).join('/');
- return <nav aria-label={t("阅读目录与章节")} className="reader-controls" style={{color:'inherit'}}>{chapters.data?.previous?<a className="chip navigation-link" href={href(chapters.data.previous.chapterId)}>{t("上一章")}</a>:<button className="chip" disabled>{t("上一章")}</button>}<button ref={directoryTrigger} type="button" className="chip" onClick={()=>directory.current?.showModal()}>{t("章节目录")}</button><dialog ref={directory} className="reader-directory-dialog" aria-labelledby={directoryTitle} onClose={()=>directoryTrigger.current?.focus()}><header><h2 id={directoryTitle}>{t("章节目录")}</h2><button className="chip" type="button" onClick={()=>directory.current?.close()}>{t("关闭")}</button></header>{chapters.error?<p role="status">{chapters.error}<button className="chip" onClick={chapters.retry}>{t("重试目录")}</button></p>:<ol>{rows.map(c=><li key={c.chapterId}><a href={href(c.chapterId)} aria-current={c.chapterId===chapterId?'page':undefined}>{c.title}</a></li>)}</ol>}{nextCursor?<button className="chip" disabled={busy} onClick={()=>void more()}>{t("继续读取目录")}</button>:null}{error?<p role="status">{error}</p>:null}</dialog>{chapters.data?.next?<a className="chip navigation-link" href={href(chapters.data.next.chapterId)}>{t("下一章")}</a>:<button className="chip" disabled>{t("下一章")}</button>}{children}</nav>;
+ const previous=chapters.data?.previous?.chapterId,next=chapters.data?.next?.chapterId;
+ useEffect(()=>{
+   onAdjacent?.({previous:previous?href(previous):undefined,next:next?href(next):undefined});
+ },[base,previous,next,onAdjacent]);
+ const directoryLabel=t(voice?'音声目录':video?'选集':'章节目录');
+ const before=t(voice?'上一条':video?'上一集':'上一章');
+ const after=t(voice?'下一条':video?'下一集':'下一章');
+ return <nav aria-label={voice||video?directoryLabel:t("阅读目录与章节")} className="reader-controls" style={{color:'inherit'}}>{chapters.data?.previous?<a className="chip navigation-link" href={href(chapters.data.previous.chapterId)}>{before}</a>:<button className="chip" disabled>{before}</button>}<button ref={directoryTrigger} type="button" className="chip" onClick={()=>directory.current?.showModal()}>{directoryLabel}</button><dialog ref={directory} className="reader-directory-dialog" aria-labelledby={directoryTitle} onClose={()=>directoryTrigger.current?.focus()}><header><h2 id={directoryTitle}>{directoryLabel}</h2><button className="chip" type="button" onClick={()=>directory.current?.close()}>{t("关闭")}</button></header>{chapters.error?<p role="status">{chapters.error}<button className="chip" onClick={chapters.retry}>{t("重试目录")}</button></p>:<ol>{rows.map(c=><li key={c.chapterId}><a href={href(c.chapterId)} aria-current={c.chapterId===chapterId?'page':undefined}>{c.title}</a></li>)}</ol>}{nextCursor?<button className="chip" disabled={busy} onClick={()=>void more()}>{t("继续读取目录")}</button>:null}{error?<p role="status">{error}</p>:null}</dialog>{chapters.data?.next?<a className="chip navigation-link" href={href(chapters.data.next.chapterId)}>{after}</a>:<button className="chip" disabled>{after}</button>}{children}</nav>;
 }

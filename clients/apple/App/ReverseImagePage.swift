@@ -159,6 +159,72 @@ private struct ReverseCropView:View {
   struct DisplayedPicture:Identifiable {let id=UUID();let url:String}
   private var querying:Bool {query != nil}
 
+  private func selectionHeader(_ title: String, sites: [InstalledSite]) -> some View {
+    let keys = Set(sites.map(\.key))
+    let complete = keys.isSubset(of: selected)
+    return HStack {
+      Text(tr(title)).font(.subheadline.weight(.semibold))
+      Spacer()
+      Button(tr(complete ? "取消全选" : "全选")) {
+        clearResults()
+        if complete { selected.subtract(keys) } else { selected.formUnion(keys) }
+      }.buttonStyle(.borderless).disabled(querying)
+    }
+  }
+
+  private func serviceChoice(_ site: InstalledSite) -> some View {
+    let active = selected.contains(site.key)
+    return Button {
+      clearResults()
+      if active { selected.remove(site.key) } else { selected.insert(site.key) }
+    } label: {
+      HStack(spacing: 4) {
+        Image(systemName: "checkmark").opacity(active ? 1 : 0)
+        Text(site.name ?? site.key)
+      }
+      .font(.subheadline.weight(.medium)).padding(.horizontal, 12).frame(minHeight: 36)
+      .background(active ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12),
+                  in: RoundedRectangle(cornerRadius: 10))
+    }
+    .buttonStyle(.plain).disabled(querying).accessibilityAddTraits(active ? .isSelected : [])
+    .contextMenu {
+      if let summary = site.serviceDescription, !summary.isEmpty { Text(summary) }
+      if site.vpnHint { Text(tr("在中国大陆访问可能需要 VPN 或代理")) }
+    }
+  }
+
+  private var imagePicker: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(tr("寻找图片出处")).font(.system(.title2, design: .serif).weight(.semibold))
+      Text(tr("从截图或插画查找出处，再用作品名或番号搜索资源")).font(.subheadline).foregroundStyle(.secondary)
+      Button { choosing = true } label: {
+        Group {
+          if let input {
+            Image(decorative: input.image, scale: 1).resizable().scaledToFit().frame(height: 220)
+          } else {
+            VStack(spacing: 6) {
+              Image(systemName: "photo").font(.system(size: 36)).foregroundStyle(Color.accentColor)
+              Text(tr("选择图片")).font(.headline)
+              Text(tr("支持截图、插画和照片")).font(.caption).foregroundStyle(.secondary)
+            }.padding(.vertical, 26)
+          }
+        }
+        .frame(maxWidth: .infinity).background(Color.secondary.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.secondary.opacity(0.25)))
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain).accessibilityIdentifier("reverse-pick").accessibilityLabel(tr("选择图片"))
+      ParkFlowLayout(spacing: 12) {
+        Button { paste() } label: { Label(tr("粘贴图片"), systemImage: "doc.on.clipboard") }.accessibilityIdentifier("reverse-paste")
+        if input != nil {
+          Button { cropping = true } label: { Label(tr("裁剪图片"), systemImage: "crop") }
+          Button { replace(nil) } label: { Label(tr("移除图片"), systemImage: "trash") }
+        }
+      }.buttonStyle(.borderless)
+    }.disabled(querying)
+  }
+
   var body:some View {
     Group {
       if let keyword {
@@ -171,25 +237,30 @@ private struct ReverseCropView:View {
             Spacer();Button(tr("反搜历史")){showHistory=true}
           }.padding(.horizontal)
           List {
-            if let input {Image(decorative:input.image,scale:1).resizable().scaledToFit().frame(maxHeight:180).accessibilityLabel(tr("待反搜图片"))}
-            HStack {
-              Button(tr("选择图片")){choosing=true}.accessibilityIdentifier("reverse-pick")
-              Button(tr("粘贴图片")){paste()}.accessibilityIdentifier("reverse-paste")
-              if input != nil {Button(tr("裁剪图片")){cropping=true};Button(tr("移除图片")){replace(nil)}}
-            }.buttonStyle(.borderless).disabled(querying)
-            Section(header:Text(tr("选择服务（可多选）"))) {
-              if initializationFailed {Button(tr("重试")){attempt+=1}}
-              else if engines.isEmpty {Text(tr("没有启用的反搜服务"))}
-              ForEach(engines){ e in
-                Toggle(e.name ?? e.key,isOn:Binding(get:{selected.contains(e.key)},set:{ yes in
-                  clearResults();if yes {selected.insert(e.key)}else{selected.remove(e.key)}
-                })).disabled(querying)
+            imagePicker
+            if initializationFailed { Button(tr("重试")) { attempt += 1 } }
+            else if engines.isEmpty { Text(tr("没有启用的反搜服务")) }
+            else {
+              VStack(alignment: .leading, spacing: 12) {
+                selectionHeader("选择服务（可多选）", sites: engines)
+                ForEach(["general", "gallery", "anime", "jav"], id: \.self) { key in
+                  let titles = ["general": "通用", "gallery": "本子", "anime": "里番", "jav": "JAV"]
+                  let members = engines.filter { ($0.reverseCategory ?? "general") == key }
+                  if !members.isEmpty {
+                    selectionHeader(titles[key] ?? key, sites: members)
+                    ParkFlowLayout { ForEach(members) { site in serviceChoice(site) } }
+                  }
+                }
+                Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片")).font(.caption).foregroundStyle(.secondary)
+                if querying {
+                  HStack { ProgressView(); Button(tr("取消")) { clearInFlight(); note = "已取消" } }
+                } else {
+                  Button { targets = engines.map(\.key).filter(selected.contains) } label: {
+                    Text(tr("开始反搜")).frame(maxWidth: .infinity)
+                  }.buttonStyle(.borderedProminent).disabled(input == nil || selected.isEmpty).accessibilityIdentifier("reverse-start")
+                }
               }
             }
-            Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片")).font(.caption)
-            Button(tr("开始反搜")) {targets=engines.map(\.key).filter(selected.contains)}
-              .disabled(input==nil || selected.isEmpty || querying).accessibilityIdentifier("reverse-start")
-            if querying {ProgressView();Button(tr("取消")){clearInFlight();note="已取消"}}
             if let note {Text(tr(note))}
             if !rows.isEmpty || !failures.isEmpty {resultList}
           }
@@ -376,7 +447,7 @@ private struct ReversePreview:View {
         Button(tr("在浏览器中打开")) {openURL(u){if !$0 {failed=true}}}
         if failed {Text(tr("无法打开原站"))}
       } else if failed {Button(tr("图片加载失败，点击重试")){attempt+=1}}
-      else {ProgressView()}
+      else {ParkPageLoading()}
     }.padding().task(id:attempt){
       guard address.hasPrefix("data:") else{return}
       do {

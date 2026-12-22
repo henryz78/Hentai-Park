@@ -32,6 +32,8 @@ internal static class AlbumViews
         bool loading = false;
         string? error = null;
         var request = new CancellationTokenSource();
+        var initialLoad = ParkKit.PageLoading();
+        initialLoad.Visibility = Visibility.Collapsed;
         var state = new StackPanel { Spacing = 14 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -66,6 +68,8 @@ internal static class AlbumViews
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Grid.SetRow(scroll, 2); root.Children.Add(scroll);
         scroll.Content = state;
+        Grid.SetRow(initialLoad, 2);
+        root.Children.Add(initialLoad);
 
         bool Matches(JsonObject row)
         {
@@ -123,7 +127,9 @@ internal static class AlbumViews
                 card.Children.Add(grid); state.Children.Add(card);
             }
             if (visible.Count == 0 && string.IsNullOrWhiteSpace(error) && !loading) state.Children.Add(ParkKit.EmptyState("\uE721", L.Tr("没有结果"), record.Manifest.Name));
-            if (loading) state.Children.Add(new ProgressRing { IsActive = true, Width = 34, Height = 34 });
+            initialLoad.Visibility = loading && visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (loading && visible.Count > 0) state.Children.Add(new ProgressRing
+                { IsActive = true, Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Center });
             if (!loading && cursor is not null) state.Children.Add(ParkKit.TonalButton(L.Tr("加载更多"), "\uE74B", onClick: () => _ = LoadAsync(cursor)));
         }
 

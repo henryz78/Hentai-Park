@@ -1,7 +1,7 @@
 // 读取作品详情和章节。验证完成后按当前作品及失败阶段恢复读取，避免重复加载已成功的内容。
 import { selectAlbum } from '../voice-timeline.js';
 import { useResultFilters } from '../result-filters.js';
-import { CombinedTagSearch, DetailTag, DetailTagActions } from './detail-tag-actions.js';
+import { DetailTags, DetailTagActions } from './detail-tag-actions.js';
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { EmptyState, StatusMessage, showToast } from '@hentai-park/design-system';
 import { workIdentityKey, type WorkTag } from '@hentai-park/domain-model';
@@ -9,7 +9,7 @@ import { api, type ApiChapter } from '../api.js';
 import { SourceNames, navigateClick } from '../app/app-context.js';
 import { NavigationIcon, mediaLabels, workCoverAspect } from '../browse-ui.js';
 import { CategoryEditor, ChapterDownloads } from '../collection-controls.js';
-import { WorkDetails, WorkFacts } from '../content-controls.js';
+import { WorkAuthors, WorkDetails, WorkFacts } from '../content-controls.js';
 import { CoverImage } from '../cover-image.js';
 import { MetadataCodeSearch } from '../ranking-search.js';
 import { GameResources, TavernSourcePanel } from '../extended-pages.js';
@@ -26,19 +26,6 @@ import {
   // 确认目录失败是否具备原地验证能力。
   verificationIdOf,
 } from '../source-login-controls.js';
-
-const NAMESPACE_LABELS: Record<string, string> = {
-  female: '女性标签',
-  male: '男性标签',
-  artist: '画师 / 作者',
-  group: '社团',
-  parody: '原作',
-  character: '角色',
-  language: '语言',
-  cosplayer: '出演',
-  mixed: '混合',
-  other: '其他标签',
-};
 
 function WorkIdentityActions({ title, id, code, address }: {
   title: string; id: string; code: unknown; address?: string;
@@ -224,7 +211,10 @@ export function WorkPage({
     }
   };
 
-  const renderTag = (tag: WorkTag, index: number) => <DetailTag key={index} tag={tag} navigate={navigate} more={() => setActiveTag(tag)} />;
+  const tags = work && <DetailTags key={workIdentityKey({source,id})} tags={work.tags ?? []}
+    maxTerms={work.tagSearchMaxTerms} maxLength={work.tagSearchMaxLength} navigate={navigate} more={setActiveTag}
+    authors={(Array.isArray(work.authors) && work.authors.length > 0) || work.authorSearch
+      ? <WorkAuthors work={work} source={source} navigate={navigate} /> : null} />;
   const tagSheet = activeTag && <DetailTagActions key={JSON.stringify(activeTag)} tag={activeTag}
     subscribable={work?.capabilities.subscriptionUpdates === true} navigate={navigate} close={() => setActiveTag(undefined)} />;
 
@@ -297,14 +287,11 @@ export function WorkPage({
         {message ? <p role="status">{message}</p> : null}
         {updateRead.error ? <button className="chip" onClick={updateRead.retry}>{t('标为已读')}</button> : null}
         {tagSheet}
-        <CombinedTagSearch key={workIdentityKey({source,id})} tags={work.tags ?? []} maxTerms={work.tagSearchMaxTerms} maxLength={work.tagSearchMaxLength} navigate={navigate} />
+        {tags}
         {renderArticleReader([source, id, firstReadable.chapterId].map(encodeURIComponent))}
         <details className="detail-secondary">
           <summary>{t('更多')}</summary>
           <CategoryEditor source={source} workId={id} title={work.title} />
-          <div className="tag-row">
-            {(work.tags ?? []).map(renderTag)}
-          </div>
           <WorkIdentityActions key={workIdentityKey({ source, id })} title={work.title} id={id} code={work.workCode} address={work.sourceUrl} />
           {chapters.length > 1 ? (
             <ul className="chapter-list">
@@ -361,13 +348,6 @@ export function WorkPage({
     );
   }
 
-  const groupedTags = new Map<string, WorkTag[]>();
-  for (const tag of work?.tags ?? []) {
-    const ns = tag.namespace || 'other';
-    groupedTags.set(ns, [...(groupedTags.get(ns) ?? []), tag]);
-  }
-  const hasMultipleNamespaces = groupedTags.size > 1 || (groupedTags.size === 1 && !groupedTags.has('other'));
-
   return (
     <>
       <a
@@ -412,6 +392,9 @@ export function WorkPage({
               <div className="work-overview-content">
                 <div className="work-heading">
                   <h1>{work.title}</h1>
+                  {typeof work.subtitle === 'string' && work.subtitle && work.subtitle !== work.title && (
+                    <p className="chapter-state">{work.subtitle}</p>
+                  )}
                   <p className="chapter-state" style={{ overflowWrap: 'anywhere' }}>
                     {t('来源：')}
                     <a
@@ -498,7 +481,7 @@ export function WorkPage({
             </section>
 
             <section className="detail-body">
-              {work.summary?.trim() ? (
+              {work.summary?.trim() && work.summary !== work.subtitle ? (
                 <details className="detail-summary" open>
                   <summary>{t('简介')}</summary>
                   <p className="lead">{work.summary}</p>
@@ -506,24 +489,7 @@ export function WorkPage({
                 </details>
               ) : null}
 
-              {hasMultipleNamespaces ? (
-                <div style={{ display: 'grid', gap: 12, marginBlock: 16 }}>
-                  {[...groupedTags.entries()].map(([ns, tags]) => (
-                    <div key={ns} style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
-                      <small className="muted" style={{ minWidth: 72, fontWeight: 600 }}>
-                        {t(NAMESPACE_LABELS[ns] ?? ns)}
-                      </small>
-                      <div className="tag-row" style={{ margin: 0, flex: 1 }}>
-                        {tags.map(renderTag)}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="tag-row">
-                  {(work.tags ?? []).map(renderTag)}
-                </div>
-              )}
+              {tags}
 
               <details className="detail-secondary">
                 <summary>{t('更多')}</summary>
@@ -533,7 +499,6 @@ export function WorkPage({
             </section>
 
             {tagSheet}
-            <CombinedTagSearch key={workIdentityKey({source,id})} tags={work.tags ?? []} maxTerms={work.tagSearchMaxTerms} maxLength={work.tagSearchMaxLength} navigate={navigate} />
 
             {!work.capabilities.metadataOnly &&
             !webVideoOnly &&

@@ -18,7 +18,7 @@
 
 ## 다운로드 및 플랫폼
 
-- **안정 버전**: [v0.15.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.15.6)
+- **안정 버전**: [v0.18.0](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.18.0)
 - **체험 버전**: [v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
 
 HentaiPark는 처음에 Android 휴대폰만을 위해 만들었습니다. **지금도 일상용으로 추천하는 버전은 Android 휴대폰용뿐입니다.** 화면 배치와 조작감을 실기기에서 직접 확인하고 세세하게 다듬은 버전은 휴대폰용이 유일합니다. Android 태블릿과 나머지 플랫폼은 모두 시제품을 검증하는 단계입니다.
@@ -26,8 +26,8 @@ HentaiPark는 처음에 Android 휴대폰만을 위해 만들었습니다. **지
 - **Android 휴대폰과 태블릿**에는 Android 7.0 이상용 APK를 설치할 수 있습니다. 대부분의 기기에는 `arm64-v8a`가 맞습니다. 태블릿의 큰 화면 배치와 조작 방식은 아직 검증 중입니다.
 - **iPhone과 iPad**에서는 iOS 또는 iPadOS 15 이상에서 사용해 볼 수 있습니다. 설치하기 전에 IPA에 서명해야 합니다.
 - **Windows**는 x64와 ARM64용 설치 프로그램 및 포터블 ZIP을 제공합니다.
-- **macOS** 네이티브 앱은 개발 중이며 현재 릴리스에는 macOS 설치 파일이 없습니다.
-- **Linux** Ubuntu 26.04 x86_64에서 [네이티브 미리보기 버전을 빌드하고 설치](../../linux/DEVELOPMENT.md)할 수 있습니다. 아직 릴리스 다운로드는 없습니다.
+- **macOS** 12 이상에서는 Apple Silicon과 Intel을 모두 지원하는 유니버설 ZIP을 다운로드할 수 있습니다.
+- **Linux** Ubuntu 26.04 x86_64용 미리보기 DEB를 다운로드하거나 [직접 빌드하여 설치](../../linux/DEVELOPMENT.md)할 수 있습니다.
 - **Web**은 1인용으로 [직접 호스팅](../../../clients/web/DEPLOYMENT.md)할 수 있습니다. 원격 접속에는 인스턴스 인증 정보가 필요합니다. HTTPS를 권장하며 신뢰할 수 있는 사설망에서는 HTTP로 직접 접속할 수도 있습니다. 클라이언트 간 데이터는 자동으로 동기화되지 않습니다.
 
 [플랫폼 및 설치 안내](PLATFORMS.md)

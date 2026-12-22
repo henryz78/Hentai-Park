@@ -34,6 +34,7 @@ pub(super) fn install(
     app: &Rc<App>,
     key: &ChapterKey,
     title: &str,
+    ready: impl FnOnce(bool) + 'static,
 ) {
     let title = title.to_owned();
     let service = app.service.clone();
@@ -54,6 +55,7 @@ pub(super) fn install(
             (site["category"] == "live").then(|| site["capabilities"]["liveChat"] == true)
         })
         .await;
+        ready(matches!(available, Ok(Some(_))));
         let Ok(Some(chat)) = available else { return };
         let (Some(window), Some(root)) = (weak.upgrade(), root.upgrade()) else {
             return;

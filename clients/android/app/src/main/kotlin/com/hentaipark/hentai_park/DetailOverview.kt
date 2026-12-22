@@ -28,6 +28,10 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
         .takeIf { it.isFinite() && it > 0 }?.toFloat() ?: if (kind == "video") 16f / 9f else .7f
     val metadata=buildList {
         item.optInt("pages").takeIf{it>0}?.let { add(prefs.tr("{count} 页", mapOf("count" to it.toString()))) }
+        if (kind == "voice") {
+            voiceFormLabel(item.optString("voiceMediaForm").ifBlank { preview?.optString("voiceMediaForm") }, prefs)?.let(::add)
+            voiceLanguageLabel(item.optString("voiceLanguageStatus").ifBlank { preview?.optString("voiceLanguageStatus") }, prefs)?.let(::add)
+        }
         if (!phone) item.optString("workCode").takeIf(String::isNotBlank)?.let(::add)
         for(k in listOf("language","uploaded","size")) (item.opt(k) as? String)?.takeIf(String::isNotBlank)?.let(::add)
     }

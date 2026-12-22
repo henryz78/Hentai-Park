@@ -71,14 +71,15 @@ internal fun TavernSettings(prefs:ReaderPreferences,leave:()->Unit) {
             TextButton(onClick={model=choices[i];choices=emptyList()}) {Text(choices[i])}
         } } },confirmButton={},dismissButton={TextButton(onClick={choices=emptyList()}){Text(prefs.tr("取消"))}})
     BackHandler {leave()}
-    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState())
+    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()
+        .then(if (ready || failed) Modifier.verticalScroll(rememberScrollState()) else Modifier)
         .padding(horizontal = ParkGap.page).padding(bottom = ParkGap.page),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
         TavernBar(prefs, prefs.tr("AI 服务设置"), leave)
         Text(prefs.tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。"),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if(failed && !ready){TextButton(onClick={retry++}){Text(prefs.tr("加载失败"))};return@Column}
-        if(!ready){CircularProgressIndicator();return@Column}
+        if (!ready) { PageLoading(); return@Column }
         OutlinedTextField(base,{base=it},Modifier.fillMaxWidth(),enabled=!loadingModels && !busy,label={Text(prefs.tr("接口地址"))},singleLine=true)
         OutlinedTextField(model,{model=it},Modifier.fillMaxWidth(),label={Text(prefs.tr("模型名称"))},singleLine=true)
         TextButton(enabled=!busy && !loadingModels && base.isNotBlank(),onClick={

@@ -58,6 +58,13 @@ internal class VideoMenu(
         val onCaptions: () -> Unit,
         val onEpisodes: (() -> Unit)?,
         val queue: Pair<String, () -> Unit>?,
+        val danmakuOn: Boolean? = null,
+        val onDanmakuToggle: (() -> Unit)? = null,
+        val danmakuArea: String? = null,
+        val onDanmakuArea: (() -> Unit)? = null,
+        val recordLabel: String? = null,
+        val recordEnabled: Boolean = true,
+        val onRecord: (() -> Unit)? = null,
         val infoRows: List<Pair<String, String>>,
         val onDismiss: () -> Unit,
     )
@@ -188,6 +195,19 @@ internal class VideoMenu(
         actions.queue?.let { (label, open) ->
             rows.add(linkRow(pal, R.drawable.video_episodes, label, null) { done(); open() })
         }
+        if (actions.danmakuOn != null && actions.onDanmakuToggle != null) {
+            rows.add(toggleRow(pal, R.drawable.video_captions, tr("直播弹幕"), true, actions.danmakuOn, "", actions.onDanmakuToggle))
+        }
+        actions.onDanmakuArea?.let { cb ->
+            rows.add(linkRow(pal, R.drawable.tune, tr("弹幕显示区域"), actions.danmakuArea) { done(); cb() })
+        }
+        if (actions.recordLabel != null && actions.onRecord != null) {
+            val row = linkRow(pal, R.drawable.record_action, actions.recordLabel, null) {
+                if (actions.recordEnabled) { done(); actions.onRecord.invoke() }
+            }
+            if (!actions.recordEnabled) row.alpha = 0.4f
+            rows.add(row)
+        }
         rows.add(infoSection(pal))
         for ((i, v) in rows.withIndex()) {
             if (i > 0) list.addView(View(activity).apply {
@@ -217,7 +237,7 @@ internal class VideoMenu(
                 layoutParams = LinearLayout.LayoutParams((density * 0.7f).toInt().coerceAtLeast(1), dp(10))
             })
             val tv = TextView(activity).apply {
-                text = "$s"
+                text = "${s}x"
                 textSize = 12f
                 gravity = Gravity.CENTER
                 tag = s

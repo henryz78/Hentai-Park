@@ -168,7 +168,7 @@ internal fun TavernLibrary(store:ProgressStore,prefs:ReaderPreferences,initialSe
         if(importFailed) Text(prefs.tr("酒馆资源格式无效"))
         if(failed) { Failure("加载失败",prefs::tr) {revision++}; return@Column }
         val rows=catalog
-        if(rows==null) { CircularProgressIndicator(); return@Column }
+        if(rows==null) { PageLoading(); return@Column }
         val filtered = remember(rows, query) {
             val term = query.trim()
             rows.filter { (it.title + " " + it.searchTerms).contains(term, ignoreCase = true) }
@@ -288,7 +288,7 @@ internal fun TavernCard(store:ProgressStore,prefs:ReaderPreferences,uid:String?,
     }
     val current=editor
     if(failed) {Failure("酒馆资源加载失败",prefs::tr) {revision++};return}
-    if(current==null) {CircularProgressIndicator();return}
+    if(current==null) {PageLoading();return}
     key(revision,current.key) {
         TavernCardEditor(store,prefs,uid,kind,current,{editor=null;revision++},leave,remote)
     }

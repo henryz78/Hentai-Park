@@ -275,6 +275,35 @@ function ChatSession({
       input.afterSave(value.conversationId, submitted);
       setConversation(value);
       await refresh();
+      return value;
+    }
+  };
+
+  const saveAndExport = async () => {
+    if (privateSession || busy) return;
+    setBusy(true);
+    setNote('');
+    try {
+      const saved = await save();
+      if (!active.current || !saved?.conversationId) return;
+      const data = await request(path + '/conversations/' + encodeURIComponent(saved.conversationId) + '/export', {
+        method: 'POST',
+        body: JSON.stringify({ version: saved.version }),
+      });
+      if (!active.current) return;
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'conversation.json';
+        link.click();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (error) {
+      if (active.current) setNote(error instanceof Error ? error.message : t('导出失败，请重试'));
+    } finally {
+      if (active.current) setBusy(false);
     }
   };
 
@@ -376,11 +405,13 @@ function ChatSession({
   const confirmSwitch = async () => !hasUnsaved() || (await confirmAction(t('切换会话将丢弃未保存的内容，继续？')));
 
   const updateMessages = async (next: Message[]) => {
-    setRows(next);
-    if (privateSession) return;
+    if (privateSession) {
+      setRows(next);
+      return;
+    }
     setBusy(true);
     try {
-      await save(next);
+      if (await save(next)) setRows(next);
       setNote(t('会话已保存。'));
     } catch (error) {
       setNote(t('保存失败：') + String((error as Error).message));
@@ -566,6 +597,18 @@ function ChatSession({
                 <button type="button" disabled={busy || !message.alternatives?.length} onClick={() => void switchAlternative(index)}>
                   {t('切换候选回复')}
                 </button>
+                {index + 1 < rows.length && (
+                  <button type="button" className="chip danger-action" disabled={busy} onClick={async () => {
+                    if (await confirmAction({
+                      title: t('回滚到此处？'),
+                      description: t('保留此条消息，删除后续消息。若要保留原对话，请选择从此处分支。'),
+                      confirmLabel: t('回滚'),
+                      danger: true,
+                    })) await updateMessages(rows.slice(0, index + 1));
+                  }}>
+                    {t('回滚到此处')}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="chip danger-action"
@@ -677,6 +720,9 @@ function ChatSession({
             }
           >
             {t('保存会话')}
+          </button>
+          <button type="button" className="chip" disabled={busy} onClick={() => void saveAndExport()}>
+            {t('保存并导出会话')}
           </button>
           {conversation.conversationId ? (
             <button type="button" className="chip danger-action" disabled={busy} onClick={() => void removeCurrentConversation()}>

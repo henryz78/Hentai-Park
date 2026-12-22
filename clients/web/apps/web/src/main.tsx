@@ -53,7 +53,7 @@ import {
   useSharedState,
   useThemeMode,
 } from './native.js';
-import { PageHeader, errorMessage, useAsync, useServerVersion } from './page-ui.js';
+import { PageHeader, PageLoading, errorMessage, useAsync, useServerVersion } from './page-ui.js';
 import { DiscoverPage } from './pages/discover-page.js';
 import { CommentLinkDestination } from './content-controls.js';
 import { PreferenceSettingsContext as PreferenceContext, PreferencesProvider, usePreferences } from './preferences.js';
@@ -1188,7 +1188,7 @@ function RouterSwitch({
       ) : null}
       {mountedRoots.library ? (
         <KeepAliveView active={isLibraryRoot} storageKey="/library" incognito={incognito}>
-          <Suspense fallback={<StatusMessage title={t('正在加载')} />}>
+          <Suspense fallback={<PageLoading />}>
             <LibraryPage
               navigate={navigate}
               view={params.get('view') === 'recent' ? 'recent' : 'favorites'}
@@ -1199,21 +1199,21 @@ function RouterSwitch({
       ) : null}
       {mountedRoots.downloads ? (
         <KeepAliveView active={isDownloadsRoot} storageKey="/downloads" incognito={incognito}>
-          <Suspense fallback={<StatusMessage title={t('正在加载')} />}>
+          <Suspense fallback={<PageLoading />}>
             <DownloadsPage active={isDownloadsRoot} navigate={navigate} />
           </Suspense>
         </KeepAliveView>
       ) : null}
       {mountedRoots.settings ? (
         <KeepAliveView active={isSettingsRoot} storageKey="/settings" incognito={incognito}>
-          <Suspense fallback={<StatusMessage title={t('正在加载')} />}>
+          <Suspense fallback={<PageLoading />}>
             <SettingsPage navigate={navigate} />
           </Suspense>
         </KeepAliveView>
       ) : null}
 
       {!isAnyRoot ? (
-        <Suspense fallback={<StatusMessage title={t('正在加载')} />}>
+        <Suspense fallback={<PageLoading />}>
           {path === '/open-comment' ? (
             <CommentLinkDestination />
           ) : path === '/game-download' ? (

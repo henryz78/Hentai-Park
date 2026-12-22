@@ -27,7 +27,7 @@ Park.register({
   },
   key: 'jm',
   name: '禁漫天堂',
-  version: '0.0.22', minAppVersion: '0.9.2',
+  version: '0.0.23', minAppVersion: '0.9.2',
   type: 'comic',
   category: 'doujin',
   color: '#F7841E',
@@ -816,7 +816,14 @@ Park.register({
         .map((s) => ({ title: String(s.title || '').replace(/→.*$/, '').trim(), items: s.content.map((e) => this.toItem(e)) }));
       return { sections, page: 1, hasNext: false };
     }
-    if (key === 'latest') return this.filter('0', 'mr', page);
+    if (key === 'latest') {
+      // 原站最新列表从第 0 页开始，仅返回作品数组，不提供总数。
+      const rows = await this.api('/latest', { page: page - 1 });
+      if (!Array.isArray(rows) || rows.some(row => !/^[1-9]\d*$/.test(String(row?.id)))) {
+        throw Park.error('PARSE', '站点返回了无效结果');
+      }
+      return { items: rows.map(row => this.toItem(row)), page, hasNext: rows.length >= 80 };
+    }
     if (key === 'ranking') return this.filter('0', o.period || 'mv_m', page);
     if (key === 'tags') return this.themeFeed(o, page);
     return this.filter(o.category || 'doujin', o.sort || 'mr', page);

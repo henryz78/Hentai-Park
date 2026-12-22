@@ -248,7 +248,11 @@ fn local_date(input: &str) -> Option<String> {
 }
 impl Entries {
     fn load(self: &Rc<Self>, number: usize, cursor: Value) {
-        loading(&self.footer, &self.s.app);
+        if self.items.borrow().is_empty() {
+            loading(&self.footer, &self.s.app);
+        } else {
+            inline_loading(&self.footer, &self.s.app);
+        }
         let q = json!({"page":number,"cursor":cursor});
         let (method, args) = if self.album {
             (BrowseMethod::SubscriptionMedia, json!([self.scope, q]))

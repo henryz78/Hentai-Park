@@ -675,7 +675,7 @@ import SwiftUI
           .disabled(operation != nil || (original != nil && (selected.isEmpty || original?.isEmpty==true || library==nil)))
         if operation != nil {ProgressView()}
       }else if let error { Text(tr(error));Button(tr("重试")){self.error=nil;loadID+=1} }
-      else{ProgressView()}
+      else{ParkPageLoading()}
     }.padding().task(id:loadID){
       do{let words=try await session.searchTranslationTargets();try Task.checkCancellation();selected=Set(words);ready=true}
       catch{if !Task.isCancelled{self.error="保存失败，请重试"}}

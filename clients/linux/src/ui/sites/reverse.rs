@@ -25,26 +25,148 @@ fn compress(image: image::DynamicImage) -> UiResult<Vec<u8>> {
     Err("图片无法处理")
 }
 
+fn service_header(shell: &Shell, title: &str, choices: &[gtk::ToggleButton]) -> gtk::Box {
+    let header = row(8);
+    let title = label(&shell.tr(title));
+    title.add_css_class("heading");
+    title.set_hexpand(true);
+    header.append(&title);
+    let all = shell.tr("全选");
+    let none = shell.tr("取消全选");
+    let toggle = gtk::Button::with_label(&all);
+    toggle.add_css_class("flat");
+    let buttons = Rc::new(choices.to_vec());
+    for choice in choices {
+        let (buttons, weak, all, none) = (
+            Rc::downgrade(&buttons),
+            toggle.downgrade(),
+            all.clone(),
+            none.clone(),
+        );
+        choice.connect_toggled(move |_| {
+            if let (Some(group), Some(toggle)) = (buttons.upgrade(), weak.upgrade()) {
+                toggle.set_label(if group.iter().all(|c| c.is_active()) {
+                    &none
+                } else {
+                    &all
+                });
+            }
+        });
+    }
+    toggle.connect_clicked(move |_| {
+        let active = !buttons.iter().all(|b| b.is_active());
+        for b in buttons.iter() {
+            b.set_active(active);
+        }
+    });
+    header.append(&toggle);
+    header
+}
+
 pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
     let page = shell.page(&shell.tr("图片反搜"), false);
+    let title = label(&shell.tr("寻找图片出处"));
+    title.add_css_class("park-hero-title");
+    page.body.append(&title);
+    page.body.append(&dim_label(
+        &shell.tr("从截图或插画查找出处，再用作品名或番号搜索资源"),
+    ));
     let preview = gtk::Picture::new();
     preview.set_visible(false);
-    preview.connect_paintable_notify(|picture| picture.set_visible(picture.paintable().is_some()));
-    preview.set_size_request(100, 130);
+    preview.set_size_request(100, 220);
+    preview.set_content_fit(gtk::ContentFit::Contain);
     preview.set_can_shrink(true);
-    let pick = gtk::Button::with_label(&shell.tr("选择图片"));
+    let pick = gtk::Button::new();
+    pick.add_css_class("park-reverse-picker");
+    pick.set_tooltip_text(Some(&shell.tr("选择图片")));
+    let area = column(0);
+    let empty = column(6);
+    empty.set_halign(gtk::Align::Center);
+    empty.set_valign(gtk::Align::Center);
+    empty.set_vexpand(true);
+    let icon = gtk::Image::from_icon_name("image-x-generic-symbolic");
+    icon.set_pixel_size(40);
+    empty.append(&icon);
+    let prompt = label(&shell.tr("选择图片"));
+    prompt.set_halign(gtk::Align::Center);
+    prompt.add_css_class("heading");
+    empty.append(&prompt);
+    empty.append(&dim_label(&shell.tr("支持截图、插画和照片")));
+    area.append(&empty);
+    area.append(&preview);
+    pick.set_child(Some(&area));
     let search = gtk::Button::with_label(&shell.tr("开始反搜"));
     search.set_sensitive(false);
     search.add_css_class("suggested-action");
     let out = column(6);
     let bytes = Rc::new(RefCell::new(Vec::new()));
     page.body.append(&pick);
-    page.body.append(&preview);
     let crop = gtk::Button::with_label(&shell.tr("裁剪图片"));
-    search
-        .bind_property("sensitive", &crop, "sensitive")
-        .sync_create()
-        .build();
+    let actions = row(8);
+    let edits = row(8);
+    edits.append(&crop);
+    edits.set_visible(false);
+    preview.connect_paintable_notify({
+        let edits = edits.clone();
+        move |picture| {
+            let loaded = picture.paintable().is_some();
+            picture.set_visible(loaded);
+            empty.set_visible(!loaded);
+            edits.set_visible(loaded);
+        }
+    });
+    let paste = gtk::Button::with_label(&shell.tr("粘贴图片"));
+    actions.append(&paste);
+    actions.append(&edits);
+    {
+        let (s, p, preview, bytes, out) = (
+            shell.clone(),
+            page.scope.clone(),
+            preview.clone(),
+            bytes.clone(),
+            out.clone(),
+        );
+        paste.connect_clicked(move |button| {
+            let (s, p, preview, bytes, out) = (
+                s.clone(),
+                p.clone(),
+                preview.clone(),
+                bytes.clone(),
+                out.clone(),
+            );
+            let token = p.token();
+            button
+                .clipboard()
+                .read_texture_async(gio::Cancellable::NONE, move |result| {
+                    if !p.current(&token) {
+                        return;
+                    }
+                    let Ok(Some(tex)) = result else {
+                        return show_toast(&s.window, &s.tr("剪贴板没有可粘贴的图片"));
+                    };
+                    let png = tex.save_to_png_bytes();
+                    let scope = p.clone();
+                    p.run(
+                        move |_| {
+                            compress(image::load_from_memory(&png).map_err(|_| "图片无法处理")?)
+                        },
+                        move |result| match result {
+                            Ok(png) => {
+                                let Ok(image) = gdk::Texture::from_bytes(&glib::Bytes::from(&png))
+                                else {
+                                    return show_toast(&s.window, &s.tr("图片无法处理"));
+                                };
+                                scope.cancel();
+                                clear(&out);
+                                *bytes.borrow_mut() = png;
+                                preview.set_paintable(Some(&image));
+                            }
+                            Err(e) => show_toast(&s.window, &s.tr(e)),
+                        },
+                    );
+                });
+        });
+    }
     {
         let (s, p, preview, bytes, out) = (
             shell.clone(),
@@ -54,8 +176,6 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
             out.clone(),
         );
         crop.connect_clicked(move |_| {
-            p.cancel();
-            clear(&out);
             crop_editor(
                 s.clone(),
                 p.clone(),
@@ -65,8 +185,6 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
             );
         });
     }
-    let actions = row(8);
-    actions.append(&crop);
     {
         let (s, p, preview, bytes, out, search) = (
             shell.clone(),
@@ -76,7 +194,7 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
             out.clone(),
             search.clone(),
         );
-        actions.append(&button(&s.tr("移除图片"), move || {
+        edits.append(&button(&s.tr("移除图片"), move || {
             p.cancel();
             clear(&out);
             preview.set_paintable(gdk::Paintable::NONE);
@@ -86,6 +204,7 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
     }
     page.body.append(&actions);
     let mut choices = Vec::new();
+    let options = column(8);
     for (kind, title) in [
         ("general", "通用"),
         ("gallery", "本子"),
@@ -102,11 +221,29 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
         if group.peek().is_none() {
             continue;
         }
-        let heading = label(&shell.tr(title));
-        heading.add_css_class("heading");
-        page.body.append(&heading);
+        let flow = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .min_children_per_line(1)
+            .max_children_per_line(16)
+            .column_spacing(8)
+            .row_spacing(8)
+            .css_classes(["park-tags"])
+            .build();
+        let mut members = Vec::new();
         for site in group {
-            let check = gtk::CheckButton::with_label(&string(site, "name"));
+            let check = gtk::ToggleButton::with_label(&string(site, "name"));
+            check.add_css_class("park-service");
+            let mut note = string(site, "description");
+            if site["vpnHint"] == true {
+                if !note.is_empty() {
+                    note.push_str(" · ");
+                }
+                note.push_str(&shell.tr("在中国大陆访问可能需要 VPN 或代理"));
+            }
+            if !note.is_empty() {
+                check.set_tooltip_text(Some(&note));
+            }
+            members.push(check.clone());
             let (p, o) = (page.scope.clone(), out.downgrade());
             check.connect_toggled(move |_| {
                 p.cancel();
@@ -114,37 +251,83 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
                     clear(&o);
                 }
             });
-            page.body.append(&check);
+            flow.insert(&check, -1);
             choices.push((string(site, "key"), string(site, "name"), check));
         }
+        options.append(&service_header(&shell, title, &members));
+        options.append(&flow);
     }
+    let buttons: Vec<_> = choices.iter().map(|(_, _, c)| c.clone()).collect();
+    if buttons.is_empty() {
+        page.body.append(&label(&shell.tr("没有启用的反搜服务")));
+    } else {
+        page.body
+            .append(&service_header(&shell, "选择服务（可多选）", &buttons));
+        page.body.append(&options);
+    }
+    let refresh = {
+        let (search, preview) = (search.downgrade(), preview.downgrade());
+        let all: Vec<_> = buttons.iter().map(|c| c.downgrade()).collect();
+        Rc::new(move || {
+            if let (Some(search), Some(image)) = (search.upgrade(), preview.upgrade()) {
+                search.set_sensitive(
+                    image.paintable().is_some()
+                        && all
+                            .iter()
+                            .any(|c| c.upgrade().is_some_and(|b| b.is_active())),
+                );
+            }
+        })
+    };
+    for button in &buttons {
+        let update = refresh.clone();
+        button.connect_toggled(move |_| update());
+    }
+    preview.connect_paintable_notify(move |_| refresh());
     page.body.append(&label(
         &shell.tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"),
     ));
+    let cancel = gtk::Button::with_label(&shell.tr("取消"));
+    cancel.set_visible(false);
+    cancel
+        .bind_property("visible", &search, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
     page.body.append(&search);
+    page.body.append(&cancel);
     {
         let (scope, out) = (page.scope.clone(), out.clone());
-        page.body.append(&button(&shell.tr("取消"), move || {
+        cancel.connect_clicked(move |cancel| {
             scope.cancel();
             clear(&out);
-        }));
+            cancel.set_visible(false);
+        });
+    }
+    for button in &buttons {
+        let cancel = cancel.clone();
+        button.connect_toggled(move |_| cancel.set_visible(false));
+    }
+    {
+        let cancel = cancel.clone();
+        preview.connect_paintable_notify(move |_| cancel.set_visible(false));
     }
     if !shell.app.incognito() {
-        let (s, scope, preview, bytes, search, choices, out) = (
+        let (s, scope, preview, bytes, choices, out) = (
             shell.clone(),
             page.scope.clone(),
             preview.clone(),
             bytes.clone(),
-            search.clone(),
             choices.clone(),
             out.clone(),
         );
-        page.body.append(&button(&s.tr("反搜历史"), move || {
-            let (s, preview, bytes, search, choices, out) = (
+        let stop = cancel.clone();
+        actions.append(&button(&s.tr("反搜历史"), move || {
+            stop.set_visible(false);
+            let (s, preview, bytes, choices, out) = (
                 s.clone(),
                 preview.clone(),
                 bytes.clone(),
-                search.clone(),
                 choices.clone(),
                 out.clone(),
             );
@@ -155,17 +338,15 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
                 }
                 preview.set_paintable(Some(&image));
                 *bytes.borrow_mut() = png;
-                search.set_sensitive(true);
             });
         }));
     }
     page.body.append(&out);
     {
-        let (s, p, bytes, search, out) = (
+        let (s, p, bytes, out) = (
             shell.clone(),
             page.scope.clone(),
             bytes.clone(),
-            search.clone(),
             out.clone(),
         );
         pick.connect_clicked(move |_| {
@@ -173,11 +354,10 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
                 .title(s.tr("选择图片"))
                 .modal(true)
                 .build();
-            let (s, p, bytes, search, out, preview) = (
+            let (s, p, bytes, out, preview) = (
                 s.clone(),
                 p.clone(),
                 bytes.clone(),
-                search.clone(),
                 out.clone(),
                 preview.clone(),
             );
@@ -190,15 +370,10 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
                 if !p.current(&token) {
                     return;
                 }
-                p.cancel();
-                preview.set_paintable(gtk::gdk::Paintable::NONE);
-                bytes.borrow_mut().clear();
-                search.set_sensitive(false);
-                loading(&out, &s.app);
+                let scope = p.clone();
                 p.run(
                     move |_| encode(path),
                     move |result| {
-                        clear(&out);
                         let texture = result.and_then(|png| {
                             let img = gdk::Texture::from_bytes(&glib::Bytes::from(&png))
                                 .map_err(|_| "图片无法处理")?;
@@ -207,8 +382,9 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
                         });
                         match texture {
                             Ok(img) => {
+                                scope.cancel();
+                                clear(&out);
                                 preview.set_paintable(Some(&img));
-                                search.set_sensitive(true);
                             }
                             Err(e) => out.append(&label(&s.tr(e))),
                         }
@@ -253,11 +429,20 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
                 },
             );
         }
+        cancel.set_visible(true);
+        let remaining = Rc::new(std::cell::Cell::new(selected.len()));
         for (key, name, _) in selected {
+            let (pending, cancel) = (remaining.clone(), cancel.clone());
+            let done = move || {
+                pending.set(pending.get() - 1);
+                if pending.get() == 0 {
+                    cancel.set_visible(false);
+                }
+            };
             out.append(&label(name));
             let group = column(6);
             out.append(&group);
-            loading(&group, &shell.app);
+            inline_loading(&group, &shell.app);
             let service = shell.app.service.clone();
             let (s, p, key, png) = (
                 shell.clone(),
@@ -287,11 +472,13 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
                     let (query, domains) = match result {
                         Ok(pair) => pair,
                         Err(e) => {
+                            done();
                             clear(&group);
                             return group.append(&label(&s.tr(e)));
                         }
                     };
                     let Some(domains) = domains else {
+                        done();
                         return candidates(s, p, group, Ok(query));
                     };
                     let token = p.token();
@@ -311,9 +498,13 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
                         match result {
                             Ok((url, html)) => p.clone().run(
                                 move |r| query.browser_result(url, html, r).map_err(source_error),
-                                move |result| candidates(s, p, group, result),
+                                move |result| {
+                                    done();
+                                    candidates(s, p, group, result)
+                                },
                             ),
                             Err(e) => {
+                                done();
                                 clear(&group);
                                 group.append(&label(&s.tr(e)));
                             }
@@ -363,7 +554,7 @@ fn more_candidates(
         let Some(footer) = target.upgrade() else {
             return;
         };
-        loading(&footer, &s.app);
+        inline_loading(&footer, &s.app);
         p.run(
             move |r| {
                 let next = if q.has_continuation() {
@@ -487,7 +678,18 @@ fn render(shell: &Rc<Shell>, group: &gtk::Box, items: &Value) {
     for item in rows(items) {
         let text = label(&string(item, "title"));
         text.set_selectable(true);
+        text.add_css_class("heading");
         group.append(&text);
+        if let Some(score) = item["similarity"].as_f64() {
+            group.append(&dim_label(
+                &shell
+                    .tr("相似度 {score}%")
+                    .replace("{score}", &score.to_string()),
+            ));
+        }
+        if item["uncertain"] == true {
+            group.append(&label(&shell.tr("服务标记为低可信候选，请核对")));
+        }
         let word = item["keyword"]
             .as_str()
             .filter(|v| !v.trim().is_empty())
@@ -504,7 +706,26 @@ fn render(shell: &Rc<Shell>, group: &gtk::Box, items: &Value) {
             info.set_child(Some(&value));
             group.append(&info);
         }
-        for key in ["keyword", "description", "url"] {
+        if let Some(url) = item["url"]
+            .as_str()
+            .and_then(|s| url::Url::parse(s).ok())
+            .filter(|u| {
+                matches!(u.scheme(), "https" | "http")
+                    && u.has_host()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+            })
+        {
+            let title = shell.tr(if item["indirect"] == true {
+                "打开链接"
+            } else {
+                "打开原站"
+            });
+            let link = gtk::LinkButton::with_label(url.as_str(), &title);
+            link.set_halign(gtk::Align::Start);
+            group.append(&link);
+        }
+        for key in ["keyword", "description"] {
             if let Some(value) = item[key].as_str().filter(|s| !s.is_empty()) {
                 let sub = label(value);
                 sub.set_selectable(true);
@@ -620,8 +841,7 @@ fn crop_editor(
         let (preview, bytes, out, s) = (preview.clone(), bytes.clone(), out.clone(), shell.clone());
         let png = bytes.borrow().clone();
         let (x, y, w, h) = selection.get();
-        scope.cancel();
-        loading(&out, &shell.app);
+        let pending = scope.clone();
         scope.run(
             move |_| {
                 let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
@@ -631,19 +851,18 @@ fn crop_editor(
                 }
                 compress(image.crop_imm(x, y, w, h))
             },
-            move |result| {
-                clear(&out);
-                match result.and_then(|png| {
-                    let image = gdk::Texture::from_bytes(&glib::Bytes::from(&png))
-                        .map_err(|_| "图片无法处理")?;
-                    Ok((image, png))
-                }) {
-                    Ok((image, png)) => {
-                        preview.set_paintable(Some(&image));
-                        *bytes.borrow_mut() = png;
-                    }
-                    Err(e) => out.append(&label(&s.tr(e))),
+            move |result| match result.and_then(|png| {
+                let image = gdk::Texture::from_bytes(&glib::Bytes::from(&png))
+                    .map_err(|_| "图片无法处理")?;
+                Ok((image, png))
+            }) {
+                Ok((image, png)) => {
+                    pending.cancel();
+                    clear(&out);
+                    preview.set_paintable(Some(&image));
+                    *bytes.borrow_mut() = png;
                 }
+                Err(e) => out.append(&label(&s.tr(e))),
             },
         );
     });

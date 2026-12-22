@@ -1,3 +1,4 @@
+import { acceptsReaderKey } from './reader-input.js';
 import { ownMediaControls } from './media-session.js';
 import { uuid } from './uuid.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -27,6 +28,8 @@ interface NovelReaderProps {
   };
   initialOffset: number;
   onOffsetChange: (offset: number) => void;
+  adjacent?: {previous?: string; next?: string};
+  navigate?: (href: string) => void;
 }
 interface Note {
   id: string;
@@ -93,7 +96,36 @@ function renderHighlightedParagraph(
   return out;
 }
 
-export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelReaderProps) {
+// A single source paragraph may occupy several columns. Use DOM ranges so inline
+// highlights and surrogate pairs do not change the saved UTF-16 source offset.
+function textBounds(paragraph: HTMLElement, offset: number) {
+  const nodes = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    const text = node.textContent ?? '';
+    if (offset < text.length) {
+      const start = safeOffset(text, offset);
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + ((text.codePointAt(start) ?? 0) > 0xffff ? 2 : 1));
+      return range.getBoundingClientRect();
+    }
+    offset -= text.length;
+  }
+  return paragraph.getBoundingClientRect();
+}
+
+function firstVisibleOffset(paragraph: HTMLElement, before: (box: DOMRect) => boolean) {
+  let low = 0, high = paragraph.textContent?.length ?? 0;
+  if (!before(textBounds(paragraph, 0))) return 0;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (before(textBounds(paragraph, mid))) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, navigate }: NovelReaderProps) {
   const chrome = useReadingChrome();
   const panel = useRef<HTMLDivElement>(null);
   const panelFocus = useRef<HTMLElement | null>(null);
@@ -124,6 +156,8 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
   );
   const body = useMemo(() => paragraphs.join('\n\n'), [paragraphs]);
   const isRtlContent = useMemo(() => /[\u0600-\u06ff\u0590-\u05ff]/.test(body.slice(0, 600)), [body]);
+  const [entryEdge] = useState(() => navigate ? history.state?.novelEdge : undefined);
+  const entryOffset = entryEdge === 'end' ? body.length : entryEdge === 'start' ? 0 : initialOffset;
   const offsets = useMemo(() => {
     let n = 0;
     return paragraphs.map((para) => {
@@ -202,16 +236,20 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
       if (index < 0) index = 0;
       const paragraph = root.current?.querySelector<HTMLElement>('[data-paragraph="' + index + '"]');
       if (!paragraph) return;
+      const box = textBounds(paragraph, Math.max(0, Math.min(value - offsets[index]!, (paragraph.textContent?.length ?? 1) - 1)));
       if (paged && viewport.current) {
         const view = viewport.current;
         const stride = view.clientWidth + 32;
-        const box = paragraph.getBoundingClientRect();
+        const frame = view.getBoundingClientRect();
+        const rtl = getComputedStyle(view).direction === 'rtl';
+        const distance = rtl ? frame.right - box.right : box.left - frame.left;
+        const page = Math.floor((Math.abs(view.scrollLeft) + distance + 1) / stride);
         view.scrollTo({
-          left: Math.floor((view.scrollLeft + box.left - view.getBoundingClientRect().left) / stride) * stride,
+          left: (rtl ? -1 : 1) * (value === body.length && value > 0 ? view.scrollWidth : Math.max(0,page) * stride),
           behavior: 'instant',
         });
       } else {
-        paragraph.scrollIntoView({ block: 'start' });
+        window.scrollBy({ top: box.top - 80, behavior: 'instant' });
       }
     },
     [body, offsets, paged],
@@ -219,9 +257,15 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
 
   useEffect(() => {
     restoring.current = true;
-    current.current = safeOffset(body, initialOffset);
+    current.current = safeOffset(body, entryOffset);
     const frame = requestAnimationFrame(() => {
       locate(current.current);
+      if (entryEdge && history.state?.novelEdge === entryEdge) {
+        const state = { ...history.state };
+        delete state.novelEdge;
+        history.replaceState(state, '');
+        save.current(current.current);
+      }
       restoring.current = false;
     });
     return () => cancelAnimationFrame(frame);
@@ -242,7 +286,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
       }
       const pNode = candidates[Math.min(left, candidates.length - 1)]!;
       const index = Number(pNode.dataset.paragraph);
-      const next = safeOffset(body, offsets[index] ?? 0);
+      const next = safeOffset(body, (offsets[index] ?? 0) + firstVisibleOffset(pNode, box => box.bottom <= 100));
       if (next !== current.current) {
         current.current = next;
         setPosition((old) => ({ ...old, offset: next }));
@@ -320,7 +364,21 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
   const turn = (direction: number) => {
     manualScroll.current = true;
     const behavior = p.novelAnimate && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant';
-    if (paged && viewport.current) viewport.current.scrollBy({ left: direction * (viewport.current.clientWidth + 32), behavior });
+    if (paged && viewport.current) {
+      const view = viewport.current;
+      const atEdge = direction < 0 ? Math.abs(view.scrollLeft) < 1 :
+        Math.abs(view.scrollLeft) + view.clientWidth >= view.scrollWidth - 1;
+      const target = direction < 0 ? adjacent?.previous : adjacent?.next;
+      if (atEdge && target && navigate) {
+        navigate(target);
+        if (location.pathname === target) {
+          history.replaceState({ ...history.state, novelEdge: direction < 0 ? 'end' : 'start' }, '');
+        }
+        return;
+      }
+      const sign = getComputedStyle(view).direction === 'rtl' ? -1 : 1;
+      view.scrollBy({ left: sign * direction * (view.clientWidth + 32), behavior });
+    }
     else window.scrollBy({ top: direction * innerHeight * 0.85, behavior });
   };
 
@@ -330,13 +388,15 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
     let timer: ReturnType<typeof setTimeout> | undefined;
     const sample = () => {
       const stride = view.clientWidth + 32;
-      const page = Math.round(view.scrollLeft / stride);
+      const page = Math.round(Math.abs(view.scrollLeft) / stride);
       const pages = Math.max(1, Math.ceil((view.scrollWidth + 32) / stride));
       let value = current.current;
-      const left = view.getBoundingClientRect().left;
+      const frame = view.getBoundingClientRect();
+      const rtl = getComputedStyle(view).direction === 'rtl';
+      const before = (box: DOMRect) => rtl ? box.left >= frame.right - 1 : box.right <= frame.left + 1;
       for (const paragraph of root.current?.querySelectorAll<HTMLElement>('[data-paragraph]') ?? []) {
-        if (paragraph.getBoundingClientRect().right >= left + 1) {
-          value = safeOffset(body, offsets[Number(paragraph.dataset.paragraph)] ?? 0);
+        if (!before(paragraph.getBoundingClientRect())) {
+          value = safeOffset(body, (offsets[Number(paragraph.dataset.paragraph)] ?? 0) + firstVisibleOffset(paragraph, before));
           break;
         }
       }
@@ -373,7 +433,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
     let last = 0;
     let fractionalPixels = 0;
     const tick = (time: number) => {
-      if (!document.hidden) {
+      if (!document.hidden && !chrome.open && !root.current?.closest('[inert]')) {
         if (last) {
           manualScroll.current = true;
           fractionalPixels += (Number(p.novelAutoScroll) * Math.min(time - last, 100)) / 1000;
@@ -393,14 +453,16 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [auto, paged, p.novelAutoScroll]);
+  }, [auto, paged, p.novelAutoScroll, chrome.open]);
+  useEffect(() => {
+    const stop = () => setAuto(false);
+    window.addEventListener('hp:app-locked', stop);
+    return () => window.removeEventListener('hp:app-locked', stop);
+  }, []);
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        (event.target instanceof Element && event.target.closest('input,textarea,select,button,a,[contenteditable],dialog'))
-      ) {
+      if ((chrome.mobile && chrome.open) || !acceptsReaderKey(event, root.current)) {
         return;
       }
       if (['PageDown', 'PageUp', 'ArrowRight', 'ArrowLeft'].includes(event.key)) {
@@ -410,7 +472,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [paged, p.novelAnimate]);
+  }, [chrome.mobile, chrome.open, paged, p.novelAnimate, adjacent, navigate]);
 
   const selected = useCallback(() => {
     const selection = window.getSelection();
@@ -723,7 +785,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
           <div className="reader-controls novel-reading-actions">
             <ReaderOrientation value={p.novelOrientation} />
             {!auto ? (
-              <button className="chip" disabled={paged} onClick={() => setAuto(true)}>
+              <button className="chip" disabled={paged} onClick={() => { stopSpeech(); setAuto(true); if (chrome.mobile && chrome.open) chrome.toggle(); }}>
                 {t('开始自动滚动')}
               </button>
             ) : null}
@@ -746,7 +808,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
   const pageTools = (
     <div ref={paginationNav} className="reader-floating-bar">
       <div className="reader-seek-row">
-        <button className="chip" disabled={paged && position.page === 0} onClick={() => turn(-1)}>
+        <button className="chip" disabled={paged && position.page === 0 && !adjacent?.previous} onClick={() => turn(-1)}>
           {t('上一页')}
         </button>
         <input
@@ -759,7 +821,9 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
             const val = Number(e.target.value);
             if (paged && viewport.current) {
               const stride = viewport.current.clientWidth + 32;
-              viewport.current.scrollTo({ left: val * stride, behavior: 'instant' });
+              manualScroll.current = true;
+              const sign = getComputedStyle(viewport.current).direction === 'rtl' ? -1 : 1;
+              viewport.current.scrollTo({ left: sign * val * stride, behavior: 'instant' });
             } else {
               const nextOffset = Math.round((val / 100) * body.length);
               locate(nextOffset);
@@ -769,7 +833,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
           }}
         />
         <span>{paged ? `${position.page + 1} / ${position.pages}` : `${percent}%`}</span>
-        <button className="chip" disabled={paged && position.page >= position.pages - 1} onClick={() => turn(1)}>
+        <button className="chip" disabled={paged && position.page >= position.pages - 1 && !adjacent?.next} onClick={() => turn(1)}>
           {t('下一页')}
         </button>
       </div>
@@ -853,9 +917,9 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
       {chrome.mobile ? null : (
         <>
           {settingTools}
-          {p.novelShowStatus ? (
+          {p.novelShowStatus && !paged ? (
             <p className="novel-reading-status" role="status">
-              {paged ? position.page + 1 + ' / ' + position.pages : percent + '%'}
+              {percent + '%'}
             </p>
           ) : null}
         </>

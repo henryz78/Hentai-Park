@@ -87,13 +87,14 @@ import SwiftUI
                     }
                     if let failure {
                         Text(tr(failure)); Button(tr("重试")) { fetch(reset: reset) }
-                    } else if loading { ProgressView() }
-                    else {
+                    } else if loading {
+                        if !album.entries.isEmpty { ProgressView().frame(maxWidth: .infinity) }
+                    } else {
                         if album.entries.allSatisfy({ matching($0).isEmpty }) { Text(tr("当前筛选下没有媒体")) }
                         if album.cursor != nil { Button(tr("加载更多")) { fetch(reset: false) } }
                     }
                 }
-            }.refreshable { fetch(reset: true) }
+            }.parkPageLoading(loading && album.entries.isEmpty && failure == nil).refreshable { fetch(reset: true) }
         }.padding()
         #if os(macOS)
         .frame(minWidth: 460, idealWidth: 720, minHeight: 400, idealHeight: 540)
@@ -185,7 +186,7 @@ import SwiftUI
                             locale: locale, incognito: incognito, tr: tr, openedDetail: post, close: close)
             } else if failed {
                 Button(tr("返回"), action: close); Button(tr("重试")) { attempt += 1 }
-            } else { ProgressView() }
+            } else { ParkPageLoading() }
         }.task(id: attempt) {
             guard entry.presentation == "post" else { return }
             do { post = try await session.albumPost(entry, source: site.key) }

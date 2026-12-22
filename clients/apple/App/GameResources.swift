@@ -98,7 +98,7 @@ import UIKit
           }
           GameQueueRows(session:session, source:work.source, work:work.workId, tr:tr)
         }
-        if busy || list == nil && failure == nil { ProgressView() }
+        if busy && list != nil { ProgressView() }
         if let failure {
           Text(tr(failure))
           Button(tr("重试")) {
@@ -107,7 +107,7 @@ import UIKit
             } else { attempt += 1 }
           }
         }
-      }
+      }.parkPageLoading(list == nil && failure == nil)
     }
     .task(id: attempt) {
       failure = nil

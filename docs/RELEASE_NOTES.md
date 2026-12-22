@@ -2,62 +2,62 @@
 
 ### 新功能
 
-- Apple、Windows 和 Web 可只读导入漫画父文件夹，每个子文件夹作为一本书，重开时回到上次阅读的图片。
-- Windows、Linux 和 Web 支持按音声类型和语言筛选作品，合并多曲字幕时间轴并跨曲跳转。
-- Windows 支持工作区缩放、离线阅读小说和音声目录下载。Linux 支持直播录制、分卷回看和漫画白边裁剪。
-- Windows 和 Linux 可预览酒馆会话摘要，查看角色卡和世界书的历史文本。
+- iPhone、iPad 和 macOS 可使用原生客户端浏览站点、管理书库和阅读作品。Linux 桌面预览版提供 Ubuntu 26.04 x86_64 安装包。
+- Android、Apple、Windows 和 Web 可直接阅读本地漫画文件夹，每个子文件夹对应一本书，原文件保持只读。
+- Apple、Windows、Linux 和 Web 的站点列表可跳到指定页。Web 支持批量启停站点、调整顺序和更改发现分组。
+- Windows 和 Linux 的酒馆支持从中间消息创建分支、编辑和回滚。Web 可单独保存并导出一段会话。
+- Linux 漫画阅读器可拆分宽页、调整翻页区域，并设置灰度、反色、暖色和亮度。
 
 ### 改进
 
-- Android、Apple、Windows 和 Linux 现在按目标地址跟随系统代理和绕过规则。Apple 和 Linux 新增备用 DNS 开关。
-- Android 优化首页加载和点播手势，手机 Web 调整发现页、站点主页和作品详情页的布局。
-- Web 回滚插件前显示当前版本和目标版本。确认期间版本发生变化时会停止回滚。
+- 首次打开页面时，加载指示器居中显示在内容区。刷新和翻页时保留已有内容。
+- Android 短视频在拖动时继续播放，松手切换，页面停稳后再更新观看历史。
+- Android 小说可在调整字号和行距时预览排版，漫画阅读器改进了双页显示、缩放和翻页。
+- 作品详情按组展示标签。图片反搜可先裁剪图片，再选择一个或多个服务查找出处。
+- 视频拖动时可预览进度，长按加速后松手恢复原倍速。直播弹幕会避开播放控件。
+- Android 音声可从文件目录选择曲目，按字幕跳转。Web 重新打开音声时会恢复专辑曲目和时间轴。
+- 备份可用密码加密，仍可导入旧版明文备份。Web 支持通过 Docker Hub 或 GHCR 部署稳定版。
 
 ### 修复
 
-- 修复 Android 从作品详情返回时可能打开其他发现页的问题。
-- 修复 Android 批量替换站点时可能误选内置或官方站点的问题。
+- 修复 Android 漫画预加载完成后翻页或退出阅读时可能闪退的问题。
+- 修复 Android 音声开始播放后进度可能不更新的问题。
+- 修复 Windows 在收到较早的阅读进度时可能无法继续写入书库的问题，并改进收藏和历史的媒体类型识别。
+- 修复 Windows 切换分区后筛选范围和选中状态不一致的问题。
+- 修复游戏按键在隐藏控制区或窗口失去焦点后可能保持按下的问题。
 
 ### 插件更新
 
-- 禁漫天堂 0.0.22、哔咔漫画 0.0.17 支持原站收藏。禁漫天堂优先使用缓存和最近可用线路加载首页。
-- E-Hentai 0.0.27 修正切换站点后的登录、收藏与详情请求。谷歌智能镜头 0.0.14 使用整张图片反搜。
-- Danbooru 0.0.10、Gelbooru 0.0.13、yande.re 0.0.12 改进多词搜索和翻页。
-- 秀人网 0.0.10、123AV 0.0.16 修复榜单翻页和分类列表截断问题。
-- 91视频 0.0.17、KoreanBJ.club 录播 0.0.11 修正搜索结果和翻页判断。
-
-### 注意事项
-
-- 升级后会移除原生客户端内保存的代理地址。原先在应用内填写代理的用户，请先在系统中配置代理。
+- 禁漫天堂 0.0.23 改用原站最新列表，修正后续页面的加载顺序。
 
 ## English
 
 ### New
 
-- Apple, Windows and Web can open a parent folder in read-only mode. Each subfolder becomes a comic, and reopening it resumes at the last image you read.
-- Windows, Linux and Web let you filter audio works by format and language, combine subtitles across tracks and jump between tracks on one timeline.
-- Windows adds workspace zoom, offline novel reading and audio folder downloads. Linux adds live recording, playback of recorded segments and automatic trimming of comic margins.
-- On Windows and Linux, preview Tavern conversation summaries and read older versions of character cards and lorebooks.
+- Native apps for iPhone, iPad and macOS let you browse sites, manage your library and read works. The Linux desktop preview is available for Ubuntu 26.04 x86_64.
+- Android, Apple devices, Windows and Web can open local comic folders. Each subfolder appears as a book, and the original files remain read-only.
+- Jump to a specific page in site listings on Apple devices, Windows, Linux and Web. On Web, you can also enable, disable, reorder and regroup multiple sites at once.
+- In Tavern on Windows and Linux, you can branch from an earlier message, edit messages and roll back a conversation. Web can save and export a single conversation.
+- The Linux comic reader can split wide pages, customize tap zones and adjust grayscale, color inversion, warmth and dimming.
 
 ### Improvements
 
-- Android, Apple, Windows and Linux now follow system proxy and bypass rules for each destination. Apple and Linux also offer optional fallback DNS.
-- Android improves home screen loading and gestures for on-demand video. Mobile Web updates the layouts for discovery, site home pages and work details.
-- Web shows both versions before a plugin rollback and stops if either version changes while you confirm.
+- Loading indicators now appear in the center of the content area when a page first opens. Existing content stays visible during refreshes and pagination.
+- On Android, short videos keep playing as you drag. Release to switch videos. Watch history updates once the page settles.
+- Preview font size and line spacing changes in the Android novel reader. The comic reader improves two-page layouts, zooming and page turns.
+- Work details now group related tags. Crop an image before searching for its source with one or more reverse image search services.
+- Preview the playback position while seeking and release a long press to return to the previous speed. Live comments stay clear of playback controls.
+- On Android, pick audio tracks from the file list or jump to a subtitle. Web restores the album track list and timeline when you reopen an audio work.
+- Backups support password encryption and can still import older unencrypted files. You can deploy the stable Web release from Docker Hub or GHCR.
 
 ### Fixes
 
-- Fixed Android sometimes returning to the wrong discovery page after viewing a work.
-- Fixed Android bulk site replacement including built-in or official sites by mistake.
+- Fixed a crash on Android when turning pages or leaving the comic reader after pages finished preloading.
+- Fixed an issue on Android where audio progress could stop updating after playback started.
+- Fixed a Windows issue where an older progress update could block subsequent library writes. Favorites and history now identify media types more reliably.
+- Fixed inconsistent filters and selection when switching sections in Windows.
+- Fixed game controls that could remain pressed after hiding the controls or switching away from the window.
 
 ### Plugin updates
 
-- JM 0.0.22 and PicACG 0.0.17 support favorites on the original site. JM also prioritizes cached content and the last working route on its home page.
-- E-Hentai 0.0.27 fixes login, favorites and details after switching sites. Google Lens 0.0.14 searches with the full image.
-- Danbooru 0.0.10, Gelbooru 0.0.13 and yande.re 0.0.12 improve multiword searches and pagination.
-- Xiuren 0.0.10 and 123AV 0.0.16 fix ranking pagination and truncated category lists.
-- 91porn 0.0.17 and KoreanBJ.club Recordings 0.0.11 improve search results and page detection.
-
-### Notes
-
-- The upgrade removes proxy addresses stored in native apps. If you previously entered a proxy in the app, configure it in your system settings before upgrading.
+- JMComic 0.0.23 now uses the site's latest releases list and loads subsequent pages in the correct order.

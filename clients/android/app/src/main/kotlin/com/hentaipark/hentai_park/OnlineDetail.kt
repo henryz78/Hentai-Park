@@ -22,9 +22,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -49,7 +51,7 @@ import kotlin.math.roundToLong
 @Composable
 internal fun OnlinePicture(images:SourceImages?,url:String,title:String,prefs:ReaderPreferences,cover:Boolean=false,sourceBlurred:Boolean=false,
                           modifier:Modifier=Modifier,expanded:Boolean=false,onZoom:(Boolean)->Unit={},onStep:(Int)->Unit={},thumb:JSONObject?=null,
-                          origin:CoverOrigin?=null,failureContent:(@Composable ()->Unit)?=null) {
+                          origin:CoverOrigin?=null,failureContent:(@Composable ()->Unit)?=null,active:Boolean=true) {
     val anchor = origin?.takeIf { cover && !prefs.blurCovers && !sourceBlurred && thumb == null && it.key.url == url }
     val memory = LocalDecodedCovers.current
     var attempt by remember(url){mutableIntStateOf(0)}
@@ -94,7 +96,7 @@ internal fun OnlinePicture(images:SourceImages?,url:String,title:String,prefs:Re
             cover->{
                 LoadedCover(bitmap, title, prefs, sourceBlurred, origin?.detail == true || result?.reused == true)
             }
-            else->ArticleBitmap(bitmap,title,expanded,onZoom,onStep,8f)
+            else->ArticleBitmap(bitmap,title,expanded,onZoom,onStep,8f,active=active)
         }
     }
 }
@@ -110,13 +112,6 @@ internal fun LoadedCover(bitmap: Bitmap, title: String, prefs: ReaderPreferences
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }) {
             CoverPicture(bitmap, title, blur)
         }
-    }
-}
-
-@Composable
-internal fun DetailLoading() {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(Modifier.size(36.dp), strokeWidth = 3.dp)
     }
 }
 
@@ -235,8 +230,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
         } catch(e:CancellationException){throw e}
         catch(e:Exception){RuntimeJournal.sourceFailure(RuntimeJournal.Event.SourceDetail,e); error=sourceMessage(e)}
     }
-    val phoneArticle = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp < 600 &&
-        !metadata && (detail?.optString("mediaKind")?.takeIf(String::isNotBlank)
+    val phoneArticle = !metadata && (detail?.optString("mediaKind")?.takeIf(String::isNotBlank)
             ?: preview?.optString("mediaKind")?.takeIf(String::isNotBlank) ?: site.optString("type")) == "article" &&
         preview?.optString("presentation") != "post" && detail?.optString("presentation") != "post" &&
         preview?.has("downloadScope") != true && subscriptionRead?.post != true
@@ -282,7 +276,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
-        } else DetailLoading()
+        } else PageLoading()
         return
     }
     val title=item.optString("title")
@@ -293,7 +287,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
     if (hasResources && viewingResources) {
         ModalBottomSheet(onDismissRequest={viewingResources=false},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).verticalScroll(rememberScrollState()).padding(16.dp)) {
-                GameResources(store,source,site.optString("name",source),id,title,prefs)
+                GameResources(store,source,site.optString("name",source),id,title,prefs,site=site)
             }
         }
     }
@@ -301,7 +295,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
     var playingGame by rememberSaveable{mutableStateOf(false)}
     if(isGame && playingGame){
         BackHandler{playingGame=false}
-        GameScreen(source,id,prefs){playingGame=false};return
+        GameScreen(source,id,prefs,title=title){playingGame=false};return
     }
     var voice by rememberSaveable {mutableStateOf(initialEpisode!=null)}
     var voiceTrack by rememberSaveable(source,id){mutableStateOf(initialEpisode)}
@@ -314,7 +308,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
     var playingLive by rememberSaveable {mutableStateOf(false)}
     if(live && playingLive){
         BackHandler{playingLive=false}
-        LivePlayer(source,id,title,site,prefs)
+        LivePlayer(source,id,title,site,prefs,back={playingLive=false})
         return
     }
     val isVideo=!live && !metadata && site.optString("type")=="video"
@@ -338,10 +332,11 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
     if(activeEpisode!=null) {
         UseReaderToolbar()
         if (isComic || isNovel) {
-            BackHandler { watching = null; previewPage=null }
-            if (isNovel) key(activeEpisode.id) { NovelReader(store, work, activeEpisode, prefs) { watching = null } }
-            else ChapterReader(store, work, activeEpisode, prefs, { watching=null;previewPage=null },
-                previewPage, { previewPage=null }) { watching=it }
+            ReaderBackPreview({ watching = null; previewPage = null }) {
+                if (isNovel) key(activeEpisode.id) { NovelReader(store, work, activeEpisode, prefs) { watching = null } }
+                else ChapterReader(store, work, activeEpisode, prefs, { watching = null; previewPage = null },
+                    previewPage, { previewPage = null }) { watching = it }
+            }
         } else VideoReader(store,work,activeEpisode,prefs,{watching=it},{watching=null},item.optString("description"),summary ?: item)
         return
     }
@@ -355,7 +350,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
     val index=selected
     BackHandler(index!=null){selected=null}
     if(index!=null && media.isNotEmpty()){
-        DetailGallery(source,id,title,media,index,images,prefs) { selected=it }
+        DetailGallery(source,id,title,media,index,images,prefs,onClose={selected=null}) { selected=it }
         return
     }
     var historyAttempt by remember(source,id){mutableIntStateOf(0)}
@@ -623,16 +618,70 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
                 watching=(episodes.find{it.id==lastChapter?.getOrNull()?.chapterId} ?: episodes.first()).id
             }
         }
+        if (item.optBoolean("previewOnly") || item.optBoolean("locked") || preview?.optBoolean("locked") == true) {
+            item(key = "preview-only-banner") {
+                Surface(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(ParkRadii.small),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = ParkGap.m, vertical = ParkGap.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
+                    ) {
+                        Icon(
+                            androidx.compose.ui.res.painterResource(R.drawable.locked_media),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            prefs.tr("公开预览，完整内容请到原站查看"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
         itemsIndexed(blocks){_,block->
             when(block.optString("type")){
                 "text"->RemoteText(block.optString("text"),translating,prefs,selectable=true)
-                "image","video"->{
+                "image"->{
                     val i=media.indexOf(block)
-                    Column(Modifier.fillMaxWidth().clickable { selected=i }) {
-                        val image=block.optString(if(block.optString("type")=="image")"url" else "preview")
-                        if(block.optString("type")=="image") PostPicture(source,images,block,title,prefs,Modifier.fillMaxWidth())
-                        else if(image.isNotEmpty()) OnlinePicture(images,image,title,prefs,modifier=Modifier.fillMaxWidth())
-                        if(block.optString("type")=="video")Text(prefs.tr("播放"))
+                    Box(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(ParkRadii.small)).clickable { selected=i }) {
+                        PostPicture(source,images,block,title,prefs,Modifier.fillMaxWidth())
+                    }
+                }
+                "video"->{
+                    val i=media.indexOf(block)
+                    val poster=block.optString("preview")
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(ParkRadii.small))
+                            .background(Color.Black)
+                            .clickable { selected = i },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (poster.isNotEmpty()) {
+                            OnlinePicture(images, poster, title, prefs, cover = true, sourceBlurred = block.optBoolean("blurred"), modifier = Modifier.fillMaxSize())
+                        }
+                        Box(
+                            modifier = Modifier
+                                .background(ParkScrims.medium, androidx.compose.foundation.shape.CircleShape)
+                                .padding(ParkGap.m),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                androidx.compose.ui.res.painterResource(R.drawable.play_action),
+                                contentDescription = prefs.tr("播放视频"),
+                                tint = ParkScrims.onScrim,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -671,19 +720,108 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
 }
 
 @Composable
-internal fun DetailGallery(source: String, id: String, title: String, media: List<JSONObject>, index: Int,
-                           images: SourceImages?, prefs: ReaderPreferences, select: (Int) -> Unit) {
-    val scope=rememberCoroutineScope()
-    val pager=rememberPagerState(initialPage=index.coerceIn(media.indices)){media.size}
-    var zoom by remember(pager.currentPage){mutableStateOf(false)}
-    LaunchedEffect(pager.currentPage){select(pager.currentPage)}
-    Text("$title  ${pager.currentPage+1}/${media.size}",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium)
-    HorizontalPager(pager,Modifier.fillMaxSize(),userScrollEnabled=!zoom){page->
-        val block=media[page]
-        if(block.optString("type")=="image")
-            PostPicture(source,images,block,title,prefs,Modifier.fillMaxSize(),true,onZoom={if(pager.currentPage==page)zoom=it},
-                onStep={step->(page+step).takeIf{it in media.indices}?.let{scope.launch{pager.animateScrollToPage(it)}}})
-        else if(page==pager.settledPage) ArticleVideo(source,id,block,page,prefs)
+internal fun DetailGallery(
+    source: String,
+    id: String,
+    title: String,
+    media: List<JSONObject>,
+    index: Int,
+    images: SourceImages?,
+    prefs: ReaderPreferences,
+    onClose: (() -> Unit)? = null,
+    select: (Int) -> Unit,
+) {
+    UseReaderToolbar()
+    val dispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    val closeAction: () -> Unit = onClose ?: { dispatcher?.onBackPressed() }
+    val scope = rememberCoroutineScope()
+    val pager = rememberPagerState(initialPage = index.coerceIn(media.indices)) { media.size }
+    var zoom by remember(pager.currentPage) { mutableStateOf(false) }
+    var videoFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(pager.currentPage) {
+        select(pager.currentPage)
+        videoFullscreen = false
+    }
+    ReaderTheme(prefs, dark = true) {
+        Column(Modifier.fillMaxSize().background(Color.Black)) {
+            if (!videoFullscreen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = ParkGap.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = closeAction) {
+                        Icon(androidx.compose.ui.res.painterResource(R.drawable.back_action), prefs.tr("返回"), tint = Color.White)
+                    }
+                    Text(
+                        text = if (media.size > 1) "$title  ${pager.currentPage + 1}/${media.size}" else title,
+                        modifier = Modifier.weight(1f).padding(end = ParkGap.page),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.fillMaxSize().weight(1f),
+                userScrollEnabled = !zoom && !videoFullscreen,
+            ) { page ->
+                val block = media[page]
+                if (block.optString("type") == "image") {
+                    PostPicture(
+                        source = source,
+                        images = images,
+                        block = block,
+                        title = title,
+                        prefs = prefs,
+                        modifier = Modifier.fillMaxSize(),
+                        expanded = true,
+                        active = page == pager.currentPage,
+                        onZoom = { if (pager.currentPage == page) zoom = it },
+                        onStep = { step ->
+                            (page + step).takeIf { it in media.indices }?.let {
+                                scope.launch { pager.animateScrollToPage(it) }
+                            }
+                        },
+                    )
+                } else if (page == pager.settledPage) {
+                    ArticleVideo(
+                        source = source,
+                        work = id,
+                        title = title,
+                        block = block,
+                        page = page,
+                        prefs = prefs,
+                        onBack = closeAction,
+                        onFullscreenChange = { videoFullscreen = it },
+                    )
+                } else {
+                    val poster = block.optString("preview")
+                    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                        if (poster.isNotBlank()) {
+                            OnlinePicture(images, poster, title, prefs, cover = false, sourceBlurred = block.optBoolean("blurred"), modifier = Modifier.fillMaxSize(), failureContent = {})
+                        }
+                        Box(
+                            modifier = Modifier
+                                .background(ParkScrims.medium, androidx.compose.foundation.shape.CircleShape)
+                                .padding(ParkGap.m),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                androidx.compose.ui.res.painterResource(R.drawable.play_action),
+                                contentDescription = null,
+                                tint = ParkScrims.onScrim,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -750,181 +888,352 @@ private fun RelatedWorksSection(
 }
 
 @Composable
-internal fun PostPicture(source:String,images:SourceImages?,block:JSONObject,title:String,prefs:ReaderPreferences,modifier:Modifier,
-                        expanded:Boolean=false,onZoom:(Boolean)->Unit={},onStep:(Int)->Unit={}) {
-    val resource=block.optJSONObject("resource")
-    if(resource==null){
-        OnlinePicture(images,block.optString("url"),title,prefs,modifier=modifier,expanded=expanded,onZoom=onZoom,onStep=onStep)
+internal fun PostPicture(
+    source: String,
+    images: SourceImages?,
+    block: JSONObject,
+    title: String,
+    prefs: ReaderPreferences,
+    modifier: Modifier,
+    expanded: Boolean = false,
+    onZoom: (Boolean) -> Unit = {},
+    onStep: (Int) -> Unit = {},
+    active: Boolean = true,
+) {
+    val blurred = block.optBoolean("blurred")
+    val resource = block.optJSONObject("resource")
+    if (resource == null) {
+        OnlinePicture(
+            images = images,
+            url = block.optString("url"),
+            title = title,
+            prefs = prefs,
+            sourceBlurred = blurred,
+            modifier = modifier,
+            expanded = expanded,
+            onZoom = onZoom,
+            onStep = onStep,
+            active = active,
+        )
         return
     }
-    val context=LocalContext.current
-    var attempt by remember(source,block){mutableIntStateOf(0)}
-    var bitmap by remember(source,block){mutableStateOf<Bitmap?>(null)}
-    var failure by remember(source,block){mutableStateOf<String?>(null)}
-    LaunchedEffect(source,block,attempt){
-        failure=null
+    val context = LocalContext.current
+    var attempt by remember(source, block) { mutableIntStateOf(0) }
+    var bitmap by remember(source, block) { mutableStateOf<Bitmap?>(null) }
+    var failure by remember(source, block) { mutableStateOf<String?>(null) }
+    LaunchedEffect(source, block, attempt) {
+        failure = null
         try {
-            bitmap=sourceCall(context){s,r->s.postImage(source,resource.toString(),r).use{readPreviewBitmap(it.path(),null) ?: throw IOException()}}
-        } catch(e:CancellationException){throw e}
-        catch(e:Exception){failure=sourceMessage(e)}
+            bitmap = sourceCall(context) { s, r ->
+                s.postImage(source, resource.toString(), r).use { readPreviewBitmap(it.path(), null) ?: throw IOException() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure = sourceMessage(e)
+        }
     }
-    Box(modifier,contentAlignment=androidx.compose.ui.Alignment.Center) {
-        val image=bitmap
+    Box(modifier, contentAlignment = androidx.compose.ui.Alignment.Center) {
+        val image = bitmap
         when {
-            failure!=null -> SourceReadFailure(source,failure!!,prefs){attempt++}
-            image!=null -> ArticleBitmap(image,title,expanded,onZoom,onStep,8f)
+            failure != null -> SourceReadFailure(source, failure!!, prefs) { attempt++ }
+            image != null -> {
+                val blurRadius = when {
+                    !expanded && prefs.blurCovers -> 14.dp
+                    !expanded && blurred -> 6.dp
+                    else -> 0.dp
+                }
+                if (blurRadius > 0.dp) {
+                    CoverPicture(image, title, blurRadius)
+                } else {
+                    ArticleBitmap(image, title, expanded, onZoom, onStep, 8f, active = active)
+                }
+            }
             else -> CircularProgressIndicator(Modifier.size(24.dp))
         }
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun ArticleVideo(source:String,work:String,block:JSONObject,page:Int,prefs:ReaderPreferences) {
-    val episode=block.optString("episodeId").ifBlank {block.optString("id").ifBlank {"media:$page"}}
-    val context=LocalContext.current
-    val lifecycle=LocalLifecycleOwner.current.lifecycle
-    val player=remember{createParkPlayer(context)}
-    val audio=remember(context){context.getSystemService(android.media.AudioManager::class.java)}
-    val stream=android.media.AudioManager.STREAM_MUSIC
-    fun currentVolume()=audio.getStreamVolume(stream).toFloat()/audio.getStreamMaxVolume(stream).coerceAtLeast(1)
-    fun changeVolume(level:Float) {
-        val max=audio.getStreamMaxVolume(stream)
-        runCatching { audio.setStreamVolume(stream,Math.round(level.coerceIn(0f,1f)*max),0) }
+private fun ArticleVideo(
+    source: String,
+    work: String,
+    title: String,
+    block: JSONObject,
+    page: Int,
+    prefs: ReaderPreferences,
+    onBack: () -> Unit,
+    onFullscreenChange: (Boolean) -> Unit,
+) {
+    val episode = block.optString("episodeId").ifBlank { block.optString("id").ifBlank { "media:$page" } }
+    val context = LocalContext.current
+    val activity = remember(context) { context.activity() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val appLocked = LocalAppLocked.current
+    val windowFocusCount = LocalWindowFocusCount.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val player = remember { createParkPlayer(context) }
+
+    var displayMode by rememberSaveable(source, work, episode) { mutableStateOf(VideoDisplay.Inline) }
+    val fullscreen = displayMode != VideoDisplay.Inline
+    val barMemory = remember { SystemBarMemory() }
+    var speed by rememberSaveable(source, work, episode) { mutableFloatStateOf(1f) }
+    var failed by remember { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    var ready by remember { mutableStateOf(false) }
+    var buffering by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(fullscreen) { onFullscreenChange(fullscreen) }
+    BackHandler(fullscreen) { displayMode = VideoDisplay.Inline }
+
+    DisposableEffect(view, playing, appLocked) {
+        val prev = view.keepScreenOn
+        view.keepScreenOn = playing && !appLocked
+        onDispose { view.keepScreenOn = prev }
     }
-    val window=remember(context){context.activity()?.window}
-    val initialBrightness=remember{window?.attributes?.screenBrightness ?: -1f}
-    var requestedBrightness by remember{mutableStateOf<Float?>(null)}
-    fun currentBrightness():Float=window?.attributes?.screenBrightness?.takeIf{it>=0}
-        ?: (android.provider.Settings.System.getInt(context.contentResolver,android.provider.Settings.System.SCREEN_BRIGHTNESS,128)/255f)
-    fun applyBrightness(level:Float) {
-        requestedBrightness=level
-        window?.let { w -> w.attributes=w.attributes.apply { screenBrightness=level } }
+
+    LaunchedEffect(appLocked) {
+        if (appLocked) player.pause()
     }
-    var failed by remember{mutableStateOf(false)}
-    var retry by remember{mutableIntStateOf(0)}
-    var controlsVisible by remember{mutableStateOf(true)}
-    var positionMs by remember{mutableLongStateOf(0L)}
-    var durationMs by remember{mutableLongStateOf(0L)}
-    var playing by remember{mutableStateOf(false)}
-    var ended by remember{mutableStateOf(false)}
-    var scrubbing by remember{mutableStateOf<Float?>(null)}
-    val gestureHint = rememberGestureHint()
-    fun togglePlay() {
-        if (player.playbackState==Player.STATE_ENDED) {
-            player.seekTo(0)
-            player.play()
-        } else if (player.playWhenReady) player.pause() else player.play()
+    LaunchedEffect(player, speed) { player.setPlaybackSpeed(speed) }
+
+    DisposableEffect(activity, displayMode, windowFocusCount) {
+        if (activity != null) {
+            val window = activity.window
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            if (displayMode != VideoDisplay.Inline) {
+                if (!barMemory.recorded) {
+                    val insets = androidx.core.view.ViewCompat.getRootWindowInsets(window.decorView)
+                    barMemory.status = insets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.statusBars()) ?: true
+                    barMemory.navigation = insets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.navigationBars()) ?: true
+                    barMemory.recorded = true
+                }
+                activity.requestedOrientation = if (displayMode == VideoDisplay.Landscape) {
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                }
+                controller.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (displayMode == VideoDisplay.Landscape) {
+                    controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                } else {
+                    controller.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+                    controller.show(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+                    controller.isAppearanceLightNavigationBars = false
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        window.isNavigationBarContrastEnforced = false
+                    }
+                    if (android.os.Build.VERSION.SDK_INT < 35) {
+                        @Suppress("DEPRECATION")
+                        window.navigationBarColor = android.graphics.Color.BLACK
+                    }
+                }
+            } else if (barMemory.recorded) {
+                activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (barMemory.status) controller.show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+                if (barMemory.navigation) controller.show(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+                barMemory.recorded = false
+            }
+        }
+        onDispose {}
     }
-    DisposableEffect(player,lifecycle){
-        val observer=LifecycleEventObserver{_,event->when(event){
-            Lifecycle.Event.ON_PAUSE -> player.pause()
-            Lifecycle.Event.ON_STOP -> window?.let { w -> w.attributes=w.attributes.apply { screenBrightness=initialBrightness } }
-            Lifecycle.Event.ON_START -> requestedBrightness?.let { level -> window?.let { w -> w.attributes=w.attributes.apply { screenBrightness=level } } }
-            else -> Unit
-        }}
-        val listener=object:Player.Listener{override fun onPlayerError(error:PlaybackException){failed=true}}
-        player.addListener(listener);lifecycle.addObserver(observer)
-        onDispose{
-            lifecycle.removeObserver(observer);player.removeListener(listener);player.release()
-            window?.let { w -> w.attributes=w.attributes.apply { screenBrightness=initialBrightness } }
+
+    DisposableEffect(player, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) player.pause()
+        }
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) { failed = true; buffering = false }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+            override fun onPlaybackStateChanged(state: Int) {
+                buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_READY) ready = true
+            }
+        }
+        player.addListener(listener)
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            player.removeListener(listener)
+            player.release()
+            if (activity != null && barMemory.recorded) {
+                activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val controller = androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                if (barMemory.status) controller.show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+                if (barMemory.navigation) controller.show(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+                barMemory.recorded = false
+            }
         }
     }
-    LaunchedEffect(player){
-        while(true){
-            positionMs=player.currentPosition.coerceAtLeast(0L)
-            durationMs=player.duration.takeIf{it>0} ?: 0L
-            playing=player.playWhenReady
-            ended=player.playbackState==Player.STATE_ENDED
-            delay(250)
+
+    LaunchedEffect(source, work, episode, retry) {
+        val request = Request()
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { request.cancel() }
         }
-    }
-    LaunchedEffect(source,work,episode,retry){
-        val request=Request()
-        val watcher=launch(start=CoroutineStart.UNDISPATCHED){try{awaitCancellation()}finally{request.cancel()}}
-        var session:PostVideo?=null
-        try{
-            failed=false
-            val local=withContext(Dispatchers.IO){
-                val attachment=JSONObject(block.toString())
-                if(!attachment.has("episodeId") && !attachment.has("resource") && attachment.optString("url").isBlank()) attachment.put("episodeId",episode)
-                session=AndroidSources.get(context).openPostVideo(source,work,episode,attachment.toString(),request)
+        var session: PostVideo? = null
+        try {
+            failed = false
+            ready = false
+            val local = withContext(Dispatchers.IO) {
+                val attachment = JSONObject(block.toString())
+                if (!attachment.has("episodeId") && !attachment.has("resource") && attachment.optString("url").isBlank()) {
+                    attachment.put("episodeId", episode)
+                }
+                session = AndroidSources.get(context).openPostVideo(source, work, episode, attachment.toString(), request)
                 requireNotNull(session).location()
             }
             player.awaitVideoSurface()
-            player.setMediaItem(MediaItem.fromUri(local));player.prepare()
-            player.playWhenReady=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            player.setMediaItem(MediaItem.fromUri(local))
+            player.prepare()
+            player.playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !appLocked
             awaitCancellation()
-        }catch(e:CancellationException){throw e}
-        catch(_:Exception){failed=true}
-        finally{withContext(NonCancellable){watcher.cancelAndJoin();session?.close();request.close()}}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            withContext(NonCancellable) {
+                watcher.cancelAndJoin()
+                session?.close()
+                request.close()
+            }
+        }
     }
-    if(failed)Failure("媒体播放失败",prefs::tr){retry++}
-    else Box(Modifier.fillMaxSize()) {
-        AndroidView(factory={
-            PlayerView(it).apply { useController=false }
-        }, update={ it.player=player }, onRelease={ it.player=null }, modifier=Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().videoGestures(
-            player, prefs,
-            horizontalSeek = false,
-            getBrightness = ::currentBrightness,
-            setBrightness = ::applyBrightness,
-            getVolume = ::currentVolume,
-            setVolume = ::changeVolume,
-            onToggleControls = { controlsVisible = !controlsVisible },
-            onTogglePlay = { togglePlay() },
-            onHint = { gestureHint.value = it },
-        ))
-        GestureHintOverlay(gestureHint.value, prefs, Modifier.fillMaxSize())
-        if (controlsVisible) {
-            Row(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .background(Color.Black.copy(alpha=.7f))
-                    .navigationBarsPadding()
-                    .padding(horizontal=12.dp,vertical=6.dp),
-                verticalAlignment=Alignment.CenterVertically,
-            ) {
-                TextButton(onClick={togglePlay()}) {
-                    Text(prefs.tr(if(playing && !ended)"暂停" else "播放"),color=Color.White)
-                }
-                val displayFraction=scrubbing ?: if(durationMs>0)(positionMs.toFloat()/durationMs).coerceIn(0f,1f) else 0f
-                val displayMs=(displayFraction*durationMs).roundToLong().coerceIn(0L,durationMs)
-                Text(videoTime(displayMs),color=Color.White,style=MaterialTheme.typography.labelMedium)
-                Slider(value=displayFraction,modifier=Modifier.weight(1f).padding(horizontal=4.dp),
-                    onValueChange={scrubbing=it},onValueChangeFinished={
-                        scrubbing?.let { value ->
-                            val target=(value*durationMs).toLong().coerceIn(0L,durationMs)
-                            positionMs=target
-                            player.seekTo(target)
+
+    if (failed) {
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            Failure("媒体播放失败", prefs::tr) { retry++ }
+        }
+    } else {
+        val hostActivity = remember(context) { context.activity() }
+        val audio = remember(context) { context.getSystemService(android.media.AudioManager::class.java) }
+        val stream = android.media.AudioManager.STREAM_MUSIC
+        fun streamVolume() = audio.getStreamVolume(stream).toFloat() / audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+        var unmutedVolume by remember { mutableFloatStateOf(1f) }
+        fun changeVolume(level: Float) {
+            val max = audio.getStreamMaxVolume(stream)
+            runCatching { audio.setStreamVolume(stream, Math.round(level.coerceIn(0f, 1f) * max), 0) }
+        }
+        fun mute() {
+            val actual = streamVolume()
+            if (actual > 0) { unmutedVolume = actual; changeVolume(0f) } else changeVolume(unmutedVolume)
+        }
+        val scheme = MaterialTheme.colorScheme
+        val menuColors = remember(scheme) {
+            VideoMenuColors(
+                surface = scheme.surfaceContainerHigh.toArgb(),
+                textPrimary = scheme.onSurface.toArgb(),
+                textSecondary = scheme.onSurfaceVariant.toArgb(),
+                textHint = scheme.onSurfaceVariant.copy(alpha = 0.6f).toArgb(),
+                divider = scheme.outlineVariant.toArgb(),
+                accent = scheme.primary.toArgb(),
+                selection = scheme.secondaryContainer.toArgb(),
+                onSelection = scheme.onSecondaryContainer.toArgb(),
+            )
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (hostActivity != null) {
+                AndroidView(
+                    factory = { _ ->
+                        VideoControls(
+                            hostActivity, player,
+                            { prefs.tr(it) },
+                            { k, p -> prefs.tr(k, p) },
+                            { prefs.videoLongPressSpeed.toFloat() },
+                            { prefs.videoDoubleTapSeekSeconds * 1000L },
+                            menuColors,
+                            pageHorizontally = true,
+                        ).apply {
+                            onFullscreen = { expanded ->
+                                val size = player.videoSize
+                                displayMode = when {
+                                    !expanded -> VideoDisplay.Inline
+                                    size.width > 0 && size.width * size.pixelWidthHeightRatio < size.height -> VideoDisplay.Portrait
+                                    else -> VideoDisplay.Landscape
+                                }
+                            }
+                            onRotate = {
+                                displayMode = if (displayMode == VideoDisplay.Landscape) VideoDisplay.Portrait else VideoDisplay.Landscape
+                            }
+                            onSpeed = { speed = it }
+                            volume = ::streamVolume
+                            this.changeVolume = ::changeVolume
+                            this.mute = ::mute
+                        }.view
+                    },
+                    update = { pv ->
+                        pv.controls?.apply {
+                            setColors(menuColors)
+                            setTitle(title)
+                            setFullscreen(fullscreen)
+                            setSpeed(speed)
+                            setLoading(!ready || buffering)
                         }
-                        scrubbing=null
-                    })
-                Text(videoTime(durationMs),color=Color.White.copy(alpha=.7f),style=MaterialTheme.typography.labelMedium)
+                    },
+                    onRelease = { pv ->
+                        pv.controls?.release()
+                        pv.player = null
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun SingleComicPage(store:ProgressStore,prefs:ReaderPreferences,key:ChapterKey,open:()->Unit) {
-    val context=LocalContext.current
-    var attempt by remember(key){mutableIntStateOf(0)}
-    var image by remember(key){mutableStateOf<Bitmap?>(null)}
-    var error by remember(key){mutableStateOf<String?>(null)}
-    LaunchedEffect(key,attempt){
-        error=null
+private fun SingleComicPage(store: ProgressStore, prefs: ReaderPreferences, key: ChapterKey, open: () -> Unit) {
+    val context = LocalContext.current
+    var attempt by remember(key) { mutableIntStateOf(0) }
+    var image by remember(key) { mutableStateOf<Bitmap?>(null) }
+    var error by remember(key) { mutableStateOf<String?>(null) }
+    LaunchedEffect(key, attempt) {
+        error = null
         try {
-            image=nativeRequest { request->
-                val pages=try {store.chapterImages(key,context.cacheDir.path)}
-                    catch(_:StorageException.UnavailableDownload){AndroidSources.get(context).comicChapter(store,key,request)}
-                pages.use {decode(it,0,false,request)}
+            image = nativeRequest { request ->
+                val pages = try {
+                    store.chapterImages(key, context.cacheDir.path)
+                } catch (_: StorageException.UnavailableDownload) {
+                    AndroidSources.get(context).comicChapter(store, key, request)
+                }
+                pages.use { decode(it, 0, false, request) }
             }
-        } catch(e:CancellationException){throw e}
-        catch(e:Exception){error=sourceMessage(e)}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = sourceMessage(e)
+        }
     }
-    val value=image
-    when {
-        error!=null -> SourceReadFailure(key.source,error!!,prefs){attempt++}
-        value==null -> CircularProgressIndicator()
-        else -> Image(value.asImageBitmap(),prefs.tr("阅读"),Modifier.fillMaxWidth().aspectRatio(value.width.toFloat()/value.height).clickable(onClick=open),contentScale=ContentScale.Fit)
+    val value = image
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(ParkRadii.medium)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        when {
+            error != null -> SourceReadFailure(key.source, error!!, prefs) { attempt++ }
+            value == null -> Box(
+                modifier = Modifier
+                    .widthIn(max = 900.dp)
+                    .fillMaxWidth()
+                    .aspectRatio(0.72f)
+                    .clip(shape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator()
+            }
+            else -> Image(
+                bitmap = value.asImageBitmap(),
+                contentDescription = prefs.tr("全屏查看"),
+                modifier = Modifier
+                    .widthIn(max = 900.dp)
+                    .fillMaxWidth()
+                    .aspectRatio(value.width.toFloat() / value.height.coerceAtLeast(1))
+                    .clip(shape)
+                    .clickable(onClick = open),
+                contentScale = ContentScale.Fit,
+            )
+        }
     }
 }

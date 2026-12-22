@@ -43,7 +43,7 @@ export function appendPage(previous: Feed | undefined, page: Page, cursor: strin
     empty: visible.length ? 0 : 1 + (manual ? 0 : previous?.empty ?? 0) };
 }
 
-type Entry = { data?: Feed; top?: number; touched: number; request?: AbortController; error?: unknown; moreError?: unknown };
+type Entry = { jump?: number; retryTarget?: number; data?: Feed; top?: number; touched: number; request?: AbortController; error?: unknown; moreError?: unknown };
 const tabs = new Map<string, Map<string, Entry>>();
 window.addEventListener('hp:browse-invalidated', event => {
   const source = (event as CustomEvent).detail?.source;
@@ -63,17 +63,35 @@ export function useSourceFeed(query: Query, enabled: boolean, automatic: boolean
     return saved && Date.now() - saved.touched < 900000 ? saved : { touched: Date.now() };
   }, [key, enabled, privateMode, version]);
 
-  async function load(more: boolean, manual = false) {
+  async function load(more: boolean, manual = false, target?: number) {
     const prior = more ? entry.data : undefined;
-    const cursor = more ? prior?.cursor : query.cursor;
+    let cursor = more ? prior?.cursor : target ? undefined : query.cursor;
     if (!enabled || entry.request || (more && !cursor)) return;
     const request = entry.request = new AbortController();
+    entry.jump = target;
+    entry.retryTarget = undefined;
     entry.error = entry.moreError = undefined;
     redraw();
     try {
-      const page = await api.works({...query, cursor: cursor ?? undefined}, request.signal);
-      if (request.signal.aborted) return;
-      entry.data = appendPage(prior, page, cursor ?? undefined, matches, manual);
+      const traversed = new Set<string>();
+      for (let number = 1; ; number++) {
+        const page = await api.works({...query, cursor: cursor ?? undefined}, request.signal);
+        if (request.signal.aborted) return;
+        const next = page.page.nextCursor;
+        if (target && next && traversed.has(next)) throw new Error(t('分页链接重复，请重试重新加载。'));
+        if (target && number < target && next) {
+          traversed.add(next);
+          cursor = next;
+          continue;
+        }
+        const data = appendPage(prior, page, cursor ?? undefined, matches, manual);
+        if (target) {
+          data.visited = traversed;
+          window.scrollTo(0, 0);
+        }
+        entry.data = data;
+        break;
+      }
       entry.touched = Date.now();
     } catch (error) {
       if (request.signal.aborted) return;
@@ -81,10 +99,12 @@ export function useSourceFeed(query: Query, enabled: boolean, automatic: boolean
         tabs.delete(query.source);
         entry.data = undefined;
       }
+      entry.retryTarget = target;
       if (more && entry.data) entry.moreError = error;
       else entry.error = error;
     } finally {
       if (entry.request === request) {
+        entry.jump = undefined;
         entry.request = undefined;
         redraw();
       }
@@ -109,6 +129,7 @@ export function useSourceFeed(query: Query, enabled: boolean, automatic: boolean
     return () => {
       cancelAnimationFrame(frame);
       entry.request?.abort();
+      entry.jump = undefined;
       entry.request = undefined;
       entry.top = window.scrollY;
     };
@@ -139,6 +160,9 @@ export function useSourceFeed(query: Query, enabled: boolean, automatic: boolean
     };
   }, [entry, cursor, entry.request, automatic, entry.error, entry.moreError]);
   return { data: entry.data, loading: enabled && !entry.data && !entry.error, error: entry.error,
-    retry: () => load(false, true), cursor, sentinelRef, moreError: entry.moreError,
+    jump: (page: number) => load(false, true, page),
+    jumping: entry.jump !== undefined,
+    cancelJump: () => { if (entry.jump !== undefined) entry.request?.abort(); },
+    retry: () => load(false, true, entry.retryTarget), cursor, sentinelRef, moreError: entry.moreError,
     loadingMore: !!entry.request, loadMore: () => load(true, true) };
 }

@@ -37,21 +37,24 @@ import SwiftUI
           ready: $ready, failed: $failed
         )
         .allowsHitTesting(!obscured && phase == .active)
+        .overlay(alignment: .bottom) {
+          if keysVisible && ready && !failed && !obscured && phase == .active {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: 6)], spacing: 6) {
+              ForEach(GameKey.allCases, id: \.self) { key in
+                GameKeyButton(label: tr(key.label)) { down in controls.press(key, down: down) }
+              }
+            }
+            .padding(6).frame(maxWidth: 600)
+            .onDisappear { controls.releaseKeys() }
+          }
+        }
         if failed {
           Button(tr("游戏加载失败") + " · " + tr("重试"), action: reload)
         } else if !ready {
           ProgressView()
         }
-        if keysVisible && ready && !failed && !obscured && phase == .active {
-          LazyVGrid(columns: [GridItem(.adaptive(minimum: 48))]) {
-            ForEach(GameKey.allCases, id: \.self) { key in
-              GameKeyButton(label: tr(key.label)) { down in controls.press(key, down: down) }
-            }
-          }
-          .onDisappear { controls.releaseKeys() }
-        }
       } else {
-        ProgressView()
+        ParkPageLoading()
       }
     }.task(id: retry) {
       guard #available(iOS 17, macOS 14, *) else {
@@ -89,7 +92,8 @@ private struct GameKeyButton: View {
   var body: some View {
     Text(label).frame(minWidth: 44, minHeight: 44)
       .background(held ? Color.accentColor.opacity(0.3) : Color.secondary.opacity(0.15))
-      .cornerRadius(6).contentShape(Rectangle())
+      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+      .clipShape(RoundedRectangle(cornerRadius: 12)).contentShape(Rectangle())
       .gesture(
         DragGesture(minimumDistance: 0).updating($held) { _, value, _ in value = true }
           .onChanged { _ in press(true) }.onEnded { _ in press(false) }

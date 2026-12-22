@@ -321,6 +321,14 @@ public static class ParkTheme
 
 public static class ParkKit
 {
+    public static ProgressRing PageLoading() => new()
+    {
+        Width = 36, Height = 36, IsActive = true,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center,
+        IsHitTestVisible = false,
+    };
+
     public static TextBlock SerifHeader(string text, double size = 26) => new()
     {
         Text = text,

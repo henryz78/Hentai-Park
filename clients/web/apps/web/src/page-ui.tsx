@@ -37,6 +37,14 @@ export function useAsync<T>(load: (signal: AbortSignal) => Promise<T>, deps: Rea
 }
 
 export function PageHeader({ title, description, children }: { title: string; description?: string; children?: ReactNode }) { return <section className="page-header"><div><h1>{title}</h1>{description ? <p>{description}</p> : null}</div>{children ? <div className="page-header-actions">{children}</div> : null}</section>; }
+export function PageLoading({ label = t('正在加载') }: { label?: string }) {
+  return (
+    <div className="page-loading" role="status" aria-label={label}>
+      <span className="inline-spinner" aria-hidden="true" />
+    </div>
+  );
+}
+
 /** 有明确读取上下文时就地重试，避免同时刷新页面上不相关的数据。 */
 export function StateView({ loading, error, empty, emptyDetail, emptyAction, skeleton = 'none', children, read }: {
   loading?: boolean; error?: unknown; empty?: boolean; emptyDetail?: string; emptyAction?: ReactNode;
@@ -65,7 +73,7 @@ export function StateView({ loading, error, empty, emptyDetail, emptyAction, ske
       );
     }
     if (skeleton && skeleton !== 'none') return <>{skeleton}</>;
-    return <StatusMessage title={t('正在加载')} />;
+    return <PageLoading />;
   }
   if (error) {
     const retry = read?.onRetry ?? (() => window.dispatchEvent(new Event('hp:retry-read')));

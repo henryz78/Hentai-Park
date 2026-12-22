@@ -75,7 +75,7 @@ internal fun RankingWorkInfo(store:ProgressStore,prefs:ReaderPreferences,board:R
     }
     Text(row.optString("title"),Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleLarge)
     failure?.let{SourceReadFailure(source,it,prefs){retry++};return}
-    val rows=results ?: run{CircularProgressIndicator();return}
+    val rows=results ?: run{PageLoading();return}
     LazyColumn {
         item { Text(prefs.tr(if(rows.isEmpty())"未找到作品资料" else "选择作品"),Modifier.padding(horizontal = ParkGap.page, vertical = ParkGap.m)) }
         items(rows){item->ListItem(headlineContent={Text(item.optString("title"))},supportingContent={Text(item.optString("code").ifBlank{item.optString("id")})},

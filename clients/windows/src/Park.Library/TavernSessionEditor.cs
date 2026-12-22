@@ -31,6 +31,30 @@ public sealed class TavernSessionEditor:IDisposable
             if((current["userName"]?.ToString()??"")!=expectedName||(current["persona"]?.ToString()??"")!=expectedDescription)throw new InvalidOperationException("session_changed");
             return chat.Change(op.ToJsonString());},ct);
     }
+    public Task ChangeMessageAsync(string expected, int index, string action, string text = "", CancellationToken ct = default) =>
+        ApplyAsync(chat => {
+            if (chat.Document() != expected) throw new InvalidOperationException("session_changed");
+            var messages = Doc(expected)["messages"]!.AsArray();
+            if (index < 0 || index >= messages.Count) throw new ArgumentOutOfRangeException(nameof(index));
+            var op = new JsonObject { ["index"] = index, ["expected"] = messages[index]!.DeepClone() };
+            switch (action)
+            {
+                case "editMessage" when !string.IsNullOrWhiteSpace(text):
+                    op["action"] = action;
+                    op["text"] = text;
+                    break;
+                case "alternative":
+                    op["action"] = action;
+                    break;
+                case "rollback" when index + 1 < messages.Count:
+                case "delete":
+                    op["action"] = "truncate";
+                    op["keep"] = action == "rollback";
+                    break;
+                default: throw new ArgumentException(nameof(action));
+            }
+            return chat.Change(op.ToJsonString());
+        }, ct);
     public Task BeginReplyAsync(string mode, string text, CancellationToken ct = default) =>
         ApplyAsync(chat => chat.Change(JsonSerializer.Serialize(new { action = "begin", mode, text })), ct);
     public Task<string> PromptAsync(string config, string terms, string mode, CancellationToken ct = default) =>

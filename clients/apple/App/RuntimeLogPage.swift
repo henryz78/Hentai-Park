@@ -57,7 +57,7 @@ private struct RuntimeText: FileDocument {
                 }
                 ScrollView { Text(r.presentedText).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }
                 Button(tr("导出诊断日志")) { document=RuntimeText(r.presentedText);exporting=true }
-            } else if !failed { ProgressView() }
+            } else if !failed { ParkPageLoading() }
             if failed { Text(tr("操作失败，请重试")).foregroundColor(.red) }
             Button(tr("刷新")) { Task { await reload() } }
         }.padding().disabled(busy).task { await reload() }

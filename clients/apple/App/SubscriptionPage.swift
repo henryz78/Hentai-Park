@@ -187,8 +187,8 @@ import SwiftUI
               }
             } else if status != nil {
               Button(tr("重试")) { retry += 1 }
-            } else { ProgressView() }
-          }.id(displayedPage)
+            }
+          }.parkPageLoading(data == nil && status == nil).id(displayedPage)
         }
       }
     }.task(id: retry) {
@@ -324,8 +324,8 @@ import SwiftUI
             if sources.isEmpty{Text(tr("暂无内容"))}
           }
           if let error{Text(tr(error));Button(tr("重试")){revision+=1}}
-          if loading{ProgressView()}
-        }
+          if loading && !rows.isEmpty { ProgressView().frame(maxWidth: .infinity) }
+        }.parkPageLoading(loading && rows.isEmpty && error == nil)
       }
     }.task(id:revision){
       loading=true;error=nil
@@ -366,7 +366,7 @@ import SwiftUI
         AppleSubscriptionPosts(session:session,library:library,site:site,value:value,label:label,locale:locale,incognito:incognito,tr:tr,close:close)
       }else if let site,let query {
         SourceResults(session:session,library:library,site:site,locale:locale,incognito:incognito,tr:tr,startingTag:query,close:close)
-      }else {VStack{Button(tr("返回"),action:close);if let error{Text(tr(error));Button(tr("重试")){retry+=1}}else{ProgressView()}}}
+      }else {VStack{Button(tr("返回"),action:close);if let error{Text(tr(error));Button(tr("重试")){retry+=1}}else{ParkPageLoading()}}}
     }.task(id:retry){
       error=nil
       do {
@@ -429,7 +429,9 @@ import SwiftUI
             MovieReader(key:ChapterKey(source:site.key,workId:clip.owner,chapterId:clip.id),title:clip.title,incognito:true,showBack:false,tr:tr,back:{shorts=false},library:library).id([site.key,clip.owner,clip.id])
           }else if !loading{Text(tr("暂无内容"))}
           if let error{Text(tr(error));Button(tr("重试")){retry+=1}}
-          else if loading{ProgressView()}
+          else if loading {
+            if clips.indices.contains(clipIndex) { ProgressView() } else { ParkPageLoading() }
+          }
           else if more{Button(tr("加载更多")){replacement=false;retry+=1}}
         }
       }else if let album{
@@ -453,10 +455,12 @@ import SwiftUI
           if let error{Text(tr(error));Button(tr("重试")){
             if let failedOpen {opening=failedOpen;self.failedOpen=nil;self.error=nil}else{retry+=1}
           }}
-          else if loading{ProgressView()}
+          else if loading {
+            if !visible.isEmpty { ProgressView().frame(maxWidth: .infinity) }
+          }
           else if more{Button(tr("加载更多")){replacement=false;retry+=1}}
           else if visible.isEmpty{Text(tr("暂无内容"))}
-        }
+        }.parkPageLoading(loading && visible.isEmpty && error == nil)
       }
     }.task(id:site.key){
       do{let offered=try await session.hasSubscriptionShorts(library,source:site.key);try Task.checkCancellation();offersShorts=offered}catch{}

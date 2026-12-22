@@ -123,7 +123,7 @@ internal fun Rankings(store: ProgressStore, prefs: ReaderPreferences, sites: Lis
         } catch(e:CancellationException){throw e} catch(_:Exception){loadFailure=true}
     }
     if(loadFailure){Failure("站点加载失败，请重试",prefs::tr){reload++};return}
-    val all=boards ?: run { CircularProgressIndicator();return }
+    val all=boards ?: run { PageLoading();return }
     if(all.isEmpty()){Text(prefs.tr("暂无可用排行榜"),Modifier.padding(16.dp));return}
     val categories=remember(all,prefs.domainOrder){(discoveryDomains(prefs.domainOrder,"all","all")+all.map{it.category})
         .distinct().filter { category -> all.any { it.category==category } }}
@@ -244,7 +244,7 @@ private fun RankingResults(store:ProgressStore,prefs:ReaderPreferences,board:Ran
         } catch(e:CancellationException){throw e} catch(_:Exception){failure=true}
     }
     if(failure){Failure("站点加载失败，请重试",prefs::tr){attempt++};return}
-    val options=definitions ?: run { CircularProgressIndicator();return }
+    val options=definitions ?: run { PageLoading();return }
     val saved = prefs.rankingSelection
     val selected = validOptions(options, saved.optJSONObject("options")?.optJSONObject(board.id))
     var saveAttempt by remember { mutableIntStateOf(0) }

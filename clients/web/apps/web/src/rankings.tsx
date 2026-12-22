@@ -5,6 +5,7 @@ import { categoryLabels } from './browse-ui.js';
 import { CoverImage } from './cover-image.js';
 import { preferenceKey, rankingSearchChoices, rankingTarget, RankingSearchPicker, searchDestination } from './ranking-search.js';
 import { usePreferences } from './preferences.js';
+import { PageLoading } from './page-ui.js';
 import { pluginText, t } from './i18n.js';
 
 function message(error: unknown) {
@@ -320,7 +321,7 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
         </div>
       ) : null}
       {!source || !board ? <EmptyState title={t('选择榜单')} detail={t('选择已启用站点及它声明的榜单，再查看真实排名。')} /> : null}
-      {results.loading && source && board ? <p role="status">{t('正在加载榜单')}</p> : null}
+      {results.loading && source && board ? <PageLoading label={t('正在加载榜单')} /> : null}
       {results.error ? (
         <StatusMessage tone="danger" title={t('榜单读取失败')}>
           {message(results.error)}

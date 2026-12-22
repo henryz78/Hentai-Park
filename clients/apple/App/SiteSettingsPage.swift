@@ -53,7 +53,7 @@ import SwiftUI
         if signingIn, let form = settings.login { login(form, settings) }
         else if let editing { editor(editing, settings) }
         else { overview(settings) }
-      } else if error == nil { ProgressView().padding() }
+      } else if error == nil { ParkPageLoading() }
       if operation != nil { ProgressView().padding() }
     }.padding(.vertical).disabled(operation != nil).interactiveDismissDisabled(operation != nil)
     #if os(macOS)

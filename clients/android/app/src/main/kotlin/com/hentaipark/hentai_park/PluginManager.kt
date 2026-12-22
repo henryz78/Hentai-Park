@@ -136,7 +136,7 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
             key(key) { SourceOptions(key,prefs,disabled=!row.optBoolean("enabled",true)) { selected=null; revision++ } }
         } else {
             BackHandler { selected=null }
-            if (message == null) CircularProgressIndicator()
+            if (message == null) PageLoading()
             else Failure(message.orEmpty(),prefs::tr) { selected=null; revision++ }
         }
         return

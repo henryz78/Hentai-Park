@@ -233,5 +233,7 @@ private fun FolderReader(folder: FolderChapter, prefs: ReaderPreferences, back: 
             historyChapter = null, historyPage = 0L, chapters = listOf(chapter), contentDomain = null, itemKind = null,
         )
     }
-    ChapterReader(prefs.store, work, chapter, prefs, back, folder = folder) {}
+    ReaderBackPreview(back) {
+        ChapterReader(prefs.store, work, chapter, prefs, back, folder = folder) {}
+    }
 }

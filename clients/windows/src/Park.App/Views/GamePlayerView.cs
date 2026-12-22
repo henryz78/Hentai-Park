@@ -23,7 +23,7 @@ internal static class GamePlayerView
         var root = new Grid { RowSpacing = 8 };
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var frame = new Border { Child = new ProgressRing { IsActive = true } };
+        var frame = new Border { Child = ParkKit.PageLoading() };
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var scroller = new HorizontalShelfScroller(true) { ShelfContent = bar };
         Grid.SetRow(scroller, 1);
@@ -34,6 +34,7 @@ internal static class GamePlayerView
         root.Unloaded += (_, _) => lifetime.Cancel();
         root.Loaded += async (_, _) =>
         {
+            Action? clearControls = null;
             try
             {
                 using var game = await AppHost.Instance.Sources.NativeOperationAsync(work.Source,
@@ -44,40 +45,62 @@ internal static class GamePlayerView
                 await WebVideoView.ShowIsolatedAsync(window, frame, work.Source, digest, token, game.Url(),
                     (url, _) => game.AllowsDocument(url), game.AllowsResource, game, web =>
                 {
+                    clearControls?.Invoke();
                     bar.Children.Clear();
                     var status = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+                    // WebView2 owns a child HWND. Keep the pad in the same-height command row
+                    // so native content cannot cover it and toggling never resizes the game.
                     var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Visibility = Visibility.Collapsed };
+                    var pressed = new HashSet<string>();
+                    var releases = new List<Action>();
+                    void ReleaseKeys() { foreach (var release in releases) release(); }
+                    void Activation(object sender, WindowActivatedEventArgs e)
+                    {
+                        if (e.WindowActivationState == WindowActivationState.Deactivated) ReleaseKeys();
+                    }
+                    window.Activated += Activation;
+                    clearControls = () =>
+                    {
+                        window.Activated -= Activation;
+                    };
                     var document = web.Source;
                     bool Current() => active && !token.IsCancellationRequested && !window.IsGated && bar.IsLoaded &&
                         web.Source == document && game.AllowsDocument(web.Source);
-                    foreach (var (name, key) in new[] { ("←", "ArrowLeft"), ("↑", "ArrowUp"), ("↓", "ArrowDown"), ("→", "ArrowRight"), ("Z", "z"), ("X", "x"), ("Enter", "Enter"), ("Esc", "Escape") })
+                    foreach (var (name, key) in new[] { ("←", "ArrowLeft"), ("↑", "ArrowUp"), ("↓", "ArrowDown"), ("→", "ArrowRight"), ("Z", "z"), ("X", "x"), ("Enter", "Enter"), ("Esc", "Escape"), ("Ctrl", "Control") })
                     {
                         var button = ParkKit.TonalButton(name);
                         async void Send(bool down)
                         {
                             try
                             {
-                                if (!Current()) return;
-                                var code = key.Length == 1 ? "Key" + key.ToUpperInvariant() : key;
-                                await web.ExecuteScriptAsync($"(document.activeElement||document.body).dispatchEvent(new KeyboardEvent('{(down ? "keydown" : "keyup")}',{{key:'{key}',code:'{code}',bubbles:true,cancelable:true}}))");
+                                if (down ? !Current() || !pressed.Add(key) : !pressed.Remove(key)) return;
+                                if (!active || token.IsCancellationRequested || web.Source != document || !game.AllowsDocument(web.Source)) return;
+                                var ctrl = pressed.Contains("Control") ? "true" : "false";
+                                var code = key == "Control" ? "ControlLeft" : key.Length == 1 ? "Key" + key.ToUpperInvariant() : key;
+                                await web.ExecuteScriptAsync($"(document.activeElement||document.body).dispatchEvent(new KeyboardEvent('{(down ? "keydown" : "keyup")}',{{key:'{key}',code:'{code}',ctrlKey:{ctrl},bubbles:true,cancelable:true}}))");
                             }
                             catch { status.Text = L.Tr("操作失败，请重试"); }
                         }
                         button.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Primitives.ButtonBase.IsPressedProperty, (_, _) => Send(button.IsPressed));
+                        releases.Add(() => Send(false));
                         keys.Children.Add(button);
                     }
                     var toggle = ParkKit.TonalButton(L.Tr("显示虚拟按键"));
                     toggle.Click += (_, _) =>
                     {
                         var show = keys.Visibility != Visibility.Visible;
+                        if (!show) ReleaseKeys();
                         keys.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
                         ParkKit.SetTonalButtonLabel(toggle, L.Tr(show ? "隐藏虚拟按键" : "显示虚拟按键"));
                     };
                     bar.Children.Add(toggle);
                     bar.Children.Add(keys);
+                    bar.Children.Add(ParkKit.TonalButton(L.Tr("全屏"), onClick: () => NativeWindowHelper.ToggleFullScreen(window)));
                     async Task Save(bool import)
                     {
                         if (!Current()) return;
+                        ReleaseKeys();
+                        keys.IsHitTestVisible = false;
                         bar.IsHitTestVisible = false;
                         try
                         {
@@ -130,7 +153,7 @@ internal static class GamePlayerView
                             }
                         }
                         catch { status.Text = L.Tr("游戏存档操作失败"); }
-                        finally { bar.IsHitTestVisible = true; frame.Visibility = Visibility.Visible; }
+                        finally { keys.IsHitTestVisible = true; bar.IsHitTestVisible = true; frame.Visibility = Visibility.Visible; }
                     }
                     bar.Children.Add(ParkKit.TonalButton(L.Tr("导出游戏存档（仅 localStorage）"), onClick: async () => await Save(false)));
                     bar.Children.Add(ParkKit.TonalButton(L.Tr("导入游戏存档（仅 localStorage）"), onClick: async () => await Save(true)));
@@ -140,6 +163,7 @@ internal static class GamePlayerView
                 bar.Children.Clear();
             }
             catch { if (!token.IsCancellationRequested) frame.Child = new TextBlock { Text = L.Tr("游戏加载失败") }; }
+            finally { clearControls?.Invoke(); }
         };
         return root;
     }

@@ -109,10 +109,62 @@ internal static class TavernSessionView
             branch.Click += (_, _) => Command("分支");
             actions.Children.Add(branch);
 
+            var expected = editor.Document;
+            foreach (var (label, operation) in new[] { ("编辑消息", "editMessage"), ("切换候选回复", "alternative"), ("回滚到此处", "rollback"), ("删除", "delete") })
+            {
+                var button = new Button { Content = L.Tr(label) };
+                void RefreshAction()
+                {
+                    int index = list.SelectedIndex;
+                    button.IsEnabled = index >= 0 && index < messages.Length && (operation switch
+                    {
+                        "rollback" => index + 1 < messages.Length,
+                        "alternative" => data.TryGetProperty("alternatives", out var alternatives) &&
+                            alternatives.ValueKind == JsonValueKind.Object &&
+                            alternatives.TryGetProperty(index.ToString(System.Globalization.CultureInfo.InvariantCulture), out var variants) &&
+                            variants.ValueKind == JsonValueKind.Array && variants.GetArrayLength() > 0,
+                        _ => true
+                    });
+                }
+                RefreshAction();
+                list.SelectionChanged += (_, _) => RefreshAction();
+                button.Click += (_, _) => Command(operation);
+                actions.Children.Add(button);
+            }
             var result = await dialog.ShowAsync();
             ct.ThrowIfCancellationRequested();
             lastIndex = list.SelectedIndex;
             pendingDraft=input.Text;
+            if (command is "editMessage" or "alternative" or "rollback" or "delete")
+            {
+                if (lastIndex < 0 || lastIndex >= messages.Length) continue;
+                var text = "";
+                if (command != "alternative")
+                {
+                    var edit = command == "editMessage";
+                    var keep = command == "rollback";
+                    var field = new TextBox { Text = messages[lastIndex].Content, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 320 };
+                    var confirm = new ContentDialog
+                    {
+                        XamlRoot = root,
+                        Title = L.Tr(edit ? "编辑消息" : keep ? "回滚到此处？" : "删除消息？"),
+                        Content = edit ? field : new TextBlock { TextWrapping = TextWrapping.Wrap, Text = L.Tr(keep ?
+                            "保留此条消息，删除后续消息。若要保留原对话，请选择从此处分支。" : "将删除此条及后续消息。") },
+                        CloseButtonText = L.Tr("取消"),
+                        PrimaryButtonText = L.Tr(edit ? "保存" : keep ? "回滚" : "删除"),
+                        DefaultButton = ContentDialogButton.Close
+                    };
+                    if (await confirm.ShowAsync() != ContentDialogResult.Primary) continue;
+                    if (edit && string.IsNullOrWhiteSpace(field.Text)) continue;
+                    text = field.Text;
+                }
+                try { await editor.ChangeMessageAsync(expected, lastIndex, command, text, ct); }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    await new ContentDialog { XamlRoot = root, Title = L.Tr("操作失败，请重试"), CloseButtonText = L.Tr("确定") }.ShowAsync();
+                }
+                continue;
+            }
             if (command=="生成会话摘要")
             {
                 var visible=Str(data,"memory")+"\n"+string.Join("\n",messages.Select(m=>m.Sender+": "+m.Content));

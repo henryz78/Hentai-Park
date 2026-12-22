@@ -361,7 +361,7 @@ public sealed record WorkItem(
 {
     public string Uid => $"{Source}:{Id}";
 
-    public static WorkItem FromJson(string sourceKey, JsonObject obj, string fallbackMediaKind = "comic")
+    public static WorkItem FromJson(string sourceKey, JsonObject obj, string? sourceType = null)
     {
         var id = obj["id"]?.ToString() ?? string.Empty;
         var title = obj["title"]?.GetValue<string>() ?? string.Empty;
@@ -379,7 +379,7 @@ public sealed record WorkItem(
         var badgeColor = obj["badgeColor"]?.GetValue<string>();
         var duration = obj["duration"]?.ToString() ?? string.Empty;
         var uploaded = obj["uploaded"]?.GetValue<string>() ?? string.Empty;
-        var mediaKind = obj["mediaKind"]?.GetValue<string>() ?? fallbackMediaKind;
+        var mediaKind = obj["mediaKind"]?.GetValue<string>() ?? sourceType ?? "comic";
         var workCode = obj["workCode"]?.GetValue<string>();
         var uploader = obj["uploader"]?.GetValue<string>();
 
@@ -408,6 +408,8 @@ public sealed record WorkItem(
         var clone = (JsonObject)obj.DeepClone();
         clone["source"] = sourceKey;
         clone["id"] = id;
+        // 只保存可确定的类型，避免将缺少站点信息时的默认漫画类型写入书库。
+        if (sourceType is { Length: > 0 }) clone["mediaKind"] ??= sourceType;
         return new WorkItem(
             sourceKey, id, title, subtitle, cover, blurred, aspect, pages, rating, likes, views,
             language, category, badge, badgeColor, duration, uploaded, mediaKind, workCode,

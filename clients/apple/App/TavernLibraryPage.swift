@@ -47,7 +47,7 @@ private struct TavernTarget: Identifiable {
                         }
                     }
                 }
-            } else { ProgressView().padding() }
+            } else { ParkPageLoading() }
         }
         .task(id: revision) {
             failed = false
@@ -156,7 +156,7 @@ private struct TavernTarget: Identifiable {
                 TavernEditorForm(draft: draft, tr: tr, close: close, reload: { self.draft = nil; revision += 1 })
             } else if failed {
                 VStack { Button(tr("重试")) { revision += 1 }; Button(tr("返回"), action: close) }
-            } else { ProgressView() }
+            } else { ParkPageLoading() }
         }
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 380)

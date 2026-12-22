@@ -139,7 +139,7 @@ internal fun HistoryPage(store: ProgressStore, prefs: ReaderPreferences, works: 
     HorizontalDivider(Modifier.padding(horizontal=16.dp), color=MaterialTheme.colorScheme.outlineVariant)
     Column(Modifier.fillMaxSize()) {
         if (failed) TextButton(onClick = { reload++ }) { Text(prefs.tr("重试")) }
-        else if (positions == null) CircularProgressIndicator()
+        else if (positions == null) PageLoading()
         else if (visible.isEmpty()) Text(prefs.tr(if (query.isBlank()) "暂无浏览记录" else "没有匹配的记录"), Modifier.padding(16.dp))
         val list = rememberLazyListState()
         if (visible.isNotEmpty()) BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {

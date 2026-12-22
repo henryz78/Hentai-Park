@@ -264,16 +264,67 @@ internal class FolderChapter(
             arrayOf<Any?>(mode, book.tree.toString(), book.id))
     }
 
-    fun decode(index: Int): Bitmap {
+    fun decode(index: Int, crop: Boolean = false): Bitmap {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         val uri = pages[index]
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         if (options.outWidth <= 0 || options.outHeight <= 0) throw IOException()
         options.inJustDecodeBounds = false
         options.inSampleSize = 1
-        while (options.outWidth.toLong() * options.outHeight / options.inSampleSize / options.inSampleSize > 8_000_000L)
+        while (options.outWidth.toLong() * options.outHeight / options.inSampleSize / options.inSampleSize > 16_000_000L)
             options.inSampleSize *= 2
-        return resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        val raw = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
             ?: throw IOException()
+        return if (crop) cropSolidBorders(raw) else raw
     }
+
+    fun copyPageTo(index: Int, target: File) {
+        val uri = pages[index]
+        resolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output -> input.copyTo(output) }
+        } ?: throw IOException()
+    }
+}
+
+/** 裁剪页面四周纯色空白边（对齐 v0.15.6 crop_borders.dart 规则）。 */
+internal fun cropSolidBorders(source: Bitmap): Bitmap {
+    val w = source.width
+    val h = source.height
+    if (w < 16 || h < 16) return source
+    val step = maxOf(1, minOf(w, h) / 240)
+    fun similar(a: Int, b: Int): Boolean {
+        val dr = kotlin.math.abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF))
+        val dg = kotlin.math.abs(((a shr 8) and 0xFF) - ((b shr 8) and 0xFF))
+        val db = kotlin.math.abs((a and 0xFF) - (b and 0xFF))
+        return dr <= 18 && dg <= 18 && db <= 18
+    }
+    val ref = source.getPixel(0, 0)
+    fun rowUniform(y: Int): Boolean {
+        var x = 0
+        while (x < w) {
+            if (!similar(source.getPixel(x, y), ref)) return false
+            x += step
+        }
+        return true
+    }
+    fun colUniform(x: Int, top: Int, bottom: Int): Boolean {
+        var y = top
+        while (y <= bottom) {
+            if (!similar(source.getPixel(x, y), ref)) return false
+            y += step
+        }
+        return true
+    }
+    var top = 0
+    while (top < h / 3 && rowUniform(top)) top++
+    var bottom = h - 1
+    while (bottom > h - h / 3 && bottom > top && rowUniform(bottom)) bottom--
+    var left = 0
+    while (left < w / 3 && colUniform(left, top, bottom)) left++
+    var right = w - 1
+    while (right > w - w / 3 && right > left && colUniform(right, top, bottom)) right--
+    val cw = right - left + 1
+    val ch = bottom - top + 1
+    if (cw < w / 2 || ch < h / 2 || (left == 0 && top == 0 && cw == w && ch == h)) return source
+    return Bitmap.createBitmap(source, left, top, cw, ch)
 }

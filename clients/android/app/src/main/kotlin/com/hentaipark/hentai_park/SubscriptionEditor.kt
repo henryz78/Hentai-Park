@@ -51,7 +51,7 @@ internal fun SubscriptionEditor(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (original == null) {
-                    if (sites == null && error == null) CircularProgressIndicator()
+                    if (sites == null && error == null) InlineLoading()
                     if (sites?.isEmpty() == true) Text(prefs.tr("不支持此订阅维度"))
                     if (site != null) {
                         SubscriptionChoice(prefs.tr("订阅站点"), site.name, !busy, sites.orEmpty().map { it.key to it.name }) { key ->

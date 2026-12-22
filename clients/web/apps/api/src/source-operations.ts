@@ -23,7 +23,7 @@ export class SourceOperations {
       }
     }
   }
-  available() { const values=this.packages.map((value,defaultOrder)=>{const installed=this.host.registry.get(value.source);return {source:value.source,defaultOrder,manifest:installed?.manifest??value.manifest,installed:Boolean(installed),enabled:installed?.enabled??false,version:installed?.version,rollbackVersion:this.host.registry.previous(value.source)?.version,availableVersion:value.version,candidate:{manifest:value.manifest,version:value.version,sha256:value.sha256,permissions:permissionChanges(installed?.manifest,value.manifest)}};});for(const installed of this.host.registry.list())if(!values.some(value=>value.source===installed.source))values.push({source:installed.source,defaultOrder:Number.MAX_SAFE_INTEGER,manifest:installed.manifest,installed:true,enabled:installed.enabled,version:installed.version,rollbackVersion:this.host.registry.previous(installed.source)?.version,availableVersion:installed.version,candidate:{manifest:installed.manifest,version:installed.version,sha256:installed.sha256??'',permissions:permissionChanges(installed.manifest,installed.manifest)}});return values; }
+  available() { const values=this.packages.map((value,defaultOrder)=>{const installed=this.host.registry.get(value.source);return {source:value.source,custom:false,installedSha256:installed?.sha256,defaultOrder,manifest:installed?.manifest??value.manifest,installed:Boolean(installed),enabled:installed?.enabled??false,version:installed?.version,rollbackVersion:this.host.registry.previous(value.source)?.version,availableVersion:value.version,candidate:{manifest:value.manifest,version:value.version,sha256:value.sha256,permissions:permissionChanges(installed?.manifest,value.manifest)}};});for(const installed of this.host.registry.list())if(!values.some(value=>value.source===installed.source))values.push({source:installed.source,custom:true,installedSha256:installed.sha256,defaultOrder:Number.MAX_SAFE_INTEGER,manifest:installed.manifest,installed:true,enabled:installed.enabled,version:installed.version,rollbackVersion:this.host.registry.previous(installed.source)?.version,availableVersion:installed.version,candidate:{manifest:installed.manifest,version:installed.version,sha256:installed.sha256??'',permissions:permissionChanges(installed.manifest,installed.manifest)}});return values; }
   private visibleSettings(result: Awaited<ReturnType<SourceHost['getSettings']>>) {
     const { siteRequestHeaders, ...settings } = result.settings;
     return { ...result, settings, hasRequestHeaders: Boolean(siteRequestHeaders) };
@@ -54,17 +54,20 @@ export class SourceOperations {
     const items=raw.map(value=>{if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!['value','label','color'].includes(key))||!(typeof value.value==='string'&&value.value.length<=512&&!/[\u0000-\u001f\u007f]/.test(value.value)||typeof value.value==='number'&&Number.isFinite(value.value)||typeof value.value==='boolean')||typeof value.label!=='string'||!value.label||value.label.length>256||/[\u0000-\u001f\u007f]/.test(value.label)||value.color!==undefined&&(typeof value.color!=='string'||!/^#[a-f0-9]{6}$/i.test(value.color))||seen.has(typeof value.value+':'+String(value.value)))throw fail('PARSE',502);seen.add(typeof value.value+':'+String(value.value));return {value:value.value as string|number|boolean,label:value.label as string,...(value.color===undefined?{}:{color:value.color as string})};});
     if(this.filterCache.size>=512)this.filterCache.delete(this.filterCache.keys().next().value!);this.filterCache.set(key,{items,expires:now+120000});return {items};
   }
-  async uninstall(source:string):Promise<Row>{
+  async uninstall(source:string,expectedSha256?:string):Promise<Row>{
     if(this.active.has(source))throw fail('CONFLICT',409);
     const installed=this.host.registry.get(source);
     if(!installed)throw fail('NOT_FOUND',404);
     const bundled=this.packages.some(item=>item.source===source);
+    if(expectedSha256 !== undefined && (bundled || !/^[a-f0-9]{64}$/.test(expectedSha256) || installed.sha256 !== expectedSha256)) {
+      throw fail('CONFLICT',409);
+    }
     if(bundled){
       await this.host.setEnabled(source,false);
       return {source,status:'disabled',bundled:true};
     }
     const pending=(async()=>{
-      await this.host.uninstall(source);
+      await this.host.uninstall(source,expectedSha256);
       return {source,status:'uninstalled',bundled:false};
     })();
     this.active.set(source,pending);

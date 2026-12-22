@@ -5,7 +5,8 @@ import { AdaptiveSheet, StatusMessage, confirmAction, showToast } from '@hentai-
 import { useSourceFeed } from '../source-feed.js';
 import { allPages, api, type ApiWork, type Source } from '../api.js';
 import { navigateClick } from '../app/app-context.js';
-import { ContentShelf, NavigationIcon, categoryLabels } from '../browse-ui.js';
+import { clearSiteResponseTimes } from '../site-speed.js';
+import { ContentShelf, NavigationIcon, categoryLabels, domainOrder } from '../browse-ui.js';
 import { pluginText, t } from '../i18n.js';
 import { MaintenanceStatus } from '../maintenance-status.js';
 import { useBackDismissable } from '../native.js';
@@ -829,6 +830,78 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<ReviewSource>();
 
+  const [selecting, setSelecting] = useState(false);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const installed = state.data?.filter(item => item.installed !== false) ?? [];
+  const selected = installed.filter(item => chosen.includes(item.source));
+  const [domain, setDomain] = useState('');
+  const organize = async (action: 'first' | 'last' | 'category') => {
+    if (!selected.length || busy) return;
+    setBusy(true);
+    try {
+      const {settings, version} = await api.settings();
+      if (action === 'category') {
+        const domains = new Map(Object.entries(settings.homeSourceDomains ?? {}));
+        for (const item of selected) {
+          if (domain) domains.set(item.source,domain);
+          else domains.delete(item.source);
+        }
+        await api.updateSettings({homeSourceDomains: Object.fromEntries(domains)}, version);
+      } else {
+        const before = Array.isArray(settings.homeSourceOrder) ? settings.homeSourceOrder as string[] : [];
+        const order = [...new Set([...before, ...installed.map(item => item.source)])];
+        const picked = new Set(selected.map(item => item.source));
+        const rest = order.filter(id => !picked.has(id));
+        const moved = order.filter(id => picked.has(id));
+        await api.updateSettings({homeSourceOrder: action === 'first' ? [...moved,...rest] : [...rest,...moved]}, version);
+        clearSiteResponseTimes();
+      }
+      setMessage(t('操作已完成'));
+      setSelecting(false);
+      setChosen([]);
+      window.dispatchEvent(new Event('hp:invalidate'));
+    } catch (error) {
+      setMessage(errorMessage(error));
+    } finally { setBusy(false); }
+  };
+
+  const removable = selected.filter(item => item.custom === true && /^[a-f0-9]{64}$/.test(item.installedSha256 ?? ''));
+  const changeSelected = async (enabled: boolean | 'uninstall') => {
+    const removing = enabled === 'uninstall';
+    const targets = removing ? removable : selected.filter(item => Boolean(item.enabled) !== enabled);
+    if (!targets.length || busy) return;
+    const label = removing ? t('卸载') : enabled ? t('启用站点') : t('停用站点');
+    setBusy(true);
+    try {
+      const names = targets.map(item => String(item.manifest?.name ?? item.source) + ' (' + item.source + ')').join('、');
+      if (!await confirmAction({
+        title: removing ? t('卸载所选第三方站点？') : label,
+        confirmLabel: label,
+        danger: removing,
+        description: removing ? <>{t('卸载后已收藏和历史记录保留，插件脚本将被移除。')}<p>{names}</p></> : names,
+      })) return;
+      const failures: string[] = [];
+      const retry: string[] = [];
+      for (const item of targets) {
+        try {
+          const result = removing
+            ? await api.uninstallSource(item.source, item.installedSha256)
+            : await api.sourceAction(item.source, 'enable', { enabled });
+          if (result.status !== (removing ? 'uninstalled' : 'completed')) throw new Error(t('服务端未确认操作完成'));
+        } catch (error) {
+          failures.push(item.source + ' · ' + errorMessage(error));
+          retry.push(item.source);
+        }
+      }
+      setChosen(retry);
+      setSelecting(retry.length > 0);
+      setMessage([label + ' ' + (targets.length - retry.length) + ' / ' + targets.length, ...failures].join(' · '));
+      window.dispatchEvent(new Event('hp:invalidate'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const prepare = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
@@ -929,21 +1002,55 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
       ) : null}
       {message ? <p role="status">{message}</p> : null}
       <StateView loading={state.loading} error={state.error} empty={!state.loading && !state.error && !state.data?.length}>
+        {installed.length > 0 && <div className="action-row">
+          <button type="button" className="chip" disabled={busy} onClick={() => {
+            setSelecting(!selecting);
+            setChosen([]);
+          }}>{selecting ? t('取消') : t('批量操作')}</button>
+          {selecting && <>
+            <button type="button" className="chip" disabled={busy} onClick={() =>
+              setChosen(selected.length === installed.length ? [] : installed.map(item => item.source))
+            }>{selected.length === installed.length ? t('取消全选') : t('全选')}</button>
+            <span>{selected.length} / {installed.length}</span>
+            <button type="button" className="chip" disabled={busy || !selected.some(item => !item.enabled)}
+              onClick={() => void changeSelected(true)}>{t('启用站点')}</button>
+            <button type="button" className="chip" disabled={busy || !selected.some(item => item.enabled)}
+              onClick={() => void changeSelected(false)}>{t('停用站点')}</button>
+            <button type="button" className="chip" disabled={busy || !selected.length}
+              onClick={() => void organize('first')}>{t('置顶')}</button>
+            <button type="button" className="chip" disabled={busy || !selected.length}
+              onClick={() => void organize('last')}>{t('置底')}</button>
+            <label className="reader-control-group">{t('选择分类')}
+              <select value={domain} disabled={busy} onChange={event => setDomain(event.target.value)}>
+                <option value="">{t('来源默认')}</option>
+                {domainOrder.map(id => <option key={id} value={id}>{t(categoryLabels[id] ?? id)}</option>)}
+              </select>
+            </label>
+            <button type="button" className="chip" disabled={busy || !selected.length}
+              onClick={() => void organize('category')}>{t('应用')}</button>
+            <button type="button" className="chip danger-action" disabled={busy || !removable.length}
+              onClick={() => void changeSelected('uninstall')}>{t('卸载')}</button>
+          </>}
+        </div>}
         <ul className="chapter-list">
           {state.data?.map((item) => {
             const href = '/source/' + encodeURIComponent(item.source);
             const name = String(item.manifest?.name ?? item.source);
             return (
               <li key={item.source}>
-                <a href={href} onClick={(event) => navigateClick(event, navigate, href)}>
-                  {name}
-                </a>
+                {selecting && item.installed !== false ? (
+                  <label className="remember-filters">
+                    <input type="checkbox" disabled={busy} checked={chosen.includes(item.source)}
+                      onChange={event => setChosen(event.target.checked ? [...chosen, item.source] : chosen.filter(id => id !== item.source))} />
+                    {name}
+                  </label>
+                ) : <a href={href} onClick={(event) => navigateClick(event, navigate, href)}>{name}</a>}
                 <div className="action-row" style={{ margin: 0 }}>
                   <span className="chapter-state">
                     {item.installed === false ? t('未安装') : item.enabled ? t('已启用') : t('已停用')} ·{' '}
                     {String(item.manifest?.version ?? '')}
                   </span>
-                  {item.installed !== false ? (
+                  {!selecting && item.installed !== false ? (
                     <button
                       type="button"
                       className="chip danger-action"
@@ -1359,6 +1466,22 @@ export function SourcePage({
               ) : null}
             </div>
 
+            {canLoadFeed && capabilities.feed === true && feed.data && (
+              <details className="detail-secondary" key={source + ':' + browseFeed}>
+                <summary>{t('跳转指定页')}</summary>
+                <form className="action-row" onSubmit={event => {
+                  event.preventDefault();
+                  const number = Number(new FormData(event.currentTarget).get('page'));
+                  if (!loadingMore && Number.isSafeInteger(number) && number > 0) void feed.jump(number);
+                }}>
+                  <label className="reader-control-group">{t('页码')}
+                    <input name="page" type="number" min="1" step="1" inputMode="numeric" required disabled={feed.jumping} />
+                  </label>
+                  <button className="chip" type="submit" disabled={loadingMore}>{t('跳转')}</button>
+                  {feed.jumping && <button className="chip" type="button" onClick={feed.cancelJump}>{t('取消')}</button>}
+                </form>
+              </details>
+            )}
             {capabilities.feed === true && resultFilter.controls}
             {capabilities.feed === true ? (
               <StateView

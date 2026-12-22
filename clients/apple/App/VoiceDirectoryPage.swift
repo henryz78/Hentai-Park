@@ -96,7 +96,7 @@ struct VoiceTimelineGeometry {
       if let section=currentSection,section.id != current {
         Button(section.name){select(section.id,0)}
       }
-      if wait {ProgressView()}else if failed{Button(tr("重试")){retry += 1}}
+      if wait {ParkPageLoading()}else if failed{Button(tr("重试")){retry += 1}}
       else if loaded==request && !cues.isEmpty {
         List(cues.indices,id:\.self){i in
           Button { select(request.track,cues[i].startMs) } label:{Text(verbatim:cues[i].text)}
@@ -425,7 +425,7 @@ enum VoiceScriptPage {
           Button(tr("下一页")){offsets.append(NSMaxRange(range))}.disabled(NSMaxRange(range)>=original.length)}
       } else if failed{
         Text(tr("加载失败"));Button(tr("重试")){retry+=1}
-      } else{ProgressView()}
+      } else{ParkPageLoading()}
     }.padding().task(id:retry){
       failed=false;image=nil;text=nil;zoom=1;offsets=[0]
       do{
@@ -473,7 +473,7 @@ enum VoiceScriptPage {
             Button(cue.text) { seek(cue.startMs); dismiss() }
           } else { Text(cue.text) }
         }
-      } else if failed { Button(tr("重试")) { attempt += 1 } } else { ProgressView() }
+      } else if failed { Button(tr("重试")) { attempt += 1 } } else { ParkPageLoading() }
     }.task(id: attempt) {
       do {
         failed = false
@@ -514,7 +514,7 @@ enum VoiceScriptPage {
       } else if failed {
         Button(tr("返回"), action: back)
         Button(tr("重试")) { attempt += 1 }
-      } else { ProgressView() }
+      } else { ParkPageLoading() }
     }.task(id: attempt) {
       guard folder == nil else { return }
       failed = false

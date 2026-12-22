@@ -374,7 +374,7 @@ fn game(shell: Rc<Shell>, source: String, id: String, title: String) {
                                 choice.set_sensitive(true);
                                 return;
                             }
-                            loading(&output, &s.app);
+                            inline_loading(&output, &s.app);
                             let (res, channel) = (key[2].clone(), key[3].clone());
                             let req = token.clone();
                             let result = gio::spawn_blocking(move || {
