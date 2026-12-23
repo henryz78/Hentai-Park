@@ -10,7 +10,11 @@ export async function buildGlue(output) {
   const { build } = sourceRequire('esbuild');
   await mkdir(dirname(output), { recursive: true });
   await build({
-    entryPoints: [join(root, 'apps/source-runner/dist/glue.js')],
+    // 胶水层只用到 URL，自带一份即可，不必在它的上下文里再执行整套 polyfills（含 HTML 解析库）。
+    stdin: {
+      contents: "import URL from 'core-js-pure/actual/url/index.js'; globalThis.URL=URL; export * from './dist/glue.js';",
+      resolveDir: join(root, 'apps/source-runner'),
+    },
     bundle: true,
     platform: 'neutral',
     format: 'iife',

@@ -573,9 +573,8 @@ fn build_host(plugin_path: &str, runtime_path: &str) -> Result<Host, Failure> {
     let runtime_source = read(PathBuf::from(runtime_path))?;
     let glue_source = read(runtime_dir.join("runner_glue.js"))?;
 
-    // 可信胶水层：独立全局对象，自带 URL 等补丁，与插件上下文只交换 JSON 字符串。
+    // 可信胶水层：独立全局对象，自带 URL 补丁，与插件上下文只交换 JSON 字符串。
     glue.with(|ctx| -> Result<(), Failure> {
-        ctx.eval::<(), _>(polyfills.as_str()).map_err(|_| engine_error())?;
         ctx.eval::<(), _>(GLUE_PRELUDE).map_err(|_| engine_error())?;
         ctx.eval::<(), _>(glue_source.as_str()).map_err(|_| engine_error())?;
         Ok(())
