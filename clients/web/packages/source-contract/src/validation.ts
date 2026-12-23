@@ -588,6 +588,7 @@ export function toPluginError(error: unknown): PluginError {
     'PRIVATE_ADDRESS',
     'FIREWALL_BLOCKED',
     'SITE_CHALLENGE',
+    'BROWSER_IDLE',
   ];
   let reason = typeof input.reason === 'string' && reasons.includes(input.reason) ? input.reason : undefined;
   let code: PluginError['code'] = (PLUGIN_ERROR_CODES as readonly string[]).includes(raw)

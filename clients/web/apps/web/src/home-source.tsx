@@ -1,7 +1,7 @@
 // 按可见性和站点配置加载发现页分区，分页与验证后的重试复用当前站点会话。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { sourceProtocol } from '@hentai-park/domain-model';
-import { type ApiWork, type Source, type DiscoveryShelf } from './api.js';
+import { ApiError, type ApiWork, type Source, type DiscoveryShelf } from './api.js';
 import { Arrow, ContentShelf, computeBatchAspect, shelfAspectClass } from './browse-ui.js';
 import { errorMessage } from './page-ui.js';
 import { t, pluginText } from './i18n.js';
@@ -37,6 +37,8 @@ export function HomeSource({ source, visible, directory, hiddenWorks = false, sa
   const snapshot = useSyncExternalStore(session.subscribe,session.getSnapshot);
   const {pages,loading,error} = snapshot;
   const hasPages = pages.length > 0;
+  // 后台读取不启动浏览器：站点没有要求验证，由用户点击后再加载。
+  const browserIdle = error instanceof ApiError && (error.details as {reason?:string} | undefined)?.reason === 'BROWSER_IDLE';
   const canLoad = prefs.ready && !directory && !hiddenWorks && (manifest.capabilities as Record<string,unknown> | undefined)?.feed === true && !!feed;
   const name = pluginText(manifest, String(manifest.name ?? source.source));
   const href = '/source/' + encodeURIComponent(source.source);
@@ -109,9 +111,9 @@ export function HomeSource({ source, visible, directory, hiddenWorks = false, sa
       {snapshot.paused && !error && <button className="chip" onClick={() => void session.load(true,true)}>{t('继续加载')}</button>}
       {!hasPages && !error ? <HomeShelfSkeleton manifest={manifest} aspect={aspect} /> : null}
       {error ? <div className="source-feed-status" role="status">
-        <p>{errorMessage(error)}</p>
+        <p>{browserIdle ? t('此站点需要启动浏览器，点击后加载。') : errorMessage(error)}</p>
         {visible && <ReadVerification source={source.source} error={error} onRetry={() => void session.retry()} />}
-        <button className="chip" onClick={() => void session.retry()}>{t('重试')}</button>
+        <button className="chip" onClick={() => void session.retry()}>{t(browserIdle ? '点击加载' : '重试')}</button>
       </div> : null}
     </> : !directory && !hiddenWorks && (manifest.capabilities as Record<string,unknown> | undefined)?.subscription ? <div className="source-feed-actions"><a className="chip" href={'/channel/' + encodeURIComponent(source.source)} onClick={event => {if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigate(event.currentTarget.getAttribute('href')!);}}}>{t('打开频道')}</a><p className="muted">{t('此站点不提供公开推荐，使用上方的可用入口浏览。')}</p></div> : !directory && !hiddenWorks ? <p className="muted">{t((manifest.capabilities as Record<string,unknown> | undefined)?.reverseSearch || (manifest.capabilities as Record<string,unknown> | undefined)?.metadataSearch || manifest.rankingOnly ? '此站点不提供公开推荐，使用上方的可用入口浏览。' : '此来源不提供公开目录，可从已收藏作品或作品直达链接进入。')}</p> : null}
   </section>;

@@ -679,6 +679,7 @@ let sandboxReported = false;
 
 interface Pending {
   background?: boolean;
+  browserIdle?: boolean;
   searchDeadlineAt?: number;
   challengeDeadlineAt?: number;
   challengeUrl?: string;
@@ -794,6 +795,11 @@ export class SourceRunnerClient {
     this.pending.delete(id);
     clearTimeout(p.timer);
     p.signal?.removeEventListener('abort', p.cancel);
+    // 插件运行时会丢掉未知的原因，这里按本次调用的记录补回。
+    if (p.browserIdle && error instanceof HostError && ['CLOUDFLARE', 'VERIFICATION_REQUIRED'].includes(error.code)) {
+      const details = { reason: 'BROWSER_IDLE' };
+      Object.assign(error, { details, diagnostics: details });
+    }
     if (error instanceof HostError && !p.unsafe) {
       // 声明式确认必须指向本次实际读取的页面，不接受插件指定的任意网址。
       const url = error.code === 'CONFIRM_REQUIRED' && 'confirmationUrl' in error && error.confirmationUrl === p.lastDocument
@@ -874,7 +880,12 @@ export class SourceRunnerClient {
               },
               (error) => {
                 const failure = toPluginError(error);
-                if (pending && read && ['CLOUDFLARE', 'VERIFICATION_REQUIRED'].includes(failure.code)) {
+                if (pending && failure.details?.reason === 'BROWSER_IDLE') {
+                  // 以最后一次失败为准：直连遇到质询后改用浏览器、浏览器又没启动时，先加载再看是否真需要验证。
+                  pending.browserIdle = true;
+                  pending.challengeUrl = undefined;
+                } else if (pending && read && ['CLOUDFLARE', 'VERIFICATION_REQUIRED'].includes(failure.code)) {
+                  pending.browserIdle = false;
                   pending.challengeUrl = request.url;
                 }
                 if (!this.closed) this.write(child, JSON.stringify({ id: msg.id, error: failure }) + '\n');
