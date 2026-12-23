@@ -48,6 +48,6 @@ runtime 依次验证模式与监听地址，建立 DATA_DIR/DOWNLOAD_DIR 和实�
 
 ## 发布依赖和证据
 
-Fastify、QuickJS、tough-cookie、source-host、source-runtime 以及 Playwright 属于生产运行依赖。Playwright npm 包与浏览器可执行文件是两项独立条件：安装包不代表 Chromium 已安装，生产镜像必须带所需浏览器和系统库，或显式配置可执行路径。React 与 hls.js 被前端构建；TypeScript、Vite、esbuild 及构建 polyfill 所用的 core-js-pure、fast-text-encoding、linkedom 属于构建工具。当前 Dockerfile 复制构建结果和依赖树，不能据此宣称镜像已经移除全部开发依赖。
+Fastify、QuickJS、tough-cookie、source-host、source-runtime 以及 Playwright 属于生产运行依赖。Playwright npm 包与浏览器可执行文件是两项独立条件：安装包不代表 Chromium 已安装，生产镜像必须带所需浏览器和系统库，或显式配置可执行路径。React 与 hls.js 被前端构建；TypeScript、Vite、esbuild 及构建 polyfill 所用的 core-js-pure、fast-text-encoding、linkedom 属于构建工具。Dockerfile 的运行依赖单独安装，不含构建工具和前端依赖。Chromium 只安装完整版，不装 headless shell。
 
 构建和类型检查验证产物可生成，不能证明浏览器、插件、媒体与持久化功能。真实页面测试、API 注入、独立进程、文件字节、数据库重启与数据目录迁移分别验证各自路径；凭据、站点挑战或平台条件未覆盖时保留明确的未验证项。全部测试文件和产物位于根目录 `test/`，始终不进入 Git 跟踪。发布结论以[验收边界](ACCEPTANCE.md) 的完整验收为准。

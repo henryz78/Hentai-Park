@@ -51,6 +51,8 @@ network.confirmation仅执行声明的gate/ready、checkbox、成年日期与确
 
 - 可执行文件由 `scripts/build.mjs` 构建并复制到 `apps/source-runner/dist/park-runner`（Docker 镜像同理）；也可用 `PARK_RUNNER_BIN` 指定路径。找不到可执行文件或 `assets/runtime/runner_glue.js` 时自动退回 Node 运行器。
 - 清单规范化、调用映射、错误规范等逻辑仍是同一份 TypeScript（`apps/source-runner/src/glue.ts`），由 `scripts/build-glue.mjs` 打包为 `runner_glue.js`，在独立的受信 QuickJS 上下文中执行，与插件上下文只交换 JSON 字符串。
+- 三个固定脚本（`polyfills.js`、`park_runtime.js`、`runner_glue.js`）在构建时由 `park-runner --precompile <目录>` 预编译成同名 `.qbc` 字节码，省去每个进程启动时的编译。`.qbc` 缺失、与脚本不符或损坏时自动编译源码，单独改动脚本不会用到旧结果。插件脚本不使用字节码。
+- `scripts/build-polyfills.mjs` 会改写 linkedom 的几处解析热点。升级 linkedom 后若构建报 `linkedom changed`，需对照新源码更新替换规则。
 - Linux 上插件加载完成后进入沙箱（Landlock 禁止读写文件与联网，seccomp 禁止联网/启动程序/ptrace 等），`PARK_RUNNER_SANDBOX=off` 可关闭，仅用于排错。Windows/macOS 目前没有沙箱，所以这些平台不要启用。
 
 ## 内置插件的升级
@@ -72,8 +74,10 @@ network.confirmation仅执行声明的gate/ready、checkbox、成年日期与确
 场景建议：
 
 - **内存吃紧**：先把 `PARK_BROWSER_MAX_PAGES` 降到 6～8、`PARK_SOURCE_POOL_SIZE` 降到 4。实测同时打开 83 个站时，页面上限 16 降到 6，峰值内存约降 25%，但超时由 3 个升到 7 个，所以不建议默认降低。
-- **想更快释放内存**：把两个空闲秒数调小；代价是再次打开同一个站时多等插件冷启动（约 0.15 秒）或浏览器启动。
+- **想更快释放内存**：把两个空闲秒数调小；代价是再次打开同一个站时多等插件冷启动（约 0.06 秒）或浏览器启动。
 - **批量下载、订阅检查等特殊场景**：保持默认，或适当调高 `PARK_BROWSER_MAX_PAGES`。
+
+浏览器页面读完后保留 60 秒，三秒后停止绘制以免循环动画占用 CPU。后续请求优先在该页内 `fetch`；站点以验证拦下过一次 `fetch` 后，本次服务运行期间对它改为每次新开页面。
 
 回退顺序（从小到大）：
 
