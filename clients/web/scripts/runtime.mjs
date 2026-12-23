@@ -1,5 +1,5 @@
 import { isApplicationRoute } from './web-routes.mjs';
-import { loadWebAssets } from './web-assets.mjs';
+import { compressJson, loadWebAssets, webAsset } from './web-assets.mjs';
 import { pluginAppVersion } from './shared-assets.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, extname } from 'node:path';
@@ -288,6 +288,7 @@ export async function createRuntime(config = {}) {
       '.webmanifest': 'application/manifest+json; charset=utf-8',
     };
 
+    app.addHook('onSend', compressJson);
     app.setNotFoundHandler(async (request, reply) => {
       if (request.url.startsWith('/api/') || !['GET', 'HEAD'].includes(request.method)) {
         return reply.code(404).send({
@@ -314,7 +315,7 @@ export async function createRuntime(config = {}) {
       }
       const normalizedRel = rel.replaceAll('\\', '/');
       const application = isApplicationRoute(pathname);
-      const body = webAssets.get(application ? 'index.html' : normalizedRel);
+      const { body, encoding } = webAsset(webAssets, application ? 'index.html' : normalizedRel, request.headers['accept-encoding']);
       if (!body) {
         const navigation = request.headers['sec-fetch-mode'] === 'navigate' ||
           (!request.headers['sec-fetch-mode'] && request.headers.accept?.includes('text/html'));
@@ -329,7 +330,9 @@ export async function createRuntime(config = {}) {
         extname(file) === '.html' ||
         normalizedRel === 'sw.js' ||
         normalizedRel === 'manifest.webmanifest';
+      if (encoding) reply.header('content-encoding', encoding);
       return reply
+        .header('vary', 'accept-encoding')
         .type(application ? 'text/html; charset=utf-8' : (types[extname(file)] ?? 'application/octet-stream'))
         .header('cache-control', uncached ? 'no-cache' : 'public, max-age=31536000, immutable')
         .send(body);

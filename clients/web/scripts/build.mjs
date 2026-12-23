@@ -1,5 +1,6 @@
 import {buildPolyfills} from './build-polyfills.mjs';
 import {buildGlue} from './build-glue.mjs';
+import {compressWebAssets} from './web-assets.mjs';
 import { spawnSync } from 'node:child_process';
 import { assertSupportedNode } from './node-version.mjs';
 import { createRequire } from 'node:module';
@@ -92,6 +93,7 @@ if (!externalDaemon) {
 run(join(root, 'scripts/source-index.mjs'), []);
 const webRequire = createRequire(new URL('../apps/web/package.json', import.meta.url));
 run(join(dirname(webRequire.resolve('vite/package.json')), 'bin/vite.js'), ['build', 'apps/web']);
+await compressWebAssets(join(root, 'apps/web/dist'));
 if (inputFingerprint && inputFingerprint === await buildInputFingerprint(repositoryRoot)) {
   await writeFile(join(root, buildStamp), inputFingerprint + '\n');
 }
