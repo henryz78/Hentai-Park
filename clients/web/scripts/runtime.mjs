@@ -147,7 +147,9 @@ export async function createRuntime(config = {}) {
     browser = new BrowserWorker(() =>
       playwrightFactory({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH, headless: true }),
     );
-    const browserState = (await checkBrowserEnvironment()) ? 'ready' : 'unavailable';
+    // 只供诊断页显示，不必让启动等它（约 1 秒）。
+    let browserState = 'checking';
+    void checkBrowserEnvironment().then((ready) => { browserState = ready ? 'ready' : 'unavailable'; });
 
     db = new AppDatabase(database);
     volumeKey.bind(db.db);
