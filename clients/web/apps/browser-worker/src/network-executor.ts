@@ -479,6 +479,8 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
       const signature = JSON.stringify([manifest, origin.href]);
       const handlers: RequestHandlers = { prepare: prepareRequest, response: responseReceived };
       let reuseDocument = false;
+      // 会话只在读取成功后保留，说明确认已经通过，不必再回首页确认一遍。
+      let confirmedOrigin = false;
 
       session = this.sessions.get(input.source);
       if (session && ((documentRequest && this.freshOnly.has(input.source)) || session.signature !== signature || session.cookies !== cookieKey(input.cookies) || session.guarded.page.isClosed())) {
@@ -492,7 +494,9 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         session.handlers.response = responseReceived;
         guarded = session.guarded;
         guarded.resetError();
-        reuseDocument = !confirmation && new URL(guarded.page.url()).origin === origin.origin;
+        confirmedOrigin = Boolean(confirmation);
+        // 需要确认的站点仍读取渲染后的网页：catalog-fc2 的标题由页面脚本翻译，直接 fetch 会得到另一种语言。
+        reuseDocument = !(confirmation && documentRequest) && new URL(guarded.page.url()).origin === origin.origin;
       } else if (this.sessions.size + this.creatingSessions >= 8) {
         const idle = [...this.sessions].find(([, value]) => !value.busy);
         if (idle) await this.retire(...idle);
@@ -545,7 +549,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
       };
       guarded.page.on('response', onResponse);
 
-      const bootstrap = documentRequest && !confirmation ? target : origin;
+      const bootstrap = documentRequest && (!confirmation || confirmedOrigin) ? target : origin;
       let documentContext = !reuseDocument && documentRequest && target.href === bootstrap.href;
       fetching = documentContext;
       const deadline = Date.now() + 30000;
@@ -557,7 +561,6 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         await waitForChallenge(guarded.page, () => documentResponse, signal, 'bootstrap', deadline, request.challengeDeadlineAt);
       }
 
-      let confirmedOrigin = false;
       const confirmDocument = async () => {
         if (confirmation) {
           let observedUntil: number | undefined;
@@ -648,7 +651,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         }
         await waitForChallenge(guarded.page, () => documentResponse, signal, 'target-document', deadline, request.challengeDeadlineAt);
       }
-      await confirmDocument();
+      if (!reuseDocument) await confirmDocument();
 
       const readDocument = async (): Promise<NetworkResponse> => {
         if (!documentResponse) throw guarded!.lastError ?? failure('NETWORK');
