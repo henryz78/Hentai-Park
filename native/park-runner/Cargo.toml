@@ -7,7 +7,7 @@ description = "Web 端插件运行器的 Rust 实现：每个插件一个进程�
 
 [dependencies]
 rquickjs = "0.14"
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 base64 = "0.22"
 encoding_rs = "0.8"
 sha1 = "0.10"
