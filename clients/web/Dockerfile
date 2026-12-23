@@ -76,6 +76,8 @@ COPY --from=build --chown=node:node /app/clients/web/packages ./packages
 COPY --from=build --chown=node:node /app/clients/web/apps ./apps
 COPY --from=daemon --chown=node:node /out/park-daemon ./apps/api/dist/park-daemon
 COPY --from=daemon --chown=node:node /out/park-runner ./apps/source-runner/dist/park-runner
+# 固定脚本预编译成字节码，插件进程启动时不必每次重新编译。
+RUN ./apps/source-runner/dist/park-runner --precompile assets/runtime
 USER node
 VOLUME ["/data"]
 EXPOSE 8787

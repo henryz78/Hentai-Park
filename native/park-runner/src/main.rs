@@ -1,6 +1,7 @@
 //! Web 端插件运行器的 Rust 实现。一个进程运行一个插件，通过标准输入输出与主服务按行交换 JSON，
 //! 协议与 apps/source-runner（Node + WASM QuickJS）完全相同。清单规范化、调用映射和错误规范
 //! 由同一份 TypeScript 逻辑（runner_glue.js）在独立的 QuickJS 上下文中执行，这里只负责引擎、定时器、加解密和进程 IO。
+mod asset;
 mod crypto;
 mod sandbox;
 
@@ -238,6 +239,12 @@ impl Host {
             }
             Err(()) => Err(self.engine_failure()),
         }
+    }
+
+    fn run_asset(&self, asset: &asset::Asset) -> Result<(), Failure> {
+        self.prepare_execution()?;
+        let done = self.plugin.with(|ctx| asset.eval(&ctx));
+        if done.is_err() || self.limits.interrupted.load(Ordering::Relaxed) { Err(self.engine_failure()) } else { Ok(()) }
     }
 
     fn read(&self, source: &str) -> Result<Value, Failure> {
@@ -564,20 +571,19 @@ fn build_host(plugin_path: &str, runtime_path: &str) -> Result<Host, Failure> {
     let plugin = Context::full(&runtime).map_err(|_| engine_error())?;
     let glue = Context::full(&runtime).map_err(|_| engine_error())?;
     let runtime_dir = PathBuf::from(runtime_path).parent().map(PathBuf::from).unwrap_or_default();
-    let read = |path: PathBuf| std::fs::read_to_string(path).map_err(|_| fail("CONFIG", "runtime asset is unavailable"));
+    let read = |path: PathBuf, strict| asset::Asset::load(&path, strict).map_err(|_| fail("CONFIG", "runtime asset is unavailable"));
     let source = std::fs::read_to_string(plugin_path).map_err(|_| fail("CONFIG", "plugin path missing"))?;
     if source.len() > 8 * 1024 * 1024 {
         return Err(fail("PARSE", "plugin exceeds size limit"));
     }
-    let polyfills = read(runtime_dir.join("polyfills.js"))?;
-    let runtime_source = read(PathBuf::from(runtime_path))?;
-    let glue_source = read(runtime_dir.join("runner_glue.js"))?;
+    let polyfills = read(runtime_dir.join("polyfills.js"), false)?;
+    let runtime_source = read(PathBuf::from(runtime_path), false)?;
+    let glue_source = read(runtime_dir.join("runner_glue.js"), true)?;
 
     // 可信胶水层：独立全局对象，自带 URL 补丁，与插件上下文只交换 JSON 字符串。
     glue.with(|ctx| -> Result<(), Failure> {
         ctx.eval::<(), _>(GLUE_PRELUDE).map_err(|_| engine_error())?;
-        ctx.eval::<(), _>(glue_source.as_str()).map_err(|_| engine_error())?;
-        Ok(())
+        glue_source.eval(&ctx).map_err(|_| engine_error())
     })?;
 
     plugin.with(|ctx| install_natives(&ctx)).map_err(|_| engine_error())?;
@@ -623,8 +629,8 @@ fn build_host(plugin_path: &str, runtime_path: &str) -> Result<Host, Failure> {
     host.drain_results = ManuallyDrop::new(drain_results);
     host.invoke = ManuallyDrop::new(invoke);
 
-    host.run(&polyfills, "polyfills.js")?;
-    host.run(&runtime_source, "park_runtime.js")?;
+    host.run_asset(&polyfills)?;
+    host.run_asset(&runtime_source)?;
     host.run(NATIVE_BINDING, "native-binding.js")?;
     host.run(&normalize_export(&source), "plugin.js")?;
     host.run(REGISTER, "register.js")?;
@@ -672,6 +678,13 @@ enum Input {
 }
 
 fn main() {
+    if let Some(directory) = argument("--precompile") {
+        if let Err(error) = asset::precompile(directory.as_ref()) {
+            eprintln!("{error}");
+            exit(1);
+        }
+        return;
+    }
     let Some(plugin_path) = argument("--plugin") else {
         startup_failure(fail("CONFIG", "plugin path missing"), None)
     };
