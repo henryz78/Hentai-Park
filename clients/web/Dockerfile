@@ -7,7 +7,6 @@ COPY native ./native
 COPY clients/linux ./clients/linux
 COPY tools/park-bindgen ./tools/park-bindgen
 COPY assets/public-contract.json ./assets/
-COPY assets/runtime/park_runtime.js ./assets/runtime/
 COPY assets/i18n ./assets/i18n
 COPY assets/search/TSCharacters.txt ./assets/search/
 COPY assets/sources/index.json ./assets/sources/

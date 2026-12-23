@@ -8,7 +8,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use rquickjs::{
     function::Func, Context, Ctx, Exception, Function, Persistent, Runtime, Value as JsValue,
 };
-use serde_json::{json, value::RawValue, Map, Value};
+use serde_json::{json, value::RawValue, Value};
 use std::collections::{HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use std::io::{BufRead, Read, Write};
@@ -267,7 +267,7 @@ impl Host {
             let mut options = rquickjs::context::EvalOptions::default();
             options.global = true;
             options.strict = false;
-            let value: rquickjs::Result<JsValue> = ctx.eval_with_options(format!("{}", source), options);
+            let value: rquickjs::Result<JsValue> = ctx.eval_with_options(source, options);
             match value {
                 Ok(value) => Ok(js_to_string(value)),
                 Err(_) => {
@@ -813,9 +813,6 @@ fn main() {
         }
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: Map<String, Value>) {}
 
 #[cfg(test)]
 mod tests {
