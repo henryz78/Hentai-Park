@@ -19,7 +19,7 @@ import {
   type GuardedPageContext,
 } from './guarded-context.js';
 import { confirmPage, browserOperationError } from './confirmation.js';
-import type { Response } from 'playwright';
+import type { Page, Response } from 'playwright';
 import { waitForChallenge, challengeFailure } from './challenge.js';
 
 type RequestHandlers = {
@@ -57,6 +57,22 @@ const cookieKey = (cookies: SourceBrowserInput['cookies']) =>
       .map((c) => [c.domain, c.path, c.name, c.value, Math.floor(c.expires), c.httpOnly, c.sameSite ?? 'Lax'])
       .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
   );
+
+/**
+ * 文档读完后页面还会保留一分钟供后续请求借用，此后只在其中 fetch 或重新导航，不再读取内容。
+ * 没有显卡时站点的循环动画由 CPU 重绘，能占满一个多核，所以不再绘制它；脚本和 Cookie 照常。
+ * 等三秒是让站点的后台校验脚本先跑完，换页后自动失效。
+ */
+const stopRendering = (page: Page) =>
+  void page
+    .evaluate(() => {
+      setTimeout(() => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(':root{display:none!important}');
+        document.adoptedStyleSheets = [sheet];
+      }, 3000);
+    })
+    .catch(() => {});
 
 const failure = (code: string) =>
   Object.assign(new Error('Browser network request failed'), { code, retryable: ['NETWORK', 'TIMEOUT'].includes(code) });
@@ -289,6 +305,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
           activeCount: 0,
         };
         this.resourceSessions.set(poolKey, created);
+        stopRendering(guarded.page);
         return created;
       })();
 
@@ -756,6 +773,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         this.contexts.delete(guarded);
         if (session && succeeded && !signal.aborted) {
           session.busy = false;
+          stopRendering(guarded.page);
           session.idle = setTimeout(() => {
             void this.retire(input.source, session!).catch(() => {});
           }, 60000);
