@@ -643,6 +643,12 @@ fn build_host(plugin_path: &str, runtime_path: &str) -> Result<Host, Failure> {
     let runtime_source = read(PathBuf::from(runtime_path))?;
     let glue_source = read(runtime_dir.join("runner_glue.js"))?;
 
+    // 资源文件都已读入，之后不再需要访问文件系统和网络：在执行任何脚本之前收紧权限。
+    let unavailable = sandbox::enter();
+    if !unavailable.is_empty() {
+        send(&json!({"id": "__sandbox__", "unavailable": unavailable}));
+    }
+
     // 可信胶水层：独立全局对象，自带 URL 等补丁，与插件上下文只交换 JSON 字符串。
     glue.with(|ctx| -> Result<(), Failure> {
         ctx.eval::<(), _>(polyfills.as_str()).map_err(|_| engine_error())?;
@@ -752,11 +758,6 @@ fn main() {
         Err(error) => startup_failure(error, None),
     };
 
-    // 资源文件都已读入，之后不再需要访问文件系统和网络。
-    let notes = sandbox::enter();
-    if std::env::var_os("PARK_RUNNER_DEBUG").is_some() {
-        eprintln!("[sandbox] {}", notes.join("; "));
-    }
     if std::env::var_os("PARK_RUNNER_SELFTEST").is_some() {
         sandbox::selftest();
     }
@@ -834,7 +835,7 @@ mod tests {
         assert_eq!(items[1], json!({"id": "b", "error": engine_error()}));
     }
 
-    // 需要先构建 Web 端（生成 runner_glue.js）。只启动一次运行器。
+    // 需要先构建 Web 端（生成 runner_glue.js）。build_host 会收紧当前线程的权限，所以只放在一个测试里启动一次。
     #[test]
     #[ignore = "需要 clients/web/assets/runtime 的构建产物"]
     fn engine_regressions() {

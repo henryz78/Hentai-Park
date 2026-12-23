@@ -675,6 +675,8 @@ export class IsolatedStore {
 export const verificationPage = Symbol('verificationPage');
 export interface VerificationPage { source: string; url: string; artifact: string }
 
+let sandboxReported = false;
+
 interface Pending {
   background?: boolean;
   searchDeadlineAt?: number;
@@ -823,7 +825,13 @@ export class SourceRunnerClient {
           request?: NetworkRequest;
           operation?: string;
           args?: Record<string, unknown>;
+          unavailable?: string[];
         };
+        if (msg.id === '__sandbox__') {
+          if (!sandboxReported) console.error('[source-host] RUNNER_SANDBOX_UNAVAILABLE', msg.unavailable);
+          sandboxReported = true;
+          continue;
+        }
         if ((msg.id === '__startup__' || msg.id === '__runtime__') && msg.error) {
           this.failAll(runnerError(msg.error));
           this.child?.kill();

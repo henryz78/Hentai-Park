@@ -51,7 +51,7 @@ network.confirmation仅执行声明的gate/ready、checkbox、成年日期与确
 
 - 可执行文件由 `scripts/build.mjs` 构建并复制到 `apps/source-runner/dist/park-runner`（Docker 镜像同理）；也可用 `PARK_RUNNER_BIN` 指定路径。找不到可执行文件或 `assets/runtime/runner_glue.js` 时自动退回 Node 运行器。
 - 清单规范化、调用映射、错误规范等逻辑仍是同一份 TypeScript（`apps/source-runner/src/glue.ts`），由 `scripts/build-glue.mjs` 打包为 `runner_glue.js`，在独立的受信 QuickJS 上下文中执行，与插件上下文只交换 JSON 字符串。
-- Linux 上插件加载完成后进入沙箱（Landlock 禁止读写文件与联网，seccomp 禁止联网/启动程序/ptrace 等），`PARK_RUNNER_SANDBOX=off` 可关闭，仅用于排错。Windows/macOS 目前没有沙箱，所以这些平台不要启用。
+- Linux 上在执行任何脚本之前进入沙箱（Landlock 禁止读写文件与联网，seccomp 禁止联网/启动程序/ptrace 等），没有关闭开关。系统不支持而没能启用时，服务日志会记录一次 `RUNNER_SANDBOX_UNAVAILABLE` 和缺少的层，插件仍照常运行。Windows/macOS 目前没有沙箱，所以这些平台不要启用。
 
 ## 内置插件的升级
 
