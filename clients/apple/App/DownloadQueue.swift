@@ -764,7 +764,7 @@ import UniformTypeIdentifiers
   }
 }
 
-@MainActor private struct DownloadLimitSettings: View {
+@MainActor struct DownloadLimitSettings: View {
   let session: ProgressSession
   let tr: (String) -> String
   let changed: () -> Void

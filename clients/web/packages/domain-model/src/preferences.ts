@@ -4,7 +4,7 @@ import {domainOrder, languages, sourceProtocol} from './public-contract.js';
 /** Shared defaults and validation for editable Web preferences. */
 export const preferenceDefinitions = {
   rememberedFilters: {default: {}},
-  seedColor:{default:0xFFC96442,min:0,max:0xffffffff},gridColumns:{default:0,choices:[0,2,3,4]},albumColumns:{default:3,choices:[1,2,3,4,5,6]},albumCollapsed:{default:false},
+  seedColor:{default:0xFFC96442,min:0,max:0xffffffff},gridColumns:{default:0,choices:[0,2,3,4]},previewColumns:{default:0,choices:[0,2,3,4,5,6,7,8]},albumColumns:{default:3,choices:[1,2,3,4,5,6]},albumCollapsed:{default:false},
   homeDimension:{default:'all',choices:['all','twoD','threeD','2d','3d']},homeMedia:{default:'all',choices:['all','image','video','voice','other']},
   homeSourceDomains:{default:{} as Record<string,string>},
   domainOrder:{default:[] as string[]},homeCategories:{default:[] as string[]},homeExpandedDomains:{default:[] as string[]},

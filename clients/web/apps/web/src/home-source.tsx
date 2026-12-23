@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { sourceProtocol } from '@hentai-park/domain-model';
 import { ApiError, type ApiWork, type Source, type DiscoveryShelf } from './api.js';
-import { Arrow, ContentShelf, computeBatchAspect, shelfAspectClass } from './browse-ui.js';
+import { Arrow, ContentShelf, computeBatchAspect, shelfAspectClass, shelfAspectStyle } from './browse-ui.js';
 import { errorMessage } from './page-ui.js';
 import { t, pluginText } from './i18n.js';
 
@@ -123,7 +123,7 @@ function HomeShelfSkeleton({ manifest, aspect }: { manifest: Record<string, unkn
   const mediaKind = sourceProtocol.types.find(type => type === manifest.type) ?? (manifest.isPlayable === true ? 'video' : 'comic');
   return <div className="content-shelf shelf-carousel home-skeleton-carousel" role="status" aria-label={t('正在加载')}>
     <button className="shelf-side shelf-side-start" disabled aria-label={t('向前浏览')}><Arrow previous full /></button>
-    <div className={'shelf-track home-skeleton-strip ' + shelfAspectClass(aspect) + ' shelf-' + mediaKind} data-media-kind={mediaKind} aria-hidden="true">
+    <div className={'shelf-track home-skeleton-strip ' + shelfAspectClass(aspect) + ' shelf-' + mediaKind} style={shelfAspectStyle(aspect)} data-media-kind={mediaKind} aria-hidden="true">
       {/* One sizing card follows the real shelf's breakpoints, cover and caption metrics. */}
       <div className="shelf-item">
         <div className={'work-card browse-cover-card media-' + mediaKind}>

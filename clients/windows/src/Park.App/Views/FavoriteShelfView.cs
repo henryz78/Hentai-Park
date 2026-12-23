@@ -204,9 +204,7 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                             foreach (var entry in items.Take(pageSize))
                             {
                                 var work = entry.Item;
-                                var card = work.MediaKind == "novel" && string.IsNullOrEmpty(work.Cover)
-                                    ? WorkCardBuilder.CreateListRow(work, navigation)
-                                    : WorkCardBuilder.CreateCard(work, navigation, Settings.GridColumns > 0 ? double.NaN : 186);
+                                var card = WorkCardBuilder.CreateCard(work, navigation, Settings.GridColumns > 0 ? double.NaN : 186);
                                 if (Settings.GridColumns == 0) card.Width = 186;
                                 cards.Items.Add(card);
                             }
@@ -306,7 +304,7 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                             labels.Add($"{L.Tr("未读数")} {unreadCount}");
                         if (Settings.BadgeDownloaded && Downloaded(work)) labels.Add(L.Tr("已下载"));
                         var summary = string.Join(" · ", labels);
-                        var card = cards is null || (work.MediaKind == "novel" && string.IsNullOrEmpty(work.Cover))
+                        var card = cards is null
                             ? WorkCardBuilder.CreateListRow(work, navigation, Settings.BadgeSource, summary)
                             : WorkCardBuilder.CreateCard(work, navigation, columns > 0 ? double.NaN : 186, Settings.BadgeSource, summary);
                         if (cards is null) body.Children.Add(card);

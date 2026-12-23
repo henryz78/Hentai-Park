@@ -79,7 +79,40 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     }
     let save = gtk::Button::with_label(&app.tr("保存"));
     save.add_css_class("suggested-action");
+    let index = gtk::MenuButton::builder().label(app.tr("目录")).build();
+    let menu = gtk::Popover::new();
+    let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let list = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(360)
+        .child(&items)
+        .build();
+    menu.set_child(Some(&list));
+    index.set_popover(Some(&menu));
+    footer.append(&index);
     footer.append(&status);
+    let group = |key: &str| {
+        let title = app.tr(key);
+        let card = section(&body, &title);
+        let jump = gtk::Button::with_label(&title);
+        jump.add_css_class("flat");
+        let (target, menu, scroll) = (card.downgrade(), menu.downgrade(), scroll.downgrade());
+        jump.connect_clicked(move |_| {
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+            if let (Some(target), Some(scroll)) = (target.upgrade(), scroll.upgrade()) {
+                if let Some(parent) = target.parent() {
+                    if let Some(bounds) = target.compute_bounds(&parent) {
+                        scroll.vadjustment().set_value(f64::from(bounds.y()));
+                    }
+                }
+            }
+        });
+        items.append(&jump);
+        card
+    };
     footer.append(&cancel_btn);
     footer.append(&save);
     outer.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -101,7 +134,7 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     win.add_controller(keys);
 
     // --- Section 1: 外观与浏览 ---
-    let appearance = section(&body, &app.tr("外观与浏览"));
+    let appearance = group("外观与浏览");
 
     let locales: Value =
         serde_json::from_str(&park_ffi::public_contract()).expect("packaged contract");
@@ -140,16 +173,41 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     grid_cols.set_selected(col_choices.iter().position(|&c| c == cur_cols).unwrap_or(0) as u32);
     field_row(&appearance, &app.tr("每行列数"), &grid_cols);
 
-    let data_modes = ["off", "standard", "super"];
-    let data_labels = [app.tr("关闭"), app.tr("标准"), app.tr("省流量模式")];
-    let data_saving =
-        gtk::DropDown::from_strings(&data_labels.iter().map(String::as_str).collect::<Vec<_>>());
-    let cur_data = app.pref_str("dataSavingMode");
-    data_saving.set_selected(data_modes.iter().position(|&m| m == cur_data).unwrap_or(0) as u32);
-    field_row(&appearance, &app.tr("省流量模式"), &data_saving);
+    let preview = gtk::SpinButton::with_range(2., 8., 1.);
+    let current_preview = app
+        .pref_i64("previewColumns")
+        .filter(|n| (2..=8).contains(n))
+        .unwrap_or(6);
+    preview.set_value(current_preview as f64);
+    field_row(&appearance, &app.tr("每行预览数"), &preview);
 
-    // --- Section 2: 阅读与播放 ---
-    let reading = section(&body, &app.tr("阅读与播放"));
+    let interests = gtk::Expander::new(Some(&app.tr("首页兴趣")));
+    let flow = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .min_children_per_line(1)
+        .max_children_per_line(3)
+        .build();
+    let order = serde_json::from_value(app.pref("domainOrder")).unwrap_or_default();
+    let saved = app.pref("homeCategories");
+    let categories: Vec<_> = park_ffi::discovery_domains(order, "all".into(), "all".into())
+        .into_iter()
+        .map(|id| {
+            let choice = gtk::CheckButton::with_label(&app.tr(crate::app::category_name(&id)));
+            let active = saved
+                .as_array()
+                .is_none_or(|ids| ids.is_empty() || ids.contains(&json!(id)));
+            choice.set_active(active);
+            flow.insert(&choice, -1);
+            (id, choice, active)
+        })
+        .collect();
+    interests.set_child(Some(&flow));
+    appearance.append(&interests);
+
+    let reading = group("漫画");
+    let comic_awake = gtk::CheckButton::with_label(&app.tr("阅读时保持屏幕常亮"));
+    comic_awake.set_active(app.pref_bool("keepScreenOn"));
+    reading.append(&comic_awake);
 
     let crop = gtk::CheckButton::with_label(&app.tr("裁剪白边"));
     crop.set_active(app.pref_bool("readerCrop"));
@@ -223,6 +281,16 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     preload.set_value(app.pref_u64("preloadPages").unwrap_or(2).min(10) as f64);
     field_row(&reading, &app.tr("预加载页数"), &preload);
 
+    let reading = group("小说");
+    let novel_awake = gtk::CheckButton::with_label(&app.tr("阅读时保持屏幕常亮"));
+    novel_awake.set_active(app.pref_bool("novelKeepScreenOn"));
+    reading.append(&novel_awake);
+    let speed = gtk::SpinButton::with_range(0.4, 1.6, 0.1);
+    speed.set_value(app.pref_f64("novelSpeechRate").unwrap_or(0.5) * 2.);
+    field_row(&reading, &app.tr("朗读速度"), &speed);
+    let pixels = gtk::SpinButton::with_range(10., 100., 5.);
+    pixels.set_value(app.pref_f64("novelAutoScroll").unwrap_or(30.));
+    field_row(&reading, &app.tr("自动滚动速度"), &pixels);
     let novel_size = gtk::SpinButton::with_range(12.0, 42.0, 1.0);
     novel_size.set_value(
         app.pref_f64("novelFontSize")
@@ -244,8 +312,29 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     );
     field_row(&reading, &app.tr("小说主题"), &novel_theme);
 
-    // --- Section 3: 网络与下载 ---
-    let network = section(&body, &app.tr("网络与下载"));
+    let downloads = group("书架与下载");
+    let limits = gtk::Button::with_label(&app.tr("下载并发设置"));
+    {
+        let app = app.clone();
+        let parent = parent.downgrade();
+        limits.connect_clicked(move |_| {
+            if let Some(parent) = parent.upgrade() {
+                crate::media::download_limits(&parent, app.clone());
+            }
+        });
+    }
+    downloads.append(&limits);
+    let pdf = gtk::SpinButton::with_range(0., 5000., 1.);
+    pdf.set_value(app.pref_i64("pdfPagesPerFile").unwrap_or(0) as f64);
+    field_row(
+        &downloads,
+        &format!(
+            "PDF · {} (0 = {})",
+            app.tr("每个文件最多页数"),
+            app.tr("不限")
+        ),
+        &pdf,
+    );
 
     let dest_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let destination = gtk::Entry::new();
@@ -274,51 +363,20 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     }
     dest_line.append(&destination);
     dest_line.append(&folder);
-    stacked_row(&network, &app.tr("下载位置"), &dest_line);
+    stacked_row(&downloads, &app.tr("下载位置"), &dest_line);
 
-    let automatic = gtk::CheckButton::with_label(&app.tr("自动备份"));
-    automatic.set_active(app.pref_i64("autoBackupHours").unwrap_or(24) != 0);
-    {
-        let (auto_store, auto_app, auto_status, failure, saved_ok) = (
-            app.store.clone(),
-            app.clone(),
-            status.clone(),
-            app.tr("操作失败，请重试"),
-            app.tr("已保存"),
-        );
-        automatic.connect_toggled(move |toggle| {
-            let (store, app_ref, toggle, msg, failure, ok) = (
-                auto_store.clone(),
-                auto_app.clone(),
-                toggle.clone(),
-                auto_status.clone(),
-                failure.clone(),
-                saved_ok.clone(),
-            );
-            let hours = if toggle.is_active() { 24 } else { 0 };
-            let value = hours.to_string();
-            toggle.set_sensitive(false);
-            glib::spawn_future_local(async move {
-                if matches!(
-                    gio::spawn_blocking(move || {
-                        store.save_preference("autoBackupHours".into(), value)
-                    })
-                    .await,
-                    Ok(Ok(()))
-                ) {
-                    app_ref.set_pref_in_memory("autoBackupHours", json!(hours));
-                    msg.set_text(&ok);
-                } else {
-                    msg.set_text(&failure);
-                }
-                toggle.set_sensitive(true);
-            });
-        });
-    }
-    network.append(&automatic);
+    let search = group("搜索");
+    let search_sites = search_choices(&search, &app);
+    let network = group("网络");
+    let data_modes = ["off", "standard", "super"];
+    let data_labels = [app.tr("关闭"), app.tr("普通省流"), app.tr("超级省流")];
+    let data_saving =
+        gtk::DropDown::from_strings(&data_labels.iter().map(String::as_str).collect::<Vec<_>>());
+    let cur_data = app.pref_str("dataSavingMode");
+    data_saving.set_selected(data_modes.iter().position(|&m| m == cur_data).unwrap_or(0) as u32);
+    field_row(&network, &app.tr("省流量模式"), &data_saving);
 
-    // --- Section 4: 内容屏蔽与隐私 ---
-    let privacy = section(&body, &app.tr("内容屏蔽与隐私"));
+    let privacy = group("隐私与安全");
 
     let private = gtk::CheckButton::with_label(&app.tr("无痕模式"));
     private.set_active(app.incognito());
@@ -338,7 +396,7 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
 
     let lock_after_values = [0_i64, 60, 300, 900];
     let lock_after_labels = [
-        app.tr("关闭"),
+        app.tr("立即"),
         format!("{} 60", app.tr("后台自动锁定（秒）")),
         format!("{} 300", app.tr("后台自动锁定（秒）")),
         format!("{} 900", app.tr("后台自动锁定（秒）")),
@@ -367,7 +425,10 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     lock_pin_confirmation.set_placeholder_text(Some(&app.tr("确认应用锁 PIN")));
     stacked_row(&privacy, &app.tr("确认应用锁 PIN"), &lock_pin_confirmation);
 
-    let presets = edit_presets(&app, &privacy);
+    let filter = group("内容过滤");
+    let blocked_works = blocked_items(&app, &filter, "blockedWorks", "已屏蔽作品");
+    let blocked_authors = blocked_items(&app, &filter, "blockedAuthors", "已屏蔽作者");
+    let presets = edit_presets(&app, &filter);
     let blocked = gtk::TextView::new();
     blocked.set_wrap_mode(gtk::WrapMode::WordChar);
     blocked.set_accepts_tab(false);
@@ -384,14 +445,18 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
         .collect::<Vec<_>>()
         .join("\n");
     blocked.buffer().set_text(&words);
-    stacked_row(&privacy, &app.tr("屏蔽标签"), &blocked_scroll);
+    stacked_row(&filter, &app.tr("屏蔽标签"), &blocked_scroll);
 
     let auto_new = gtk::CheckButton::with_label(&app.tr("自动下载新章节"));
     auto_new.set_active(app.pref_bool("autoDownloadNew"));
-    network.append(&auto_new);
+    downloads.append(&auto_new);
+    let subscriptions = group("订阅与通知");
+    let checks = gtk::CheckButton::with_label(&app.tr("自动检查订阅更新"));
+    checks.set_active(app.pref_i64("subscriptionUpdateHours") != Some(0));
+    subscriptions.append(&checks);
     let notify = gtk::CheckButton::with_label(&app.tr("订阅通知"));
     notify.set_active(app.pref_bool("subscriptionNotifications"));
-    network.append(&notify);
+    subscriptions.append(&notify);
     let dns = gtk::CheckButton::with_label(&app.tr("备用 DNS"));
     dns.set_active(app.pref_bool("siteDnsFallback"));
     network.append(&dns);
@@ -400,6 +465,9 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     ));
     note.set_wrap(true);
     network.append(&note);
+    let translation_note = gtk::Label::new(Some(&app.tr("内置翻译会将所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词发送至 Google 翻译。若遇限流或连接故障，相关文字会发送至微软翻译。命中当前语言词包的内容、账号凭据、Cookie 和阅读记录不会发送。")));
+    translation_note.set_wrap(true);
+    network.append(&translation_note);
     // Save button handler (live in-place save, NO app force-quit!)
     {
         let (app, win, status, parent_weak) = (
@@ -455,7 +523,12 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
             }
             let needs_restart_note = new_lang != old_lang;
 
-            let prefs: Vec<(String, Value)> = vec![
+            let mut prefs: Vec<(String, Value)> = vec![
+                ("keepScreenOn".into(), json!(comic_awake.is_active())),
+                ("novelKeepScreenOn".into(), json!(novel_awake.is_active())),
+                ("novelSpeechRate".into(), json!(speed.value() / 2.)),
+                ("novelAutoScroll".into(), json!(pixels.value())),
+                ("pdfPagesPerFile".into(), json!(pdf.value_as_int())),
                 ("language".into(), json!(new_lang)),
                 ("themeMode".into(), json!(theme.selected() as i64)),
                 ("gridColumns".into(), json!(chosen_cols)),
@@ -489,6 +562,52 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 ("autoDownloadNew".into(), json!(auto_new.is_active())),
                 ("siteDnsFallback".into(), json!(dns.is_active())),
             ];
+            if categories
+                .iter()
+                .any(|(_, choice, active)| choice.is_active() != *active)
+            {
+                let selected: Vec<_> = categories
+                    .iter()
+                    .filter(|(_, choice, _)| choice.is_active())
+                    .map(|(id, _, _)| id)
+                    .collect();
+                if selected.is_empty() {
+                    status.set_label(&app.tr("选择分类"));
+                    interests.set_expanded(true);
+                    return;
+                }
+                prefs.push(("homeCategories".into(), json!(selected)));
+            }
+            if checks.is_active() != (app.pref_i64("subscriptionUpdateHours") != Some(0)) {
+                prefs.push((
+                    "subscriptionUpdateHours".into(),
+                    json!(if checks.is_active() { 6 } else { 0 }),
+                ));
+            }
+            if i64::from(preview.value_as_int()) != current_preview {
+                prefs.push(("previewColumns".into(), json!(preview.value_as_int())));
+            }
+            let mut excluded = app.exclusions.borrow().clone();
+            let mut sites_changed = false;
+            for (key, check, initial) in search_sites.borrow().iter() {
+                if check.is_active() == *initial {
+                    continue;
+                }
+                excluded.retain(|v| v != key);
+                if !check.is_active() {
+                    excluded.push(key.clone());
+                }
+                sites_changed = true;
+            }
+            if sites_changed {
+                prefs.push(("aggregateExcluded".into(), json!(excluded)));
+            }
+            if let Some(update) = blocked_works() {
+                prefs.push(update);
+            }
+            if let Some(update) = blocked_authors() {
+                prefs.push(update);
+            }
             let prefs_for_disk = prefs.clone();
             let pin_for_disk = pin.clone();
             let root = app.data.join("park");
@@ -530,6 +649,9 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 win.set_sensitive(true);
                 match result {
                     Ok(Ok(())) => {
+                        if sites_changed {
+                            *app_ref.exclusions.borrow_mut() = excluded;
+                        }
                         app_ref.apply_preferences(prefs);
                         let msg = if needs_restart_note {
                             app_ref.tr("已保存。语言改动将在下次启动生效。")
@@ -554,7 +676,47 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     }
 
     // --- Section 5: 备份与恢复 ---
-    let backup_sec = section(&body, &app.tr("备份与恢复"));
+    let backup_sec = group("备份与恢复");
+    let automatic = gtk::CheckButton::with_label(&app.tr("自动备份"));
+    automatic.set_active(app.pref_i64("autoBackupHours").unwrap_or(24) != 0);
+    {
+        let (auto_store, auto_app, auto_status, failure, saved_ok) = (
+            app.store.clone(),
+            app.clone(),
+            status.clone(),
+            app.tr("操作失败，请重试"),
+            app.tr("已保存"),
+        );
+        automatic.connect_toggled(move |toggle| {
+            let (store, app_ref, toggle, msg, failure, ok) = (
+                auto_store.clone(),
+                auto_app.clone(),
+                toggle.clone(),
+                auto_status.clone(),
+                failure.clone(),
+                saved_ok.clone(),
+            );
+            let hours = if toggle.is_active() { 24 } else { 0 };
+            let value = hours.to_string();
+            toggle.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                if matches!(
+                    gio::spawn_blocking(move || {
+                        store.save_preference("autoBackupHours".into(), value)
+                    })
+                    .await,
+                    Ok(Ok(()))
+                ) {
+                    app_ref.set_pref_in_memory("autoBackupHours", json!(hours));
+                    msg.set_text(&ok);
+                } else {
+                    msg.set_text(&failure);
+                }
+                toggle.set_sensitive(true);
+            });
+        });
+    }
+    backup_sec.append(&automatic);
     let credentials = gtk::CheckButton::with_label(&app.tr("站点登录与确认状态"));
     backup_sec.append(&credentials);
     let encrypt = gtk::CheckButton::with_label(&app.tr("密码加密"));
@@ -712,9 +874,10 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     backup_sec.append(&backup_actions);
 
     // --- Section 6: 存储与诊断 ---
-    let maintenance_sec = section(&body, &app.tr("存储空间"));
+    let maintenance_sec = group("存储空间");
     storage(&maintenance_sec, &win, &app);
-    crate::diagnostics::controls(&maintenance_sec, &win, &app, &status);
+    let about = group("关于");
+    crate::diagnostics::controls(&about, &win, &app, &status);
 
     // Restore theme if user closes settings without saving
     {
@@ -726,6 +889,99 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     }
 
     win.present();
+}
+
+// Keep changes in the settings draft until Save. Only remove matching records,
+// so an edit made in a work detail window is not replaced by an older snapshot.
+fn blocked_items(
+    app: &Rc<App>,
+    body: &gtk::Box,
+    key: &'static str,
+    title: &str,
+) -> impl Fn() -> Option<(String, Value)> {
+    let initial = app.pref(key);
+    let panel = gtk::Expander::new(Some(&app.tr(title)));
+    let options = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let mut rows = Vec::new();
+    for (id, entry) in initial.as_object().into_iter().flatten() {
+        let name = entry
+            .as_str()
+            .or_else(|| entry["name"].as_str())
+            .unwrap_or(id);
+        let check = gtk::CheckButton::with_label(&format!("{} · {}", name, id));
+        check.set_active(true);
+        if let Some(label) = check.child().and_downcast::<gtk::Label>() {
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        }
+        options.append(&check);
+        rows.push((id.clone(), check));
+    }
+    if !rows.is_empty() {
+        panel.set_child(Some(&options));
+        body.append(&panel);
+    }
+    let app = app.clone();
+    move || {
+        let mut current = app.pref(key);
+        let mut changed = false;
+        let entries = current.as_object_mut()?;
+        for (id, check) in &rows {
+            if !check.is_active() && entries.get(id) == initial.get(id) {
+                changed |= entries.remove(id).is_some();
+            }
+        }
+        changed.then(|| (key.to_owned(), current))
+    }
+}
+
+type SiteToggles = Rc<std::cell::RefCell<Vec<(Value, gtk::CheckButton, bool)>>>;
+
+fn search_choices(body: &gtk::Box, app: &Rc<App>) -> SiteToggles {
+    let choices = SiteToggles::default();
+    let panel = gtk::Expander::new(Some(&app.tr("参与搜索的站点")));
+    body.append(&panel);
+    let (app, fields) = (app.clone(), choices.clone());
+    panel.connect_expanded_notify(move |panel| {
+        if !panel.is_expanded() || panel.child().is_some() {
+            return;
+        }
+        let status = gtk::Label::new(Some(&app.tr("加载中…")));
+        panel.set_child(Some(&status));
+        let service = app.service.clone();
+        let (app, panel, fields) = (app.clone(), panel.downgrade(), fields.clone());
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                let raw = service.discovery_sources(Request::new()).ok()?;
+                serde_json::from_str::<Vec<Value>>(&raw).ok()
+            })
+            .await;
+            let Some(panel) = panel.upgrade() else { return };
+            let Ok(Some(sites)) = result else {
+                status.set_label(&app.tr("加载失败"));
+                return;
+            };
+            let options = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            for site in sites.iter().filter(|site| crate::ui::searchable(site)) {
+                let Some(key) = site["key"].as_str() else {
+                    continue;
+                };
+                let check = gtk::CheckButton::with_label(site["name"].as_str().unwrap_or(key));
+                let active = !app.exclusions.borrow().contains(&site["key"]);
+                check.set_active(active);
+                options.append(&check);
+                fields
+                    .borrow_mut()
+                    .push((site["key"].clone(), check, active));
+            }
+            if fields.borrow().is_empty() {
+                status.set_label(&app.tr("这个范围没有可搜索的站点"));
+            } else {
+                panel.set_child(Some(&options));
+            }
+        });
+    });
+    choices
 }
 
 fn storage(body: &gtk::Box, win: &gtk::Window, app: &Rc<App>) {

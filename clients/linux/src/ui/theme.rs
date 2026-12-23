@@ -334,6 +334,20 @@ button.park-card:hover {{
     font-size: 11px;
 }}
 
+.park-jacket {{
+    border-radius: 9px;
+    background-color: #e1ded7;
+}}
+.park-jacket .park-card-title {{
+    font-family: serif;
+    font-size: 17px;
+    color: #262528;
+}}
+.park-jacket .park-card-meta {{
+    font-size: 13px;
+    color: #403d43;
+}}
+
 .park-section {{
     background-color: {card};
     border: 1px solid {outline};

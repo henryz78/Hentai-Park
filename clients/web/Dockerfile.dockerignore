@@ -17,6 +17,7 @@
 !tools/park-bindgen/Cargo.toml
 !tools/park-bindgen/src/*.rs
 !assets/public-contract.json
+!assets/book-art/drawable-nodpi/*.png
 !assets/i18n/*.json
 !assets/tag_translations/*/*.json
 !assets/search/TSCharacters.txt

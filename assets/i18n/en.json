@@ -640,7 +640,6 @@
   "读完后删除": "Delete after reading",
   "调整搜索或筛选条件试试": "Try a different search or filter",
   "调暗": "Dim",
-  "谷歌翻译": "Google Translate",
   "谷歌翻译请求失败（HTTP {status}）": "Google Translate request failed (HTTP {status})",
   "账号": "Account",
   "账号密码": "Username and password",
@@ -1500,7 +1499,6 @@
   "主页和域页仅显示站点入口；站点页不自动加载作品，只响应搜索": "Home and category pages show site entries only; site pages do not load works automatically and respond only to searches",
   "此站点不支持搜索": "This site does not support search",
   "站点页不自动加载作品，输入关键词后搜索": "Site pages do not load works automatically; search with a keyword",
-  "翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。": "Selected titles, descriptions, tags, comments, text, subtitles, live chat messages and search terms are sent to Google Translate. Content found in the current-language dictionary is not sent; account credentials, cookies and reading history are not sent as translation data.",
   "图片反搜": "Reverse image search",
   "从截图或插画查找出处，再用作品名或番号搜索资源": "Find the source of a screenshot or illustration, then search resources by title or catalog number",
   "没有启用的反搜服务": "No reverse search services enabled",
@@ -2289,5 +2287,12 @@
   "长按 {speed} 倍速，双击跳转 {seconds} 秒": "Long-press {speed}× speed, double-tap to skip {seconds} s",
   "快进 {seconds} 秒": "Skip forward {seconds} s",
   "快退 {seconds} 秒": "Skip back {seconds} s",
-  "{speed} 倍速播放中": "Playing at {speed}× speed"
+  "{speed} 倍速播放中": "Playing at {speed}× speed",
+  "展开全部标签": "Show all tags",
+  "收起标签": "Collapse tags",
+  "Google 翻译（微软备用）": "Google Translate (Microsoft fallback)",
+  "内置翻译会将所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词发送至 Google 翻译。若遇限流或连接故障，相关文字会发送至微软翻译。命中当前语言词包的内容、账号凭据、Cookie 和阅读记录不会发送。": "Built-in translation sends selected titles, descriptions, tags, comments, text, subtitles, live comments and search terms to Google Translate. If Google limits requests or the connection fails, the text goes to Microsoft Translator. Dictionary matches, account credentials, cookies and reading history stay on your device.",
+  "选择要安装的站点": "Choose sites to install",
+  "新站点默认全选，安装后启用。": "All new sites are selected by default and enabled after installation.",
+  "仅选当前结果": "Select only these results"
 }

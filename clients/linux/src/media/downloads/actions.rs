@@ -154,7 +154,7 @@ fn bulk(window: &gtk::ApplicationWindow, app: Rc<App>, resume: bool) {
     });
 }
 
-fn limits(parent: &gtk::ApplicationWindow, app: Rc<App>) {
+pub(crate) fn limits(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     let window = child(parent, &app.tr("下载并发设置"), 460, 300);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let mut fields = Vec::new();

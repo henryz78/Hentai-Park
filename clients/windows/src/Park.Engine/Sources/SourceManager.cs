@@ -643,12 +643,13 @@ public sealed partial class SourceManager
 
         var thumbs = ParseThumbnails(res["thumbnails"] as JsonArray);
 
-        var related = new List<WorkItem>();
-        if (res["related"] is JsonArray relArr)
-        {
-            foreach (var r in relArr.OfType<JsonObject>())
-                related.Add(WorkItem.FromJson(sourceKey, r, manifest.Type));
-        }
+        IReadOnlyList<WorkItem> Recommendations(JsonNode? rows) => rows is JsonArray array
+            ? array.OfType<JsonObject>()
+                .Where(row => !string.IsNullOrWhiteSpace(row["id"]?.ToString()))
+                .Select(row => WorkItem.FromJson(sourceKey, row, manifest.Type))
+                .DistinctBy(work => work.Id).ToList()
+            : [];
+        var related = Recommendations(res["related"]);
 
         var variants = new List<WorkItem>();
         if (res["variants"] is JsonArray varArr)
@@ -676,7 +677,14 @@ public sealed partial class SourceManager
         return new WorkDetail(item, url, desc, tagGroups, chapters, singleChId, thumbs, related, variants, blocks,
             capabilities.Comments && !closed, capabilities.Related, capabilities.Thumbnails,
             res["thumbnailsTotal"] is JsonValue total && total.TryGetValue<int>(out var count) && count >= 0 ? count : null,
-            manifest.OffersSubscription("filter"),manifest.OffersSubscription("work"));
+            manifest.OffersSubscription("filter"),manifest.OffersSubscription("work"))
+        {
+            Series = Recommendations(res["series"]),
+            RelatedSections = res["relatedSections"] is JsonArray sections
+                ? sections.OfType<JsonObject>().Select(section => new WorkSection(
+                    section["title"]?.ToString() ?? "", Recommendations(section["items"]))).ToList()
+                : [],
+        };
     }
 
     private static IReadOnlyList<PageThumbnail> ParseThumbnails(JsonArray? previews)

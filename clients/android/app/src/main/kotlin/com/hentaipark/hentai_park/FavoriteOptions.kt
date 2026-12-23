@@ -46,6 +46,16 @@ internal fun FavoriteBadges(prefs: ReaderPreferences, stats: JSONObject?) {
 
 private class FavoriteSortKey(val row: LibraryWork, val time: Long, val title: String)
 
+private val favoriteKinds = mapOf("all" to "全部", "comic" to "漫画", "video" to "视频", "voice" to "音声",
+    "novel" to "小说", "game" to "游戏", "article" to "文章")
+
+internal fun ReaderPreferences.activeFavoriteFilters(): List<String> = buildList {
+    if (favoriteKind != "all") add(tr(favoriteKinds[favoriteKind] ?: "未知"))
+    if (favoriteSources.isNotEmpty()) add(tr("站点") + " (" + favoriteSources.size + ")")
+    if (favoriteOptions["libraryFilterDownloaded"] == true) add(tr("已下载"))
+    if (favoriteOptions["libraryFilterUnread"] == true) add(tr("有未读"))
+}
+
 internal fun ReaderPreferences.favoriteRows(rows: List<LibraryWork>, stats: JSONObject): List<LibraryWork> {
     val kind = favoriteKind
     val sources = favoriteSources
@@ -129,8 +139,7 @@ internal fun FavoriteOptions(prefs: ReaderPreferences, rows: List<LibraryWork>, 
         key(tab) {
             LazyColumn(contentPadding=PaddingValues(16.dp)) {
                 if(tab==0) item {
-                    val kinds=mapOf("all" to "全部","comic" to "漫画","video" to "视频","voice" to "音声","novel" to "小说","game" to "游戏","article" to "文章")
-                    FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { for((kind,label) in kinds)
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { for((kind,label) in favoriteKinds)
                         ParkFilterChip(prefs.favoriteKind==kind,{save{prefs.setFavoriteKindFilter(kind)}},{Text(prefs.tr(label))},enabled=!busy) }
                 }
                 if(tab!=1) {

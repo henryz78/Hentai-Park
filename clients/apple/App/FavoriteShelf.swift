@@ -330,16 +330,15 @@ private extension View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.sizeCategory) private var textSize
 
+    @Environment(\.blurCovers) private var blurCovers
+
     var body: some View {
-        let textOnly = works.allSatisfy { $0.media == "novel" && (options.stats[$0.source + ":" + $0.workId]?.cover ?? "").isEmpty }
-        let columns = textOnly
-            ? [GridItem(.flexible())]
-            : ParkAspect.gridColumns(
-                for: containerWidth,
-                aspect: ParkAspect.portrait,
-                accessibility: textSize.isAccessibilityCategory,
-                fixed: options.display.gridColumns
-            )
+        let columns = ParkAspect.gridColumns(
+            for: containerWidth,
+            aspect: ParkAspect.portrait,
+            accessibility: textSize.isAccessibilityCategory,
+            fixed: options.display.gridColumns
+        )
         if options.grid {
             LazyVGrid(columns: columns, alignment: .leading, spacing: ParkGap.l) { entries }
                 .padding(.horizontal, ParkGap.page)
@@ -358,6 +357,8 @@ private extension View {
     private var entries: some View {
         ForEach(works, id: \.libraryID) { work in
             let info = options.stats[work.source + ":" + work.workId]
+            let jacket = work.media == "novel" && info != nil && (info?.cover ?? "").isEmpty
+                && info?.coverBlurred != true && !blurCovers
             let selected = options.selected.contains(work.libraryID)
             let localOnly = work.source == "local" || work.media == "bundle"
             let canOpenLocal = work.downloaded && !work.invalidDownload && !work.chapters.isEmpty
@@ -381,8 +382,15 @@ private extension View {
                                     source: work.source,
                                     address: info?.cover ?? "",
                                     aspect: ParkAspect.portrait,
-                                    placeholder: placeholder
+                                    placeholder: placeholder, coverBlurred: info?.coverBlurred == true,
+                                    bookPaper: jacket ? ParkCoverImage.paper(work.source, work.workId) : nil
                                 )
+                                if jacket {
+                                    ParkBookText(author: info?.author ?? "",
+                                        reserveTop: options.selecting || (options.display.badgeUnread && (info?.unread ?? 0) > 0)) {
+                                        Text(bookTitleLines(work.title))
+                                    }
+                                }
                                 HStack(alignment: .top, spacing: ParkGap.xs) {
                                     if options.selecting {
                                         ParkCoverSelection(selected: selected).layoutPriority(1)
@@ -401,12 +409,14 @@ private extension View {
                                 }
                                 .padding(6)
                             }
-                            Text(work.title)
-                                .font(.system(.subheadline, design: .serif).weight(.medium))
-                                .foregroundColor(ParkPalette.onSurface(scheme))
-                                .lineLimit(textSize.isAccessibilityCategory ? nil : 2)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, minHeight: titleHeight, alignment: .topLeading)
+                            if !jacket {
+                                Text(work.title)
+                                    .font(.system(.subheadline, design: .serif).weight(.medium))
+                                    .foregroundColor(ParkPalette.onSurface(scheme))
+                                    .lineLimit(textSize.isAccessibilityCategory ? nil : (work.media == "game" ? 3 : 2))
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, minHeight: titleHeight, alignment: .topLeading)
+                            }
                             HStack(spacing: 4) {
                                 if options.display.badgeSource {
                                     Text(work.source)

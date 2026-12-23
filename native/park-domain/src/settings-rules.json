@@ -78,7 +78,7 @@
   "onboarded": "bool",
   "pdfPagesPerFile": {"range": [0, 5000], "integer": true},
   "preloadPages": {"range": [0, 10], "integer": true},
-  "previewColumns": {"choices": [0, 2, 3, 4, 5, 6]},
+  "previewColumns": {"choices": [0, 2, 3, 4, 5, 6, 7, 8]},
   "readerAnimate": "bool",
   "readerBackground": {"choices": ["black", "gray", "white"]},
   "readerCoverSingle": "bool",

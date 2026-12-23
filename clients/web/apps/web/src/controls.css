@@ -487,3 +487,10 @@ details[open] > summary { margin-bottom: 16px; }
  .app-shell .topbar .breadcrumbs strong { font-weight: 650; }
 }
 }
+
+.site-filters { align-items: center; margin-block: 14px; }
+.site-filters input[type="search"] { flex: 1 1 14rem; min-width: 0; }
+.site-filters select { max-width: 100%; }
+.source-repository .site-choice { display: flex; gap: 12px; align-items: center; flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.site-choice .chapter-state { display: block; }
+.site-candidates { max-height: min(55vh, 40rem); overflow-y: auto; }

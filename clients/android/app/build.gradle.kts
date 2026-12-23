@@ -62,6 +62,7 @@ android {
         }
     }
     sourceSets["main"].apply {
+        res.srcDir(repo.resolve("assets/book-art"))
         kotlin.directories.add(generated.get().dir("kotlin").asFile.path)
         java.srcDir(secureStorage.get().dir("java"))
         assets.srcDir(secureStorage.get().dir("assets"))

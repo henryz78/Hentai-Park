@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { t } from './i18n.js';
 import type { ApiWork, DiscoveryShelf } from './api.js';
 import { domainDimension, domainMedia, domainOrder as publicDomainOrder } from '@hentai-park/domain-model';
@@ -50,6 +50,10 @@ export function shelfAspectClass(aspect: number): string {
   if (aspect > 1.15) return 'shelf-landscape';
   if (aspect >= 0.9) return 'shelf-square';
   return 'shelf-portrait';
+}
+
+export function shelfAspectStyle(aspect: number): CSSProperties {
+  return { '--shelf-aspect': aspect } as CSSProperties;
 }
 
 export function MediaPlaceholderIcon({ mediaKind, category }: { mediaKind?: string; category?: string }) {
@@ -311,6 +315,7 @@ export function ContentShelf({
           </button>
           <div
             className={'shelf-track ' + shelfAspectClass(resolvedAspect) + ' shelf-' + (items[0]?.mediaKind ?? 'comic')}
+            style={shelfAspectStyle(resolvedAspect)}
             ref={track}
             tabIndex={0}
             role="region"

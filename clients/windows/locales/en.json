@@ -114,5 +114,13 @@
   "批量复制": "Copy multiple",
   "可订阅站点": "Sites you can subscribe to",
   "暂无搜索历史": "No recent searches",
-  "尚无浏览历史": "No browsing history yet"
+  "尚无浏览历史": "No browsing history yet",
+  "选择要安装的站点": "Choose sites to install",
+  "新站点默认全选，安装后启用。": "All new sites are selected by default and enabled after installation.",
+  "仅选当前结果": "Select only these results",
+  "搜索站点": "Search site",
+  "没有找到": "Nothing found",
+  "已选 {count}": "{count} selected",
+  "已安装": "Installed",
+  "全选": "Select all"
 }

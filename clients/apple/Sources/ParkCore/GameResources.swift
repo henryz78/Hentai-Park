@@ -45,9 +45,19 @@ public struct GameDownloadRecord: Identifiable, Decodable, Sendable {
 }
 
 extension ProgressSession {
-    public func remembersGameReply(source: String) async throws -> Bool {
+    public func gameReplyPermissions() async throws -> [String] {
         struct Preferences: Decodable, Sendable { let replyWithoutAsking: [String]? }
-        return try await preferences(Preferences.self).replyWithoutAsking?.contains(source) == true
+        return try await preferences(Preferences.self).replyWithoutAsking ?? []
+    }
+
+    public func revokeGameReply(source: String) async throws {
+        let remaining = try await gameReplyPermissions().filter { $0 != source }
+        let json = String(decoding: try JSONEncoder().encode(remaining), as: UTF8.self)
+        try await run { store, _ in try store.savePreference(name: "replyWithoutAsking", json: json) }
+    }
+
+    public func remembersGameReply(source: String) async throws -> Bool {
+        try await gameReplyPermissions().contains(source)
     }
 
     public func rememberGameReply(source: String) async throws {

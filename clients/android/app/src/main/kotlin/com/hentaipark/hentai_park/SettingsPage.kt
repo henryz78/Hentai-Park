@@ -29,7 +29,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 internal val settingsGroups = listOf(
-    "使用" to listOf("外观", "阅读", "播放设置", "短视频", "书架与下载", "搜索与翻译"),
+    "使用" to listOf("外观", "阅读", "播放设置", "短视频", "书架与下载", "搜索与翻译", "AI 服务设置"),
     "连接与隐私" to listOf("网络", "隐私与安全", "订阅与通知","内容过滤"),
     "数据" to listOf("站点", "存储", "备份", "关于"),
 )
@@ -39,6 +39,7 @@ internal fun settingsIcon(section: String) = when (section) {
     "播放设置" -> R.drawable.play_action
     "短视频" -> R.drawable.settings_video
     "书架与下载" -> R.drawable.nav_favorites
+    "AI 服务设置" -> R.drawable.settings_network
     "搜索与翻译" -> R.drawable.translate_action
     "网络" -> R.drawable.settings_network
     "隐私与安全" -> R.drawable.settings_privacy
@@ -65,8 +66,9 @@ internal fun ReaderPreferences.sectionSummary(section: String): String = when(se
     "书架与下载" -> if(libraryHours==0) tr("不自动检查更新") else tr("每 {hours} 小时检查更新",mapOf("hours" to libraryHours.toString()))
     "搜索与翻译" -> tr("多语言搜索、内容翻译")
     "内容过滤" -> if (hasBlockRules) tr("已启用") else tr("未屏蔽标签")
-    "网络" -> tr("跟随系统")
-    "隐私与安全" -> listOfNotNull("应用锁".takeIf {locked}, "模糊封面".takeIf {blurCovers}, "防截屏".takeIf {secure}).joinToString(" · ", transform=::tr)
+    "AI 服务设置" -> tr("酒馆")
+    "网络" -> tr("省流量模式") + " · " + tr(when (dataSavingMode) { "standard" -> "普通省流"; "super" -> "超级省流"; else -> "关闭" })
+    "隐私与安全" -> listOfNotNull("无痕模式".takeIf {incognito}, "应用锁".takeIf {locked}, "模糊封面".takeIf {blurCovers}, "防截屏".takeIf {secure}).joinToString(" · ", transform=::tr)
     "订阅与通知" -> tr(if(subscriptionHours>0) "自动检查" else "已关闭")
     "存储" -> tr("缓存、下载、数据库占用与清理")
     "备份" -> tr(if(backupHours>0) "自动备份已开启" else "自动备份已关闭")
@@ -138,6 +140,10 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
             finally { saving = false; pendingBack = false }
         }
     }
+    if (section == "AI 服务设置") {
+        TavernSettings(prefs, back)
+        return
+    }
     var showLicenses by rememberSaveable(section) { mutableStateOf(false) }
     var showLogs by rememberSaveable(section) { mutableStateOf(false) }
     if (showLogs) {
@@ -179,12 +185,21 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                         save { prefs.columns(it) }
                     }
                     SettingsDivider()
-                    SettingChoice(prefs.tr("每行预览数"), prefs.previewColumns, mapOf(0 to prefs.tr("自动"), 2 to "2", 3 to "3", 4 to "4", 5 to "5", 6 to "6"), !saving) {
+                    SettingChoice(prefs.tr("每行预览数"), prefs.previewColumns, mapOf(0 to prefs.tr("自动")) + (2..8).associateWith { it.toString() }, !saving) {
                         save { prefs.changePreviewColumns(it) }
                     }
                     SettingsDivider()
                     SettingsSwitch(prefs.tr("显示已收藏标记"), prefs.favoriteOptions["badgeFavorite"] == true, !saving) {
                         save { prefs.favoriteOption("badgeFavorite", it) }
+                    }
+                }
+                SettingsGroup(title = prefs.tr("相册")) {
+                    SettingChoice(prefs.tr("相册列数"), prefs.albumColumns, (1..6).associateWith(Int::toString), !saving) {
+                        save { prefs.changeAlbumColumns(it) }
+                    }
+                    SettingsDivider()
+                    SettingsSwitch(prefs.tr("收起同一作品的媒体"), prefs.albumCollapsed, !saving) {
+                        save { prefs.changeAlbumCollapsed(it) }
                     }
                 }
                 SettingsGroup(title = prefs.tr("高级")) {
@@ -196,39 +211,43 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                 }
             }
             "阅读" -> {
-                val comic = prefs.comicOptions
+                var comic by rememberSaveable { mutableStateOf(false) }
+                var novel by rememberSaveable { mutableStateOf(false) }
+                if (comic) ComicSettings(prefs, prefs.readerMode, false, { mode ->
+                    if (mode != null) prefs.readingDirection(mode)
+                }, editingDefault = true) { comic = false }
+                if (novel) NovelSettingsSheet(prefs, { novel = false }) {
+                    scope.launch { notices.showSnackbar(prefs.tr("保存失败，请重试")) }
+                }
                 SettingsGroup {
-                    val directions = listOf("上下滚动（条漫）","左右翻页（从左到右）","左右翻页（日漫，从右到左）")
-                    SettingChoice(prefs.tr("默认阅读模式"), prefs.readerMode, directions.mapIndexed { i, key -> i to prefs.tr(key) }.toMap(), !saving) {
-                        save { prefs.readingDirection(it) }
-                    }
+                    SettingAction(prefs.tr("漫画"), prefs.sectionSummary("阅读")) { comic = true }
                     SettingsDivider()
-                    SettingChoice(prefs.tr("双页显示"), prefs.readerDual, mapOf("off" to prefs.tr("关闭"), "landscape" to prefs.tr("横屏时"), "always" to prefs.tr("总是")), !saving) { save { prefs.dualMode(it) } }
-                    SettingsDivider()
-                    SettingsSwitch(prefs.tr("点击屏幕边缘翻页"), comic.flag("tapToPage"), !saving) { save { comic.set("tapToPage", it) } }
-                    SettingsDivider()
-                    SettingsSwitch(prefs.tr("音量键翻页"), comic.flag("volumeKeyPaging"), !saving) { save { comic.set("volumeKeyPaging", it) } }
-                    SettingsDivider()
-                    SettingsSwitch(prefs.tr("阅读时保持屏幕常亮"), comic.flag("keepScreenOn"), !saving) { save { comic.set("keepScreenOn", it) } }
+                    SettingAction(prefs.tr("小说"), prefs.tr("字号") + " · " + prefs.fontSize.toInt()) { novel = true }
                     SettingsDivider()
                     SettingChoice(prefs.tr("预加载页数"), prefs.preloadPages, (0..10).associateWith(Int::toString), !saving) {
                         save { prefs.setComicPreload(it) }
                     }
                 }
-                SettingsGroup {
-                    SettingsInset {
-                        ReaderFontSlider(prefs.tr("字号"), prefs.fontSize, !saving) { font -> save { prefs.resize(font) } }
+            }
+            "播放设置" -> {
+                SettingsGroup(prefs.tr("音声")) {
+                    SettingsSwitch(prefs.tr("后台播放"), prefs.voiceBackground, !saving) {
+                        save { prefs.setVoiceBackgroundPlayback(it) }
                     }
                 }
-            }
-            "播放设置" -> SettingsGroup {
-                SettingChoice(prefs.tr("双击快进/快退秒数"), prefs.videoDoubleTapSeekSeconds,
-                    videoDoubleTapSeekOptions.associateWith { prefs.tr("{seconds}秒", mapOf("seconds" to it.toString())) },
-                    !saving) { save { prefs.setVideoDoubleTapSeekSeconds(it) } }
-                SettingsDivider()
-                SettingChoice(prefs.tr("长按倍速"), prefs.videoLongPressSpeed,
-                    videoLongPressSpeedOptions.associateWith { prefs.tr("{speed} 倍速", mapOf("speed" to it.toString())) },
-                    !saving) { save { prefs.setVideoLongPressSpeed(it) } }
+                SettingsGroup(prefs.tr("直播弹幕")) {
+                    SettingChoice(prefs.tr("弹幕显示区域"), prefs.danmakuArea,
+                        danmakuAreaNames.mapValues { prefs.tr(it.value) }, !saving) { save { prefs.saveDanmakuArea(it) } }
+                }
+                SettingsGroup(prefs.tr("视频")) {
+                    SettingChoice(prefs.tr("双击快进/快退秒数"), prefs.videoDoubleTapSeekSeconds,
+                        videoDoubleTapSeekOptions.associateWith { prefs.tr("{seconds}秒", mapOf("seconds" to it.toString())) },
+                        !saving) { save { prefs.setVideoDoubleTapSeekSeconds(it) } }
+                    SettingsDivider()
+                    SettingChoice(prefs.tr("长按倍速"), prefs.videoLongPressSpeed,
+                        videoLongPressSpeedOptions.associateWith { prefs.tr("{speed} 倍速", mapOf("speed" to it.toString())) },
+                        !saving) { save { prefs.setVideoLongPressSpeed(it) } }
+                }
             }
             "短视频" -> SettingsGroup {
                 SettingChoice(prefs.tr("预加载视频数"), prefs.shortPreload, (0..20).associateWith(Int::toString), !saving) { save { prefs.shortVideoCount(true, it) } }
@@ -254,6 +273,26 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                     PrivacyChoice(prefs.tr("自动下载新章节"), prefs.tr("书库更新发现新章节后自动加入下载队列"),
                         prefs.libraryOptions.getValue("autoDownloadNew"), !saving) { save { prefs.libraryOption("autoDownloadNew", it) } }
                 }
+                SettingsGroup(prefs.tr("显示")) {
+                    val layouts = mapOf(true to prefs.tr("网格"), false to prefs.tr("列表"))
+                    SettingChoice(prefs.tr("收藏"), prefs.favoritesGrid, layouts, !saving) { save { prefs.setLibraryGrid(false, it) } }
+                    SettingsDivider()
+                    SettingChoice(prefs.tr("下载"), prefs.downloadsGrid, layouts, !saving) { save { prefs.setLibraryGrid(true, it) } }
+                    SettingsDivider()
+                    SettingChoice(prefs.tr("浏览历史"), prefs.historyGrid, layouts, !saving) { save { prefs.setHistoryGridDisplay(it) } }
+                    for ((key, title) in listOf("badgeUnread" to "未读数徽标", "badgeDownloaded" to "已下载徽标", "badgeSource" to "站点图标")) {
+                        SettingsDivider()
+                        SettingsSwitch(prefs.tr(title), prefs.favoriteOptions.getValue(key), !saving) {
+                            save { prefs.favoriteOption(key, it) }
+                        }
+                    }
+                }
+                SettingsGroup(prefs.tr("导出 PDF")) {
+                    SettingChoice(prefs.tr("每个文件最多页数"), prefs.pdfPages,
+                        pdfPageOptions.associateWith { if (it == 0) prefs.tr("不限") else it.toString() }, !saving) {
+                        save { prefs.pdfLimit(it) }
+                    }
+                }
                 DownloadLimits(prefs, !saving) { key, value -> save { prefs.downloadLimit(key, value) } }
                 SettingsGroup {
                     SettingAction(prefs.tr("备份与恢复"), open = backups)
@@ -267,7 +306,7 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                     SettingChoice(
                         prefs.tr("翻译服务"),
                         prefs.translateEngine,
-                        mapOf("google" to prefs.tr("谷歌翻译"), "custom" to prefs.tr("自定义 API")),
+                        mapOf("google" to prefs.tr("Google 翻译（微软备用）"), "custom" to prefs.tr("自定义 API")),
                         !saving,
                     ) { engine ->
                         save {
@@ -292,6 +331,25 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                         CustomTranslationFields(prefs, !saving)
                     }
                 }
+                var choosingSites by remember { mutableStateOf(false) }
+                val searchHome = remember { HomeShelves() }
+                LoadHomeSites(searchHome, prefs, choosingSites)
+                SettingsGroup {
+                    SettingAction(prefs.tr("参与搜索的站点"), enabled = !choosingSites) { choosingSites = true }
+                }
+                if (choosingSites) {
+                    val sites = searchHome.catalog
+                    when {
+                        searchHome.failed -> AlertDialog(onDismissRequest = { choosingSites = false },
+                            title = { Text(prefs.tr("加载失败")) },
+                            confirmButton = { TextButton(onClick = { searchHome.revision++ }) { Text(prefs.tr("重试")) } },
+                            dismissButton = { TextButton(onClick = { choosingSites = false }) { Text(prefs.tr("取消")) } })
+                        sites == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else -> SearchSiteDialog(prefs, sites.filter {
+                            it.optBoolean("search") && !it.optBoolean("rankingOnly") && it.optBoolean("enabled", true)
+                        }, { choosingSites = false }, { choosingSites = false })
+                    }
+                }
                 SettingsGroup(title = prefs.tr("多语言搜索")) {
                     SettingsInset {
                         TranslationTargets(prefs, prefs.translateTargets, !saving) { save { prefs.translationTargets(it) } }
@@ -312,6 +370,11 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
             }
             "隐私与安全" -> {
                 SettingsGroup {
+                    SettingsSwitch(prefs.tr("无痕模式"), prefs.incognito, !saving,
+                        prefs.tr("暂停记录历史、阅读进度与已读状态"), R.drawable.visibility_off) {
+                        save { prefs.setPrivateMode(it) }
+                    }
+                    SettingsDivider()
                     PrivacyChoice(prefs.tr("在线搜索联想"), prefs.tr("开启后，输入中的关键词可能发送给多个站点。无痕模式下暂停。"),
                         prefs.onlineSearchSuggestions, !saving) { save { prefs.updateSearchSuggestions(it) } }
                     SettingsDivider()
@@ -327,6 +390,20 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                     }
                     SettingsDivider()
                     PrivacyChoice(prefs.tr("防截屏与多任务预览"), prefs.tr("最近任务中隐藏内容，并禁止截屏（Android）"), prefs.secure, !saving) { save { prefs.setSecureScreen(it) } }
+                }
+                if (prefs.replyWithoutAsking.isNotEmpty()) {
+                    SettingsGroup(prefs.tr("回复解锁并获取链接")) {
+                        prefs.replyWithoutAsking.sorted().forEachIndexed { index, source ->
+                            if (index > 0) SettingsDivider()
+                            ListItem(headlineContent = { Text(source) },
+                                supportingContent = { Text(prefs.tr("这个站点不再询问")) },
+                                trailingContent = {
+                                    TextButton(enabled = !saving, onClick = {
+                                        save { prefs.setReplyPermissions(prefs.replyWithoutAsking - source) }
+                                    }) { Text(prefs.tr("撤销")) }
+                                })
+                        }
+                    }
                 }
             }
             "订阅与通知" -> SettingsGroup {
@@ -462,14 +539,6 @@ internal fun DownloadLimitSheet(prefs: ReaderPreferences, dismiss: () -> Unit) {
             if(failed) Text(prefs.tr("保存失败，请重试"),color=MaterialTheme.colorScheme.error)
         }
     }
-}
-
-@Composable
-private fun ReaderFontSlider(label: String, initial: Float, enabled: Boolean, change: (Float) -> Unit) {
-    var font by remember { mutableFloatStateOf(initial) }
-    SettingsSliderLabel(label, font.toInt())
-    Slider(modifier = Modifier.semantics { contentDescription = label }, value = font, onValueChange = { font = it }, valueRange = 12f..42f, enabled = enabled,
-        onValueChangeFinished = { change(font) })
 }
 
 @Composable

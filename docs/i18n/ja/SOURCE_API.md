@@ -712,7 +712,7 @@ node tools/publish_sources.mjs --commit '<SHA>' --channel metadata --output '<�
 
 `comments` を実装すると `capabilities.comments` が自動的に公開されます。`resolveContentLink` と `searchLink` も同名の能力を公開します。検証済みの読み取りだけを宣言してください。コメントや返信の投稿、評価、通報操作は含みません。
 
-公式コメント実装には Reddit、myfans、Fansly、GalgameX、XVideos、Pornhub Shorties、PicACG、SpankBang、X / Twitter、Telegram が含まれます。閲覧範囲は元サイトの権限に従います。X / Twitter と Telegram はログインが必要で、Telegram はディスカッションが有効な投稿に対応します。直接表示できない添付には正確な元コメントへのリンクを残します。
+公式コメント実装には Reddit、MRDS、myfans、Fansly、GalgameX、XVideos、Pornhub Shorties、PicACG、SpankBang、X / Twitter、Telegram が含まれます。閲覧範囲は元サイトの権限に従います。X / Twitter と Telegram はログインが必要で、Telegram はディスカッションが有効な投稿に対応します。直接表示できない添付には正確な元コメントへのリンクを残します。
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }
@@ -774,7 +774,7 @@ liveChatEvent(state, event) {
 - 元サイトの用途に合わせ、`images` は URL 文字列または `{url, thumbnail?}` を受け取ります。`url` は拡大表示用、`thumbnail` は一覧のサムネイルです。別サイズがない場合は同じ URL を使用します。大画像 URL で重複を除き、対応するサムネイルを保持します（最大100件）。両方に同じ HTTPS 検証を適用します。一覧と詳細の表紙も元サイトに合わせ、ファイル名の推測や会員制限の回避は行いません。画像オブジェクトにはアプリ 0.11.0 以降が必要です。
 - `metadataMagnets(id)` は最大500件の `{url, name, size?, date?, tags?: string[]}` を返します。有効な `magnet:?xt=urn:btih:...` のみ許可し、ハッシュで重複排除します。情報と磁力リンクは個別に読み込み・再試行し、切替や閉じる操作で旧要求を中止します。コピーと外部起動は利用者操作時のみ、JAV 検索には実際の品番を使います。
 
-`browseLayout: 'list'` または `'grid'` はサイト内、カテゴリ、絞り込み結果、検索の表示を指定します。小説はテキスト一覧、記事と投稿は専用の表示、音声フォルダは元の階層を維持します。ホームと分野ページは常にカードを使い、表紙がない場合は内容別のアイコンを表示します。
+`browseLayout: 'list'` または `'grid'` はサイト内、カテゴリ、絞り込み結果、検索の表示を指定します。小説はテキスト一覧、記事と投稿は専用の表示、音声フォルダは元の階層を維持します。ホームと分野ページではサイトごとに横一列に並べます。表紙がない場合、小説は文字の表紙、音声はコンパクトなカード、その他は種類別のアイコンを表示します。
 
 
 フォームの action、隠しフィールド、ページ送り、リダイレクトはサイトから取得し、固定のパス・フィールド・パラメータ一覧で制限しません。ネイティブ媒体ヘッダーは `requestHeaders: {'x-cdn-auth': {scope: 'playback-origin'}}` とし、拡張子によらず現在の再生元と同一オリジンの許可済みリソースだけに送ります。

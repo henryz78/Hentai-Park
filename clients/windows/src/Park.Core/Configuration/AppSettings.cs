@@ -36,7 +36,7 @@ public sealed class AppSettings
             [SettingsDomain.Appearance] =
             [
                 "themeMode", "seedColor", "useSystemAccent", "language", "refreshRate",
-                "gridColumns", "albumColumns", "albumCollapsed", "desktopScale",
+                "gridColumns", "previewColumns", "albumColumns", "albumCollapsed", "desktopScale",
                 "domainOrder", "homeCategories", "homeDimension", "homeMedia",
                 "homeSources", "homeSourceOrder", "homeExpandedDomains", "homeHiddenSources",
             ],
@@ -226,6 +226,18 @@ public sealed class AppSettings
 
     public bool AllowsGameReply(string source) => GetStringList("replyWithoutAsking").Contains(source, StringComparer.Ordinal);
 
+    public IReadOnlyList<string> GameReplyPermissions => GetStringList("replyWithoutAsking");
+
+    public void RevokeGameReply(string source)
+    {
+        lock (_lock)
+        {
+            var allowed = GetStringList("replyWithoutAsking");
+            if (allowed.RemoveAll(item => item == source) == 0) return;
+            SetNode("replyWithoutAsking", new JsonArray(allowed.Select(value => JsonValue.Create(value)).ToArray()));
+        }
+    }
+
     public void RememberGameReply(string source)
     {
         lock (_lock)
@@ -296,6 +308,16 @@ public sealed class AppSettings
     {
         get => Math.Clamp(GetInt32("gridColumns", 0), 0, 10);
         set => Set("gridColumns", Math.Clamp(value, 0, 10));
+    }
+
+    public int PreviewColumns
+    {
+        get
+        {
+            var count = GetInt32("previewColumns", 6);
+            return count is >= 2 and <= 8 ? count : 6;
+        }
+        set => Set("previewColumns", Math.Clamp(value, 2, 8));
     }
 
     public int AlbumColumns
@@ -770,7 +792,11 @@ public sealed class AppSettings
                 byCategory[category] is JsonValue value && value.TryGetValue<string>(out var source) ? source : "";
     }
 
-    public bool AskCategoryOnFavorite => GetBool("askCategoryOnFavorite", false);
+    public bool AskCategoryOnFavorite
+    {
+        get => GetBool("askCategoryOnFavorite", false);
+        set => Set("askCategoryOnFavorite", value);
+    }
 
     private bool GetBool(string key, bool fallback)
     {

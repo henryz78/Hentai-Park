@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {DatabaseSync} from 'node:sqlite';
-import {fetchBrowserResource} from '@hentai-park/browser-worker';
+import {NetworkBroker, type NetworkRequest, type NetworkResponse} from '@hentai-park/source-host';
+import type {PluginManifest} from '@hentai-park/source-contract';
 import {tagLocales,storeTagPack} from './tag-packs.js';
 import {TagPackRepository} from './tag-repository.js';
 import {languages} from '@hentai-park/domain-model';
@@ -40,15 +41,78 @@ function traditionalToSimplified(text:string):string{
   return out;
 }
 const fail=(code:string,statusCode=400)=>Object.assign(new Error(code),{code,statusCode,publicError:true,causeCategory:['NETWORK','RATE_LIMITED'].includes(code)?'network':'validation',retryable:['NETWORK','RATE_LIMITED'].includes(code)});
+const rpc = 'MkEWBc';
+const webUrl = 'https://translate.google.com/_/TranslateWebserverUi/data/batchexecute?rpcids=' + rpc;
+const bingPage = 'https://www.bing.com/translator';
+const bingUrl = 'https://www.bing.com/ttranslatev3';
+// The Bing form is larger than a translation. No cookie store or redirects.
+const replies = new NetworkBroker(
+  {domains:['translate.google.com','www.bing.com']} as PluginManifest,
+  fetch, undefined, undefined, undefined, 512000,
+);
+const forms = new NetworkBroker(
+  {domains:['www.bing.com']} as PluginManifest,
+  fetch, undefined, undefined, undefined, 1024*1024,
+);
+
+type BingForm = {ig:string; iid:string; key:string; token:string; expires:number; sequence:number};
+
+function parseBingForm(html:string):BingForm {
+  const ig = html.match(/\bIG\s*:\s*"([A-Fa-f0-9]{1,128})"/)?.[1];
+  const iid = html.match(/data-iid="(translator[\w.-]{1,100})"/)?.[1];
+  const fields = html.match(/params_AbusePreventionHelper\s*=\s*(\[[^\]]+\])/);
+  if (!ig || !iid || !fields) throw fail('PARSE',502);
+  try {
+    const [key,token,ttl] = JSON.parse(fields[1]);
+    if (!Number.isSafeInteger(key) || typeof token!=='string' || !token || token.length>4096) throw fail('PARSE',502);
+    const expires = Date.now() + (Number.isSafeInteger(ttl) ? Math.min(ttl,600000) : 300000);
+    return {ig,iid,key:String(key),token,expires,sequence:0};
+  } catch { throw fail('PARSE',502); }
+}
+
+function restoreLines(source:string, translated:string) {
+  if (!source.includes('\n')) return translated;
+  const parts = source.split(/(\r?\n)/);
+  const lines = translated.split(/\r?\n/).filter(line=>line.trim());
+  if (lines.length !== parts.filter(line=>line.trim()).length) return translated;
+  let next = 0;
+  return parts.map(part=>part.trim() ? lines[next++].trimEnd() : part).join('');
+}
+
+function parseGoogle(body:string):string {
+  const raw = body.replace(/^\uFEFF?\)\]\}'/, '').trim();
+  try {
+    // Each batchexecute frame can have a byte count on its own line.
+    for (const line of raw.split(/\r?\n/)) {
+      if (/^\s*\d*\s*$/.test(line)) continue;
+      const rows = JSON.parse(line);
+      if (!Array.isArray(rows)) throw fail('PARSE', 502);
+      const row = rows.find(item => item?.[0] === 'wrb.fr' && item[1] === rpc);
+      if (!row) continue;
+      const parts = JSON.parse(row[2])?.[1]?.[0]?.[0]?.[5];
+      if (!Array.isArray(parts)) throw fail('PARSE', 502);
+      return parts.map(part => {
+        if (!Array.isArray(part) || typeof part[0] !== 'string') throw fail('PARSE', 502);
+        return (part[2] === true ? ' ' : '') + part[0];
+      }).join('').trim();
+    }
+  } catch { throw fail('PARSE', 502); }
+  throw fail('PARSE', 502);
+}
+
 type TranslationWaiter={resolve:(text:string)=>void;reject:(error:unknown)=>void;cleanup:()=>void};
 type TranslationJob={key:string;text:string;locale:string;controller:AbortController;waiters:Set<TranslationWaiter>};
 export class ContentTranslator {
-  private active=0;private jobs:TranslationJob[]=[];private pending=new Map<string,TranslationJob>();private cache=new Map<string,{text:string;at:number}>();private rateLimitedUntil=0;
-  constructor(private readonly transfer:(url:string,domains:string[],options:{signal:AbortSignal})=>Promise<Response>=fetchBrowserResource){}
+  private active=0;private jobs:TranslationJob[]=[];private pending=new Map<string,TranslationJob>();private cache=new Map<string,{text:string;at:number}>();
+  private googleUntil=0;
+  private microsoftUntil=0;
+  private form?:BingForm;
+  private opening?:Promise<BingForm>;
+  constructor(private readonly transfer:(request:NetworkRequest)=>Promise<NetworkResponse> = request => (request.url===bingPage ? forms : replies).request(request)){}
   async translate(text:string,locale:string,signal?:AbortSignal):Promise<string>{
     if(!text||text.length>1000||!locales.includes(locale)||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text))throw fail('BAD_REQUEST');signal?.throwIfAborted();
     const key=JSON.stringify([text,locale]),cached=this.cache.get(key);if(cached&&cached.at>Date.now()-900000)return cached.text;
-    if(Date.now()<this.rateLimitedUntil)throw this.cooldownError();
+    if(Date.now()<Math.min(this.googleUntil,this.microsoftUntil))throw this.cooldownError();
     let job=this.pending.get(key);
     if(!job){if(this.jobs.length>=32)throw fail('RATE_LIMITED',429);job={key,text,locale,controller:new AbortController(),waiters:new Set()};this.pending.set(key,job);this.jobs.push(job);}
     const shared=job;
@@ -56,25 +120,102 @@ export class ContentTranslator {
       const abort=()=>{if(!shared.waiters.delete(waiter))return;waiter.cleanup();reject(fail('CANCELLED',499));if(!shared.waiters.size){shared.controller.abort();if(this.pending.get(key)===shared)this.pending.delete(key);const at=this.jobs.indexOf(shared);if(at>=0)this.jobs.splice(at,1);}};
       shared.waiters.add(waiter);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();this.pump();});
   }
-  private cooldownError(){return Object.assign(fail('RATE_LIMITED',429),{details:{reason:'TRANSLATION_COOLDOWN',retryAfterSeconds:Math.max(1,Math.ceil((this.rateLimitedUntil-Date.now())/1000))}});}
+  private cooldownError(){return Object.assign(fail('RATE_LIMITED',429),{details:{reason:'TRANSLATION_COOLDOWN',retryAfterSeconds:Math.max(1,Math.ceil((Math.min(this.googleUntil,this.microsoftUntil)-Date.now())/1000))}});}
   private finish(job:TranslationJob,text?:string,error?:unknown){if(this.pending.get(job.key)===job)this.pending.delete(job.key);for(const waiter of job.waiters){waiter.cleanup();error===undefined?waiter.resolve(text!):waiter.reject(error);}job.waiters.clear();}
-  private pump(){while(Date.now()>=this.rateLimitedUntil&&this.active<2&&this.jobs.length){const job=this.jobs.shift()!;if(!job.waiters.size)continue;this.active++;
+  private pump(){while(this.active<2&&this.jobs.length){const job=this.jobs.shift()!;if(!job.waiters.size)continue;this.active++;
     void this.load(job.text,job.locale,job.controller.signal).then(text=>{job.controller.signal.throwIfAborted();if(this.cache.size>=512)this.cache.delete(this.cache.keys().next().value!);this.cache.set(job.key,{text,at:Date.now()});this.finish(job,text);}).catch(error=>{
-      if((error as {details?:{upstreamStatus?:number}})?.details?.upstreamStatus===429){this.rateLimitedUntil=Date.now()+30000;for(const queued of this.jobs.splice(0))this.finish(queued,undefined,this.cooldownError());}
       this.finish(job,undefined,error);
     }).finally(()=>{this.active--;this.pump();});}}
-  private async load(text:string,locale:string,signal?:AbortSignal){
-    const tl = targetCode(locale);
-    const target=new URL('https://translate.googleapis.com/translate_a/t');for(const [key,value]of Object.entries({client:'gtx',sl:'auto',tl,dt:'t',q:text}))target.searchParams.set(key,value);
-    const response=await this.transfer(target.href,['translate.googleapis.com'],{signal:AbortSignal.any([AbortSignal.timeout(12000),...(signal?[signal]:[])])});if(!response.ok){await response.body?.cancel();throw Object.assign(fail(response.status===429?'RATE_LIMITED':'NETWORK',response.status===429?429:502),{details:{upstreamStatus:response.status,reason:response.status===429?'UPSTREAM_RATE_LIMITED':'UPSTREAM_HTTP'}});}
-    const reader=response.body?.getReader(),chunks:Uint8Array[]=[];let size=0;try{if(reader)for(;;){const result=await reader.read();if(result.done)break;size+=result.value.length;if(size>512000)throw fail('PARSE',502);chunks.push(result.value);}}finally{await reader?.cancel().catch(()=>{});}
-    let data:unknown;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw fail('PARSE',502);}if(!Array.isArray(data)||!Array.isArray(data[0]))throw fail('PARSE',502);
-    const rows = data[0];
-    let translated = (typeof rows[0] === 'string' ? rows[0] :
-      rows.map(part => Array.isArray(part) && typeof part[0] === 'string' ? part[0] : '').join('')).trim();
-    if (!translated) throw fail('PARSE', 502);
-    if (tl === 'zh-CN' || locale === 'zh-Hans') translated = traditionalToSimplified(translated);
-    return translated;
+  private limit(provider:'googleUntil'|'microsoftUntil', response:NetworkResponse) {
+    const header=response.headers?.['retry-after']?.trim();
+    const wait=header && /^\d+$/.test(header) ? Math.min(86400,Math.max(30,Number(header))) : 30;
+    this[provider]=Math.max(this[provider],Date.now()+wait*1000);
+  }
+
+  private checkMicrosoft(response:NetworkResponse) {
+    if(response.status===429) {
+      this.limit('microsoftUntil',response);
+      throw fail('RATE_LIMITED',429);
+    }
+    if(response.status<200 || response.status>=300) throw fail('NETWORK',502);
+  }
+
+  private async bingForm() {
+    if(this.form && this.form.expires>Date.now()) return this.form;
+    // A shared GET carries no source text. Each caller checks cancellation
+    // independently before sending its own translation.
+    this.opening ??= this.transfer({
+      url:bingPage, method:'GET', followRedirects:false, signal:AbortSignal.timeout(6000),
+    }).then(response=>{
+      this.checkMicrosoft(response);
+      this.form=parseBingForm(response.body);
+      return this.form;
+    }).finally(()=>{this.opening=undefined;});
+    return this.opening;
+  }
+
+  private async microsoft(text:string,locale:string,signal:AbortSignal) {
+    signal.throwIfAborted();
+    if(Date.now()<this.microsoftUntil) throw fail('RATE_LIMITED',429);
+    const deadline=AbortSignal.any([signal,AbortSignal.timeout(12000)]);
+    const form=await this.bingForm();
+    deadline.throwIfAborted();
+    if(Date.now()<this.microsoftUntil) throw fail('RATE_LIMITED',429);
+    const query=new URLSearchParams({isVertical:'1',IG:form.ig,IID:form.iid+'.'+(++form.sequence)});
+    const body=new URLSearchParams({fromLang:'auto-detect',to:locale,text,key:form.key,token:form.token});
+    const response=await this.transfer({
+      url:bingUrl+'?'+query,method:'POST',followRedirects:false,signal:deadline,
+      headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:'https://www.bing.com',Referer:bingPage},
+      body:body.toString(),
+    });
+    if([400,401,403].includes(response.status) && this.form===form) this.form=undefined;
+    this.checkMicrosoft(response);
+    let data;
+    try {data=JSON.parse(response.body);} catch {throw fail('PARSE',502);}
+    if(data?.statusCode===429) {
+      this.limit('microsoftUntil',response);
+      throw fail('RATE_LIMITED',429);
+    }
+    const translation=data?.[0]?.translations?.[0];
+    if(translation?.to!==locale || typeof translation.text!=='string' || !translation.text.trim()) {
+      if(this.form===form) this.form=undefined;
+      throw fail('PARSE',502);
+    }
+    return restoreLines(text,translation.text.trim());
+  }
+
+  private async load(text:string, locale:string, signal:AbortSignal) {
+    if(Date.now()<Math.min(this.googleUntil,this.microsoftUntil)) throw this.cooldownError();
+    const tl=targetCode(locale);
+    let translated:string|undefined;
+    if(Date.now()>=this.googleUntil) {
+      const primary=AbortSignal.any([signal,AbortSignal.timeout(8000)]);
+      const args=JSON.stringify([[text,'auto',tl,true],[null]]);
+      const batch=JSON.stringify([[[rpc,args,null,'generic']]]);
+      let response:NetworkResponse|undefined;
+      try {
+        response=await this.transfer({
+          url:webUrl,method:'POST',followRedirects:false,signal:primary,
+          headers:{'Content-Type':'application/x-www-form-urlencoded'},
+          body:new URLSearchParams({'f.req':batch}).toString(),
+        });
+      } catch(error) {
+        signal.throwIfAborted();
+        const err=error as {code?:string;details?:{reason?:string}};
+        if(!primary.aborted && err?.details?.reason!=='DNS' &&
+          !['ECONNRESET','ECONNREFUSED','ETIMEDOUT','ENETUNREACH','EHOSTUNREACH','TIMEOUT'].includes(err?.code??'')) throw error;
+      }
+      if(response) {
+        if(response.status===429) this.limit('googleUntil',response);
+        else if(response.status>=200 && response.status<300) translated=parseGoogle(response.body);
+        else if(![404,405,408,410,500,502,503,504].includes(response.status)) {
+          throw Object.assign(fail('NETWORK',502),{details:{upstreamStatus:response.status,reason:'UPSTREAM_HTTP'}});
+        }
+      }
+    }
+    translated ??= await this.microsoft(text,locale,signal);
+    if(!translated) throw fail('PARSE',502);
+    return tl==='zh-CN' ? traditionalToSimplified(translated) : translated;
   }
 }
 export function registerTranslationRoutes(router:FastifyInstance,db:DatabaseSync,signal:(request:FastifyRequest)=>AbortSignal|undefined){

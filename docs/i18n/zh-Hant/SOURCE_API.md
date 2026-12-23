@@ -701,7 +701,7 @@ node tools/publish_sources.mjs --commit '<SHA>' --channel metadata --output '<�
 
 實作 `comments` 後，執行階段自動匯出 `capabilities.comments`；`resolveContentLink` 與 `searchLink` 分別匯出同名能力。僅宣告已驗證的讀取能力。留言介面不包含發表、提交回覆、按讚或檢舉操作。
 
-官方留言實作包括 Reddit、myfans、Fansly、GalgameX、XVideos、Pornhub Shorties、嗶咔（PicACG）、SpankBang、X / Twitter 和 Telegram；可讀範圍仍由原站權限決定。X / Twitter 和 Telegram 需要登入，Telegram 僅支援開放討論的貼文；無法直接顯示的附件保留準確的原留言連結。
+官方留言實作包括 Reddit、每日大賽、myfans、Fansly、GalgameX、XVideos、Pornhub Shorties、嗶咔（PicACG）、SpankBang、X / Twitter 和 Telegram；可讀範圍仍由原站權限決定。X / Twitter 和 Telegram 需要登入，Telegram 僅支援開放討論的貼文；無法直接顯示的附件保留準確的原留言連結。
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }
@@ -763,7 +763,7 @@ liveChatEvent(state, event) {
 - 預覽圖依來源站點用途區分：`images` 接受單一網址字串或 `{url, thumbnail?}`，`url` 是點開後的大圖，`thumbnail` 是預覽區使用的來源縮圖；只有一個網址時兩處共用。依大圖 URL 去重並保留對應縮圖，最多 100 項；兩種網址均執行相同 HTTPS 驗證。列表封面使用來源列表圖，詳情封面使用來源詳情大圖，不猜測檔名或繞過會員權限。圖片物件格式需要應用程式 0.11.0 或更新版本。
 - `metadataMagnets(id)` 回傳最多 500 條 `{url, name, size?, date?, tags?: string[]}`，僅接受有效 `magnet:?xt=urn:btih:...`，依內容雜湊去重。資料與磁鏈分別載入和重試；切換或關閉取消舊請求。只依使用者操作複製或開啟外部應用程式；JAV 搜尋使用真實番號。
 
-`browseLayout: 'list'` 或 `'grid'` 控制站內瀏覽、分類、篩選結果與搜尋。小說預設使用文字列表，文章與社群保留各自內容流，音聲目錄保留真實層級。首頁和領域頁一律使用卡片；缺少封面時使用內容圖示。
+`browseLayout: 'list'` 或 `'grid'` 控制站內瀏覽、分類、篩選結果與搜尋。小說預設使用文字列表，文章與社群保留各自內容流，音聲目錄保留真實層級。首頁和領域頁每站一列，橫向瀏覽。缺少封面時，小說顯示文字書封，音聲顯示精簡資訊卡，其他作品顯示內容圖示。
 
 
 表單 action、隱藏欄位、分頁與重新導向直接依原站解析，不維護路徑、欄位或參數白名單。原生媒體標頭使用 `requestHeaders: {'x-cdn-auth': {scope: 'playback-origin'}}`，不按副檔名限制，僅傳送至目前播放來源已授權的同源資源。

@@ -21,11 +21,11 @@ const field = { flexDirection: 'column' as const, alignItems: 'stretch', gap: 8,
 export function TavernConnectionEditor({
   settings,
   disabled = false,
-  onSelect,
+  onSelect = () => {},
 }: {
-  settings: { temperature: number; maxTokens: number; contextTokens: number };
+  settings?: { temperature: number; maxTokens: number; contextTokens: number };
   disabled?: boolean;
-  onSelect: (value: TavernConnection | undefined) => void;
+  onSelect?: (value: TavernConnection | undefined) => void;
 }) {
   const [items, setItems] = useState<TavernConnection[]>([]);
   const [selected, setSelected] = useState<TavernConnection>();
@@ -116,7 +116,12 @@ export function TavernConnectionEditor({
           systemPrompt,
           apiKey,
           clearKey,
-          ...settings,
+          // Editing a connection outside a chat must preserve its generation parameters.
+          ...(settings ?? {
+            temperature: selected?.temperature ?? 0.8,
+            maxTokens: selected?.maxTokens ?? 1024,
+            contextTokens: selected?.contextTokens ?? 32768,
+          }),
         }),
       });
       await load();

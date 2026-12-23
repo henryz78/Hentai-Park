@@ -3,7 +3,7 @@ import type {SourceCatalog} from './catalog.js';
 import {contentError,contentObject,contentText} from './content-model.js';
 import type {MediaProxy} from './media.js';
 type Row=Record<string,unknown>;
-export interface ContentRouteOptions {sessionId:(request:FastifyRequest)=>string;signal?:(request:FastifyRequest)=>AbortSignal|undefined;media?:MediaProxy;isBlocked?:(row:Record<string,unknown>)=>boolean;allowLoopbackAi?:boolean;}
+export interface ContentRouteOptions {visible?:(rows:Row[])=>Row[];sessionId:(request:FastifyRequest)=>string;signal?:(request:FastifyRequest)=>AbortSignal|undefined;media?:MediaProxy;isBlocked?:(row:Record<string,unknown>)=>boolean;allowLoopbackAi?:boolean;}
 /** Registers authenticated product operations; global instance session/CSRF hooks remain authoritative. */
 export function registerContentRoutes(app:FastifyInstance,catalog:SourceCatalog,options:ContentRouteOptions){
  const p=(request:FastifyRequest)=>contentObject(request.params),q=(request:FastifyRequest)=>contentObject(request.query??{}),s=(request:FastifyRequest)=>options.signal?.(request);
@@ -20,7 +20,10 @@ export function registerContentRoutes(app:FastifyInstance,catalog:SourceCatalog,
  app.get('/api/v1/works/:source/:workId/content',async request=>({...catalog.contentDetails(source(request),id(request),options.sessionId(request)),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/navigation/:chapterId',async request=>({...catalog.readingNavigation(source(request),id(request),contentText(p(request).chapterId,512),q(request).cursor===undefined?undefined:contentText(q(request).cursor,16)),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/comments',async request=>({...await catalog.comments(source(request),id(request),params(request),options.sessionId(request),s(request)),requestId:request.id}));
- app.get('/api/v1/works/:source/:workId/related',async request=>({...await catalog.related(source(request),id(request),params(request),options.sessionId(request),s(request)),requestId:request.id}));
+ app.get('/api/v1/works/:source/:workId/related', async request => {
+   const result = await catalog.related(source(request), id(request), params(request), options.sessionId(request), s(request));
+   return {...result, items: options.visible?.(result.items) ?? result.items, requestId: request.id};
+ });
  app.get('/api/v1/works/:source/:workId/thumbnails',async request=>({...await catalog.thumbnails(source(request),id(request),page(q(request).page),options.sessionId(request),s(request)),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/magnets',async request=>({...await catalog.magnets(source(request),id(request),s(request)),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/interaction',async request=>({...await catalog.interact(source(request),id(request),{},s(request)),requestId:request.id}));

@@ -11,6 +11,7 @@ import { t } from '../i18n.js';
 import { TranslatedTag } from '../language-tools.js';
 import { useBackDismissable, useSharedSelector } from '../native.js';
 import { PreferenceSettingsContext } from '../preferences.js';
+import { BookJacket, workAuthors } from './book-jacket.js';
 import { DiscoveryTitle } from '../discovery-translation.js';
 import { HistoryCardActions } from './history-card-actions.js';
 
@@ -70,14 +71,14 @@ export const WorkCard = memo(function WorkCard({
 
   const frameAspect = layout === 'list' ? workCoverAspect(work) : coverAspect ?? workCoverAspect(work);
   const actionHref = openHref ?? href;
-  const authorText = Array.isArray(work.authors)
-    ? work.authors
-        .map((a) => (typeof a === 'string' ? a : a?.name ?? a?.label ?? ''))
-        .filter(Boolean)
-        .join(' · ')
-    : '';
+  const blur = useSharedSelector((state) => state.coverBlur);
+  const book = layout === 'grid' && work.mediaKind === 'novel' && !work.coverAuthorization && !work.coverBlurred && !blur;
+  const audio = layout === 'grid' && work.mediaKind === 'voice' && !work.coverAuthorization;
+  const authorText = workAuthors(work);
+  const extended = work.mediaKind === 'game' || work.mediaKind === 'voice' || work.mediaKind === 'novel';
+  const sourceLabel = prefs.badgeSource !== false ? sourceNames[work.source] ?? work.source : '';
   const subtitleLine = [
-    prefs.badgeSource !== false ? sourceNames[work.source] ?? work.source : '',
+    sourceLabel,
     authorText || work.subtitle || work.workCode || '',
   ]
     .filter(Boolean)
@@ -109,6 +110,8 @@ export const WorkCard = memo(function WorkCard({
         'work-card browse-cover-card media-' +
         work.mediaKind +
         (compact ? ' compact-work-card' : '') +
+        (book ? ' with-jacket' : '') +
+        (audio ? ' audio-summary' : '') +
         (!work.coverAuthorization ? ' without-cover' : '')
       }
       onContextMenu={(e) => {
@@ -128,7 +131,7 @@ export const WorkCard = memo(function WorkCard({
       ) : null}
 
       <div
-        style={{ aspectRatio: String(Number(frameAspect.toFixed(4))) }}
+        style={book ? undefined : { aspectRatio: String(Number(frameAspect.toFixed(4))) }}
         className={
           'browse-cover-frame cover ' +
           (!work.coverAuthorization ? 'cover-empty' : '') +
@@ -144,6 +147,8 @@ export const WorkCard = memo(function WorkCard({
             scope={cacheScope}
             allowUnblur
           />
+        ) : book ? (
+          <BookJacket work={work} />
         ) : (
           <MediaPlaceholderIcon mediaKind={work.mediaKind} category={work.category} />
         )}
@@ -151,6 +156,7 @@ export const WorkCard = memo(function WorkCard({
           href={actionHref}
           className="browse-cover-link"
           aria-label={t('打开作品 ') + work.title}
+          title={book ? work.title : undefined}
           onClick={(event) => navigateClick(event, navigate, actionHref)}
         >
           {hasTopBadges ? (
@@ -169,7 +175,7 @@ export const WorkCard = memo(function WorkCard({
               {hasDownloaded && !hasUnread ? <span className="browse-badge">{t('已下载')}</span> : null}
             </div>
           ) : null}
-          {!isLive ? (
+          {!isLive && !book ? (
             <div className="browse-cover-bottom-scrim">
               <span>{t(work.capabilities.metadataOnly ? '资料' : mediaLabels[work.mediaKind] ?? work.mediaKind)}</span>
               {scrimMeta ? <span>{scrimMeta}</span> : null}
@@ -198,17 +204,31 @@ export const WorkCard = memo(function WorkCard({
       </div>
 
       <div className="browse-card-body work-meta">
-        <h3 className="browse-card-title">
-          <a title={work.title} href={actionHref} onClick={(event) => navigateClick(event, navigate, actionHref)}>
-            <DiscoveryTitle text={work.title} />
-          </a>
-        </h3>
-        {subtitleLine ? (
+        {!book && (
+          <h3 className="browse-card-title">
+            <a title={work.title} href={actionHref} onClick={(event) => navigateClick(event, navigate, actionHref)}>
+              <DiscoveryTitle text={work.title} />
+            </a>
+          </h3>
+        )}
+        {!book && subtitleLine ? (
           <p className="browse-card-subtitle">
-            <span className="desktop-card-meta">{subtitleLine}</span>
-            {layout === 'grid' && work.subtitle ? <span className="mobile-browse-only">{work.subtitle}</span> : null}
+            {extended && authorText ? (
+              <>
+                <span className="work-author" title={authorText}>{authorText}</span>
+                {sourceLabel && <span className="card-source"> · {sourceLabel}</span>}
+              </>
+            ) : (
+              <>
+                <span className="desktop-card-meta">{subtitleLine}</span>
+                {layout === 'grid' && work.subtitle ? <span className="mobile-browse-only">{work.subtitle}</span> : null}
+              </>
+            )}
           </p>
         ) : null}
+        {audio && scrimMeta ? <span className="audio-info">{scrimMeta}</span> : null}
+        {book && sourceLabel ? <p className="card-source browse-card-subtitle">{sourceLabel}</p> : null}
+        {book && scrimMeta ? <p className="browse-card-subtitle">{scrimMeta}</p> : null}
         {work.summary?.trim() ? <p className="work-excerpt">{work.summary}</p> : null}
         {categories.length ? (
           <div className="collection-tags" role="group" aria-label={t('分类')}>

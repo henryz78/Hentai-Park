@@ -24,11 +24,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="../../../../assets/book-art/drawable-nodpi/*.png" Link="BookArt/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Branding/app.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../../../assets/branding/app_icon.png" Link="Branding/app_icon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="..\..\..\..\LICENSE" LogicalName="Park.Licenses.LICENSE" />
     <EmbeddedResource Include="..\..\..\..\docs\licenses\*.txt" LogicalName="Park.Licenses.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="..\..\..\..\assets\search\TSCharacters.txt" LogicalName="Park.Search.TSCharacters.txt" />
     <ProjectReference Include="..\Park.Core\Park.Core.csproj" />
     <ProjectReference Include="..\Park.Library\Park.Library.csproj" />
     <ProjectReference Include="..\Park.Engine\Park.Engine.csproj" />

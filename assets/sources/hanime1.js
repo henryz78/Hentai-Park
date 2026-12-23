@@ -48,7 +48,7 @@ Park.register({
   },
   key: 'hanime1',
   name: 'Hanime1',
-  version: '0.0.13', minAppVersion: '0.13.6',
+  version: '0.0.14', minAppVersion: '0.13.6',
   type: 'video',
   category: 'anime',
   color: '#E5355F',
@@ -128,34 +128,64 @@ Park.register({
     return Park.html.parse(res.body);
   },
 
-  parseCards(doc) {
-    const items = [];
-    const seen = new Set();
-    for (const a of doc.querySelectorAll('a[href*="watch?v="]')) {
-      const m = /watch\?v=(\d+)/.exec(a.getAttribute('href') || '');
-      if (!m || seen.has(m[1])) continue;
-      const titleEl = a.querySelector('.home-rows-videos-title, .card-mobile-title, .title');
-      const img = a.querySelector('img');
-      const title = Park.html.text(titleEl) || (img && (img.getAttribute('alt') || img.getAttribute('title'))) || '';
-      if (!title || !img) continue;
-      seen.add(m[1]);
-      const src = img.getAttribute('src') || img.getAttribute('data-src') || '';
-      const duration = Park.html.text(a.querySelector('.card-mobile-duration, .duration'));
-      const portrait = /\/image\/cover\//.test(src);
-      items.push({
-        id: m[1],
-        title,
-        cover: src,
-        coverAspect: portrait ? 268 / 394 : 16 / 9,
-        duration: /^\d+:\d+/.test(duration) ? duration.match(/^[\d:]+/)[0] : '',
-      });
+  watchId(href) {
+    try {
+      const url = new URL(href, this.BASE);
+      const id = url.searchParams.get('v');
+      return !url.username && !url.password && url.origin === this.BASE && url.pathname === '/watch' && /^\d{1,8}$/.test(id) ? id : '';
+    } catch (_) { return ''; }
+  },
+
+  parseCards(doc, playlist = false) {
+    const items = [], seen = new Set(), titles = new Map();
+    if (playlist) {
+      for (const link of doc.querySelectorAll('a[href*="watch?"]')) {
+        const id = this.watchId(link.getAttribute('href'));
+        if (id && !link.querySelector('img') && Park.html.text(link)) titles.set(id, Park.html.text(link));
+      }
+    }
+    const selector = 'div[class^="horizontal-card"], div[class^="video-item-container"], .playlist-hover-wrap[data-href], a[href*="watch?"]';
+    for (const card of doc.querySelectorAll(selector)) {
+      const href = card.getAttribute('data-href') || card.getAttribute('href') ||
+        card.querySelector('a[href*="watch?"]')?.getAttribute('href');
+      const id = this.watchId(href);
+      if (!id || seen.has(id)) continue;
+      const img = card.querySelector('img.main-thumb, img[class^="main-thumb"]') || card.querySelector('img');
+      if (!img) continue;
+      let cover = '';
+      for (const attr of ['data-src', 'data-original', 'src']) {
+        const raw = img.getAttribute(attr)?.trim();
+        if (!raw) continue;
+        try {
+          const url = new URL(raw, this.BASE);
+          if (Park.url.parse(url.href, this.BASE, [url.hostname])) { cover = url.href; break; }
+        } catch (_) { /* Try the next image attribute. */ }
+      }
+      const container = card.closest('.home-rows-videos-div, .video-card-inner, .card-mobile-panel') || card;
+      const titleSelector = '.home-rows-videos-title, .card-mobile-title, h4.video-title, .title';
+      const title = titles.get(id) || Park.html.text(card.querySelector(titleSelector) || container.querySelector(titleSelector)) ||
+        card.getAttribute('title') || img.getAttribute('alt') || img.getAttribute('title') || (playlist ? '#' + id : '');
+      if (!cover || !title.trim()) continue;
+      const duration = Park.html.text(container.querySelector('.card-mobile-duration, .duration, div[class^="duration"]'));
+      const portrait = /\/image\/cover\//.test(cover) || !!card.closest('.home-rows-videos-wrapper');
+      seen.add(id);
+      items.push({id, title: title.trim(), cover, coverAspect: portrait ? 268 / 394 : 16 / 9,
+        duration: /(?:\d+:)?\d{1,2}:\d{2}/.exec(duration)?.[0] || ''});
     }
     return items;
   },
 
   maxPage(doc) {
     let max = 0;
-    for (const a of doc.querySelectorAll('a.page-link')) {
+    const skipInput = doc.querySelector('input#skip-page-input');
+    if (skipInput) {
+      const oninput = skipInput.getAttribute('oninput') || '';
+      const m = /validateNumberInput\s*\(\s*this\s*,\s*\d+\s*,\s*(\d+)\s*\)/.exec(oninput);
+      if (m) max = Math.max(max, Number(m[1]));
+      const maxAttr = Number(skipInput.getAttribute('max'));
+      if (Number.isInteger(maxAttr) && maxAttr > 0) max = Math.max(max, maxAttr);
+    }
+    for (const a of doc.querySelectorAll('a.page-link, ul.pagination a[href]')) {
       const m = /[?&]page=(\d+)/.exec(a.getAttribute('href') || '');
       if (m) max = Math.max(max, Number(m[1]));
     }
@@ -203,20 +233,34 @@ Park.register({
     } catch (_) { return null; }
   },
 
-  parseSources(doc) {
+  parseSources(doc, download = false) {
     const found = new Map();
-    const add = (quality, value) => {
+    const add = (value, label = '') => {
       const url = this.mediaUrl(value);
-      if (url && Number.isInteger(quality) && quality >= 144 && quality <= 4320 && !found.has(quality)) found.set(quality, url);
+      if (!url) return;
+      const named = /(?:^|\D)(\d{3,4})\s*p?(?:$|\s)/i.exec(label);
+      const path = /[-_](\d{3,4})p\.mp4$/i.exec(new URL(url).pathname);
+      const q = /\b4k\b/i.test(label) ? 2160 : Number(named?.[1] || path?.[1]);
+      const quality = q >= 144 && q <= 4320 ? q : 0;
+      if (!found.has(quality)) found.set(quality, url);
     };
-    for (const s of doc.querySelectorAll('video source[src]')) {
-      const q = Number(s.getAttribute('size')) || Number((/-(\d{3,4})p\.mp4/.exec(s.getAttribute('src')) || [])[1]);
-      add(q, s.getAttribute('src'));
+    const player = doc.querySelector('#player-div-wrapper');
+    const root = player || doc;
+    for (const node of root.querySelectorAll('video source[src], video[src]')) {
+      add(node.getAttribute('src'), node.getAttribute('size') || node.getAttribute('label'));
     }
-    for (const a of doc.querySelectorAll('[data-url*=".mp4"], a[href*=".mp4"]')) {
-      const url = a.getAttribute('data-url') || a.getAttribute('href');
-      const m = /-(\d{3,4})p\.mp4/.exec(url);
-      if (m) add(Number(m[1]), url);
+    if (player || download || !found.size) {
+      for (const link of (download ? doc : root).querySelectorAll('[data-url*=".mp4"], a[href*=".mp4"]')) {
+        const url = link.getAttribute('data-url') || link.getAttribute('href');
+        if (!player && !/[-_]\d{3,4}p\.mp4(?:[?#]|$)/i.test(url) && !(download && link.hasAttribute('data-quality'))) continue;
+        add(url, link.getAttribute('size') || link.getAttribute('data-quality') || Park.html.text(link));
+      }
+    }
+    if (player && !found.size) {
+      for (const script of player.querySelectorAll('script')) {
+        const match = /\b(?:const|let|var)\s+source\s*=\s*['"](https:\/\/[^'"\s]+\.mp4(?:\?[^'"\s]*)?)['"]/i.exec(script.textContent || '');
+        if (match) add(match[1]);
+      }
     }
     return [...found.entries()].sort((a, b) => b[0] - a[0]).map(([quality, url]) => ({ quality, url }));
   },
@@ -277,27 +321,10 @@ Park.register({
       if (!tags.some((t) => t.name === name)) tags.push({ name, keyword: '', filters: { tags: [tag], genre: '全部' } });
     }
     const artist = Park.html.text(doc.querySelector('#video-artist-name'));
-    // Each playlist entry is a thumbnail link plus a separate text link with the same href.
-    const series = [];
-    const seriesTitles = {};
-    const playlist = [...doc.querySelectorAll('#playlist-scroll a[href*="watch?v="]')];
-    for (const a of playlist) {
-      const m = /watch\?v=(\d+)/.exec(a.getAttribute('href'));
-      if (m && !a.querySelector('img') && Park.html.text(a)) seriesTitles[m[1]] = Park.html.text(a);
-    }
-    for (const a of playlist) {
-      const m = /watch\?v=(\d+)/.exec(a.getAttribute('href'));
-      const img = a.querySelector('img');
-      if (!m || !img || series.some((s) => s.id === m[1])) continue;
-      series.push({
-        id: m[1],
-        title: seriesTitles[m[1]] || img.getAttribute('alt') || `#${m[1]}`,
-        cover: img.getAttribute('src') || '',
-        coverAspect: 16 / 9,
-        duration: (Park.html.text(a.querySelector('.duration')).match(/^[\d:]+/) || [''])[0],
-      });
-    }
-    const related = this.parseCards(doc).filter((it) => it.id !== String(id) && !series.some((s) => s.id === it.id));
+    const playlist = doc.querySelector('#playlist-scroll');
+    const series = playlist ? this.parseCards(playlist, true) : [];
+    const relatedRoot = doc.querySelector('#related-tabcontent') || doc;
+    const related = this.parseCards(relatedRoot).filter((it) => it.id !== String(id) && !series.some((s) => s.id === it.id));
     const video = doc.querySelector('video');
     const sources = this.parseSources(doc);
     return {
@@ -326,12 +353,13 @@ Park.register({
       this.getDoc('/download', { v: id }).catch(() => null),
     ]);
     const merged = new Map();
-    for (const s of this.parseSources(watch).concat(download ? this.parseSources(download) : [])) {
+    for (const s of this.parseSources(watch).concat(download ? this.parseSources(download, true) : [])) {
       if (!merged.has(s.quality)) merged.set(s.quality, s.url);
     }
+    if (merged.size > 1) merged.delete(0);
     const list = [...merged.entries()]
       .sort((a, b) => b[0] - a[0])
-      .map(([quality, url]) => ({ quality, label: `${quality}P`, url, headers: { Referer: `${this.BASE}/` } }));
+      .map(([quality, url]) => ({ quality, label: quality ? `${quality}P` : '原画', url, headers: { Referer: `${this.BASE}/` } }));
     if (!list.length) throw Park.error('NOT_FOUND', '没有找到可用的视频源（可能需要登录）');
     const preferred = Number(this.config.quality) || 1080;
     const best = list.find((s) => s.quality <= preferred) || list[list.length - 1];

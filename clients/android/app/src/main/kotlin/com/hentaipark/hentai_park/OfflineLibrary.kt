@@ -438,6 +438,9 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 }
             } }
             fun keyOf(row: LibraryWork) = row.source to row.workId
+            val activeFavoriteFilters = if (tab == 1) prefs.activeFavoriteFilters() else emptyList()
+            val filtered = filters.active || activeFavoriteFilters.isNotEmpty()
+            var clearingFilters by remember { mutableStateOf(false) }
             fun toggleSelection(row: LibraryWork) {
                 val key = keyOf(row)
                 selectedWorks = if (key in selectedWorks) selectedWorks - key else selectedWorks + key
@@ -592,7 +595,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                     ).show()
                 }
                 @Composable
-                fun DiscoveryToolbar() {
+                fun DiscoveryToolbar(tabs: (@Composable () -> Unit)? = null) {
                     HomeBar(
                         prefs = prefs,
                         onHome = { homeDomain = "" },
@@ -607,16 +610,31 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                         showBlocked = shelves.showBlocked,
                         onToggleBlocked = toggleBlocked,
                         onTavern = { tavern = true },
+                        tabs = tabs,
                     )
                 }
                 @Composable
-                fun DiscoveryCategories() {
+                fun DiscoveryCategories(inline: Boolean = false) {
                     DomainLinks(
                         prefs = prefs,
                         current = homeDomain,
                         openScope = { homeScopeSheet = true },
                         openAllSites = openAllSites,
+                        inline = inline,
                     ) { homeDomain = it }
+                }
+                val shortLandscape = configuration.screenHeightDp < 520 &&
+                    configuration.screenWidthDp >= 600 * configuration.fontScale.coerceIn(1f, 1.5f)
+                @Composable
+                fun PhoneDiscoveryHeader() {
+                    if (shortLandscape) {
+                        DiscoveryToolbar { DiscoveryCategories(inline = true) }
+                        HorizontalDivider(Modifier.padding(horizontal = ParkGap.page),
+                            color = MaterialTheme.colorScheme.outlineVariant)
+                    } else {
+                        DiscoveryToolbar()
+                        DiscoveryCategories()
+                    }
                 }
                 val recentPositions by produceState<Result<WorkCardProgress>?>(null,tab,retry,undoRevision,prefs.dataSaver,tabRows,isGrid,phoneLibrary) {
                     if (tab == 0 && !prefs.dataSaver || tab == 1 && phoneLibrary && isGrid) value = try { Result.success(withContext(Dispatchers.IO) {
@@ -673,12 +691,14 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                     }
                 }
                 val phoneHome = tab==0 && configuration.smallestScreenWidthDp < 600
-                if (tab == 0 && homeDomain.isNotEmpty() && homeDomain in prefs.homeDomains) {
-                    domainStates.SaveableStateProvider(homeDomain) {
+                // The outgoing LazyColumn may still measure after navigation changes homeDomain.
+                val domain = homeDomain
+                val domainList = homeLists[domain]
+                if (tab == 0 && domain.isNotEmpty() && domainList != null) {
+                    domainStates.SaveableStateProvider(domain) {
                         Column(Modifier.fillMaxSize()) {
                             if (phoneHome) {
-                                DiscoveryToolbar()
-                                DiscoveryCategories()
+                                PhoneDiscoveryHeader()
                                 ActiveScopeBar(
                                     prefs = prefs,
                                     current = homeDomain,
@@ -687,7 +707,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                             }
                             PullToRefreshBox(isRefreshing=refreshing,onRefresh={ refresh() }) {
                                 LazyColumn(
-                                    state = homeLists.getValue(homeDomain),
+                                    state = domainList,
                                     contentPadding = PaddingValues(bottom = 16.dp),
                                 ) {
                                     if (!phoneHome) {
@@ -706,7 +726,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                         }
                                     }
                                     recentHistory()
-                                    homeShelves(shelves,store,prefs,homeDomain,chapterId==null,shelfProgress,{ retry++ },{homeDomain=it},::openShelf) { openDiscovery() }
+                                    homeShelves(shelves,store,prefs,domain,chapterId==null,shelfProgress,{ retry++ },{homeDomain=it},::openShelf,domainList) { openDiscovery() }
                                 }
                             }
                         }
@@ -714,11 +734,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                     return@RootNavigation
                 }
                 val palette=MaterialTheme.colorScheme
-                val libraryGrid = tab in 1..2 && isGrid && (tab != 1 || remember(entries, siteByKey) {
-                    entries.none { row ->
-                        row.media == "novel" || row.contentDomain == "novel" || siteByKey[row.source]?.optString("type") == "novel"
-                    }
-                })
+                val libraryGrid = tab in 1..2 && isGrid
                 val libraryColumns = if (libraryGrid) columns else 1
                 val queueActions = tab == 2 && (tabRows.isNotEmpty() || gameTasks.isNotEmpty())
                 // 筛选与状态提示共用一行，录制、异常下载和游戏任务单列，不计入普通作品序号。
@@ -786,24 +802,6 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                             }
                         }
                         3 -> {
-                            item {
-                                var failed by remember { mutableStateOf(false) }
-                                var saving by remember { mutableStateOf(false) }
-                                Column(Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = ParkGap.page).padding(top = ParkGap.m)) {
-                                    SettingsGroup {
-                                        SettingsSwitch(prefs.tr("无痕模式"), prefs.incognito, !saving,
-                                            prefs.tr("暂停记录历史、阅读进度与已读状态"), R.drawable.visibility_off) { enabled ->
-                                            saving = true
-                                            scope.launch {
-                                                try { prefs.setPrivateMode(enabled); failed = false }
-                                                catch (_: StorageException) { failed = true }
-                                                finally { saving = false }
-                                            }
-                                        }
-                                    }
-                                    if (failed) Text(prefs.tr("保存失败，请重试"), color = palette.error)
-                                }
-                            }
                             for ((group, sections) in settingsGroups) {
                                 item(key = "settings/$group") {
                                     Box(Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = ParkGap.page).padding(top = ParkGap.xl)) {
@@ -831,6 +829,27 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                         item(key = "filters/$tab") {
                             LibraryScopeChoices(tabRows, filters, prefs,store,shelves.catalog.orEmpty(),retry,
                                 if (tab == 2) recordingsData?.getOrNull().orEmpty() else emptyList(), if (tab == 2) gameTasks else emptyList())
+                            if (tab == 1 && filtered && !selectionMode) {
+                                val hidden = tabRows.size - entries.size
+                                val summary = activeFavoriteFilters.ifEmpty { listOf(prefs.tr("筛选已启用")) } +
+                                    if (hidden > 0) listOf(prefs.tr("已隐藏 {count} 部", mapOf("count" to hidden.toString()))) else emptyList()
+                                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text(summary.joinToString(" · "), Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium, color = palette.onSurfaceVariant)
+                                    TextButton(enabled = !clearingFilters && !bulkWorking, onClick = {
+                                        clearingFilters = true
+                                        scope.launch {
+                                            try {
+                                                if (activeFavoriteFilters.isNotEmpty()) prefs.clearFavoriteFilters()
+                                                filters.clearCriteria()
+                                                bulkError = false
+                                            } catch (_: StorageException) { bulkError = true }
+                                            finally { clearingFilters = false }
+                                        }
+                                    }) { Text(prefs.tr("清除筛选")) }
+                                }
+                            }
                             HorizontalDivider(Modifier.padding(horizontal=16.dp), color=palette.outlineVariant)
                             Spacer(Modifier.height(8.dp))
                             if (bulkError) Text(prefs.tr("保存失败，请重试"), Modifier.padding(horizontal=16.dp), color=palette.error)
@@ -846,8 +865,6 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                         InvalidDownloadActions(store, row, prefs) { retry++ }
                     }
                     if (tab in 1..2 && entries.isEmpty() && recordingRows.isEmpty() && visibleGames.isEmpty() && (tab != 2 || (gameQueue?.isSuccess == true && sourceKinds?.isSuccess == true && recordingsData?.isSuccess == true && damagedRows.isEmpty()))) item {
-                        val filtered = tab != 0 && (filters.active || tab==1 && (prefs.favoriteKind!="all" ||
-                            prefs.favoriteSources.isNotEmpty() || prefs.favoriteOptions["libraryFilterDownloaded"]==true || prefs.favoriteOptions["libraryFilterUnread"]==true))
                         LibraryEmptyState(prefs, if (tab==1) R.drawable.nav_favorites else R.drawable.nav_downloads,
                             if (filtered) "没有符合条件的作品" else if (tab==1) "还没有收藏" else "没有下载任务",
                             if (filtered) "调整搜索或筛选条件试试" else if (tab==1) "在作品详情页点“收藏”，作品就会出现在这里"
@@ -899,10 +916,23 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                         val coverClick = if (favorite || selectionMode) Modifier else Modifier.combinedClickable(
                                             onClick = { openDownload(row,true) },
                                             onLongClick = { selectionMode = true; toggleSelection(row) })
-                                        Box(Modifier.fillMaxWidth().aspectRatio(PORTRAIT_COVER_ASPECT)
+                                        val jacket = favorite && row.media == "novel" && stats != null &&
+                                            (stats.opt("cover") as? String).isNullOrBlank() &&
+                                            !stats.optBoolean("coverBlurred") && !prefs.blurCovers
+                                        val translateTitle = filters.translation.enabled(prefs) && row.source != "local" && row.source != "tavern-session"
+                                        BoxWithConstraints(Modifier.fillMaxWidth()
                                             .clip(RoundedCornerShape(ParkRadii.small)).then(coverClick)) {
-                                            LibraryCover(store, row, prefs, Modifier.fillMaxSize(),
-                                                description = if (favorite) null else prefs.tr("继续看"), subduedPlaceholder = true)
+                                            if (jacket) {
+                                                val reserveTop = selectionMode ||
+                                                    (stats.optBoolean("downloaded") && prefs.favoriteOptions["badgeDownloaded"] == true) ||
+                                                    (stats.optLong("unread") > 0 && !stats.optBoolean("oneShot") &&
+                                                        prefs.favoriteOptions["badgeUnread"] == true)
+                                                NovelJacket(row.source, row.workId, row.title, stats.opt("author") as? String ?: "",
+                                                    maxWidth, prefs, translateTitle, reserveTop = reserveTop)
+                                            } else {
+                                                LibraryCover(store, row, prefs, Modifier.fillMaxWidth().aspectRatio(PORTRAIT_COVER_ASPECT),
+                                                    description = if (favorite) null else prefs.tr("继续看"), subduedPlaceholder = true)
+                                            }
                                             if (favorite) Box(Modifier.padding(2.dp)) { FavoriteBadges(prefs,stats) }
                                             else DownloadCoverProgress(state, download?.fraction())
                                             if (selectionMode) Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
@@ -911,8 +941,9 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                             }
                                         }
                                         Spacer(Modifier.height(6.dp))
-                                        RemoteText(row.title, filters.translation.enabled(prefs) && row.source!="local" && row.source!="tavern-session",
-                                            prefs, MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), maxLines = 2)
+                                        if (!jacket) RemoteText(row.title, translateTitle, prefs,
+                                            MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            maxLines = if (row.media == "game") 3 else 2)
                                         val metadata = buildList {
                                             if (!favorite || prefs.favoriteOptions["badgeSource"] == true)
                                                 add(siteByKey[row.source]?.optString("name",row.source) ?: row.source)
@@ -940,7 +971,8 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                         }
                     }
                     if (tab == 0) {
-                        homeShelves(shelves,store,prefs,"",chapterId==null,shelfProgress,{ retry++ },{homeDomain=it},::openShelf) { openDiscovery() }
+                        homeShelves(shelves,store,prefs,"",chapterId==null,shelfProgress,{ retry++ },{homeDomain=it},::openShelf,
+                            lists[0], inlineDomains = shortLandscape) { openDiscovery() }
                     }
                 } }
                 val content: @Composable () -> Unit = {
@@ -965,7 +997,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                 add("检查全部更新" to { refresh(allFavorites = true) })
                                 add("管理分类" to { categories = true })
                             }
-                            LibraryHeader(rootLabels[tab], prefs, filters, isGrid, !bulkWorking, {
+                            LibraryHeader(rootLabels[tab], prefs, filters, isGrid, !bulkWorking && !clearingFilters, {
                                 scope.launch {
                                     try {
                                         prefs.setLibraryGrid(false, !isGrid)
@@ -1018,8 +1050,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                         content()
                     }
                 } else if (phoneHome) Column(Modifier.fillMaxSize()) {
-                    DiscoveryToolbar()
-                    DiscoveryCategories()
+                    PhoneDiscoveryHeader()
                     ActiveScopeBar(
                         prefs = prefs,
                         current = "",

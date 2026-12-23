@@ -19,7 +19,8 @@ import SwiftUI
   @State private var site: InstalledSite?
 
   init(session: ProgressSession, locale: String, incognito: Bool, tr: @escaping (String) -> String,
-       back: @escaping () -> Void, category: Int64?) {
+       back: @escaping () -> Void, category: Int64?, showFilters: Bool = false) {
+    _showFilters = State(initialValue: showFilters)
     self.session = session
     self.locale = locale
     self.incognito = incognito

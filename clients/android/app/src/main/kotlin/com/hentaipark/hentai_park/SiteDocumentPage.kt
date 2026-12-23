@@ -76,7 +76,7 @@ internal suspend fun WebView.loginStorage(address: String, keys: List<String>): 
 
 internal fun WebView.siteSessionCookies(address: String): List<String> {
     val host = requireNotNull(URI(address).host)
-    val manager = WebViewCompat.getProfile(this).cookieManager
+    val manager = sourceCookieManager()
     return CookieManagerCompat.getCookieInfo(manager, address).map { header ->
         // Chromium 会在 host-only 条目中写入无前导点的 Domain。导入时恢复其主机范围。
         header.split(';').filterIndexed { index, field ->

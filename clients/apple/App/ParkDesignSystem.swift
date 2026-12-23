@@ -274,6 +274,7 @@ enum ParkAspect {
 
     static func defaultAspect(mediaType: String?, category: String?) -> CGFloat {
         if mediaType == "novel" || category == "novel" { return portrait }
+        if mediaType == "voice" || mediaType == "game" { return 1 }
         if category == "shortvideo" || category == "aiDrama" { return verticalVideo }
         if mediaType == "video" || mediaType == "article"
             || ["live", "feed", "jav", "adult", "anime", "recording"].contains(category ?? "") {
@@ -420,6 +421,13 @@ enum ParkAspect {
     var isFavorite: Bool = false
     var progress: Double? = nil
     var liveMode: Bool = false
+
+    static func paper(_ source: String, _ id: String) -> String {
+        let hash = (source + "/" + id).utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
+        return "drawable-nodpi/park_book_\(hash % 6).png"
+    }
+
+    var bookPaper: String? = nil
     var maxDecodeSize: Int = 440
     var cornerRadius: CGFloat = ParkRadii.small
 
@@ -438,7 +446,9 @@ enum ParkAspect {
             .overlay {
                 ZStack {
                     ParkPalette.surfaceHigh(scheme)
-                    if let pixels {
+                    if let bookPaper, address.isEmpty, !shouldBlur {
+                        Image(decorative: bookPaper).resizable()
+                    } else if let pixels {
                         if shouldBlur {
                             Image(decorative: pixels, scale: 1)
                                 .resizable()
@@ -849,6 +859,110 @@ enum ParkWorkMetadata {
     }
 }
 
+func bookTitleLines(_ title: String) -> String {
+    title.replacingOccurrences(of: "】（", with: "】\n（")
+        .replacingOccurrences(of: "】(", with: "】\n(")
+}
+
+@MainActor struct ParkBookText<Title: View>: View {
+    let author: String
+    let reserveTop: Bool
+    var reserveBottom = false
+    @ViewBuilder let title: () -> Title
+    @Environment(\.sizeCategory) private var textSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            title().font(.system(.subheadline, design: .serif).weight(.semibold))
+                .lineLimit(textSize.isAccessibilityCategory ? nil : 4)
+            if !author.isEmpty {
+                Rectangle().frame(width: 20, height: 1).opacity(0.5)
+                Text(author).font(.caption).lineLimit(textSize.isAccessibilityCategory ? nil : 2)
+            }
+        }
+        .foregroundColor(Color(parkRGB: 0x262528))
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 12)
+        .padding(.top, reserveTop ? 34 : 12)
+        .padding(.bottom, reserveBottom ? 32 : 12)
+    }
+}
+
+// Keep the original title view so discovery translation and VoiceOver use the same text.
+@MainActor struct ParkTileLabel<Title: View>: View {
+    let session: ProgressSession
+    let site: InstalledSite
+    let work: SiteWork
+    let aspect: CGFloat
+    let tr: (String) -> String
+    var rank: Int? = nil
+    var favorite = false
+    var progress: Double? = nil
+    var live = false
+    var compactAudio = false
+    @ViewBuilder let title: () -> Title
+    @Environment(\.blurCovers) private var globalBlur
+    @Environment(\.sizeCategory) private var textSize
+    @ScaledMetric(relativeTo: .subheadline) private var titleHeight: CGFloat = 36
+
+    private var media: String? { work.mediaKind ?? site.mediaType }
+    private var author: String { (work.authors ?? []).filter { !$0.isEmpty }.joined(separator: " · ") }
+    private var book: Bool {
+        !live && media == "novel" && (work.cover ?? "").isEmpty && work.coverBlurred != true && !globalBlur
+    }
+    private var cover: some View {
+        ParkCoverImage(session: session, source: site.key, address: work.cover ?? "", aspect: aspect,
+            placeholder: ParkAspect.placeholderSymbol(mediaType: media, category: site.category),
+            coverBlurred: work.coverBlurred == true, duration: work.duration, badge: work.badge,
+            badgeColor: work.badgeColor, rank: rank, isFavorite: favorite, progress: progress,
+            liveMode: live, bookPaper: book ? ParkCoverImage.paper(site.key, work.id) : nil)
+    }
+
+    var body: some View {
+        if book {
+            ZStack(alignment: .topLeading) {
+                cover
+                ParkBookText(author: author, reserveTop: favorite || rank != nil || !(work.badge ?? "").isEmpty,
+                             reserveBottom: work.duration != nil, title: title)
+            }
+            .background(Color(parkRGB: 0xe1ded7))
+            .clipShape(RoundedRectangle(cornerRadius: ParkRadii.small))
+        } else if compactAudio {
+            HStack(spacing: 12) {
+                Image(systemName: "headphones").font(.title2).frame(width: 44, height: 44)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: ParkRadii.small))
+                    .accessibilityHidden(true)
+                caption
+            }
+            .padding(12)
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: ParkRadii.small))
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                cover
+                if !live { caption }
+            }
+        }
+    }
+
+    private var caption: some View {
+        let extended = media == "game" || media == "voice" || media == "novel"
+        let meta = ParkWorkMetadata.items(for: work, mediaType: media, tr: tr)
+        let description = extended && !author.isEmpty ? author : meta.joined(separator: " · ")
+        let fields: [String?] = [description, compactAudio ? ParkAspect.formatDuration(work.duration) : nil,
+                    compactAudio ? work.badge : nil]
+        let info = fields.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 3) {
+            title().font(.system(.subheadline, design: .serif).weight(.medium))
+                .lineLimit(textSize.isAccessibilityCategory ? nil : (media == "game" ? 3 : 2))
+                .frame(maxWidth: .infinity, minHeight: compactAudio ? 0 : titleHeight, alignment: .topLeading)
+            if !info.isEmpty {
+                Text(info).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(textSize.isAccessibilityCategory || extended ? 2 : 1)
+            }
+        }.multilineTextAlignment(.leading)
+    }
+}
+
 // For selection lists where the enclosing screen owns navigation and actions.
 @MainActor struct ParkResultPreview<Title: View>: View {
   let session: ProgressSession
@@ -862,10 +976,7 @@ enum ParkWorkMetadata {
   @ViewBuilder var body: some View {
     let aspect = gridAspect ?? ParkAspect.itemAspect(for: item, mediaType: site.mediaType, category: site.category)
     if gridAspect != nil {
-      VStack(alignment: .leading, spacing: 6) {
-        cover(item, aspect: aspect)
-        caption(item, grid: true)
-      }
+      ParkTileLabel(session: session, site: site, work: item, aspect: aspect, tr: tr, title: title)
     } else {
       HStack(spacing: 12) {
         if !(item.cover ?? "").isEmpty {
@@ -1062,11 +1173,9 @@ enum ParkWorkMetadata {
     var onBlocked: (() -> Void)? = nil
     var extraShortVideo: (() -> Void)? = nil
 
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.sizeCategory) private var textSize
-    @ScaledMetric(relativeTo: .subheadline) private var titleHeight: CGFloat = 36
     @State private var localFavorite: Bool?
 
+    private var bookTitle: Bool { (work.mediaKind ?? site.mediaType) == "novel" && (work.cover ?? "").isEmpty }
     private var favoriteActive: Bool { localFavorite ?? status?.favorite ?? false }
     private var progressFraction: Double? {
         guard !isLive, let value = status?.progress?.fraction, value > 0 else { return nil }
@@ -1075,48 +1184,13 @@ enum ParkWorkMetadata {
 
     var body: some View {
         Button(action: onOpen) {
-            VStack(alignment: .leading, spacing: 6) {
-                ParkCoverImage(
-                    session: session,
-                    source: site.key,
-                    address: work.cover ?? "",
-                    aspect: aspect,
-                    placeholder: ParkAspect.placeholderSymbol(mediaType: work.mediaKind ?? site.mediaType, category: site.category),
-                    coverBlurred: work.coverBlurred == true,
-                    duration: work.duration,
-                    badge: work.badge,
-                    badgeColor: work.badgeColor,
-                    rank: rank,
-                    isFavorite: favoriteActive,
-                    progress: progressFraction,
-                    liveMode: isLive
-                )
-                if !isLive {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Group {
-                            if let translationPage {
-                                RemoteText(
-                                    original: work.title, dictionary: nil, session: session,
-                                    library: library, locale: locale, page: translationPage
-                                )
-                            } else {
-                                Text(work.title)
-                            }
-                        }
-                        .font(.system(.subheadline, design: .serif).weight(.medium))
-                        .foregroundColor(ParkPalette.onSurface(scheme))
-                        .lineLimit(textSize.isAccessibilityCategory ? nil : 2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, minHeight: titleHeight, alignment: .topLeading)
-
-                        let meta = ParkWorkMetadata.items(for: work, mediaType: work.mediaKind ?? site.mediaType, tr: tr)
-                        if !meta.isEmpty {
-                            Text(meta.joined(separator: " · "))
-                                .font(.caption)
-                                .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
-                                .lineLimit(textSize.isAccessibilityCategory ? 2 : 1)
-                        }
-                    }
+            ParkTileLabel(session: session, site: site, work: work, aspect: aspect, tr: tr,
+                          rank: rank, favorite: favoriteActive, progress: progressFraction, live: isLive) {
+                if let translationPage {
+                    RemoteText(original: work.title, dictionary: nil, session: session,
+                               library: library, locale: locale, page: translationPage, bookTitle: bookTitle)
+                } else {
+                    Text(bookTitle ? bookTitleLines(work.title) : work.title)
                 }
             }
             .contentShape(Rectangle())

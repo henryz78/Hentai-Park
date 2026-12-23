@@ -270,6 +270,7 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
             .count();
         let mut network_errors = HashSet::new();
         for shelf in &shelves {
+            shelf.fit_cards(p.scroll.width(), p.scroll.height());
             let visible = s.window.is_active()
                 && shelf.viewport.is_mapped()
                 && shelf
@@ -320,8 +321,7 @@ struct Titles {
 }
 
 impl Titles {
-    fn register(self: &Rc<Self>, shell: &Rc<Shell>, label: &gtk::Label) {
-        let original = label.text().to_string();
+    fn register(self: &Rc<Self>, shell: &Rc<Shell>, label: &gtk::Label, original: String) {
         if original.trim().is_empty() {
             return;
         }
@@ -428,6 +428,8 @@ struct State {
     items: Vec<Value>,
     cursors: Vec<Value>,
     size: Option<(i32, i32)>,
+    fitted: Option<(i32, i32)>,
+    frames: Vec<browse::CardFrame>,
     empty: usize,
     paused: bool,
     finished: bool,
@@ -501,6 +503,30 @@ fn write_snapshot(app: &App, source: &str, state: &State, items: &[Value]) {
 }
 
 impl Shelf {
+    fn fit_cards(&self, width: i32, height: i32) {
+        let mut st = self.state.borrow_mut();
+        let Some((w, h)) = st.size else { return };
+        let fitted = if width > height && height > 0 {
+            let caption = match self.site["type"].as_str() {
+                _ if self.site["category"] == "live" => 0,
+                Some("game") => 116,
+                Some("novel" | "voice") => 96,
+                _ => 64,
+            };
+            let minimum = if w > h { 156 } else if self.site["type"] == "novel" { 124 } else { 104 };
+            let target = ((height - 84 - caption).max(0) * w / h).clamp(minimum, w);
+            (target, (h * target + w / 2) / w)
+        } else {
+            (w, h)
+        };
+        if st.fitted != Some(fitted) {
+            for card in &st.frames {
+                card.resize(fitted);
+            }
+            st.fitted = Some(fitted);
+        }
+    }
+
     fn restore_snapshot(self: &Rc<Self>, shell: &Rc<Shell>) {
         let source = string(&self.site, "key");
         let Some(data) = read_snapshot(&shell.app, &source) else {
@@ -521,15 +547,15 @@ impl Shelf {
         let (w, h) = *st
             .size
             .get_or_insert_with(|| browse::card_dimensions(&self.site, items));
-        drop(st);
         let covers = browse::Covers::default();
         for item in &restored_items {
             let id = string(item, "id");
-            if id.is_empty() || !self.state.borrow_mut().seen.insert(id) {
+            if id.is_empty() || !st.seen.insert(id) {
                 continue;
             }
-            self.append_card(shell, item, w, h, &covers);
+            self.append_card(shell, item, w, h, &covers, &mut st);
         }
+        drop(st);
         browse::load_source_covers(&shell.app, &self.scope, source, covers, Default::default());
     }
 
@@ -540,12 +566,17 @@ impl Shelf {
         w: i32,
         h: i32,
         covers: &browse::Covers,
+        state: &mut State,
     ) {
-        let (card, label) =
+        let (w, h) = state.fitted.unwrap_or((w, h));
+        let (card, label, frame) =
             browse::work_card_with_title(shell, &self.site, item, w, h, false, covers);
+        if let Some(frame) = frame {
+            state.frames.push(frame);
+        }
         self.strip.append(&card);
         if label.parent().is_some() {
-            self.titles.register(shell, &label);
+            self.titles.register(shell, &label, string(item, "title"));
         }
     }
 
@@ -679,7 +710,7 @@ impl Shelf {
                     .get_or_insert_with(|| browse::card_dimensions(&shelf.site, &items));
                 let covers = browse::Covers::default();
                 for item in items {
-                    shelf.append_card(&s, &item, w, h, &covers);
+                    shelf.append_card(&s, &item, w, h, &covers, &mut st);
                 }
                 browse::load_source_covers(
                     &s.app,

@@ -1,4 +1,5 @@
 import { api, type Source } from './api.js';
+import { throwIfAborted, withRequestTimeout } from './request-timeout.js';
 
 let elapsed: ReadonlyMap<string, number> | undefined;
 
@@ -20,21 +21,21 @@ export async function measureSiteResponseTimes(sources: Source[], signal: AbortS
   progress(done, sites.length);
   async function worker() {
     for (const site of queue) {
-      signal.throwIfAborted();
+      throwIfAborted(signal);
       const started = performance.now();
       try {
-        const response = await api.discovery({source: site.source, refresh: true, limit: 1},
-          AbortSignal.any([signal, AbortSignal.timeout(8000)]));
+        const response = await withRequestTimeout(signal, 8000, requestSignal =>
+          api.discovery({source: site.source, refresh: true, limit: 1}, requestSignal));
         if (response.sources.some((source) => source.source === site.source && source.status === 'ready')) {
           result.set(site.source, Math.round(performance.now() - started));
         }
       } catch {
-        signal.throwIfAborted();
+        throwIfAborted(signal);
       }
       progress(++done, sites.length);
     }
   }
   await Promise.all(Array.from({length: Math.min(6, sites.length)}, worker));
-  signal.throwIfAborted();
+  throwIfAborted(signal);
   elapsed = result;
 }

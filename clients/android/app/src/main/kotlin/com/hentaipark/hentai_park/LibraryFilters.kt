@@ -30,6 +30,16 @@ internal class LibraryFilters {
     var translation by mutableStateOf(PageTranslation.Default)
     val active: Boolean get() = uncategorized || listOf(query.trim(), category, domain, source, media, status).any { it.isNotEmpty() }
 
+    fun clearCriteria() {
+        query = ""
+        category = ""
+        uncategorized = false
+        domain = ""
+        source = ""
+        media = ""
+        status = ""
+    }
+
     private fun matchesCategories(names: List<String>) = if (uncategorized) names.isEmpty() else category.isEmpty() || category in names
 
     fun matches(row: LibraryWork, sourceKind: String?): Boolean {

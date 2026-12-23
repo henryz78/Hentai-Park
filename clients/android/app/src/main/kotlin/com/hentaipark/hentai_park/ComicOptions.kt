@@ -119,6 +119,7 @@ internal fun ComicSettings(
     mode: Int,
     overridden: Boolean,
     select: suspend (Int?) -> Unit,
+    editingDefault: Boolean = false,
     dismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -309,7 +310,8 @@ internal fun ComicSettings(
                         verticalArrangement = Arrangement.spacedBy(ParkGap.s),
                     ) {
                         Text(
-                            if (overridden) prefs.tr("仅对本作生效（默认：{value0}）", mapOf("value0" to defaultMode))
+                            if (editingDefault) prefs.tr("默认阅读模式")
+                            else if (overridden) prefs.tr("仅对本作生效（默认：{value0}）", mapOf("value0" to defaultMode))
                             else prefs.tr("使用默认阅读模式"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -2,6 +2,32 @@ import {useEffect,useRef,useState} from 'react';
 import {request,mediaUrl,type MediaTokenRequest} from './api.js';
 import {useMediaGrant} from './media-grant.js';
 import {t} from './i18n.js';
+import {usePreferences} from './preferences.js';
+
+export function PreviewGrid({ title, className, loading, children }: {
+  title: string; className: string; loading?: boolean; children: React.ReactNode;
+}) {
+  const prefs = usePreferences();
+  const columns = Number(prefs.settings.previewColumns);
+  return <>
+    <div className="preview-grid-header">
+      <h2>{title}</h2>
+      {!loading && <select
+        aria-label={t('每行预览数')}
+        value={columns}
+        disabled={!prefs.ready || prefs.busy}
+        onChange={event => void prefs.save({ previewColumns: Number(event.target.value) })}
+      >
+        <option value={0}>{t('自动')}</option>
+        {[2,3,4,5,6,7,8].map(n => <option key={n} value={n}>{t('每行 {count} 个', {count: n})}</option>)}
+      </select>}
+    </div>
+    <div className={className} style={columns ? {gridTemplateColumns: 'repeat(' + columns + ', minmax(0, 1fr))'} : undefined}>
+      {children}
+    </div>
+  </>;
+}
+
 export type Thumbnail={index?:number;width?:number;height?:number;offsetX?:number;offsetY?:number;mediaAuthorization:MediaTokenRequest};
 function ThumbnailImage({item,page,href,navigate}:{item:Thumbnail;page:number;href?:string;navigate?:(href:string)=>void}) {
  const [attempt,setAttempt]=useState(0),[failed,setFailed]=useState(false);const grant=useMediaGrant(item.mediaAuthorization,attempt);
@@ -22,8 +48,8 @@ export function ThumbnailPanel({source,workId,available,total,readHref,navigate,
  const more=async()=>{setAutomatic(true);if(visible<items.length){setVisible(n=>n+40);return;}const abort=new AbortController();active.current?.abort();active.current=abort;setBusy(true);setError('');try{const value=await request<{items:Thumbnail[];hasNext:boolean}>(base+'/thumbnails?page='+page,{signal:abort.signal});if(abort.signal.aborted)return;const identity=(row:Thumbnail)=>JSON.stringify([row.index,row.mediaAuthorization.resourceKey,row.offsetX,row.offsetY]);const seen=new Set(items.map(identity));const fresh=value.items.filter(row=>!seen.has(identity(row))&&Boolean(seen.add(identity(row))));if(!fresh.length&&value.hasNext)throw new Error(t('来源未返回新的页面预览，请重试。'));setItems(previous=>[...previous,...fresh]);setVisible(n=>n+value.items.length);setPage(n=>n+1);setHasNext(value.hasNext);}catch(reason){if(!abort.signal.aborted)setError(String(reason));}finally{if(!abort.signal.aborted)setBusy(false);}};
  useEffect(()=>{const target=sentinel.current;if(!target||!automatic||busy||error||!(visible<items.length||hasNext))return;const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){observer.disconnect();void more();}},{rootMargin:'200px'});observer.observe(target);return()=>observer.disconnect();},[automatic,busy,error,visible,items.length,hasNext]);
  if(!items.length&&!available&&!error)return null;
- return <section className="work-thumbnail-section"><h2>{t('页面预览')}</h2><div className="work-thumbnail-grid">{items.slice(0,visible).map((item,index)=>{
+ return <section className="work-thumbnail-section"><PreviewGrid title={t('页面预览')} className="work-thumbnail-grid">{items.slice(0,visible).map((item,index)=>{
    const page=(item.index??index)+1;
    return <figure key={item.index??index}><ThumbnailImage item={item} page={page} href={readHref?readHref+'?page='+page:undefined} navigate={navigate}/><figcaption>{page}</figcaption></figure>;
- })}</div><div ref={sentinel}/>{busy?<p role="status">{t("正在读取页面预览")}</p>:null}{error?<p role="status">{error}<button className="chip" onClick={()=>void more()}>{t('重试')}</button></p>:null}{visible<items.length||hasNext?<button className="chip" disabled={busy} onClick={()=>void more()}>{t('加载更多预览')}</button>:null}</section>;
+ })}</PreviewGrid><div ref={sentinel}/>{busy?<p role="status">{t("正在读取页面预览")}</p>:null}{error?<p role="status">{error}<button className="chip" onClick={()=>void more()}>{t('重试')}</button></p>:null}{visible<items.length||hasNext?<button className="chip" disabled={busy} onClick={()=>void more()}>{t('加载更多预览')}</button>:null}</section>;
 }

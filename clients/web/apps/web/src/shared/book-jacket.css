@@ -1,0 +1,107 @@
+@layer components {
+  .book-jacket[data-paper='0'] { background-image: url('../../../../../../assets/book-art/drawable-nodpi/park_book_0.png'); }
+  .book-jacket[data-paper='1'] { background-image: url('../../../../../../assets/book-art/drawable-nodpi/park_book_1.png'); }
+  .book-jacket[data-paper='2'] { background-image: url('../../../../../../assets/book-art/drawable-nodpi/park_book_2.png'); }
+  .book-jacket[data-paper='3'] { background-image: url('../../../../../../assets/book-art/drawable-nodpi/park_book_3.png'); }
+  .book-jacket[data-paper='4'] { background-image: url('../../../../../../assets/book-art/drawable-nodpi/park_book_4.png'); }
+  .book-jacket[data-paper='5'] { background-image: url('../../../../../../assets/book-art/drawable-nodpi/park_book_5.png'); }
+
+  .related-jacket { scroll-snap-align: start; }
+  .related-jacket, .with-jacket .browse-cover-frame {
+    container-type: inline-size;
+    display: block;
+    border-radius: 5px 10px 10px 5px;
+    text-decoration: none;
+    overflow: hidden;
+    min-width: 0;
+  }
+  .book-jacket {
+    aspect-ratio: 7 / 10;
+    background-color: #e1ded7;
+    background-size: 100% 100%;
+    color: #262528;
+    padding: 10cqi 6cqi 12cqi 10cqi;
+    overflow-wrap: anywhere;
+  }
+  .book-jacket h3, .book-jacket > span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-wrap: balance;
+  }
+  .book-jacket h3 {
+    margin: 0;
+    font: 650 clamp(.8rem, 11.6cqi, 1.25rem)/1.28 'Noto Serif SC', 'Songti SC', SimSun, serif;
+    -webkit-line-clamp: 4;
+  }
+  .book-jacket .book-volume {
+    display: block;
+    font-size: .9em;
+    font-weight: 500;
+    margin-top: .18em;
+  }
+  .book-jacket > span {
+    margin-top: 4cqi;
+    font-size: clamp(.7rem, 9cqi, .9rem);
+    line-height: 1.25;
+    -webkit-line-clamp: 2;
+  }
+  .book-jacket > span::before {
+    content: '';
+    display: block;
+    width: 17cqi;
+    height: 1px;
+    background: currentColor;
+    opacity: .5;
+    margin-bottom: 3cqi;
+  }
+  .with-jacket:has(.browse-cover-top-badges) .book-jacket { padding-block-start: 38px; }
+  .with-jacket:has(.work-select) .book-jacket { padding-block-start: 50px; }
+  .with-jacket .book-jacket { padding-block-end: 42px; }
+  .app-shell .with-jacket .browse-cover-frame .browse-card-menu-btn {
+    inset-block-start: auto !important;
+    bottom: 0;
+  }
+  .with-jacket .work-meta:empty { display: none; }
+  .source-shelves .shelf-item .with-jacket .work-meta { min-height: 0; }
+  .shelf-item .card-source { display: none; }
+  .shelf-item .with-jacket .work-meta:has(> .card-source:only-child) { display: none; }
+  .shelf-item .cover-empty-icon { pointer-events: none; }
+  @media (max-width: 374px) {
+    .app-shell .source-shelves .shelf-track.shelf-novel .shelf-item { flex-basis: 108px; }
+    .app-shell .source-shelves .shelf-track.shelf-game .shelf-item { flex-basis: 172px; }
+  }
+  .browse-cover-card.media-game .browse-card-title a { -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+  .browse-cover-card .browse-card-subtitle:has(.work-author) { -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+  .audio-info { display: none; }
+  .app-shell .shelf-track .shelf-item:has(> .audio-summary) {
+    flex: 0 0 clamp(274px, 72vw, 285px);
+  }
+  .app-shell .shelf-item > .audio-summary {
+    display: grid;
+    grid-template-columns: 48px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    padding-inline-end: 40px;
+    height: auto;
+    background: var(--browse-surface);
+    border: 1px solid var(--browse-border);
+    align-self: start;
+  }
+  .shelf-item .audio-summary .browse-cover-frame {
+    position: static;
+    isolation: auto;
+    aspect-ratio: 1 !important;
+    min-height: 0;
+    box-shadow: none;
+    background: var(--control-soft);
+  }
+  .shelf-item .audio-summary .cover-empty-icon svg { width: 26px; height: 26px; }
+  .shelf-item .audio-summary .browse-cover-bottom-scrim { display: none; }
+  .shelf-item .audio-summary .browse-card-title a { position: relative; z-index: 3; }
+  .shelf-item .audio-summary .browse-cover-top-badges { position: absolute; inset-block-end: 4px; inset-inline-start: 4px; }
+  .source-shelves .shelf-item .audio-summary .work-meta,
+  .shelf-item .audio-summary .browse-card-body { padding: 0; min-height: 0; overflow-wrap: anywhere; }
+  .shelf-item .audio-summary .audio-info { display: block; font-size: 12px; color: var(--browse-muted); }
+}

@@ -9,17 +9,23 @@ Park.register({
     "ru": {"同人动画与游戏角色短片，支持评分榜、搜索和多清晰度 MP4": "Фанатская анимация и ролики с игровыми персонажами: рейтинг, поиск и MP4 разного качества"},
     "ar": {"同人动画与游戏角色短片，支持评分榜、搜索和多清晰度 MP4": "رسوم المعجبين ومقاطع شخصيات الألعاب مع التقييم والبحث وجودات MP4 متعددة"},
   },
-  key: 'rule34video', name: 'Rule34Video', version: '0.0.12', minAppVersion: '0.13.6', type: 'video', category: 'anime',
+  key: 'rule34video', name: 'Rule34Video', version: '0.0.13', minAppVersion: '0.13.6', type: 'video', category: 'anime',
   language: 'en', color: '#88AA44', homepage: 'https://rule34video.com',
   description: '同人动画与游戏角色短片，支持评分榜、搜索和多清晰度 MP4',
   domains: ['rule34video.com'], network: {mode: 'native', vpnHint: true},
   media: {mode: 'native', scope: 'session', origin: 'https://rule34video.com'},
   imageHeaders: {Referer: 'https://rule34video.com/'},
-  defaultFeed: 'rating', feeds: [{key: 'rating', label: '排行'}, {key: 'categories', label: '分类', options: [
-    {key: 'group', label: '分类', default: 'categories', dynamic: true, values: []},
-    {key: 'range', label: '索引', default: '0', dynamic: true, dependsOn: ['group'], values: []},
-    {key: 'category', label: '标签', default: '', dynamic: true, dependsOn: ['group', 'range'], values: []},
-  ]}],
+  defaultFeed: 'rating',
+  feeds: [
+    {key: 'rating', label: '排行'},
+    {key: 'latest', label: '最新'},
+    {key: 'popular', label: '热门'},
+    {key: 'categories', label: '分类', options: [
+      {key: 'group', label: '分类', default: 'categories', dynamic: true, values: []},
+      {key: 'range', label: '索引', default: '0', dynamic: true, dependsOn: ['group'], values: []},
+      {key: 'category', label: '标签', default: '', dynamic: true, dependsOn: ['group', 'range'], values: []},
+    ]},
+  ],
   catalogCache: new Map(),
   async catalog(group, offset = 0) {
     if (!['body', 'positions', 'moments', 'camera', 'motion', 'sizes', 'style', 'characters', 'categories', 'other'].includes(group) || !Number.isInteger(offset) || offset < 0 || offset > 100000 || offset % 100) throw Park.error('CONFIG', '筛选参数无效');
@@ -103,7 +109,25 @@ Park.register({
     const result = await this.page(url), items = this.cards(result.doc), cursor = this.nextPage(result.doc, result.url, page + 1, keyword);
     return {items, page, hasNext: !!cursor, cursor};
   },
-  async feed(key, req) {
+  async pathFeed(basePath, req) {
+    const page = Number(req.page ?? 1);
+    if (!Number.isSafeInteger(page) || page < 1 || page > 100000) throw Park.error('CONFIG', '筛选参数无效');
+    const path = basePath + (page > 1 ? page + '/' : '');
+    const {doc, url} = await this.page(this.BASE + path);
+    if (new URL(url).pathname !== path) throw Park.error('PARSE', '视频列表地址无效');
+    const items = this.cards(doc);
+    if (!items.length && page === 1) throw Park.error('PARSE', '视频列表地址无效');
+    const next = [...doc.querySelectorAll('.pagination a, a[rel="next"]')].some(a => {
+      const href = a.getAttribute('href');
+      if (href && this.siteUrl(href)?.pathname === basePath + (page + 1) + '/') return true;
+      const params = a.getAttribute('data-parameters') || '';
+      return params.split(';').some(part => /^(?:from|from_videos):\d+$/.test(part) && Number(part.split(':')[1]) === page + 1);
+    });
+    return {items, page, hasNext: items.length > 0 && next};
+  },
+  async feed(key, req = {}) {
+    if (key === 'latest') return this.pathFeed('/latest-updates/', req);
+    if (key === 'popular') return this.pathFeed('/most-popular/', req);
     if (key === 'categories') {
       const category = String(req.options?.category || '');
       if (!category) return this.listing(req);

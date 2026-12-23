@@ -1,7 +1,7 @@
 /* 由 tools/build_feed_sources.mjs 生成；请修改模板与站点配置。 */
 (function () {
   'use strict';
-  const SITE = {"key":"feedmrds","name":"每日大赛","names":{"zh-Hant":"每日大賽","en":"MRDS","ja":"毎日大賽","ko":"매일대회","es":"MRDS","ru":"MRDS","ar":"MRDS"},"homepage":"https://mrdsk.com","home":"https://www.mrds66.com","domain":"mrds66.com","release":"https://mrdsk.com/","encodedRelease":true,"releaseSelector":"a[href]","hostPattern":"^(?:www\\.)?mrds[0-9]+\\.com$","linkPattern":"(?:www\\.)?mrds[0-9]+\\.com"};
+  const SITE = {"key":"feedmrds","name":"每日大赛","names":{"zh-Hant":"每日大賽","en":"MRDS","ja":"毎日大賽","ko":"매일대회","es":"MRDS","ru":"MRDS","ar":"MRDS"},"homepage":"https://mrdsk.com","home":"https://www.mrds66.com","domain":"mrds66.com","release":"https://mrdsk.com/","encodedRelease":true,"releaseSelector":"a[href]","hostPattern":"^(?:www\\.)?mrds[0-9]+\\.com$","linkPattern":"(?:www\\.)?mrds[0-9]+\\.com","articleTags":true};
   const catalogCache = new Map();
   const option = (key, label) => ({key, label, type: 'multi', default: [], dynamic: true, values: []});
   const text = node => Park.html.text(node);
@@ -58,6 +58,13 @@
     const id = String(value || '');
     if (!/^[1-9]\d{0,14}$/.test(id)) throw Park.error('NOT_FOUND', '内容不存在');
     return id;
+  }
+  function validTagPath(pathname) {
+    if (typeof pathname !== 'string' || !/^\/tag\/[^/]+\/$/.test(pathname)) return false;
+    try {
+      const name = decodeURIComponent(pathname.slice(5, -1));
+      return !!name && name.length <= 200 && !/[\/\\\x00-\x1f\x7f]/.test(name);
+    } catch (_) { return false; }
   }
   const articlePath = id => '/archives/' + id + '/';
   function pageValue(value) {
@@ -173,7 +180,7 @@
     return {root, blocks, videos};
   }
   Park.register({
-    key: SITE.key, name: SITE.name, version: '0.0.13', minAppVersion: '0.13.6',
+    key: SITE.key, name: SITE.name, version: '0.0.14', minAppVersion: '0.13.6',
     type: 'article', category: 'feed', color: '#488A7B', language: 'zh',
     description: '吃瓜图文，支持分类、标签、搜索与视频',
     i18n: {
@@ -330,13 +337,22 @@
       const {root, blocks: content} = articleBody(doc);
       if (!title || !content.length) throw Park.error('PARSE', '加载失败');
       const tagLinks = [];
-      for (const node of root.querySelectorAll('.tags a[href*="/tag/"]')) {
+      const nodes = SITE.articleTags
+        ? doc.querySelectorAll('.tags a[href*="/tag/"], .article-tag-list a[href], .keywords a[href], article a[rel=tag][href]')
+        : root.querySelectorAll('.tags a[href*="/tag/"]');
+      const seenPaths = new Set(), seenNames = new Set();
+      for (const node of nodes) {
+        const href = node.getAttribute('href'), name = text(node);
+        if (!href || !name || name.length > 256 || /[\x00-\x1f\x7f]/.test(name)) continue;
         try {
-          const tag = new URL(node.getAttribute('href'), base), name = text(node);
-          if (tag.origin === base && /^\/tag\/[^/]+\/$/.test(tag.pathname) && name &&
-              !tagLinks.some(item => item.url.endsWith(tag.pathname))) {
-            tagLinks.push({name, url: SITE.home + tag.pathname});
-          }
+          const tag = new URL(href, base);
+          if (tag.protocol !== 'https:' || tag.origin !== base || tag.username || tag.password ||
+              tag.port || tag.search || tag.hash || !validTagPath(tag.pathname)) continue;
+          const nameKey = name.toLowerCase();
+          if (seenPaths.has(tag.pathname) || seenNames.has(nameKey)) continue;
+          seenPaths.add(tag.pathname);
+          seenNames.add(nameKey);
+          tagLinks.push({name, url: SITE.home + tag.pathname});
         } catch (_) { /* Ignore malformed tag links. */ }
       }
       const standardCover = imageUrl(doc.querySelector('meta[itemprop="image"]')?.getAttribute('content'), base);
@@ -349,9 +365,69 @@
     async searchLink(value, {page = 1} = {}) {
       page = pageValue(page);
       const parsed = Park.url.parse(value, SITE.home, [SITE.domain]);
-      if (!parsed || parsed.search || !/^\/tag\/[^/]+\/$/.test(parsed.pathname)) throw Park.error('CONFIG', '访问受限');
+      if (!parsed || parsed.search || String(value).includes('#') || !validTagPath(parsed.pathname)) throw Park.error('CONFIG', '访问受限');
       const path = parsed.pathname + (page === 1 ? '' : (SITE.archive ? 'page/' : '') + page + '/');
       return this.cards(await this.document(path), page);
+    },
+    async comments(value, request = {}) {
+      const id = idValue(value), page = pageValue(request.page ?? 1);
+      if (request.sort != null && request.sort !== 'default') throw Park.error('UNSUPPORTED', '该媒体暂不支持，请在原站打开');
+      if (page > 1) return {items: [], page, hasNext: false};
+      const requestedParent = request.parentId == null ? '' : String(request.parentId);
+      if (requestedParent.length > 256) throw Park.error('CONFIG', '访问受限');
+      const {response: res, origin} = await resolver.request(this, '/comment/' + id + '.json', {method: 'GET', timeout: 20000});
+      this.http.ensureOk(res);
+      if (typeof res.body !== 'string' || res.body.length > 4 * 1024 * 1024) throw Park.error('PARSE', '加载失败');
+      let raw;
+      try { raw = JSON.parse(res.body); } catch (_) { throw Park.error('PARSE', '加载失败'); }
+      if (!Array.isArray(raw)) throw Park.error('PARSE', '加载失败');
+      const pageUrl = origin + articlePath(id), seenIds = new Set(), counts = new Map();
+      let requestedReplies;
+      function stableHash(value) {
+        let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+        const input = String(value || '');
+        for (let i = 0; i < input.length; i++) {
+          const ch = input.charCodeAt(i);
+          h1 = Math.imul(h1 ^ ch, 2654435761);
+          h2 = Math.imul(h2 ^ ch, 1597334677);
+        }
+        h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+        h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+        return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+      }
+      function parseComments(list, parentId, depth) {
+        const result = [];
+        if (!Array.isArray(list) || depth > 5) return result;
+        for (const row of list) {
+          if (seenIds.size >= 2000) throw Park.error('PARSE', '加载失败');
+          if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+          const author = Park.html.strip(typeof row.author === 'string' ? row.author : '').slice(0, 200);
+          const date = typeof row.date === 'string' ? row.date.trim().slice(0, 100) : '';
+          const rawText = typeof row.text === 'string' ? row.text : '';
+          const body = Park.comments.html(rawText, pageUrl).filter(part => part.type !== 'text' || (part.text || '').trim());
+          if (!body.length) continue;
+          const supplied = row.id ?? row.cid ?? row.comment_id ?? row.commentId;
+          let local = '';
+          if ((typeof supplied === 'string' || typeof supplied === 'number') &&
+              /^[A-Za-z0-9_-]{1,64}$/.test(String(supplied))) local = String(supplied);
+          else local = 'h' + stableHash(JSON.stringify([author, date, rawText]));
+          const baseId = parentId ? parentId + '.' + local : local;
+          let commentId = baseId, suffix = counts.get(baseId) || 1;
+          while (seenIds.has(commentId)) commentId = baseId + '-' + (++suffix);
+          counts.set(baseId, suffix);
+          seenIds.add(commentId);
+          const replies = depth < 5 ? parseComments(row.children, commentId, depth + 1) : [];
+          if (commentId === requestedParent) requestedReplies = replies;
+          result.push({id: commentId, author: {name: author}, body, date,
+            ...(parentId ? {parentId} : {}),
+            replyCount: replies.length,
+            ...(replies.length ? {replies} : {})});
+        }
+        return result;
+      }
+      const items = parseComments(raw, '', 0);
+      if (requestedParent && !requestedReplies) throw Park.error('NOT_FOUND', '内容不存在');
+      return {items: requestedReplies || items, page, hasNext: false};
     },
     async videos(value, episodeId) {
       const id = idValue(value), episode = String(episodeId || '');

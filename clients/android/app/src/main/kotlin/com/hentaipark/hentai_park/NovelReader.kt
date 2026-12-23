@@ -1707,7 +1707,7 @@ private fun ChapterSearchSheet(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun NovelSettingsSheet(
+internal fun NovelSettingsSheet(
     prefs: ReaderPreferences,
     close: () -> Unit,
     failed: () -> Unit,

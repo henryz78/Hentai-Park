@@ -226,7 +226,7 @@ internal static class TavernSessionView
         }
     }
 
-    private static async Task ConfigureModelAsync(XamlRoot root, CancellationToken ct)
+    internal static async Task ConfigureModelAsync(XamlRoot root, CancellationToken ct)
     {
         var endpoint = new TextBox { Header = L.Tr("接口地址"), Text = AppSettings.Instance.TavernApiBase };
         var model = new TextBox { Header = L.Tr("模型名称"), Text = AppSettings.Instance.TavernModel };

@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -39,7 +40,7 @@ internal class HomeShelves {
     var translation by mutableStateOf(PageTranslation.Default)
 }
 
-private fun JSONArray?.names(): List<String> = buildList {
+internal fun JSONArray?.names(): List<String> = buildList {
     val values = this@names ?: return@buildList
     for (i in 0 until values.length()) when (val value = values.opt(i)) {
         is String -> add(value)
@@ -93,14 +94,14 @@ internal fun LoadHomeSites(home: HomeShelves, prefs: ReaderPreferences, active: 
 internal fun LazyListScope.homeShelves(home: HomeShelves, store: ProgressStore, prefs: ReaderPreferences,
                                       domain: String, active: Boolean, progress: WorkCardProgress, changed: () -> Unit,
                                       enter: (String) -> Unit, open: (String,JSONObject?) -> Unit,
-                                      directory: () -> Unit) {
+                                      viewport: LazyListState, inlineDomains: Boolean = false, directory: () -> Unit) {
     val catalog = home.catalog
     if (catalog == null) {
         if (home.failed) item { Failure("站点加载失败，请重试",prefs::tr) { home.revision++ } }
         else if (!prefs.dataSaver) {
             items(2, contentType = { "shelf-placeholder" }) {
                 Spacer(Modifier.height(48.dp))
-                ShelfPlaceholder(prefs, if (it == 0) 0.7f else 16f / 9f, true)
+                ShelfPlaceholder(prefs, if (it == 0) 0.7f else 16f / 9f, true, viewport = viewport)
             }
         }
         return
@@ -132,8 +133,8 @@ internal fun LazyListScope.homeShelves(home: HomeShelves, store: ProgressStore, 
         if (sites.isEmpty()) continue
         val expanded = category in prefs.expandedDomains
         val firstDomain = count == 0
-        if (domain.isEmpty()) item(key="domain/$category", contentType = "domain") {
-            Column(Modifier.fillMaxWidth().padding(top = if (firstDomain) ParkGap.xs else ParkGap.m)) {
+        val heading: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth().padding(top = if (inlineDomains) 0.dp else if (firstDomain) ParkGap.xs else ParkGap.m)) {
                 val config = LocalConfiguration.current
                 val stacked = config.screenWidthDp / config.fontScale < 300
                 val title = prefs.tr(domainNames.getValue(category))
@@ -157,15 +158,17 @@ internal fun LazyListScope.homeShelves(home: HomeShelves, store: ProgressStore, 
                     if (sites.size > 1) ShelfToggle(prefs, category, true, expanded)
                     ParkTool(prefs.tr("进入域")) { enter(category) }
                 }
-                HorizontalDivider(
+                if (!inlineDomains) HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                 )
             }
         }
+        if (domain.isEmpty() && !inlineDomains) item(key="domain/$category", contentType = "domain") { heading() }
         val visible = if (domain.isNotEmpty() || expanded) sites else sites.take(1)
         items(visible, key={ "site/"+it.getString("key") }, contentType = { "site" }) { site ->
-            HomeShelf(home,store,prefs,site,active,progress,changed,open,site.getString("key") in repeated)
+            HomeShelf(home,store,prefs,site,active,progress,changed,open,site.getString("key") in repeated,viewport,
+                if (inlineDomains && domain.isEmpty() && site === sites.first()) heading else null)
         }
         count += visible.size
     }
@@ -277,7 +280,7 @@ private fun ShelfToggle(prefs: ReaderPreferences, id: String, domain: Boolean, s
 @Composable
 private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPreferences, site: JSONObject,
                       active: Boolean, progress: WorkCardProgress, changed: () -> Unit, open: (String,JSONObject?) -> Unit,
-                      repeatedError: Boolean) {
+                      repeatedError: Boolean, viewport: LazyListState, domainHeading: (@Composable () -> Unit)?) {
     val id = site.getString("key")
     val name = site.optString("name", id)
     val visible = id !in prefs.hiddenHomeSources
@@ -285,9 +288,14 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
     @Composable
     fun Header(retryInline: (() -> Unit)? = null) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = ParkGap.page, end = ParkGap.iconEdge),
+            modifier = Modifier.fillMaxWidth().padding(end = ParkGap.iconEdge),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (domainHeading != null) {
+                Box(Modifier.weight(1f)) { domainHeading() }
+                VerticalDivider(Modifier.height(24.dp))
+            }
+            Spacer(Modifier.width(ParkGap.page))
             Row(
                 modifier = Modifier.weight(1f).clickable(role = Role.Button) { open(id, null) }.heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -396,11 +404,12 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
                 )
                 TextButton(onClick = retry) { Text(prefs.tr("重试")) }
             }
-            session.restoring || session.loading || (session.needsRefresh && !session.automaticPaused) -> WorkShelfSkeleton(site, prefs)
+            session.restoring || session.loading || (session.needsRefresh && !session.automaticPaused) -> WorkShelfSkeleton(site, prefs, viewport)
             else -> Failure("暂时没有内容", prefs::tr, retry)
         }
     } else {
         SiteWorkShelf(
+            viewport = viewport,
             store = store, catalog = home.catalog.orEmpty(), progress = progress, changed = changed,
             openExisting = { source, work -> open(source, JSONObject().put("id", work)) },
             site = site,
@@ -428,16 +437,49 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
 }
 
 @Composable
-internal fun WorkShelfSkeleton(site: JSONObject, prefs: ReaderPreferences) {
+internal fun WorkShelfSkeleton(site: JSONObject, prefs: ReaderPreferences, viewport: LazyListState? = null) {
     val category = site.optString("category")
-    ShelfPlaceholder(prefs, coverFrameAspect(site.optString("type"), category), category != "live")
+    val kind = site.optString("type")
+    ShelfPlaceholder(prefs, coverFrameAspect(kind, category), category != "live", kind, viewport)
 }
 
 @Composable
-private fun ShelfPlaceholder(prefs: ReaderPreferences, aspect: Float, showText: Boolean) {
-    val fontScale = LocalConfiguration.current.fontScale
+private fun shelfColumns(width: Dp, fixed: Int, aspect: Float, kind: String, coverOnly: Boolean,
+                         viewport: LazyListState?): Int {
+    val window = LocalConfiguration.current
+    val base = adaptiveGridColumns(width.value.toInt(), window.fontScale, fixed, aspect > 1f)
+    if (viewport == null || fixed in 2..4 || window.screenHeightDp >= window.screenWidthDp) return base
+    // Read only the viewport size. Scrolling the parent must not recompose every visible shelf.
+    val heightPx by remember(viewport) { derivedStateOf { viewport.layoutInfo.viewportSize.height } }
+    if (heightPx <= 0) return base
+    val height = with(LocalDensity.current) { heightPx.toDp() }
+    val scale = window.fontScale.coerceIn(1f, 1.5f)
+    val caption = when {
+        coverOnly -> 0.dp
+        kind == "game" && height < 320.dp -> 74.dp
+        kind == "game" -> 88.dp
+        kind == "voice" || kind == "novel" -> 72.dp
+        else -> 56.dp
+    }
+    // One site header plus row padding. Preserve a usable text width at large font sizes.
+    val available = height - 52.dp - caption * scale
+    val minWidth = when {
+        aspect > 1f -> 144.dp
+        aspect < 0.65f -> 76.dp
+        kind == "novel" || kind == "game" -> 96.dp
+        else -> 86.dp
+    } * scale
+    val span = width - ParkGap.page * 2 + ParkGap.s
+    val needed = kotlin.math.ceil(span / ((available * aspect).coerceAtLeast(minWidth) + ParkGap.s)).toInt()
+    val limit = (span / (minWidth + ParkGap.s)).toInt()
+    return maxOf(base, minOf(needed, limit))
+}
+
+@Composable
+private fun ShelfPlaceholder(prefs: ReaderPreferences, aspect: Float, showText: Boolean,
+                             kind: String = "", viewport: LazyListState? = null) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        val columns = adaptiveGridColumns(maxWidth.value.toInt(), fontScale, prefs.gridColumns, aspect > 1f)
+        val columns = shelfColumns(maxWidth, prefs.gridColumns, aspect, kind, !showText || kind == "novel", viewport)
         val width = shelfWidth(maxWidth, columns)
         ShelfSkeletonRow(aspect, width, columns, showText)
     }
@@ -465,25 +507,28 @@ internal fun SiteWorkShelf(
     translated: Boolean,
     initialBatch: List<JSONObject> = rows,
     position: LazyListState = rememberLazyListState(),
+    viewport: LazyListState? = null,
     tail: LazyListScope.() -> Unit = {},
     open: (JSONObject) -> Unit,
 ) {
-    val configuration = LocalConfiguration.current
-    val fontScale = configuration.fontScale
     val kind = site.optString("type")
     val category = site.optString("category")
-    val live = category == "live"
     val source = site.getString("key")
+    val config = LocalConfiguration.current
+    val tightCaption = viewport != null && config.screenHeightDp < 520 &&
+        config.screenHeightDp < config.screenWidthDp && prefs.gridColumns == 0
     val shelfAspect = remember(initialBatch, kind) { siteGridAspect(initialBatch, kind) }
+    val coverOnly = category == "live" || (kind == "novel" && !prefs.blurCovers &&
+        initialBatch.all { it.optString("cover").isBlank() && !it.optBoolean("coverBlurred") })
     var selected by remember(source) { mutableStateOf<JSONObject?>(null) }
     selected?.let { row ->
         BrowseWorkActions(store, prefs, site, catalog, row, progress, { selected = null }, changed, openExisting, open)
     }
-    val translatedActive = translated && !live
+    val translatedActive = translated && category != "live"
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = adaptiveGridColumns(maxWidth.value.toInt(), fontScale, prefs.gridColumns, shelfAspect > 1f)
+        val columns = shelfColumns(maxWidth, prefs.gridColumns, shelfAspect, kind, coverOnly, viewport)
         val width = shelfWidth(maxWidth, columns)
-        val titleStyle = workTileTitleStyle(width)
+        val audioWidth = width.coerceIn(264.dp, 300.dp).coerceAtMost((maxWidth - ParkGap.page * 2).coerceAtLeast(48.dp))
         ShelfRow(
             state = position,
             modifier = Modifier.fillMaxWidth().pageGutter(),
@@ -491,40 +536,23 @@ internal fun SiteWorkShelf(
             verticalAlignment = Alignment.Top,
         ) {
             items(rows, key = { it.getString("id") }) { row ->
-                val title = row.optString("title")
-                val duration = row.optString("duration").ifBlank { row.optString("length") }
-                val badge = if (live) "" else row.optString("badge")
+                val compact = kind == "voice" && row.optString("cover").isBlank()
+                val cardWidth = if (compact) audioWidth else width
                 val origin = rememberCoverOrigin(source, row)
                 Column(
                     modifier = Modifier
-                        .width(width)
+                        .width(cardWidth)
                         .combinedClickable(
                             onClick = { origin.capture(); open(row) },
                             onLongClick = { selected = row },
                         )
                         .padding(bottom = 4.dp),
                 ) {
-                    WorkCoverBox(
-                        images = images,
-                        url = row.optString("cover"),
-                        title = title,
-                        kind = kind,
-                        prefs = prefs,
-                        aspect = shelfAspect,
-                        sourceBlurred = row.optBoolean("coverBlurred"),
-                        live = live,
-                        duration = duration,
-                        badge = badge,
-                        origin = origin,
-                        favorite = progress.isFavorite(source, row.getString("id")),
+                    BrowseTileContent(
+                        source, row, kind, category, images, prefs, shelfAspect, cardWidth, translatedActive,
+                        origin, progress.isFavorite(source, row.getString("id")), compact = compact,
+                        tightCaption = tightCaption,
                     )
-                    if (!live) {
-                        Spacer(Modifier.height(ParkGap.s))
-                        RemoteText(title, translatedActive, prefs, style = titleStyle, maxLines = 2, minLines = 2, cardTitle = true)
-                        val meta = workCardMetadata(row, kind, category, prefs)
-                        if (meta.isNotBlank()) Text(meta, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                 }
             }
             tail()

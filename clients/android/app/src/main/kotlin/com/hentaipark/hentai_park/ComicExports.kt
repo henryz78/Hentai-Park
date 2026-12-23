@@ -76,6 +76,8 @@ private fun exportedFiles(context:Context, configured:String):List<ExportedFile>
     }.sortedByDescending { it.modified }
 }
 
+internal val pdfPageOptions = listOf(100, 300, 1000, 0)
+
 @Composable
 internal fun ExportLibrary(prefs:ReaderPreferences, back:()->Unit) {
     BackHandler(onBack=back)
@@ -170,7 +172,7 @@ internal fun ComicExports(work: LibraryWork, prefs: ReaderPreferences, menuDone:
     val context = LocalContext.current
     val directory = File(downloadDirectory(context,prefs.downloadDirectory),"exports")
     var choosePages by rememberSaveable { mutableStateOf(false) }
-    val choices = listOf(100, 300, 1000, 0)
+    val choices = pdfPageOptions
     var limit by rememberSaveable { mutableIntStateOf(prefs.pdfPages.takeIf { it in choices } ?: 300) }
     var editError by remember { mutableStateOf(false) }
     val jobs = ExportJobs.tasks.filterKeys { it.source==work.source && it.work==work.workId }

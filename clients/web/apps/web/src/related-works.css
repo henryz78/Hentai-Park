@@ -1,0 +1,48 @@
+.related-works {
+  container-type: inline-size;
+  min-width: 0;
+  margin-block: 28px;
+}
+.related-works > h2 {
+  margin: 0 0 12px;
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+}
+.related-grid {
+  --card-width: 10.5rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-width), 1fr));
+  gap: 18px 14px;
+}
+.related-grid.fixed-columns { grid-template-columns: repeat(var(--related-columns), minmax(0, 1fr)); }
+.related-grid.landscape { --card-width: 15rem; }
+.related-grid .browse-card-title {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+.related-grid .browse-card-title a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+}
+.related-grid a:hover { color: var(--control-accent); }
+.related-grid a:focus-visible::after { outline: 2px solid var(--control-accent); outline-offset: 2px; }
+.related-grid .browse-cover-frame { isolation: auto; }
+.related-works > .action-row { margin-block-start: 12px; }
+@container (width < 720px) {
+  .related-grid, .related-grid.fixed-columns {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: clamp(106px, calc((100% - 24px) / var(--related-columns, 2.7)), var(--card-width));
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scroll-snap-type: inline proximity;
+    gap: 10px;
+    padding: 4px 4px 10px;
+    margin-inline: -4px;
+    scroll-padding-inline: 4px;
+  }
+  .related-grid.landscape { grid-auto-columns: clamp(164px, calc((100% - 16px) / var(--related-columns, 1.7)), 16rem); }
+  .related-grid > article { scroll-snap-align: start; }
+}

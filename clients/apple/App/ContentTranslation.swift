@@ -44,6 +44,7 @@ extension EnvironmentValues {
     let library: SourceLibrary
     let locale: String
     @ObservedObject var page: TranslationPage
+    var bookTitle = false
     @Environment(\.autoTranslateContent) private var automatic
     @Environment(\.privacyObscured) private var obscured
     @State private var result: String?
@@ -62,7 +63,7 @@ extension EnvironmentValues {
     }
     var body: some View {
         let showing = page.override == false ? original : dictionary ?? (request.active && received == request.key ? result : nil) ?? original
-        Text(showing).task(id: request) {
+        Text(bookTitle ? bookTitleLines(showing) : showing).task(id: request) {
             let target = request
             guard target.active, received != target.key else { return }
             do {

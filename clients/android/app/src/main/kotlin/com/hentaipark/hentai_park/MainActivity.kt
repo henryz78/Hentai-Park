@@ -98,7 +98,9 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
     }.orEmpty())
         private set
     suspend fun rememberReplyPermission(source: String) {
-        val selected = replyWithoutAsking + source
+        setReplyPermissions(replyWithoutAsking + source)
+    }
+    suspend fun setReplyPermissions(selected: Set<String>) {
         save("replyWithoutAsking",org.json.JSONArray(selected))
         replyWithoutAsking = selected
     }
@@ -142,10 +144,10 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
     var gridColumns by mutableIntStateOf(data.optInt("gridColumns", 0))
         private set
     suspend fun columns(count: Int) { save("gridColumns", count); gridColumns = count }
-    var previewColumns by mutableIntStateOf(data.optInt("previewColumns", 0).let { if (it in 2..6) it else 0 })
+    var previewColumns by mutableIntStateOf(data.optInt("previewColumns", 0).let { if (it in 2..8) it else 0 })
         private set
     suspend fun changePreviewColumns(count: Int) {
-        val next = if (count in 2..6) count else 0
+        val next = if (count in 2..8) count else 0
         save("previewColumns", next)
         previewColumns = next
     }
@@ -177,6 +179,15 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         private set
     suspend fun setFavoriteKindFilter(kind: String) { save("libraryFilterKind",JSONObject.quote(kind));favoriteKind=kind }
     suspend fun setFavoriteSourceFilter(sources: Set<String>) { save("libraryFilterSources",org.json.JSONArray(sources.toList()));favoriteSources=sources }
+    suspend fun clearFavoriteFilters() {
+        val defaults = JSONObject().put("libraryFilterKind", "all").put("libraryFilterSources", org.json.JSONArray())
+            .put("libraryFilterDownloaded", false).put("libraryFilterUnread", false)
+        withContext(Dispatchers.IO) { store.saveShelfPreferences(defaults.toString()) }
+        favoriteKind = "all"
+        favoriteSources = emptySet()
+        favoriteOptions["libraryFilterDownloaded"] = false
+        favoriteOptions["libraryFilterUnread"] = false
+    }
     var readerMode by mutableIntStateOf(data.optInt("readerMode", 0).coerceIn(0,2))
         private set
     suspend fun readingDirection(value: Int) { save("readerMode", value); readerMode = value }

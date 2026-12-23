@@ -23,6 +23,7 @@ import {CollectAuthorQueue} from '../author-playlists.js';
 import { SourceManagement } from '../source-management.js';
 // 仅为当前目录请求失败的分页提供原地验证与恢复。
 import { ReadVerification } from '../source-login-controls.js';
+import { categoryTitle, useSiteFilters } from '../site-filters.js';
 import { SourcePackageControls } from '../source-packages-controls.js';
 import { WorkCard, WorkGrid } from '../shared/work-card.js';
 
@@ -833,7 +834,16 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
   const [selecting, setSelecting] = useState(false);
   const [chosen, setChosen] = useState<string[]>([]);
   const installed = state.data?.filter(item => item.installed !== false) ?? [];
-  const selected = installed.filter(item => chosen.includes(item.source));
+  const prefs = usePreferences();
+  const grouping = prefs.settings.homeSourceDomains as Record<string, string> | undefined;
+  const categoryOf = (item: {source: string; manifest?: Record<string, unknown>}) => {
+    const id = grouping?.[item.source];
+    return id && domainOrder.includes(id) ? id : String(item.manifest?.category || 'other');
+  };
+  const filters = useSiteFilters(state.data ?? [], categoryOf, item =>
+    [item.source, item.manifest?.name, item.manifest?.description], busy, () => setChosen([]));
+  const visibleInstalled = filters.visible.filter(item => item.installed !== false);
+  const selected = visibleInstalled.filter(item => chosen.includes(item.source));
   const [domain, setDomain] = useState('');
   const organize = async (action: 'first' | 'last' | 'category') => {
     if (!selected.length || busy) return;
@@ -968,7 +978,7 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
     <>
       <PageHeader title={t('站点')} description={t('安装包、权限与版本由服务端索引校验。')} />
       <MaintenanceStatus />
-      <SourcePackageControls onInstalled={() => window.dispatchEvent(new Event('hp:invalidate'))} />
+      <SourcePackageControls installed={state.data ? installed : undefined} onInstalled={() => window.dispatchEvent(new Event('hp:invalidate'))} />
       <details className="browse-tools">
         <summary>{t('安装站点标识')}</summary>
         <form className="form-row" onSubmit={(e) => void prepare(e)}>
@@ -1002,6 +1012,7 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
       ) : null}
       {message ? <p role="status">{message}</p> : null}
       <StateView loading={state.loading} error={state.error} empty={!state.loading && !state.error && !state.data?.length}>
+        {filters.controls}
         {installed.length > 0 && <div className="action-row">
           <button type="button" className="chip" disabled={busy} onClick={() => {
             setSelecting(!selecting);
@@ -1009,9 +1020,9 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
           }}>{selecting ? t('取消') : t('批量操作')}</button>
           {selecting && <>
             <button type="button" className="chip" disabled={busy} onClick={() =>
-              setChosen(selected.length === installed.length ? [] : installed.map(item => item.source))
-            }>{selected.length === installed.length ? t('取消全选') : t('全选')}</button>
-            <span>{selected.length} / {installed.length}</span>
+              setChosen(selected.length === visibleInstalled.length ? [] : visibleInstalled.map(item => item.source))
+            }>{selected.length === visibleInstalled.length ? t('取消全选') : t('全选')}</button>
+            <span>{selected.length} / {visibleInstalled.length}</span>
             <button type="button" className="chip" disabled={busy || !selected.some(item => !item.enabled)}
               onClick={() => void changeSelected(true)}>{t('启用站点')}</button>
             <button type="button" className="chip" disabled={busy || !selected.some(item => item.enabled)}
@@ -1033,7 +1044,7 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
           </>}
         </div>}
         <ul className="chapter-list">
-          {state.data?.map((item) => {
+          {filters.visible.map((item) => {
             const href = '/source/' + encodeURIComponent(item.source);
             const name = String(item.manifest?.name ?? item.source);
             return (
@@ -1048,7 +1059,7 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
                 <div className="action-row" style={{ margin: 0 }}>
                   <span className="chapter-state">
                     {item.installed === false ? t('未安装') : item.enabled ? t('已启用') : t('已停用')} ·{' '}
-                    {String(item.manifest?.version ?? '')}
+                    {categoryTitle(categoryOf(item))} · {String(item.manifest?.version ?? '')}
                   </span>
                   {!selecting && item.installed !== false ? (
                     <button

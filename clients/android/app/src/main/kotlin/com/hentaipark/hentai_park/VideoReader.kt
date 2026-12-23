@@ -46,7 +46,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
-import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -130,7 +129,9 @@ internal object AndroidSources {
 }
 
 /** Android 浏览器模式的共享请求执行器，Cookie 保存在每个源独立的 WebView Profile。 */
-private class AndroidSourceBrowser(private val context: Context) : SourceBrowser {
+internal class AndroidSourceBrowser(private val context: Context, private val singleRoot: android.widget.FrameLayout? = null) : SourceBrowser {
+    private var compat: SingleProfileClient? = null
+    private var singleKey: String? = null
     private val maxEntries = 3
     private val idleEvictMs = 30_000L
     private val handler = Handler(Looper.getMainLooper())
@@ -159,25 +160,27 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
     private val admission = ArrayDeque<Admission>()
     private var drainingAdmission = false
 
-    fun attach(owner: android.app.Activity) = handler.post {
+    fun attach(owner: android.app.Activity?) = handler.post {
+        compat?.visible(true, owner?.window?.decorView?.windowToken)
         if (backgroundSince != 0L) {
             hiddenMillis += SystemClock.elapsedRealtime() - backgroundSince
             backgroundSince = 0L
             foregroundEpoch++
         }
-        activity = java.lang.ref.WeakReference(owner)
+        activity = owner?.let { java.lang.ref.WeakReference(it) }
         entries.values.toList().forEach { entry ->
             mount(entry.view)
             entry.view.url?.let { observeEntryChallenge(entry, it) }
         }
     }
     fun detach() = handler.post {
+        compat?.visible(false)
         if (backgroundSince == 0L) backgroundSince = SystemClock.elapsedRealtime()
         entries.values.forEach { (it.view.parent as? android.view.ViewGroup)?.removeView(it.view) }
         activity = null
     }
     private fun mount(view: WebView) {
-        val root = activity?.get()?.findViewById<android.view.ViewGroup>(android.R.id.content) ?: return
+        val root = singleRoot ?: activity?.get()?.findViewById<android.view.ViewGroup>(android.R.id.content) ?: return
         if (view.parent === root) return
         (view.parent as? android.view.ViewGroup)?.removeView(view)
         root.addView(view, 0, android.view.ViewGroup.LayoutParams(-1, -1))
@@ -205,7 +208,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
         val source: String,
         val mediaSession: String?,
         val view: WebView,
-        val profile: String,
+        val profile: String?,
         var origin: String? = null,
         var userAgent: String? = null,
         var lastSeedSignature: String? = null,
@@ -231,6 +234,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
 
     fun clearSource(source: String) {
         handler.post {
+            compat?.clear(source)
             val queued = admission.filter { it.source == source }
             admission.removeAll { it.source == source }
             queued.forEach { it.result.complete("{\"error\":\"CANCELLED\"}") }
@@ -247,6 +251,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             val sessionKey = "$source\u0000$closeSession"
             closedMediaSessions.add(sessionKey)
             handler.post {
+                compat?.clear(source, closeSession)
                 entries.entries.filter { it.value.source == source && it.value.mediaSession == closeSession }
                     .map { it.key }.forEach { key -> entries.remove(key)?.let(::destroyEntry) }
                 handler.postDelayed({ closedMediaSessions.remove(sessionKey) }, 60_000L)
@@ -275,7 +280,8 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             // budget. Lifecycle recovery shares it; the outer hard limit still applies.
             val deadline = java.util.concurrent.atomic.AtomicLong(0L)
             val epoch = foregroundEpoch
-            val mayRecover = input.optBoolean("foregroundRecovery") && !input.has("mediaSession")
+            // 子进程只负责一次读取，跨前后台的恢复由主进程统一调度。
+            val mayRecover = singleRoot == null && input.optBoolean("foregroundRecovery") && !input.has("mediaSession")
             fun submit(retry: Boolean) {
                 if (result.isDone || closed) {
                     result.complete("{\"error\":\"CANCELLED\"}")
@@ -350,6 +356,21 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                 input.has("documentDomains") -> "\u0000image"
                 else -> ""
             }
+            if (singleRoot != null) {
+                // 单配置子进程在整个生命周期内只允许一个隔离键，包含媒体会话和文档类型。
+                if (singleKey != null && singleKey != baseKey) {
+                    result.complete("{\"error\":\"BLOCKED\"}")
+                    return
+                }
+                singleKey = baseKey
+            } else if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                val client = compat ?: SingleProfileClient(context, handler).also {
+                    compat = it
+                    it.visible(backgroundSince == 0L, activity?.get()?.window?.decorView?.windowToken)
+                }
+                client.submit(source, baseKey, mediaSession, input, result)
+                return
+            }
             val old = entries[baseKey]
             if (input.optBoolean("resetContext") && old != null) {
                 if (old.inFlight > 0 || old.seeding) {
@@ -363,10 +384,6 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             }
             val entryKey = baseKey
             val entry = entries[entryKey] ?: run {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    result.complete("{\"error\":\"UNSUPPORTED\"}")
-                    return
-                }
                 evictExcess()
                 if (entries.size >= maxEntries) {
                     if (admission.none { it.result === result }) {
@@ -494,7 +511,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             onDone()
             return
         }
-        val manager = WebViewCompat.getProfile(entry.view).cookieManager
+        val manager = entry.view.sourceCookieManager()
         fun seeded(success: Boolean) {
             if (closed || entries[entry.key] !== entry) return
             entry.seeding = false
@@ -642,12 +659,12 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
         entry.view.stopLoading()
         (entry.view.parent as? android.view.ViewGroup)?.removeView(entry.view)
         entry.view.destroy()
-        PlayerProfiles.release(entry.profile, context)
+        entry.profile?.let { PlayerProfiles.release(it, context) }
     }
 
     private fun create(entryKey: String, source: String, mediaSession: String?): Entry {
-        val view = WebView(context)
-        val profile = PlayerProfiles.open(view)
+        val view = if (singleRoot != null) SingleProfileWebView(context) else WebView(context)
+        val profile = if (singleRoot != null) null else PlayerProfiles.open(view)
         installChallengeInput(view)
         lateinit var entry: Entry
         view.visibility = View.VISIBLE
@@ -660,7 +677,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             allowFileAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
-        WebViewCompat.getProfile(view).cookieManager.setAcceptThirdPartyCookies(view, false)
+        view.sourceCookieManager().setAcceptThirdPartyCookies(view, false)
         view.addJavascriptInterface(object {
             @JavascriptInterface
             fun finish(token: String, payload: String) {
@@ -1412,6 +1429,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
     fun close() {
         closed = true
         handler.post {
+            compat?.close()
             handler.removeCallbacks(reapRunnable)
             pendingTasks.clear()
             pending.values.forEach { it.complete("{\"error\":\"CANCELLED\"}") }

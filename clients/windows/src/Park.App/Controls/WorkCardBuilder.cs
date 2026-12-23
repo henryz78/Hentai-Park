@@ -32,6 +32,15 @@ public static class WorkCardBuilder
     private static readonly SolidColorBrush PillTextBrush = new(Windows.UI.Color.FromArgb(255, 245, 243, 239));
     private static readonly SolidColorBrush ProgressTrackBrush = new(Windows.UI.Color.FromArgb(150, 0, 0, 0));
 
+    // UTF-8 FNV-1a keeps the same artwork across devices and translated titles.
+    private static BitmapImage BookPaper(WorkItem item)
+    {
+        uint hash = 2166136261;
+        foreach (var b in System.Text.Encoding.UTF8.GetBytes($"{item.Source}/{item.Id}"))
+            hash = unchecked((hash ^ b) * 16777619);
+        return new BitmapImage(new Uri($"ms-appx:///BookArt/park_book_{hash % 6}.png"));
+    }
+
     public static Button CreateCard(
         WorkItem item,
         WorkNavigationCallbacks callbacks,
@@ -42,13 +51,18 @@ public static class WorkCardBuilder
         double? aspectRatio = null,
         double? progressRatio = null,
         bool isFavorite = false,
-        string? rankLabel = null)
+        string? rankLabel = null,
+        bool horizontalShelf = false)
     {
         var c = ParkTheme.Current;
         var srcManifest = AppHost.Instance.Sources.GetSource(item.Source)?.Manifest;
         var isLive = srcManifest?.Category == "live";
         var aspect = Math.Clamp(aspectRatio ?? CoverLayoutHelper.ItemAspect(item, srcManifest?.Category), 0.5, 1.9);
 
+        var missing = string.IsNullOrWhiteSpace(item.Cover);
+        var book = !isLive && missing && item.MediaKind == "novel" && !item.CoverBlurred && !AppSettings.Instance.BlurCovers;
+        var compact = !isLive && missing && item.MediaKind == "voice" && horizontalShelf;
+        var extended = item.MediaKind is "novel" or "game" or "voice";
         var hasFixedWidth = !double.IsNaN(width) && width > 20;
         var innerInitialWidth = hasFixedWidth ? Math.Max(64, width - 12) : 174;
         var initialCoverHeight = Math.Round(innerInitialWidth / aspect);
@@ -56,7 +70,10 @@ public static class WorkCardBuilder
         var coverHost = new Grid
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Height = initialCoverHeight,
+            Width = compact ? 48 : double.NaN,
+            Height = compact ? 48 : book ? double.NaN : initialCoverHeight,
+            MinHeight = book ? initialCoverHeight : 0,
+            VerticalAlignment = compact ? VerticalAlignment.Center : VerticalAlignment.Top,
             Background = c.ContainerHigh,
             CornerRadius = new CornerRadius(10),
             BorderBrush = c.SubtleBorder,
@@ -64,9 +81,10 @@ public static class WorkCardBuilder
         };
         coverHost.SizeChanged += (_, args) =>
         {
-            if (args.NewSize.Width <= 20) return;
+            if (compact || args.NewSize.Width <= 20) return;
             var targetH = Math.Round(args.NewSize.Width / aspect);
-            if (targetH > 0 && Math.Abs(coverHost.Height - targetH) > 0.5)
+            if (book) coverHost.MinHeight = targetH;
+            else if (targetH > 0 && Math.Abs(coverHost.Height - targetH) > 0.5)
                 coverHost.Height = targetH;
         };
 
@@ -89,7 +107,12 @@ public static class WorkCardBuilder
         };
         coverHost.Children.Add(img);
 
-        if (!string.IsNullOrEmpty(item.Cover))
+        if (book)
+        {
+            coverHost.Background = new ImageBrush { ImageSource = BookPaper(item), Stretch = Stretch.Fill };
+            placeholderIcon.Visibility = Visibility.Collapsed;
+        }
+        else if (!missing)
         {
             var decodeWidth = hasFixedWidth ? Math.Clamp((int)Math.Ceiling(innerInitialWidth * 2), 180, 560) : 360;
             BindCover(srcManifest, item.Cover, img, placeholderIcon, item.CoverBlurred, decodeWidth);
@@ -116,7 +139,7 @@ public static class WorkCardBuilder
                 },
             });
         }
-        else if (!isLive && (!string.IsNullOrEmpty(item.Language) || !string.IsNullOrEmpty(item.Badge)))
+        else if (!isLive && !book && !compact && (!string.IsNullOrEmpty(item.Language) || !string.IsNullOrEmpty(item.Badge)))
         {
             var badgeText = !string.IsNullOrEmpty(item.Language) ? item.Language.ToUpperInvariant() : item.Badge;
             coverHost.Children.Add(new Border
@@ -159,7 +182,7 @@ public static class WorkCardBuilder
         }
 
         // Bottom-right duration pill on cover
-        var showDurationOnCover = !isLive && !string.IsNullOrEmpty(item.Duration);
+        var showDurationOnCover = !isLive && !compact && !book && !string.IsNullOrEmpty(item.Duration);
         if (showDurationOnCover)
         {
             coverHost.Children.Add(new Border
@@ -214,53 +237,99 @@ public static class WorkCardBuilder
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Spacing = 7,
         };
-        rootStack.Children.Add(coverHost);
+        if (!compact) rootStack.Children.Add(coverHost);
+        var copy = rootStack;
+        UIElement content = rootStack;
+        if (compact)
+        {
+            var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(6), Background = c.ContainerHigh,
+                CornerRadius = new CornerRadius(10) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(copy, 1);
+            row.Children.Add(coverHost);
+            row.Children.Add(copy);
+            copy.VerticalAlignment = VerticalAlignment.Center;
+            content = row;
+        }
+        else if (book)
+        {
+            copy = new StackPanel
+            {
+                Margin = new Thickness(16, isFavorite || !string.IsNullOrEmpty(rankLabel) ? 36 : 16, 10, 16),
+                Spacing = 8, VerticalAlignment = VerticalAlignment.Top,
+            };
+            coverHost.Children.Insert(0, copy);
+        }
 
         // Live cards only show cover per DESIGN.md
         TextBlock? title = null;
         if (!isLive)
         {
             var scale = CoverLayoutHelper.TextScaleFactor();
-            var twoLineHeight = Math.Ceiling(40 * scale);
+            var ink = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 38, 37, 40));
             title = new TextBlock
             {
                 Text = item.Title,
-                FontFamily = ParkTheme.SansFont,
-                FontSize = 14,
-                LineHeight = 20,
+                FontFamily = book ? ParkTheme.SerifFont : ParkTheme.SansFont,
+                FontSize = book ? 17 : 14,
+                LineHeight = book ? 23 : 20,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = c.OnSurface,
-                MaxLines = 2,
-                MinHeight = twoLineHeight,
-                MaxHeight = twoLineHeight + 2,
+                Foreground = book ? ink : c.OnSurface,
+                MaxLines = book ? 4 : item.MediaKind == "game" ? 3 : 2,
+                MinHeight = book || compact ? 0 : Math.Ceiling(40 * scale),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 TextWrapping = TextWrapping.Wrap,
             };
-            rootStack.Children.Add(title);
+            copy.Children.Add(title);
 
             var metaParts = new List<string>();
+            if (extended && item.Authors.Count > 0)
+            {
+                var authors = string.Join(" · ", item.Authors);
+                if (book)
+                    copy.Children.Add(new TextBlock { Text = authors, MaxLines = 2, FontSize = 13, Foreground = ink,
+                        TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis });
+                else metaParts.Add(authors);
+            }
             if (showSource) metaParts.Add(srcManifest?.Name ?? item.Source);
             if (!string.IsNullOrEmpty(shelfStatus)) metaParts.Add(shelfStatus);
             if (item.Pages is > 0) metaParts.Add(L.Tr("{count} 页", new Dictionary<string, object?> { ["count"] = item.Pages }));
             if (!showDurationOnCover && !string.IsNullOrEmpty(item.Duration)) metaParts.Add(item.Duration);
             if (!string.IsNullOrEmpty(item.WorkCode)) metaParts.Add(item.WorkCode);
+            if ((book || compact) && !string.IsNullOrWhiteSpace(item.Badge)) metaParts.Add(item.Badge);
 
-            rootStack.Children.Add(new TextBlock
-            {
-                Text = metaParts.Count > 0 ? string.Join(" · ", metaParts) : " ",
-                FontFamily = ParkTheme.SansFont,
-                FontSize = 12,
-                Foreground = c.OnSurfaceVariant,
-                MaxLines = 1,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                TextWrapping = TextWrapping.NoWrap,
-                Opacity = metaParts.Count > 0 ? 1.0 : 0.0,
-            });
+            if (metaParts.Count > 0 || !extended)
+                rootStack.Children.Add(new TextBlock
+                {
+                    Text = metaParts.Count > 0 ? string.Join(" · ", metaParts) : " ",
+                    FontFamily = ParkTheme.SansFont,
+                    FontSize = 12,
+                    Foreground = c.OnSurfaceVariant,
+                    MaxLines = extended ? 2 : 1,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    TextWrapping = extended ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                });
         }
 
-        var button = WorkButton(item, callbacks, rootStack, card: true, coverHost: coverHost, hoverOverlay: hoverOverlay);
+        var button = WorkButton(item, callbacks, content, card: true, coverHost: coverHost, hoverOverlay: hoverOverlay);
+        if (compact) button.MinWidth = 248;
         if (hasFixedWidth) button.Width = width;
-        if (title is not null) bindTitle?.Invoke(button, title);
+        if (title is not null)
+        {
+            // Translation binds to the unmodified site value. Only the displayed line break is local.
+            bindTitle?.Invoke(button, title);
+            if (book)
+            {
+                void FormatTitle()
+                {
+                    var value = title.Text.Replace("】（", "】\n（").Replace("】(", "】\n(");
+                    if (value != title.Text) title.Text = value;
+                }
+                title.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => FormatTitle());
+                FormatTitle();
+            }
+        }
         return button;
     }
 

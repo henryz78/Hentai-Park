@@ -640,7 +640,6 @@
   "读完后删除": "Eliminar después de leer",
   "调整搜索或筛选条件试试": "Prueba otra búsqueda o filtro",
   "调暗": "Atenuar",
-  "谷歌翻译": "Google Translate",
   "谷歌翻译请求失败（HTTP {status}）": "Falló la solicitud a Google Translate (HTTP {status})",
   "账号": "Cuenta",
   "账号密码": "Usuario y contraseña",
@@ -1500,7 +1499,6 @@
   "主页和域页仅显示站点入口；站点页不自动加载作品，只响应搜索": "El inicio y las categorías solo muestran sitios; las páginas de sitios no cargan obras automáticamente y solo responden a búsquedas",
   "此站点不支持搜索": "Este sitio no admite búsquedas",
   "站点页不自动加载作品，输入关键词后搜索": "Las páginas de los sitios no cargan obras automáticamente; busca por palabra clave",
-  "翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。": "Los títulos, descripciones, etiquetas, comentarios, textos, subtítulos, mensajes del chat en directo y términos de búsqueda seleccionados se envían a Google Translate. El contenido encontrado en el diccionario del idioma actual no se envía; tampoco se envían credenciales de cuenta, cookies ni historial de lectura como datos de traducción.",
   "图片反搜": "Búsqueda inversa de imágenes",
   "从截图或插画查找出处，再用作品名或番号搜索资源": "Encuentra el origen de una captura o ilustración y busca recursos por título o código",
   "没有启用的反搜服务": "No hay servicios de búsqueda inversa activos",
@@ -2289,5 +2287,12 @@
   "长按 {speed} 倍速，双击跳转 {seconds} 秒": "Mantén pulsado {speed}×, doble toque para saltar {seconds} s",
   "快进 {seconds} 秒": "Avanzar {seconds} s",
   "快退 {seconds} 秒": "Retroceder {seconds} s",
-  "{speed} 倍速播放中": "Reproduciendo a {speed}×"
+  "{speed} 倍速播放中": "Reproduciendo a {speed}×",
+  "展开全部标签": "Mostrar todas las etiquetas",
+  "收起标签": "Contraer etiquetas",
+  "Google 翻译（微软备用）": "Google Traductor (Microsoft como alternativa)",
+  "内置翻译会将所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词发送至 Google 翻译。若遇限流或连接故障，相关文字会发送至微软翻译。命中当前语言词包的内容、账号凭据、Cookie 和阅读记录不会发送。": "La traducción integrada envía los títulos, descripciones, etiquetas, comentarios, textos, subtítulos, mensajes en directo y búsquedas seleccionados a Google Traductor. Si Google limita las solicitudes o falla la conexión, el texto se envía a Microsoft Translator. Se excluyen las coincidencias del diccionario actual, las credenciales, las cookies y el historial de lectura.",
+  "选择要安装的站点": "Elige los sitios que quieres instalar",
+  "新站点默认全选，安装后启用。": "Todos los sitios nuevos se seleccionan de forma predeterminada y se activan al instalarlos.",
+  "仅选当前结果": "Seleccionar solo estos resultados"
 }

@@ -20,7 +20,7 @@
 
 ## التنزيل والمنصات
 
-- **الإصدار المستقر**: [v0.18.0](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.18.0)
+- **الإصدار المستقر**: [v0.18.1](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.18.1)
 - **الإصدار التجريبي**: [v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
 
 بدأتُ تطوير HentaiPark لهواتف Android وحدها. **وحتى الآن، إصدار هواتف Android هو الوحيد الذي أوصي به للاستخدام اليومي.** فهو الوحيد الذي جرّبت فيه ترتيب الواجهة وطريقة التفاعل على أجهزة فعلية وضبطت تفاصيلهما. أما أجهزة Android اللوحية وسائر المنصات فما زالت إصداراتها نماذج أولية قيد الاختبار.

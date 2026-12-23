@@ -712,7 +712,7 @@ node tools/publish_sources.mjs --commit '<SHA>' --channel metadata --output '<æœ
 
 Implementing `comments` automatically exports `capabilities.comments`; `resolveContentLink` and `searchLink` export their matching capabilities. Declare only verified read operations. The comment interface does not post comments or replies, vote, or report content.
 
-Official comment adapters include Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X / Twitter and Telegram; readable content remains subject to the original site's permissions. X / Twitter and Telegram require sign-in, and Telegram supports posts with discussions enabled. Preserve the exact original comment link for attachments that cannot be displayed directly.
+Official comment adapters include Reddit, MRDS, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X / Twitter and Telegram; readable content remains subject to the original site's permissions. X / Twitter and Telegram require sign-in, and Telegram supports posts with discussions enabled. Preserve the exact original comment link for attachments that cannot be displayed directly.
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }
@@ -774,7 +774,7 @@ liveChatEvent(state, event) {
 - Match the source image roles: `images` accepts a single URL string or `{url, thumbnail?}`. `url` is the large image opened by the viewer; `thumbnail` is the source thumbnail displayed in the preview grid. A single address serves both roles when no separate size exists. Deduplicate by large-image URL while retaining its thumbnail, with at most 100 entries. Both addresses undergo the same HTTPS validation. Use source list covers for lists and source detail covers for details; do not guess filenames or bypass membership restrictions. Image objects require app 0.11.0 or later.
 - `metadataMagnets(id)` returns up to 500 `{url, name, size?, date?, tags?: string[]}` entries. Only valid `magnet:?xt=urn:btih:...` URLs are accepted and entries are deduplicated by content hash. Information and magnets load and retry separately; changing work or provider or closing cancels old requests. Copying and external opening require user actions. Search JAV sites uses the real code for in-app JAV aggregate search.
 
-`browseLayout: 'list'` or `'grid'` controls site browsing, categories, filtered results and site search. Novels default to text lists; article and community feeds retain their own presentation. Real audio folders retain their hierarchy. Home and domain pages always use cards; missing covers use content icons.
+`browseLayout: 'list'` or `'grid'` controls site browsing, categories, filtered results and site search. Novels default to text lists; article and community feeds retain their own presentation. Real audio folders retain their hierarchy. Home and domain pages show one horizontal row per site. Without a cover, novels use a typeset title, audio uses a compact card, and other works use a media icon.
 
 
 Read form actions, hidden fields, pagination and redirects from the site without fixed path, field or parameter allow-lists. Native media headers use `requestHeaders: {'x-cdn-auth': {scope: 'playback-origin'}}`; values apply only to authorized resources at the current playback origin, regardless of extension.

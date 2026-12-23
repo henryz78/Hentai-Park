@@ -720,7 +720,7 @@ impl Transport {
             };
             let fallback = matches!(
                 session.purpose(),
-                Purpose::Source | Purpose::Media | Purpose::ExternalImage
+                Purpose::Source | Purpose::Media | Purpose::ExternalImage | Purpose::Translation
             ) && self
                 .site_dns_fallback
                 .load(std::sync::atomic::Ordering::Acquire);

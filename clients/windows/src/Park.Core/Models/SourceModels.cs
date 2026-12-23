@@ -468,6 +468,9 @@ public sealed record WorkDetail(
     bool CanSubscribe = false,
     bool CanSubscribeWork = false)
 {
+    public IReadOnlyList<WorkItem> Series { get; init; } = [];
+    public IReadOnlyList<WorkSection> RelatedSections { get; init; } = [];
+
     public IReadOnlyList<ChapterInfo> EffectiveChapters =>
         Chapters ?? [new ChapterInfo(string.IsNullOrEmpty(SingleChapterId) ? "_" : SingleChapterId, Item.Title)];
 }

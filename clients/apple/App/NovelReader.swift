@@ -381,7 +381,7 @@ private enum NovelNotePanel: String, Identifiable {
             Menu(tr("阅读设置")) {
               navigationMenu(document)
               displayMenu(document)
-              typeMenu
+              NovelStyleFields(style: style, tr: tr, updateStyle: updateStyle)
               notesMenu(document)
               speechMenu
             }.disabled(pending != nil)
@@ -411,63 +411,11 @@ private enum NovelNotePanel: String, Identifiable {
     }
   }
   @ViewBuilder private func displayMenu(_ document:NovelDocument) -> some View {
-    screenMenu
-    Button {controls=false} label:{Label(tr("全屏查看"),systemImage:"eye.slash")}
-    Toggle(tr("显示阅读状态"),isOn:Binding(get:{style?.novelShowStatus ?? true},set:{updateStyle(.showStatus($0))}))
-    Toggle(tr("点击翻页"),isOn:Binding(get:{style?.novelTapToPage ?? true},set:{updateStyle(.tapToPage($0))}))
-    Toggle(tr("翻页动画"),isOn:Binding(get:{style?.novelAnimate ?? true},set:{updateStyle(.animate($0))}))
-    Toggle(tr("保持屏幕常亮"),isOn:Binding(get:{style?.novelKeepScreenOn ?? true},set:{updateStyle(.keepOn($0))}))
-    Menu(tr("亮度遮罩")) {
-      ForEach([0,10,20,30,40,50,60,70],id:\.self) { n in Button("\(n)%") { updateStyle(.dim(Double(n)/100)) } }
-    }
-    Button(tr("标记本章已读")) { jump(Int32(clamping: (document.text as NSString).length)) }
-  }
-  @ViewBuilder private var screenMenu: some View {
     #if os(iOS)
-    Menu(tr("屏幕方向")){
-      Button(tr("自动")){updateStyle(.readingOrientation("auto"))}
-      Button(tr("竖屏")){updateStyle(.readingOrientation("portrait"))}
-      Button(tr("横屏")){updateStyle(.readingOrientation("landscape"))}
-    }
-    if canSetBrightness{
-      Toggle(tr("亮度跟随系统"),isOn:Binding(get:{(style?.novelBrightness ?? -1)<0},set:{updateStyle(.brightness($0 ? -1 : Double(UIScreen.main.brightness)))}))
-      if let brightness=style?.novelBrightness,brightness>=0{
-        Menu(tr("亮度")+" "+String(Int((brightness*100).rounded()))+"%"){
-          ForEach([5,10,20,30,40,50,60,70,80,90,100],id:\.self){n in Button("\(n)%"){updateStyle(.brightness(Double(n)/100))}}
-        }
-      }
-    }
+    NovelScreenFields(style: style, tr: tr, canSetBrightness: canSetBrightness, updateStyle: updateStyle)
     #endif
-    #if !os(iOS)
-    EmptyView()
-    #endif
-  }
-  @ViewBuilder private var typeMenu: some View {
-    Menu(tr("字体")) {
-      ForEach(["system","serif","monospace"],id: \.self) { family in
-        Button(tr(family == "system" ? "系统字体" : family == "serif" ? "衬线字体" : "等宽字体")) { updateStyle(.family(family)) }
-      }
-    }
-    Toggle(tr("粗体"),isOn: Binding(get: { style?.novelBold ?? false },set: { updateStyle(.bold($0)) }))
-    Toggle(tr("两端对齐"),isOn: Binding(get: { style?.novelJustify ?? false },set: { updateStyle(.justify($0)) }))
-    Menu(tr("字距")) {
-      ForEach(0...4,id: \.self) { n in Button(String(n)) { updateStyle(.spacing(Double(n))) } }
-    }
-    Menu(tr("行距")) {
-      ForEach([1.2,1.5,1.8,2.0,2.3,2.8],id: \.self) { n in Button(String(n)) { updateStyle(.leading(n)) } }
-    }
-    Menu(tr("段间距")) {
-      ForEach([0,4,8,12,16,24,30,36],id:\.self){n in Button(String(n)){updateStyle(.gap(Double(n)))}}
-    }
-    Toggle(tr("首行缩进"),isOn:Binding(get:{style?.novelIndent ?? true},set:{updateStyle(.indent($0))}))
-    Menu(tr("阅读主题")){
-      ForEach(["paper","white","green","dark","system"],id:\.self){name in
-        Button(tr(["paper":"纸张","white":"白色","green":"护眼绿","dark":"夜间","system":"跟随系统"][name] ?? "跟随系统")){updateStyle(.theme(name))}
-      }
-    }
-    Menu(tr("页边距")) {
-      ForEach([8,12,16,20,24,32,40,48],id: \.self) { n in Button(String(n)) { updateStyle(.margin(Double(n))) } }
-    }
+    Button {controls=false} label:{Label(tr("全屏查看"),systemImage:"eye.slash")}
+    Button(tr("标记本章已读")) { jump(Int32(clamping: (document.text as NSString).length)) }
   }
   @ViewBuilder private func notesMenu(_ document:NovelDocument) -> some View {
     Button(tr("添加书签")) { notePanel = .bookmark }
@@ -1040,5 +988,74 @@ private struct NoteTextSelection: NSViewRepresentable {
     return scroll
   }
   func updateNSView(_ view: NSScrollView, context: Context) {}
+}
+#endif
+
+@MainActor struct NovelStyleFields: View {
+  let style: NovelPreferences?
+  let tr: (String) -> String
+  let updateStyle: (NovelStyleChange) -> Void
+
+  var body: some View {
+    Toggle(tr("显示阅读状态"),isOn:Binding(get:{style?.novelShowStatus ?? true},set:{updateStyle(.showStatus($0))}))
+    Toggle(tr("点击翻页"),isOn:Binding(get:{style?.novelTapToPage ?? true},set:{updateStyle(.tapToPage($0))}))
+    Toggle(tr("翻页动画"),isOn:Binding(get:{style?.novelAnimate ?? true},set:{updateStyle(.animate($0))}))
+    Toggle(tr("保持屏幕常亮"),isOn:Binding(get:{style?.novelKeepScreenOn ?? true},set:{updateStyle(.keepOn($0))}))
+    Menu(tr("亮度遮罩")) {
+      ForEach([0,10,20,30,40,50,60,70],id:\.self) { n in Button("\(n)%") { updateStyle(.dim(Double(n)/100)) } }
+    }
+    typeMenu
+  }
+  @ViewBuilder private var typeMenu: some View {
+    Menu(tr("字体")) {
+      ForEach(["system","serif","monospace"],id: \.self) { family in
+        Button(tr(family == "system" ? "系统字体" : family == "serif" ? "衬线字体" : "等宽字体")) { updateStyle(.family(family)) }
+      }
+    }
+    Toggle(tr("粗体"),isOn: Binding(get: { style?.novelBold ?? false },set: { updateStyle(.bold($0)) }))
+    Toggle(tr("两端对齐"),isOn: Binding(get: { style?.novelJustify ?? false },set: { updateStyle(.justify($0)) }))
+    Menu(tr("字距")) {
+      ForEach(0...4,id: \.self) { n in Button(String(n)) { updateStyle(.spacing(Double(n))) } }
+    }
+    Menu(tr("行距")) {
+      ForEach([1.2,1.5,1.8,2.0,2.3,2.8],id: \.self) { n in Button(String(n)) { updateStyle(.leading(n)) } }
+    }
+    Menu(tr("段间距")) {
+      ForEach([0,4,8,12,16,24,30,36],id:\.self){n in Button(String(n)){updateStyle(.gap(Double(n)))}}
+    }
+    Toggle(tr("首行缩进"),isOn:Binding(get:{style?.novelIndent ?? true},set:{updateStyle(.indent($0))}))
+    Menu(tr("阅读主题")){
+      ForEach(["paper","white","green","dark","system"],id:\.self){name in
+        Button(tr(["paper":"纸张","white":"白色","green":"护眼绿","dark":"夜间","system":"跟随系统"][name] ?? "跟随系统")){updateStyle(.theme(name))}
+      }
+    }
+    Menu(tr("页边距")) {
+      ForEach([8,12,16,20,24,32,40,48],id: \.self) { n in Button(String(n)) { updateStyle(.margin(Double(n))) } }
+    }
+  }
+}
+
+#if os(iOS)
+@MainActor struct NovelScreenFields: View {
+  let style: NovelPreferences?
+  let tr: (String) -> String
+  let canSetBrightness: Bool
+  let updateStyle: (NovelStyleChange) -> Void
+
+  var body: some View {
+    Menu(tr("屏幕方向")){
+      Button(tr("自动")){updateStyle(.readingOrientation("auto"))}
+      Button(tr("竖屏")){updateStyle(.readingOrientation("portrait"))}
+      Button(tr("横屏")){updateStyle(.readingOrientation("landscape"))}
+    }
+    if canSetBrightness{
+      Toggle(tr("亮度跟随系统"),isOn:Binding(get:{(style?.novelBrightness ?? -1)<0},set:{updateStyle(.brightness($0 ? -1 : Double(UIScreen.main.brightness)))}))
+      if let brightness=style?.novelBrightness,brightness>=0{
+        Menu(tr("亮度")+" "+String(Int((brightness*100).rounded()))+"%"){
+          ForEach([5,10,20,30,40,50,60,70,80,90,100],id:\.self){n in Button("\(n)%"){updateStyle(.brightness(Double(n)/100))}}
+        }
+      }
+    }
+  }
 }
 #endif

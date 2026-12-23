@@ -1,29 +1,10 @@
-using Park.Core.Configuration;
 using Park.Native.Bindings;
-using Park.Engine.Network;
 
 namespace Park.App.Services;
 
-/// Owns the native, network-only model transport used by the desktop Tavern.
-/// It does not load site plugins and never persists a model key itself.
-public sealed class TavernModelService : IDisposable
+public sealed class TavernModelService(SourceService? service)
 {
-    private readonly SourceService? _service;
-
-    public TavernModelService()
-    {
-        try
-        {
-            var polyfillsPath = Path.Combine(AppPaths.AssetsRoot, "runtime", "polyfills.js");
-            var polyfills = File.Exists(polyfillsPath) ? File.ReadAllText(polyfillsPath) : string.Empty;
-            _service = new SourceService(AppPaths.DataRoot, AppPaths.CacheDir, polyfills,
-                HttpProxy.Instance, Park.Native.WindowsTrust.Roots());
-        }
-        catch
-        {
-            _service = null;
-        }
-    }
+    private readonly SourceService? _service = service;
 
     public bool IsAvailable => _service is not null;
 
@@ -55,6 +36,4 @@ public sealed class TavernModelService : IDisposable
     {
         public void Delta(string text) => delta(text);
     }
-
-    public void Dispose() => _service?.Dispose();
 }

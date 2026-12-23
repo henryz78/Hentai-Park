@@ -2,7 +2,7 @@ use super::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub(super) fn batch(shell: Rc<Shell>, entries: &Value) {
+pub(super) fn batch(shell: Rc<Shell>, entries: &[(Value, String)]) {
     let page = shell.page(&shell.tr("批量操作"), false);
     let actions = row(6);
     page.body.append(&actions);
@@ -22,9 +22,9 @@ pub(super) fn batch(shell: Rc<Shell>, entries: &Value) {
     let mut choices = Vec::new();
     let all = gtk::CheckButton::with_label(&shell.tr("全选"));
     page.body.append(&all);
-    for entry in rows(entries) {
+    for (entry, title) in entries {
         let key = string(entry, "key");
-        let check = gtk::CheckButton::with_label(entry["name"].as_str().unwrap_or(&key));
+        let check = gtk::CheckButton::with_label(title);
         page.body.append(&check);
         if !park_storage::plugins::is_official(entry) {
             personal.push((key.clone(), check.clone(), entry.to_string()));
@@ -168,9 +168,9 @@ pub(super) fn batch(shell: Rc<Shell>, entries: &Value) {
     }
 }
 
-pub(super) fn installed(shell: Rc<Shell>, entry: Value) {
+pub(super) fn installed(shell: Rc<Shell>, entry: Value, title: &str) {
     let key = string(&entry, "key");
-    let page = shell.page(entry["name"].as_str().unwrap_or(&key), false);
+    let page = shell.page(title, false);
     let official = park_storage::plugins::is_official(&entry);
     let origin = shell.tr(if official {
         "内置站点"
@@ -260,11 +260,22 @@ pub(super) fn add(shell: Rc<Shell>) {
                 let service = s.app.service.clone();
                 if repository {
                     p.scope.clone().run(
-                        move |r| parse(&service.plugin_repository(raw, r).map_err(source_error)?),
+                        move |r| {
+                            let entries = parse(
+                                &service
+                                    .plugin_repository(raw, r.clone())
+                                    .map_err(source_error)?,
+                            )?;
+                            let registry =
+                                parse(&service.plugin_registry(r).map_err(source_error)?)?;
+                            Ok((entries, registry))
+                        },
                         move |result| {
                             clear(&out);
                             match result {
-                                Ok(entries) => repository_list(s, p, &out, &entries),
+                                Ok((entries, registry)) => {
+                                    repository_list(s, p, &out, &entries, &registry)
+                                }
                                 Err(e) => out.append(&label(&s.tr(e))),
                             }
                         },
@@ -301,23 +312,99 @@ fn repository_type_label(shell: &Shell, kind: &str) -> String {
     shell.tr(key)
 }
 
-fn repository_list(shell: Rc<Shell>, page: Page, out: &gtk::Box, entries: &Value) {
+struct Choice {
+    entry: Value,
+    check: gtk::CheckButton,
+    new: Cell<bool>,
+    shown: Cell<bool>,
+}
+
+fn install_next(shell: Rc<Shell>, page: Page, mut pending: VecDeque<Rc<Choice>>) {
+    let Some(choice) = pending.pop_front() else {
+        manage(shell);
+        return;
+    };
+    let service = shell.app.service.clone();
+    let entry = choice.entry.clone();
+    page.body.set_sensitive(false);
+    page.scope.clone().run(
+        move |r| {
+            service
+                .preview_repository_plugin(
+                    string(&entry, "url"),
+                    entry["sha256"].as_str().map(str::to_owned),
+                    Some(string(&entry, "repositoryUrl")),
+                    entry["key"].as_str().map(str::to_owned),
+                    VERSION.into(),
+                    r,
+                )
+                .map_err(source_error)
+        },
+        move |offer| {
+            page.body.set_sensitive(true);
+            let key = offer
+                .as_ref()
+                .ok()
+                .and_then(|offer| parse(&offer.description()).ok())
+                .map(|data| string(&data["manifest"], "key"))
+                .unwrap_or_default();
+            review_then(shell, page.clone(), offer, move |s| {
+                if !key.is_empty() {
+                    pending.retain(|row| {
+                        if string(&row.entry, "key") != key {
+                            return true;
+                        }
+                        row.new.set(false);
+                        row.check.set_active(false);
+                        false
+                    });
+                }
+                choice.new.set(false);
+                choice.check.set_active(false);
+                choice.check.set_sensitive(false);
+                install_next(s, page, pending);
+            })
+        },
+    );
+}
+
+fn repository_list(
+    shell: Rc<Shell>,
+    page: Page,
+    out: &gtk::Box,
+    entries: &Value,
+    registry: &Value,
+) {
     if rows(entries).is_empty() {
         out.append(&label(&shell.tr("暂无内容")));
         return;
     }
+    let installed: HashMap<_, _> = rows(&registry["sources"])
+        .iter()
+        .map(|item| (string(item, "key"), string(item, "origin")))
+        .collect();
+    out.append(&section_heading(&shell.tr("选择要安装的站点")));
+    out.append(&dim_label(&shell.tr("新站点默认全选，安装后启用。")));
+    let mut choices = Vec::new();
+    let mut lines = Vec::new();
+    let list = column(6);
     for entry in rows(entries) {
         let (shell, page, entry) = (shell.clone(), page.clone(), entry.clone());
         let line = row(8);
+        let origin = installed.get(&string(&entry, "key"));
+        let check = gtk::CheckButton::new();
+        let name = string(&entry, "name");
+        let key = string(&entry, "key");
+        check.set_label(Some(if name.is_empty() { &key } else { &name }));
+        check.set_sensitive(origin.is_none_or(|value| value == "url"));
+        check.set_active(origin.is_none());
         let info = column(2);
         info.set_hexpand(true);
-        let name = string(&entry, "name");
-        info.append(&label(if name.is_empty() {
-            entry["key"].as_str().unwrap_or_default()
-        } else {
-            &name
-        }));
+        info.append(&check);
         let mut meta = Vec::new();
+        if origin.is_some() {
+            meta.push(shell.tr("已安装"));
+        }
         if let Some(cat) = entry["category"].as_str().filter(|s| !s.is_empty()) {
             meta.push(shell.tr(crate::app::category_name(cat)));
         }
@@ -365,29 +452,96 @@ fn repository_list(shell: Rc<Shell>, page: Page, out: &gtk::Box, entries: &Value
                 },
             ));
         }
-        line.append(&button(&shell.tr("安装"), move || {
-            let (service, s, p, entry) = (
-                shell.app.service.clone(),
-                shell.clone(),
-                page.clone(),
-                entry.clone(),
-            );
-            p.scope.clone().run(
-                move |r| {
-                    service
-                        .preview_repository_plugin(
-                            string(&entry, "url"),
-                            entry["sha256"].as_str().map(str::to_owned),
-                            Some(string(&entry, "repositoryUrl")),
-                            entry["key"].as_str().map(str::to_owned),
-                            VERSION.into(),
-                            r,
-                        )
-                        .map_err(source_error)
-                },
-                move |res| review(s, p, res),
-            );
+        list.append(&line);
+        lines.push(line);
+        choices.push(Rc::new(Choice {
+            entry,
+            check,
+            shown: Cell::new(true),
+            new: Cell::new(origin.is_none()),
         }));
-        out.append(&line);
     }
+    let choices = Rc::new(choices);
+    let (p, s, selected) = (page.clone(), shell.clone(), choices.clone());
+    let install = button(&shell.tr("安装"), move || {
+        let pending = selected
+            .iter()
+            .filter(|row| row.check.is_active())
+            .cloned()
+            .collect();
+        install_next(s.clone(), p.clone(), pending);
+    });
+    let all = gtk::CheckButton::with_label(&shell.tr("全选"));
+    let count = dim_label("");
+    let updating = Rc::new(Cell::new(false));
+    let sync = {
+        let (all, count, install, choices, updating) = (
+            all.downgrade(),
+            count.clone(),
+            install.downgrade(),
+            choices.clone(),
+            updating.clone(),
+        );
+        let text = shell.tr("已选 {count}");
+        Rc::new(move || {
+            if updating.replace(true) {
+                return;
+            }
+            let (Some(all), Some(install)) = (all.upgrade(), install.upgrade()) else {
+                return;
+            };
+            let n = choices.iter().filter(|r| r.check.is_active()).count();
+            let available = choices.iter().any(|r| r.new.get());
+            count.set_text(&text.replace("{count}", &n.to_string()));
+            install.set_sensitive(n > 0);
+            all.set_sensitive(available || n > 0);
+            all.set_active(n > 0 && choices.iter().all(|r| !r.new.get() || r.check.is_active()));
+            updating.set(false);
+        })
+    };
+    for item in choices.iter() {
+        let weak = Rc::downgrade(&sync);
+        item.check.connect_toggled(move |_| {
+            if let Some(sync) = weak.upgrade() {
+                sync()
+            }
+        });
+    }
+    sync();
+    let change = {
+        let (choices, updating, sync) = (choices.clone(), updating.clone(), sync.clone());
+        move |select: bool, only: bool| {
+            if updating.replace(true) {
+                return;
+            }
+            for item in choices.iter() {
+                if !select || only || item.new.get() {
+                    item.check
+                        .set_active(select && item.new.get() && (!only || item.shown.get()));
+                }
+            }
+            updating.set(false);
+            sync();
+        }
+    };
+    let toggle = change.clone();
+    all.connect_toggled(move |all| toggle(all.is_active(), false));
+    let only = button(&shell.tr("仅选当前结果"), move || change(true, true));
+    let bar = row(10);
+    bar.append(&all);
+    bar.append(&count);
+    bar.append(&install);
+    let action = only.clone();
+    site_filters(&shell, out, rows(entries), move |found, active| {
+        action.set_visible(active);
+        action.set_sensitive(found.iter().any(|&i| choices[i].new.get()));
+        let indices: HashSet<_> = found.into_iter().collect();
+        for (i, line) in lines.iter().enumerate() {
+            choices[i].shown.set(indices.contains(&i));
+            line.set_visible(choices[i].shown.get());
+        }
+    });
+    out.append(&bar);
+    out.append(&only);
+    out.append(&list);
 }

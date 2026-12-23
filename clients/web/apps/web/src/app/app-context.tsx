@@ -21,7 +21,9 @@ export const CategoryCatalog = createContext<{
 export const settingsSectionTitles = {
   appearance: '外观',
   reading: '阅读',
+  playback: '播放设置',
   shortVideo: '短视频',
+  tavern: '模型连接设置',
   shelf: '收藏与下载',
   search: '搜索与翻译',
   network: '网络',

@@ -18,7 +18,7 @@ export function useDiscoveryTranslation() {
     if (prefs.settings.contentTranslationEnabled !== true) {
       if (!await confirmAction({
         title: t('启用内容和多语言搜索翻译'),
-        description: t('手动翻译或启用自动翻译后，将相应文字发送至Google翻译服务；原文始终保留。'),
+        description: t('手动或自动翻译时，文字会发送至 Google 翻译。若遇限流或连接故障，文字会发送至微软翻译。原文始终保留。'),
         confirmLabel: t('翻译当前页面'),
       })) return;
       await prefs.save({contentTranslationEnabled: true});

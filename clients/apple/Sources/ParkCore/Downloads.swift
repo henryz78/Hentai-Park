@@ -90,6 +90,11 @@ extension ProgressSession {
     try await run { store, _ in try store.savePreference(name: limit.rawValue, json: String(value)) }
   }
 
+  public func setComicPdfLimit(_ pages: Int32) async throws {
+    guard (0...5000).contains(pages) else { throw SiteReadError.malformed }
+    try await run { store, _ in try store.savePreference(name: "pdfPagesPerFile", json: String(pages)) }
+  }
+
   public func comicPdfLimit() async throws -> Int32 {
     try await preferences(DownloadPreferences.self).pdfPagesPerFile ?? 300
   }

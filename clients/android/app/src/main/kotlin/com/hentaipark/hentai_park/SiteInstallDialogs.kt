@@ -2,7 +2,9 @@ package com.hentaipark.hentai_park
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,6 +39,8 @@ internal fun SiteInstallFlow(
     var address by rememberSaveable { mutableStateOf("") }
     var repository by remember { mutableStateOf<List<JSONObject>?>(null) }
     var installedOrigins by remember { mutableStateOf(emptyMap<String, String>()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf(emptySet<Int>()) }
     var offer by remember { mutableStateOf<PluginOffer?>(null) }
     var changed by remember { mutableStateOf(false) }
@@ -51,6 +55,7 @@ internal fun SiteInstallFlow(
         val entries = repository ?: return
         while (position < batch.size) {
             val entry = entries[batch[position]]
+            if (batch[position] !in selected) { position++; continue }
             progress = "${prefs.tr("正在下载并检查站点脚本…")} ${position + 1} / ${batch.size}"
             try {
                 offer = sourceCall(context) { s, r ->
@@ -116,6 +121,7 @@ internal fun SiteInstallFlow(
                         val entries = JSONArray(sourceCall(context) { s, r -> s.pluginRepository(target, r) }).objects()
                         installedOrigins = JSONObject(sourceCall(context) { s, r -> s.pluginRegistry(r) })
                             .getJSONArray("sources").objects().associate { it.getString("key") to it.optString("origin") }
+                        selected = entries.indices.filter { entries[it].optText("key") !in installedOrigins }.toSet()
                         repository = entries
                     } else offer = sourceCall(context) { s, r -> s.previewPluginUrl(target, null, version, r) }
                 }
@@ -125,67 +131,82 @@ internal fun SiteInstallFlow(
     if (offer == null) repository?.let { entries ->
         val linked = entries.filterNot { it.isNull("linkVersion") }.mapNotNull { it.optText("key") }
         val available = entries.indices.filter { entries[it].optText("key") !in installedOrigins }
-        val allSelected = available.isNotEmpty() && available.all { it in selected }
-        AlertDialog(onDismissRequest = ::close, title = { Text(prefs.tr("添加站点")) }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (entries.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween) {
+        val allSelected = if (available.isEmpty()) selected.isNotEmpty() else available.all { it in selected }
+        val domains = remember(entries) { entries.map { it.optText("category") ?: "other" }.distinct() }
+        val visibleIds = entries.indices.filter {
+            matchesSite(prefs, entries[it], entries[it].optString("key"), category, query)
+        }
+        val results = visibleIds.intersect(available.toSet())
+        AlertDialog(onDismissRequest = ::close, title = { Text(prefs.tr("选择要安装的站点")) }, text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (entries.isNotEmpty()) item(key = "controls") {
+                    Text(prefs.tr("新站点默认全选，安装后启用。"), style = MaterialTheme.typography.bodySmall)
+                    ParkSearchInput(query, { query = it }, prefs.tr("搜索站点"))
+                    if (domains.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+                        ParkTab(prefs.tr("全部分类"), category == null) { category = null }
+                        for (id in domains) ParkTab(prefs.tr(domainNames[id] ?: id), category == id) { category = id }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        val enabled = !busy && (available.isNotEmpty() || selected.isNotEmpty())
+                        Row(Modifier.weight(1f).toggleable(allSelected, enabled, Role.Checkbox) {
+                            selected = if (allSelected) emptySet() else selected + available
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(allSelected, null, enabled = enabled, modifier = Modifier.size(44.dp))
+                            Text(prefs.tr("全选"))
+                        }
                         Text(prefs.tr("已选 {count}", mapOf("count" to selected.size.toString())),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (category != null || query.isNotBlank()) TextButton(
+                        enabled = !busy && results.isNotEmpty(), onClick = { selected = results }
+                    ) { Text(prefs.tr("仅选当前结果") + " (${results.size})") }
+                }
+                if (busy || message != null) item {
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    progress?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (available.isNotEmpty() || selected.isNotEmpty()) {
-                            val clear = allSelected || available.isEmpty()
-                            TextButton(enabled = !busy, onClick = {
-                                selected = if (clear) emptySet() else selected + available
-                            }) { Text(prefs.tr(if (clear) "取消全选" else "全选")) }
-                        }
                     }
+                    message?.let { Text(prefs.tr(it), color = MaterialTheme.colorScheme.error,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis) }
                 }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                progress?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                message?.let { Text(prefs.tr(it), color = MaterialTheme.colorScheme.error,
-                    maxLines = 3, overflow = TextOverflow.Ellipsis) }
-                LazyColumn(Modifier.weight(1f, fill = false)) {
-                    if (linked.isNotEmpty()) item {
-                        Text(linked.joinToString(" · "))
-                        Button(enabled = !busy, onClick = {
-                            work {
-                                sourceCall(context) { service, request ->
-                                    service.linkPluginRepository(entries.first().getString("repositoryUrl"), linked, request)
-                                }
-                                val (changes, notice) = try { checkInstalledPlugins(context, prefs) }
-                                catch (e: CancellationException) { throw e }
-                                catch (_: Exception) { emptyList<PluginChange>() to "部分站点更新失败" }
-                                onInstalled(changes, notice)
+                if (linked.isNotEmpty() && category == null && query.isBlank()) item {
+                    Text(linked.joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Button(enabled = !busy, onClick = {
+                        work {
+                            sourceCall(context) { service, request ->
+                                service.linkPluginRepository(entries.first().getString("repositoryUrl"), linked, request)
                             }
-                        }) { Text(prefs.tr("关联已安装站点并检查更新")) }
-                    }
-                    if (entries.isEmpty()) item {
-                        Text(prefs.tr("暂无内容"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    itemsIndexed(entries) { id, entry ->
-                        val checked = id in selected
-                        val origin = entry.optText("key")?.let { installedOrigins[it] }
-                        // 外部仓库不能覆盖内置和官方站点。
-                        val selectable = !busy && (origin == null || origin == "url")
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .toggleable(value = checked, enabled = selectable, role = Role.Checkbox) {
-                                    selected = if (checked) selected - id else selected + id
-                                }
-                                .padding(horizontal = 4.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(Modifier.weight(1f)) {
-                                RepositoryEntrySummary(prefs, entry, origin = origin)
-                            }
-                            Checkbox(checked = checked, onCheckedChange = null, enabled = selectable)
+                            val (changes, notice) = try { checkInstalledPlugins(context, prefs) }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { emptyList<PluginChange>() to "部分站点更新失败" }
+                            onInstalled(changes, notice)
                         }
+                    }) { Text(prefs.tr("关联已安装站点并检查更新")) }
+                }
+                if (visibleIds.isEmpty()) item {
+                    Text(prefs.tr(if (entries.isEmpty()) "暂无内容" else "没有找到"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(visibleIds, key = { it }) { id ->
+                    val entry = entries[id]
+                    val checked = id in selected
+                    val origin = entry.optText("key")?.let { installedOrigins[it] }
+                    // 外部仓库不能覆盖内置和官方站点。
+                    val selectable = !busy && (origin == null || origin == "url")
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .toggleable(value = checked, enabled = selectable, role = Role.Checkbox) {
+                                selected = if (checked) selected - id else selected + id
+                            }
+                            .padding(horizontal = 4.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            RepositoryEntrySummary(prefs, entry, origin = origin)
+                        }
+                        Checkbox(checked = checked, onCheckedChange = null, enabled = selectable)
                     }
                 }
             }
@@ -218,7 +239,8 @@ internal fun SiteInstallFlow(
                         onInstalled(emptyList(), null)
                     } else {
                         installedOrigins = installedOrigins + (pluginKey to "url")
-                        selected = selected - batch[position]
+                        val installed = batch[position]
+                        selected = selected.filterNot { it == installed || repository?.get(it)?.optText("key") == pluginKey }.toSet()
                         position++
                         previewNext()
                     }

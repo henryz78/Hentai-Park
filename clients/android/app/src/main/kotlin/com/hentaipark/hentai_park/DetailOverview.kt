@@ -1,6 +1,15 @@
 package com.hentaipark.hentai_park
 
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -35,31 +44,54 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
         if (!phone) item.optString("workCode").takeIf(String::isNotBlank)?.let(::add)
         for(k in listOf("language","uploaded","size")) (item.opt(k) as? String)?.takeIf(String::isNotBlank)?.let(::add)
     }
-    val info: @Composable ()->Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
-            val heading = if (phone) MaterialTheme.typography.titleLarge.copy(lineHeight=1.3.em) else MaterialTheme.typography.headlineSmall
-            RemoteText(title,translating,prefs,heading.copy(fontFamily=FontFamily.Serif,fontWeight=FontWeight.SemiBold))
-            val subtitle=item.optString("subtitle").ifBlank { preview?.optString("subtitle").orEmpty() }
-            if(subtitle.isNotBlank() && subtitle!=title) RemoteText(subtitle,translating,prefs,MaterialTheme.typography.bodyMedium)
+    val subtitle = item.optString("subtitle").ifBlank { preview?.optString("subtitle").orEmpty() }.takeIf {
+        it.isNotBlank() && it != title
+    }
+    val editions=item.optJSONArray("editions")?.let { rows ->
+        (0 until rows.length()).mapNotNull { i -> when(val value=rows.opt(i)) {
+            is String -> value
+            is JSONObject -> value.optString("title").ifBlank { value.optString("version") }
+            else -> null
+        } }.filter(String::isNotBlank)
+    }.orEmpty()
+    var showTitle by remember(title) { mutableStateOf(false) }
+    if (showTitle) {
+        AlertDialog(onDismissRequest = { showTitle = false }, confirmButton = {
+            TextButton(onClick = { showTitle = false }) { Text(prefs.tr("关闭")) }
+        }, text = {
+            SelectionContainer {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    subtitle?.let { Text(it) }
+                }
+            }
+        })
+    }
+    val info: @Composable (Dp?) -> Unit = { height ->
+        val heading = if (phone) MaterialTheme.typography.titleLarge.copy(lineHeight=1.3.em) else MaterialTheme.typography.headlineSmall
+        val fullTitle = Modifier.pointerInput(title) { detectTapGestures(onLongPress = { showTitle = true }) }
+            .semantics { onLongClick { showTitle = true; true } }
+        Column(Modifier.heightIn(max = height ?: Dp.Infinity), verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+            // Measure the source and facts first, then let the title use the remaining cover height.
+            Box(if (height != null) fullTitle.weight(1f, fill = false) else fullTitle) {
+                RemoteText(title, translating, prefs, heading.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold),
+                    maxLines = if (height != null) 8 else 3, silentFailure = true)
+            }
+            if (subtitle != null) Box(fullTitle) {
+                RemoteText(subtitle, translating, prefs, MaterialTheme.typography.bodyMedium, maxLines = 1, silentFailure = true)
+            }
             val name=site.optString("name")
             if(name.isNotBlank()) TextButton(onClick = openSite, contentPadding = PaddingValues(0.dp),
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                 SiteMark(site.optString("key"),site,prefs,18.dp)
                 Spacer(Modifier.width(6.dp))
-                Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge)
+                Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                 Icon(painterResource(R.drawable.settings_next), null, Modifier.size(18.dp))
             }
-            val editions=item.optJSONArray("editions")?.let { rows ->
-                (0 until rows.length()).mapNotNull { i -> when(val value=rows.opt(i)) {
-                    is String -> value
-                    is JSONObject -> value.optString("title").ifBlank { value.optString("version") }
-                    else -> null
-                } }.filter(String::isNotBlank)
-            }.orEmpty()
             if(editions.isNotEmpty())Text(editions.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if(metadata.isNotEmpty())Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
     val cover: @Composable (Modifier)->Unit = { modifier->
@@ -72,6 +104,8 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available=maxWidth
         val scaledWidth=available/LocalDensity.current.fontScale
+        // Keep a readable title line even if a short cover leaves little space for metadata.
+        val minInfoHeight = (if (editions.isEmpty()) 140.dp else 166.dp) * LocalDensity.current.fontScale
         val wide=scaledWidth>=700.dp
         val stacked=(!wide && aspect>1) || scaledWidth<300.dp
         val hasCover=kind!="novel"
@@ -81,16 +115,20 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
                     else (available * .22f).coerceIn(160.dp, 216.dp)
                 cover(Modifier.width(coverWidth))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ParkGap.l)) {
-                    info()
+                    info((coverWidth / aspect - 64.dp).coerceAtLeast(minInfoHeight))
                     actions()
                 }
             }
         } else Column(verticalArrangement=Arrangement.spacedBy(if(phone) 16.dp else 8.dp)) {
             if(hasCover && !stacked) Row(horizontalArrangement=Arrangement.spacedBy(if(phone) 16.dp else 12.dp)) {
-                cover(Modifier.width(available*.32f));Column(Modifier.weight(1f)){info()}
+                val coverWidth = available * .32f
+                cover(Modifier.width(coverWidth))
+                Column(Modifier.weight(1f)) {
+                    info((coverWidth / aspect).coerceAtLeast(minInfoHeight))
+                }
             } else {
                 if(hasCover)cover(Modifier.width(available * if(aspect>1)1f else .65f).align(Alignment.CenterHorizontally))
-                info()
+                info(null)
             }
             Column(verticalArrangement=Arrangement.spacedBy(if(phone) 12.dp else 8.dp)) { actions() }
         }

@@ -106,7 +106,7 @@ Park.register({
 });
 ```
 
-`browseLayout` 可为 `list` 或 `grid`，作用于站内入口、分类筛选结果及站内搜索。未声明时小说使用文字列表，其他普通作品使用网格；资讯和社区帖子保留各自的文章流、帖子流，音声目录保留原始目录层级。主页和域页始终使用卡片，不读取此字段。无封面时按内容类型使用图标，不抓取详情首图冒充封面。
+`browseLayout` 可为 `list` 或 `grid`，作用于站内入口、分类筛选结果及站内搜索。未声明时小说使用文字列表，其他普通作品使用网格；资讯和社区帖子保留各自的文章流、帖子流，音声目录保留原始目录层级。主页和域页每站一行，横向浏览卡片，不读取此字段。缺少封面时，小说显示文字书封，音声显示紧凑信息卡，其他作品显示内容图标。不要抓取详情首图冒充封面。
 
 能力（`capabilities`）由运行时根据实现了哪些方法自动导出，插件不手写。
 
@@ -804,7 +804,7 @@ node tools/build_subscription_sources.mjs
 
 实现 `comments` 后，运行时自动导出 `capabilities.comments`；`resolveContentLink` 和 `searchLink` 分别导出同名能力。只声明已验证的读取能力。评论接口不包含发表、回复提交、点赞或举报操作。
 
-官方评论实现包括 Reddit、myfans、Fansly、GalgameX、XVideos、Pornhub Shorties、哔咔（PicACG）、SpankBang、X / Twitter 和 Telegram；具体可读范围仍由原站权限决定。X / Twitter 和 Telegram 需要登录，Telegram 仅支持开放讨论的帖子；无法直接显示的附件保留准确的原评论链接。
+官方评论实现包括 Reddit、每日大赛、myfans、Fansly、GalgameX、XVideos、Pornhub Shorties、哔咔（PicACG）、SpankBang、X / Twitter 和 Telegram；具体可读范围仍由原站权限决定。X / Twitter 和 Telegram 需要登录，Telegram 仅支持开放讨论的帖子；无法直接显示的附件保留准确的原评论链接。
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }

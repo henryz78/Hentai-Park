@@ -133,7 +133,7 @@ pub(super) fn open(shell: Rc<Shell>) {
     });
 }
 
-pub(super) fn searchable(site: &Value) -> bool {
+pub(crate) fn searchable(site: &Value) -> bool {
     site["search"] == true
         && site["enabled"] != false
         && site["metadata"] != true

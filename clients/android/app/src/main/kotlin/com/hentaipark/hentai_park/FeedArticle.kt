@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,13 +40,18 @@ import uniffi.park_ffi.SourceImages
 
 internal fun articleLinks(item: JSONObject, site: JSONObject): List<Pair<String, String>> {
     if (site.optJSONObject("capabilities")?.optBoolean("searchLink") != true) return emptyList()
+    val urls = mutableSetOf<String>()
+    val names = mutableSetOf<String>()
     return item.optJSONArray("tagLinks").objects().mapNotNull { tag ->
-        val name = (tag.opt("name") as? String)?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val name = (tag.opt("name") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
         val url = tag.opt("url") as? String ?: return@mapNotNull null
         val address = webAddress(url) ?: return@mapNotNull null
-        if (address.scheme == "https" && site.includesLinkHost(address.host)) name to url else null
+        if (address.scheme == "https" && site.includesLinkHost(address.host) &&
+            urls.add(address.toString()) && names.add(name.lowercase())) name to url else null
     }
 }
+
+private const val ARTICLE_TAG_LIMIT = 8
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,18 +74,48 @@ internal fun FeedArticle(
 ) {
     val context = LocalContext.current
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    val siteReader = rememberSiteReader(prefs)
     val list = rememberLazyListState()
     val title = detail?.optString("title") ?: preview?.optString("title").orEmpty()
     val blocks = remember(detail) { detail?.optJSONArray("blocks").objects() }
     val media = remember(blocks) { blocks.filter { it.optString("type") in setOf("image", "video") } }
     val links = remember(detail, site) { detail?.let { articleLinks(it, site) }.orEmpty() }
+    val commentsAvailable = remember(detail, preview, site) {
+        site.optJSONObject("capabilities")?.optBoolean("comments") == true &&
+            (if (detail?.has("commentsAvailable") == true) detail.opt("commentsAvailable")
+             else preview?.opt("commentsAvailable")) != false
+    }
     var translation by rememberSaveable(source, id) { mutableStateOf(PageTranslation.Default) }
     var selected by rememberSaveable(source, id) { mutableStateOf<Int?>(null) }
     var destination by rememberSaveable(source, id) { mutableStateOf<String?>(null) }
+    var commentsPage by rememberSaveable(source, id) { mutableStateOf(false) }
+    var tagsExpanded by rememberSaveable(source, id) { mutableStateOf(false) }
+    val commentPages = remember(source, id) {
+        mutableStateListOf(CommentPage(null, detail?.optJSONArray("comments").objects().orEmpty()))
+    }
+    val commentState = rememberSaveableStateHolder()
     val navigate: (JSONObject) -> Unit = { destination = it.toString() }
     destination?.let { target ->
         BackHandler { destination = null }
         key(target) { DetailDestination(store, prefs, source, site, catalog, JSONObject(target)) { destination = null } }
+        return
+    }
+    if (commentsPage) {
+        UseReaderToolbar()
+        BackHandler { commentsPage = false }
+        Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                ParkBackButton(prefs) { dispatcher?.onBackPressed() }
+                ParkBarTitle(site.optString("name", source))
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                DetailComments(source, id, detail ?: JSONObject().put("id", id), site, siteReader,
+                    commentPages, commentState, prefs, images) { url ->
+                    navigate(JSONObject().put("type", "link").put("url", url))
+                }
+            }
+        }
         return
     }
     selected?.takeIf { it in media.indices }?.let { index ->
@@ -177,6 +213,37 @@ internal fun FeedArticle(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            if (links.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                val shown = if (tagsExpanded || links.size <= ARTICLE_TAG_LIMIT) links else links.take(ARTICLE_TAG_LIMIT)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    for ((label, url) in shown) {
+                                        Surface(onClick = { navigate(JSONObject().put("type", "searchLink").put("source", source).put("url", url)) },
+                                            shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            contentColor = MaterialTheme.colorScheme.onSurface) {
+                                            Box(Modifier.heightIn(min = 32.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                                Text(translatedTagName(source, label, "", true, translation.pageOverride, prefs),
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (links.size > ARTICLE_TAG_LIMIT) {
+                                    TextButton(onClick = { tagsExpanded = !tagsExpanded }, modifier = Modifier.fillMaxWidth()) {
+                                        Text(prefs.tr(if (tagsExpanded) "收起标签" else "展开全部标签"))
+                                    }
+                                }
+                            }
+                            if (commentsAvailable) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { commentsPage = true },
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text(prefs.tr("评论"), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                    Icon(painterResource(R.drawable.settings_next), null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
                     Spacer(Modifier.height(ParkGap.l))
@@ -243,32 +310,6 @@ internal fun FeedArticle(
                                 }
                             }
                             Spacer(Modifier.height(ParkGap.m))
-                        }
-                    }
-                }
-                if (links.isNotEmpty()) {
-                    item(key = "tags") {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
-                            verticalArrangement = Arrangement.spacedBy(ParkGap.s),
-                        ) {
-                            for ((label, url) in links) {
-                                Surface(
-                                    onClick = { navigate(JSONObject().put("type", "searchLink").put("source", source).put("url", url)) },
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                ) {
-                                    Box(Modifier.heightIn(min = 32.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                                        Text(
-                                            translatedTagName(source, label, "", true, translation.pageOverride, prefs),
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }

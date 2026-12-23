@@ -67,6 +67,7 @@ internal fun SiteOrderPage(prefs: ReaderPreferences, review: (List<uniffi.park_f
     var categories by rememberSaveable { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var dragged by remember { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
     var managing by rememberSaveable { mutableStateOf(false) }
@@ -79,8 +80,9 @@ internal fun SiteOrderPage(prefs: ReaderPreferences, review: (List<uniffi.park_f
     fun identity(site: JSONObject) = site.getString("key") to
         site.optString("sha256").ifEmpty { site.optString("installGeneration", site.optString("version")) }
     fun info(site: JSONObject) = descriptions[identity(site)] ?: bundled[site.getString("key")]
-    LaunchedEffect(sites, category, revision) {
-        if (category == null) return@LaunchedEffect
+    val filtering = category != null || query.isNotBlank()
+    LaunchedEffect(sites, filtering, revision) {
+        if (!filtering) return@LaunchedEffect
         // 筛选前也要读取屏外第三方站点的分类。
         for (site in sites) {
             val key = identity(site)
@@ -93,7 +95,9 @@ internal fun SiteOrderPage(prefs: ReaderPreferences, review: (List<uniffi.park_f
             catch (_: Exception) { /* 无法加载的站点保留在全部列表中。 */ }
         }
     }
-    val visibleSites = if (category == null) sites else sites.filter { (info(it)?.optString("category") ?: "other") == category }
+    val visibleSites = if (!filtering) sites else sites.filter { site ->
+        matchesSite(prefs, info(site) ?: site, site.getString("key"), category, query)
+    }
     val order = prefs.displayOrder
     LaunchedEffect(revision) {
         loading = true
@@ -216,6 +220,14 @@ internal fun SiteOrderPage(prefs: ReaderPreferences, review: (List<uniffi.park_f
             Icon(painterResource(R.drawable.add_action), prefs.tr("添加站点"))
         }
     }) {
+        ParkSearchInput(query, { next ->
+            if (!batchBusy) {
+                query = next
+                picked = emptyList()
+                batchFailures = emptyList()
+                scope.launch { list.scrollToItem(0) }
+            }
+        }, prefs.tr("搜索站点"), Modifier.pageGutter())
         Row(Modifier.fillMaxWidth().pageGutter().horizontalScroll(filters),
             horizontalArrangement = Arrangement.spacedBy(ParkGap.s), verticalAlignment = Alignment.CenterVertically) {
             fun filter(next: String?) {
@@ -226,6 +238,7 @@ internal fun SiteOrderPage(prefs: ReaderPreferences, review: (List<uniffi.park_f
                     scope.launch { list.scrollToItem(0) }
                 }
             }
+            if (filtering) Text("${visibleSites.size} / ${sites.size}", style = MaterialTheme.typography.labelMedium)
             ParkTab(prefs.tr("全部"), category == null) { filter(null) }
             for (domain in domains) ParkTab(prefs.tr(domainNames[domain] ?: domain), category == domain) { filter(domain) }
         }
@@ -256,7 +269,7 @@ internal fun SiteOrderPage(prefs: ReaderPreferences, review: (List<uniffi.park_f
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (visibleSites.isEmpty() && !loading && !failed) item {
-                Text(prefs.tr("暂无内容"), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(prefs.tr(if (filtering) "没有找到" else "暂无内容"), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             itemsIndexed(visibleSites,key={_,site->site.getString("key")}) { i,site ->
                 val id=site.getString("key")
@@ -410,4 +423,12 @@ private fun DomainOrderPage(prefs: ReaderPreferences, leave: () -> Unit) {
         text={Text(prefs.tr("将替换当前手动排列的分类顺序，是否继续？"))},
         dismissButton={TextButton(onClick={reset=false}) { Text(prefs.tr("取消")) }},
         confirmButton={TextButton(onClick={reset=false;save(defaults)}) { Text(prefs.tr("恢复")) }})
+}
+
+internal fun matchesSite(prefs: ReaderPreferences, entry: JSONObject, key: String, category: String?, query: String): Boolean {
+    val domain = entry.optText("category") ?: "other"
+    if (category != null && category != domain) return false
+    val term = query.trim()
+    return term.isEmpty() || listOf(key, entry.optString("name"), entry.optString("description"),
+        domain, prefs.tr(domainNames[domain] ?: domain)).any { it.contains(term, ignoreCase = true) }
 }

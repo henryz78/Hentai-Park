@@ -701,7 +701,7 @@ node tools/publish_sources.mjs --commit '<SHA>' --channel metadata --output '<�
 
 `comments`를 구현하면 런타임이 `capabilities.comments`를 자동으로 내보냅니다. `resolveContentLink`와 `searchLink`도 같은 이름의 기능을 내보냅니다. 검증된 읽기 작업만 선언하세요. 댓글·답글 작성, 추천, 신고 작업은 포함하지 않습니다.
 
-공식 댓글 구현에는 Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X / Twitter, Telegram이 포함됩니다. 읽을 수 있는 범위는 원본 사이트 권한을 따릅니다. X / Twitter와 Telegram은 로그인이 필요하며 Telegram은 토론이 활성화된 게시물을 지원합니다. 직접 표시할 수 없는 첨부에는 정확한 원본 댓글 링크를 유지합니다.
+공식 댓글 구현에는 Reddit, MRDS, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X / Twitter, Telegram이 포함됩니다. 읽을 수 있는 범위는 원본 사이트 권한을 따릅니다. X / Twitter와 Telegram은 로그인이 필요하며 Telegram은 토론이 활성화된 게시물을 지원합니다. 직접 표시할 수 없는 첨부에는 정확한 원본 댓글 링크를 유지합니다.
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }
@@ -763,7 +763,7 @@ liveChatEvent(state, event) {
 - 원본 사이트의 용도를 따릅니다. `images`는 URL 문자열 또는 `{url, thumbnail?}`을 받습니다. `url`은 확대 보기용 큰 이미지이며 `thumbnail`은 미리보기 목록용 썸네일입니다. 별도 크기가 없으면 같은 주소를 사용합니다. 큰 이미지 URL로 중복을 제거하고 해당 썸네일을 유지하며 최대 100개입니다. 두 주소에 동일한 HTTPS 검증을 적용합니다. 목록과 상세 표지도 원본 사이트에 맞추며 파일명을 추측하거나 회원 제한을 우회하지 않습니다. 이미지 객체는 앱 0.11.0 이상이 필요합니다.
 - `metadataMagnets(id)`는 최대 500개 `{url, name, size?, date?, tags?: string[]}`를 반환합니다. 유효한 `magnet:?xt=urn:btih:...`만 허용하고 해시로 중복 제거합니다. 정보와 마그넷은 별도로 로드·재시도하며 전환·닫기 시 이전 요청을 취소합니다. 복사·외부 열기는 사용자 동작 때만 수행하고 JAV 검색은 실제 품번을 사용합니다.
 
-`browseLayout: 'list'` 또는 `'grid'`는 사이트 탐색, 분류, 필터 결과와 검색에 적용됩니다. 소설은 텍스트 목록, 기사와 게시물은 전용 표시, 음성 폴더는 실제 계층을 유지합니다. 홈과 분야 페이지는 항상 카드를 사용하며 표지가 없으면 콘텐츠 아이콘을 표시합니다.
+`browseLayout: 'list'` 또는 `'grid'`는 사이트 탐색, 분류, 필터 결과와 검색에 적용됩니다. 소설은 텍스트 목록, 기사와 게시물은 전용 표시, 음성 폴더는 실제 계층을 유지합니다. 홈과 분야 페이지에는 사이트마다 가로 한 줄로 표시합니다. 표지가 없으면 소설은 글자 표지, 음성은 간결한 정보 카드, 나머지는 유형별 아이콘을 사용합니다.
 
 
 폼 action, 숨김 필드, 페이지 이동과 리디렉션은 원본 사이트에서 읽고 고정 경로·필드·매개변수 목록으로 제한하지 않습니다. 네이티브 미디어 헤더는 `requestHeaders: {'x-cdn-auth': {scope: 'playback-origin'}}`을 사용하며 확장자와 관계없이 현재 재생 출처와 동일한 출처의 허용된 리소스에만 전송합니다.

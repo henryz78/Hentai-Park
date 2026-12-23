@@ -23,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) use collections::searchable;
 pub use reader::{offline_novel, offline_reader};
 
 type UiResult<T> = Result<T, &'static str>;
@@ -1554,7 +1555,13 @@ fn shelf(
                 open_btn.add_css_class("flat");
                 let inner = column(6);
                 let domain = work.content_domain.as_deref().unwrap_or("");
-                if !entry.cover.is_empty() && !data_saving {
+                let book = work.media == "novel"
+                    && entry.cover.is_empty()
+                    && entry.stored["coverBlurred"] != true
+                    && !shell.app.pref_bool("blurCovers");
+                if book {
+                    inner.append(&browse::covers::library_jacket(&work, &entry.stored, card_w, card_h));
+                } else if !entry.cover.is_empty() && !data_saving {
                     let picture = gtk::Picture::new();
                     picture.set_size_request(card_w, card_h);
                     picture.set_can_shrink(true);
@@ -1566,13 +1573,15 @@ fn shelf(
                     inner.append(&make_cover_placeholder(card_w, card_h, domain, &work.media));
                 }
 
-                let title_lbl = label(&work.title);
-                title_lbl.add_css_class("park-card-title");
-                title_lbl.set_lines(2);
-                title_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                title_lbl.set_width_chars(16);
-                title_lbl.set_max_width_chars(22);
-                inner.append(&title_lbl);
+                if !book {
+                    let title_lbl = label(&work.title);
+                    title_lbl.add_css_class("park-card-title");
+                    title_lbl.set_lines(if work.media == "game" { 3 } else { 2 });
+                    title_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    title_lbl.set_width_chars(16);
+                    title_lbl.set_max_width_chars(22);
+                    inner.append(&title_lbl);
+                }
 
                 let mut meta_parts = vec![work.source.clone()];
                 if !work.category_names.is_empty() {

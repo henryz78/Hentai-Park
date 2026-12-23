@@ -63,6 +63,7 @@ internal fun HomeBar(
     showBlocked: Boolean,
     onToggleBlocked: () -> Unit,
     onTavern: () -> Unit,
+    tabs: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var menuExpanded by remember { mutableStateOf(false) }
@@ -79,12 +80,12 @@ internal fun HomeBar(
             .fillMaxWidth()
             .padding(start = ParkGap.page, end = ParkGap.iconEdge),
     ) {
-        val showShortcuts = maxWidth >= brandWidth + 240.dp
-        val showSubscriptionLabel = maxWidth >= brandWidth + subscriptionWidth + (if (showShortcuts) 192.dp else 96.dp)
+        val toolbarWidth = if (tabs == null) maxWidth else maxWidth - 320.dp
+        val showShortcuts = toolbarWidth >= brandWidth + 240.dp
+        val showSubscriptionLabel = toolbarWidth >= brandWidth + subscriptionWidth + (if (showShortcuts) 192.dp else 96.dp)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier
-                    .weight(1f)
+                modifier = (if (tabs == null) Modifier.weight(1f) else Modifier.width(brandWidth))
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(
@@ -104,6 +105,7 @@ internal fun HomeBar(
                     color = colors.onSurfaceVariant,
                 )
             }
+            if (tabs != null) Box(Modifier.weight(1f)) { tabs() }
             if (showSubscriptionLabel) {
                 TextButton(
                     onClick = onSubscriptions,
@@ -231,9 +233,10 @@ internal fun DomainLinks(
     current: String,
     openScope: () -> Unit,
     openAllSites: () -> Unit,
+    inline: Boolean = false,
     select: (String) -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxWidth().pageGutter()) {
+    BoxWithConstraints(if (inline) Modifier.fillMaxWidth().padding(horizontal = ParkGap.s) else Modifier.fillMaxWidth().pageGutter()) {
         val maxLinkWidth = maxWidth * 0.4f
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             DomainTabs(prefs, current, openScope, select, Modifier.weight(1f))
@@ -252,7 +255,7 @@ internal fun DomainLinks(
             }
         }
     }
-    HorizontalDivider(Modifier.padding(horizontal = ParkGap.page), color = MaterialTheme.colorScheme.outlineVariant)
+    if (!inline) HorizontalDivider(Modifier.padding(horizontal = ParkGap.page), color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
@@ -265,7 +268,9 @@ private fun DomainTabs(
 ) {
     val domains = prefs.homeDomains
     val row = rememberLazyListState()
-    LaunchedEffect(current, domains) {
+    val viewport by remember(row) { derivedStateOf { row.layoutInfo.viewportSize.width } }
+    LaunchedEffect(current, domains, viewport) {
+        if (viewport == 0) return@LaunchedEffect
         val index = if (current.isEmpty()) 0 else domains.indexOf(current) + 1
         val layout = row.layoutInfo
         val selected = layout.visibleItemsInfo.firstOrNull { it.index == index }

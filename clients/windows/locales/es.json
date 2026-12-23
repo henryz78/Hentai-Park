@@ -114,5 +114,13 @@
   "批量复制": "Copiar varias",
   "可订阅站点": "Sitios disponibles para suscribirte",
   "暂无搜索历史": "No hay búsquedas recientes",
-  "尚无浏览历史": "Aún no hay historial de navegación"
+  "尚无浏览历史": "Aún no hay historial de navegación",
+  "选择要安装的站点": "Elige los sitios que quieres instalar",
+  "新站点默认全选，安装后启用。": "Todos los sitios nuevos se seleccionan de forma predeterminada y se activan al instalarlos.",
+  "仅选当前结果": "Seleccionar solo estos resultados",
+  "搜索站点": "Sitio de búsqueda",
+  "没有找到": "No se encontró nada",
+  "已选 {count}": "{count} seleccionados",
+  "已安装": "Instalado",
+  "全选": "Seleccionar todo"
 }

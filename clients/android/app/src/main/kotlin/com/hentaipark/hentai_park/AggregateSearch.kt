@@ -494,18 +494,47 @@ internal fun AggregateSearch(
             }
         }
     }
-    if(settings){
-        var draft by remember{mutableStateOf(prefs.aggregateExcluded)}
-        AlertDialog(onDismissRequest={settings=false},title={Text(prefs.tr("站点"))},text={
-            LazyColumn{items(sites){site->
-                val key=site.getString("key")
-                Row(Modifier.fillMaxWidth().clickable{draft=if(key in draft)draft-key else draft+key},verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-                    Checkbox(key !in draft,null);Text(site.optString("name",key),Modifier.padding(8.dp))
-                }
-            }}
-        },confirmButton={TextButton(onClick={
-            scope.launch{try{prefs.aggregateScope(draft);saveError=false;settings=false;if(term.isNotBlank())submit(keywords,record=false)}
-                catch(e:CancellationException){throw e}catch(_:Exception){saveError=true}}
-        }){Text(prefs.tr("应用"))}},dismissButton={TextButton(onClick={settings=false}){Text(prefs.tr("取消"))}})
+    if (settings) SearchSiteDialog(prefs, sites, { settings = false }) {
+        settings = false
+        if (term.isNotBlank()) submit(keywords, record = false)
     }
+}
+
+@Composable
+internal fun SearchSiteDialog(prefs: ReaderPreferences, sites: List<JSONObject>, close: () -> Unit, saved: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var draft by remember { mutableStateOf(prefs.aggregateExcluded) }
+    var saving by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = { if (!saving) close() },
+        title = { Text(prefs.tr("参与搜索的站点")) },
+        text = {
+            LazyColumn {
+                if (failed) item { Text(prefs.tr("保存失败，请重试"), color = MaterialTheme.colorScheme.error) }
+                if (sites.isEmpty()) item { Text(prefs.tr("这个范围没有可搜索的站点")) }
+                items(sites) { site ->
+                    val key = site.getString("key")
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !saving) {
+                        draft = if (key in draft) draft - key else draft + key
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(key !in draft, null)
+                        Text(site.optString("name", key), Modifier.padding(8.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !saving && sites.isNotEmpty(), onClick = {
+                saving = true
+                scope.launch {
+                    try { prefs.aggregateScope(draft); saved() }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { failed = true }
+                    finally { saving = false }
+                }
+            }) { Text(prefs.tr("应用")) }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = close) { Text(prefs.tr("取消")) } },
+    )
 }

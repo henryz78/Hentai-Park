@@ -485,11 +485,21 @@ public actor ProgressSession {
         try await run { store, _ in try store.deleteReadDownloads() }
     }
 
-    public func comicReadingSettings(_ key: ChapterKey) async throws -> ComicReadingSettings {
+    public func defaultComicMode() async throws -> ComicReadingMode {
         let defaults = try await preferences(ComicDefaults.self)
+        return defaults.readerMode.flatMap(ComicReadingMode.init(rawValue:)) ?? .vertical
+    }
+
+    public func setDefaultComicMode(_ mode: ComicReadingMode) async throws {
+        try await run { store, _ in try store.savePreference(name: "readerMode", json: String(mode.rawValue)) }
+        await MainActor.run { NotificationCenter.default.post(name: .parkReaderModeChanged, object: nil) }
+    }
+
+    public func comicReadingSettings(_ key: ChapterKey) async throws -> ComicReadingSettings {
+        let defaultMode = try await defaultComicMode()
         let stored = try await run { store, _ in try store.readerMode(key: key) }
         return ComicReadingSettings(workMode: stored.flatMap(ComicReadingMode.init(rawValue:)),
-            defaultMode: defaults.readerMode.flatMap(ComicReadingMode.init(rawValue:)) ?? .vertical)
+            defaultMode: defaultMode)
     }
 
     public func setComicMode(_ key: ChapterKey, mode: ComicReadingMode?) async throws {
@@ -691,6 +701,18 @@ public actor ProgressSession {
         try await run{store,_ in try store.savePreference(name:"downloadDisplay",json:mode=="grid" ? "\"grid\"" : "\"list\"")}
     }
 
+    public func saveShelfDisplay(_ options: ShelfPreferences, from original: ShelfPreferences) async throws {
+        var changes: [String: Any] = [:]
+        if original.gridColumns != options.gridColumns { changes["gridColumns"] = options.gridColumns }
+        if original.badgeSource != options.badgeSource { changes["badgeSource"] = options.badgeSource }
+        if original.badgeUnread != options.badgeUnread { changes["badgeUnread"] = options.badgeUnread }
+        if original.badgeDownloaded != options.badgeDownloaded { changes["badgeDownloaded"] = options.badgeDownloaded }
+        guard !changes.isEmpty else { return }
+        let encoded = String(decoding: try JSONSerialization.data(withJSONObject: changes), as: UTF8.self)
+        try await run { store, _ in try store.saveShelfPreferences(json: encoded) }
+        await Self.favoritesChanged([])
+    }
+
     public func setShelfGrid(_ enabled: Bool) async throws {
         try await run { store, _ in
             try store.savePreference(name: "libraryDisplay", json: enabled ? "\"grid\"" : "\"list\"")
@@ -873,6 +895,8 @@ public struct FavoriteCardInfo: Decodable, Sendable {
     public let added, updated, unread: Int64
     public let downloaded, oneShot: Bool
     public let cover: String?
+    public let author: String?
+    public let coverBlurred: Bool?
 }
 
 // The same actor that changes the privacy epoch performs the final check and synchronous disk write.

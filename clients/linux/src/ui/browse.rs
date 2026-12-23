@@ -3,8 +3,10 @@ use park_ffi::{BrowseMethod, DownloadBook, OfflineChapter};
 use std::{cell::Cell, collections::VecDeque};
 
 mod comments;
+pub(super) mod covers;
 mod community;
 mod filters;
+mod recommendations;
 
 pub(super) fn site(shell: Rc<Shell>, source: String, name: String) {
     let p = shell.page(&name, false);
@@ -182,9 +184,21 @@ pub(super) fn read_mode(
     interactive: bool,
     done: impl FnOnce(UiResult<Value>) + 'static,
 ) {
+    read_scoped(shell, page.scope, source, method, args, interactive, done);
+}
+
+fn read_scoped(
+    shell: Rc<Shell>,
+    scope: Scope,
+    source: String,
+    method: BrowseMethod,
+    args: Value,
+    interactive: bool,
+    done: impl FnOnce(UiResult<Value>) + 'static,
+) {
     let (service, site) = (shell.app.service.clone(), source.clone());
-    let token = page.scope.token();
-    page.scope.clone().run(
+    let token = scope.token();
+    scope.clone().run(
         move |r| {
             let manifest = parse(
                 &service
@@ -226,7 +240,7 @@ pub(super) fn read_mode(
                 return;
             };
             let intent = manual.clone();
-            page.scope.clone().run(
+            scope.clone().run(
                 move |r| intent.session(r).map_err(source_error),
                 move |result| {
                     let session = match result {
@@ -249,7 +263,7 @@ pub(super) fn read_mode(
                             let Some(callback) = done.borrow_mut().take() else {
                                 return;
                             };
-                            if !page.scope.current(&token) {
+                            if !scope.current(&token) {
                                 return;
                             }
                             if !ok {
@@ -257,7 +271,7 @@ pub(super) fn read_mode(
                                 return;
                             }
                             let intent = manual.clone();
-                            page.scope.run(
+                            scope.run(
                                 move |r| parse(&intent.read_again(r).map_err(source_error)?),
                                 callback,
                             );
@@ -759,7 +773,8 @@ pub(super) fn card_dimensions(m: &Value, items: &[Value]) -> (i32, i32) {
         .collect();
     ratios.sort_by(f64::total_cmp);
     let fallback = match m["type"].as_str() {
-        Some("video" | "voice" | "article") => 16. / 9.,
+        Some("video" | "article") => 16. / 9.,
+        Some("voice" | "game") => 1.,
         _ => 0.7,
     };
     let aspect = if m["type"] == "novel" {
@@ -786,6 +801,20 @@ pub(super) fn build_work_card(
     work_card_with_title(shell, manifest, item, w, h, list, covers).0
 }
 
+pub(super) struct CardFrame {
+    frame: gtk::Widget,
+    title: gtk::Label,
+    meta: gtk::Label,
+}
+
+impl CardFrame {
+    pub(super) fn resize(&self, (width, height): (i32, i32)) {
+        self.frame.set_size_request(width, height);
+        self.title.set_max_width_chars(width / 10);
+        self.meta.set_max_width_chars(width / 10);
+    }
+}
+
 pub(super) fn work_card_with_title(
     shell: &Rc<Shell>,
     manifest: &Rc<Value>,
@@ -794,11 +823,35 @@ pub(super) fn work_card_with_title(
     h: i32,
     list: bool,
     covers: &Covers,
-) -> (gtk::Button, gtk::Label) {
-    let inner = if list { row(10) } else { column(6) };
+) -> (gtk::Button, gtk::Label, Option<CardFrame>) {
     let cover = string(item, "cover");
+    let kind = item["mediaKind"].as_str().filter(|k| !k.is_empty())
+        .or_else(|| manifest["type"].as_str()).unwrap_or_default();
+    let voice = kind == "voice" || manifest["category"] == "asmr";
+    let compact = voice && cover.is_empty() && !list;
+    let book = !list && cover.is_empty() && (kind == "novel" || manifest["category"] == "novel")
+        && item["coverBlurred"] != true && !shell.app.pref_bool("blurCovers");
+    let inner = if list || compact { row(10) } else { column(6) };
+    let title = covers::text(&string(item, "title"), if book { 4 } else if kind == "game" { 3 } else { 2 });
+    let mut author = covers::author(item);
+    if compact {
+        if let Some(duration) = item["duration"].as_str().filter(|s| !s.is_empty()) {
+            if !author.is_empty() {
+                author.push_str(" · ");
+            }
+            author.push_str(duration);
+        }
+    }
+    let meta = covers::text(&author, 2);
+    meta.add_css_class("park-card-meta");
+    title.add_css_class("park-card-title");
+    title.set_max_width_chars(if list { 72 } else if compact { 21 } else { w / 10 });
+    meta.set_max_width_chars(if list { 72 } else if compact { 21 } else { w / 10 });
     if !cover.is_empty() && !shell.app.data_saving() {
         let picture = gtk::Picture::new();
+        if item["coverBlurred"] == true {
+            picture.add_css_class("park-source-blurred");
+        }
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
         // The decoded image's natural size must not change the FlowBox column count.
@@ -809,27 +862,36 @@ pub(super) fn work_card_with_title(
         frame.add_overlay(&picture);
         inner.append(&frame);
         covers.borrow_mut().push_back((picture, cover, None));
+    } else if book {
+        inner.append(&covers::jacket(&string(manifest, "key"), &string(item, "id"), w, h, &title, &meta));
+    } else if compact {
+        inner.append(&make_cover_placeholder(48, 48, "asmr", kind));
+        inner.set_size_request(248, 76);
     } else if !list {
-        inner.append(&make_cover_placeholder(
-            w,
-            h,
-            &string(manifest, "category"),
-            &string(manifest, "type"),
-        ));
+        inner.append(&make_cover_placeholder(w, h, &string(manifest, "category"), kind));
     }
-    let title = label(&string(item, "title"));
-    title.set_lines(2);
-    title.add_css_class("park-card-title");
-    title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    title.set_max_width_chars(if list { 72 } else { w / 10 });
-    if !list {
-        title.set_valign(gtk::Align::Start);
-        title.set_size_request(-1, 38);
-        title.set_yalign(0.0);
-    }
-    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    if manifest["category"] != "live" {
-        inner.append(&title);
+    // Keep a handle to the frame so resizing a shelf never reloads its images.
+    let frame = if list || compact {
+        None
+    } else {
+        inner.first_child().map(|frame| CardFrame {
+            frame,
+            title: title.clone(),
+            meta: meta.clone(),
+        })
+    };
+    if !book && manifest["category"] != "live" {
+        let copy = column(4);
+        copy.set_valign(if compact || list { gtk::Align::Center } else { gtk::Align::Start });
+        if !list && !compact {
+            title.set_size_request(-1, 38);
+            title.set_yalign(0.0);
+        }
+        copy.append(&title);
+        if !author.is_empty() && (voice || matches!(kind, "game" | "novel")) {
+            copy.append(&meta);
+        }
+        inner.append(&copy);
     }
     let b = gtk::Button::new();
     b.update_property(&[gtk::accessible::Property::Label(&string(item, "title"))]);
@@ -856,7 +918,7 @@ pub(super) fn work_card_with_title(
             }
         })),
     );
-    (b, title)
+    (b, title, frame)
 }
 pub(super) fn cards(
     shell: Rc<Shell>,
@@ -939,13 +1001,14 @@ pub(super) fn next_cover_tracked(
     };
     let loader = images.clone();
     let key = address.clone();
+    let obscure = blur || picture.has_css_class("park-source-blurred");
     scope.clone().run(
         move |r| {
             reader::Pixels::decode_cover(
                 loader.load(address, r).map_err(source_error)?,
                 true,
                 region,
-                blur,
+                obscure,
             )
         },
         move |result| {
@@ -1089,14 +1152,27 @@ fn render_detail(
     title.add_css_class("park-hero-title");
     title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     title.set_selectable(true);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.set_tooltip_text(Some(&title.text()));
     let header = row(20);
     header.set_margin_bottom(8);
     let cover = string(&item, "cover");
-    if !cover.is_empty() && !shell.app.data_saving() {
+    let has_cover = !cover.is_empty() && !shell.app.data_saving();
+    let (width, height) = card_dimensions(&m, std::slice::from_ref(item.as_ref()));
+    let reserve = if string(&item, "subtitle").is_empty() {
+        32
+    } else {
+        64
+    };
+    title.set_lines(if has_cover {
+        ((height - reserve) / 28).clamp(1, 6)
+    } else {
+        3
+    });
+    if has_cover {
         let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Contain);
         let frame = gtk::Overlay::new();
-        let (width, height) = card_dimensions(&m, std::slice::from_ref(item.as_ref()));
         frame.set_size_request(width, height);
         frame.set_valign(gtk::Align::Start);
         frame.set_overflow(gtk::Overflow::Hidden);
@@ -1117,6 +1193,9 @@ fn render_detail(
         .filter(|v| !v.is_empty() && *v != title.text())
     {
         let text = dim_label(subtitle);
+        text.set_lines(1);
+        text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.set_tooltip_text(Some(subtitle));
         text.set_selectable(true);
         info.append(&text);
     }
@@ -1518,11 +1597,8 @@ fn render_detail(
             page.body.append(&line);
         }
     }
-    let related = rows(&item["related"]).to_vec();
     super::extras::detail(shell.clone(), &page, m.clone(), item.clone());
-    if !related.is_empty() {
-        cards(shell, &page, &page.body, m, related, None);
-    }
+    recommendations::show(shell, page, m, &item);
 }
 
 pub(super) fn event(shell: Rc<Shell>, event: Value) {
@@ -1921,18 +1997,67 @@ fn thumbnails(shell: Rc<Shell>, page: Page, manifest: Rc<Value>, work: Rc<Value>
                 page.body.append(&label(&shell.tr("暂无内容")));
                 return;
             }
+            let columns = shell
+                .app
+                .pref_i64("previewColumns")
+                .filter(|n| (2..=8).contains(n))
+                .unwrap_or(6) as u32;
             let grid = gtk::FlowBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
-                .min_children_per_line(1)
-                .max_children_per_line(8)
+                .homogeneous(true)
+                .min_children_per_line(columns)
+                .max_children_per_line(columns)
+                .row_spacing(8)
+                .column_spacing(8)
                 .build();
+            let controls = row(8);
+            controls.set_halign(gtk::Align::End);
+            let picker = gtk::DropDown::from_strings(&["2", "3", "4", "5", "6", "7", "8"]);
+            picker.set_selected(columns - 2);
+            let text = shell.tr("每行预览数");
+            picker.update_property(&[gtk::accessible::Property::Label(&text)]);
+            controls.append(&label(&text));
+            controls.append(&picker);
+            page.body.append(&controls);
+            let (tiles, owner) = (grid.clone(), Rc::downgrade(&shell));
+            picker.connect_selected_notify(move |picker| {
+                let Some(owner) = owner.upgrade() else {
+                    return;
+                };
+                let count = picker.selected() + 2;
+                tiles.set_min_children_per_line(count);
+                tiles.set_max_children_per_line(count);
+                let root = owner.app.data.join("park");
+                let (s, selector) = (owner.clone(), picker.downgrade());
+                picker.set_sensitive(false);
+                Scope::default().run(
+                    move |_| {
+                        park_storage::backup::set_preferences(
+                            &root,
+                            [("previewColumns".into(), json!(count))].into_iter(),
+                        )
+                        .map_err(|_| "保存失败，请重试")
+                    },
+                    move |result| {
+                        if let Some(picker) = selector.upgrade() {
+                            picker.set_sensitive(true);
+                        }
+                        if result.is_ok() {
+                            s.app.set_pref_in_memory("previewColumns", json!(count));
+                        } else {
+                            s.toast(&s.tr("保存失败，请重试"));
+                        }
+                    },
+                );
+            });
             let requests = Covers::default();
             for item in items {
                 let Some(url) = item.as_str().or_else(|| item["url"].as_str()) else {
                     continue;
                 };
                 let picture = gtk::Picture::new();
-                picture.set_size_request(120, 160);
+                picture.set_size_request(1, 160);
+                picture.set_content_fit(gtk::ContentFit::Contain);
                 grid.insert(&picture, -1);
                 let part = |k: &str| item[k].as_u64().and_then(|v| u32::try_from(v).ok());
                 let region = if item.get("offsetX").is_some() || item.get("offsetY").is_some() {

@@ -4,7 +4,6 @@ import android.os.Handler
 import android.os.SystemClock
 import android.webkit.WebView
 import androidx.webkit.CookieManagerCompat
-import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 
@@ -18,7 +17,7 @@ internal fun hasRequiredConfirmationCookies(view: WebView, url: String, conf: JS
     val required = conf.optJSONArray("requiredCookies") ?: return false
     if (required.length() == 0) return false
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return false
-    val cookieManager = WebViewCompat.getProfile(view).cookieManager
+    val cookieManager = view.sourceCookieManager()
     val present = CookieManagerCompat.getCookieInfo(cookieManager, url)
         .mapNotNull { line ->
             val pair = line.substringBefore(';')

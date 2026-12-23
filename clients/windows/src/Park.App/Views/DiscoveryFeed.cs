@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Park.App.Controls;
 using Park.App.Services;
 using Park.App.Theme;
@@ -131,11 +132,18 @@ internal static class DiscoveryFeed
         bool hasCachedCards = false;
         int autoFillsSinceScroll = 0;
         double lastUserOffset = -1;
+        ScrollViewer? pageScroll = null;
 
         double CurrentCardWidth()
         {
             var w = shelf.ActualWidth > 160 ? shelf.ActualWidth : 1120;
-            return CoverLayoutHelper.ComputeShelfCardWidth(w, session.LockedAspect);
+            var width = CoverLayoutHelper.ComputeShelfCardWidth(w, session.LockedAspect);
+            if (manifest?.Type == "voice") width = Math.Max(248, width);
+            var height = pageScroll?.ActualHeight ?? 0;
+            if (shelf.XamlRoot is { } root && root.Size.Width > root.Size.Height)
+                width = CoverLayoutHelper.FitShelfWidth(width, session.LockedAspect,
+                    height > 0 ? height : root.Size.Height, manifest?.Type, isLive);
+            return width;
         }
 
         void ResizeCards()
@@ -146,7 +154,9 @@ internal static class DiscoveryFeed
                 if (child is Button btn && !ReferenceEquals(btn, tailHost))
                     btn.Width = cw;
             }
-            var est = CoverLayoutHelper.EstimatedShelfHeight(cw, session.LockedAspect, isLive);
+            // Text covers and compact audio rows measure their own height once populated.
+            var est = manifest?.Type is "voice" or "novel" ? 0 :
+                CoverLayoutHelper.EstimatedShelfHeight(cw, session.LockedAspect, isLive);
             if (Math.Abs(shelf.MinHeight - est) > 4) shelf.MinHeight = est;
         }
 
@@ -220,7 +230,9 @@ internal static class DiscoveryFeed
                 shelf.Children.Clear();
                 if (!session.Initialized && session.LastError is null)
                 {
-                    shelf.Children.Add(CoverLayoutHelper.BuildShelfSkeletonRow(shelf.ActualWidth, session.LockedAspect, isLive));
+                    var width = CurrentCardWidth();
+                    shelf.MinHeight = CoverLayoutHelper.EstimatedShelfHeight(width, session.LockedAspect, isLive);
+                    shelf.Children.Add(CoverLayoutHelper.BuildShelfSkeletonRow(shelf.ActualWidth, session.LockedAspect, isLive, width));
                 }
                 else if (session.LastError is not null)
                 {
@@ -292,10 +304,11 @@ internal static class DiscoveryFeed
                     width: cw,
                     showSource: false,
                     bindTitle: titles.Bind,
-                    aspectRatio: session.LockedAspect);
+                    aspectRatio: session.LockedAspect, horizontalShelf: true);
                 cardRow.Children.Add(card);
             }
 
+            ResizeCards();
             cardRow.Children.Add(tailHost);
             UpdateTail();
             scroller.ResetNearEndGuard();
@@ -452,7 +465,7 @@ internal static class DiscoveryFeed
             else RenderFromSession(resetRow: true);
         }
 
-        shelf.SizeChanged += (_, _) =>
+        void UpdateLayout()
         {
             if (renderedUids.Count > 0)
             {
@@ -460,6 +473,11 @@ internal static class DiscoveryFeed
                 if (hasCachedCards) scroller.ResetNearEndGuard();
             }
             else if (!session.Initialized) RenderFromSession(resetRow: false);
+        }
+        void OnViewportChanged(object sender, SizeChangedEventArgs e) => UpdateLayout();
+        shelf.SizeChanged += (_, e) =>
+        {
+            if (e.PreviousSize.Width != e.NewSize.Width) UpdateLayout();
         };
 
         // The initial viewport can arrive before Loaded. Restore a cached row only once,
@@ -486,12 +504,22 @@ internal static class DiscoveryFeed
 
         shelf.Loaded += (_, _) =>
         {
+            for (var parent = VisualTreeHelper.GetParent(shelf); parent != null; parent = VisualTreeHelper.GetParent(parent))
+            {
+                if (parent is not ScrollViewer viewer) continue;
+                pageScroll = viewer;
+                viewer.SizeChanged += OnViewportChanged;
+                break;
+            }
+            UpdateLayout();
             reload.Add(Refresh);
             ShowVisibleShelf();
         };
 
         shelf.Unloaded += (_, _) =>
         {
+            if (pageScroll != null) pageScroll.SizeChanged -= OnViewportChanged;
+            pageScroll = null;
             restorePending = true;
             reload.Remove(Refresh);
             CancelPending();

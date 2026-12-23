@@ -128,21 +128,28 @@ public static class WorkDetailAndReadersViews
                     heroGrid.Children.Add(coverBox);
 
                     var rightCol = new StackPanel { Spacing = 14 };
-                    rightCol.Children.Add(new TextBlock
+                    var title = new TextBlock
                     {
                         Text = detail.Item.Title, FontFamily = ParkTheme.SerifFont, FontSize = 28, FontWeight = FontWeights.SemiBold,
                         Foreground = c.OnSurface, TextWrapping = TextWrapping.Wrap,
-                    });
-
-                    if (!string.IsNullOrEmpty(detail.Item.Subtitle))
+                        MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis,
+                    };
+                    void FullText(TextBlock block)
                     {
-                        rightCol.Children.Add(new TextBlock
+                        ToolTipService.SetToolTip(block, new TextBlock
                         {
-                            Text = detail.Item.Subtitle,
-                            FontFamily = ParkTheme.SansFont,
-                            FontSize = 14,
-                            Foreground = c.OnSurfaceVariant,
-                            TextWrapping = TextWrapping.Wrap,
+                            Text = block.Text, TextWrapping = TextWrapping.Wrap, MaxWidth = 480,
+                        });
+                        rightCol.Children.Add(block);
+                    }
+                    FullText(title);
+                    bool hasSubtitle = !string.IsNullOrWhiteSpace(detail.Item.Subtitle) && detail.Item.Subtitle != detail.Item.Title;
+                    if (hasSubtitle)
+                    {
+                        FullText(new TextBlock
+                        {
+                            Text = detail.Item.Subtitle, FontFamily = ParkTheme.SansFont, FontSize = 14,
+                            Foreground = c.OnSurfaceVariant, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis,
                         });
                     }
 
@@ -389,6 +396,9 @@ public static class WorkDetailAndReadersViews
                         var targetWidth = sideBySide ? coverWidth : aspect > 1 ? 420 : 204;
                         coverBox.Width = Math.Min(targetWidth, width);
                         coverBox.Height = Math.Min(420, coverBox.Width / Math.Clamp(aspect, 0.5, 1.9));
+                        var scale = textSettings.TextScaleFactor;
+                        var reserved = 48 + rightCol.Spacing + (hasSubtitle ? 20 * scale + rightCol.Spacing : 0);
+                        title.MaxLines = sideBySide ? Math.Clamp((int)((coverBox.Height - reserved) / (38 * scale)), 1, 6) : 3;
                         Grid.SetColumn(rightCol, sideBySide ? 1 : 0);
                         Grid.SetRow(rightCol, sideBySide ? 0 : 1);
                         actionRow.Orientation = actionWidth <= (sideBySide ? sideWidth : width)
@@ -530,21 +540,6 @@ public static class WorkDetailAndReadersViews
                             OpenConsumptionView(detail, target.ChapterId, target.ChapterTitle, page, 0, hostWindow), ReviewSection));
                     }
 
-                    // Related Works Shelf
-                    if (detail.Related.Count > 0)
-                    {
-                        var relScroll = new ScrollViewer
-                        {
-                            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                        };
-                        var relRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-                        foreach (var r in detail.Related.Where(w => !AppHost.Instance.CurrentBlockEngine.IsBlocked(w)))
-                            relRow.Children.Add(WorkCardBuilder.CreateCard(r, callbacks, width: 162));
-                        relScroll.Content = relRow;
-                        outer.Children.Add(relScroll);
-                    }
-
                     FrameworkElement ContentLink(string address, string label, Button? control = null, TextBlock? feedback = null)
                     {
                         var button = control ?? ParkKit.TonalButton(label);
@@ -582,7 +577,19 @@ public static class WorkDetailAndReadersViews
                     Task<bool> ReviewSection(SiteVerification page, CancellationToken token) =>
                         SiteReview.ShowAsync(stageHost, hostWindow, page, token);
                     if (detail.HasComments) outer.Children.Add(WorkDetailSection.Create(detail, srcRec?.Manifest, true, callbacks, ReviewSection, (address, label) => ContentLink(address, label)));
-                    if (detail.HasRelated) outer.Children.Add(WorkDetailSection.Create(detail, srcRec?.Manifest, false, callbacks, ReviewSection, (address, label) => ContentLink(address, label)));
+                    void AddRecommendations(string heading, IReadOnlyList<WorkItem> items)
+                    {
+                        var works = items.Where(w => !AppHost.Instance.CurrentBlockEngine.IsBlocked(w)).ToList();
+                        if (works.Count == 0) return;
+                        outer.Children.Add(WorkDetailSection.Heading(heading));
+                        outer.Children.Add(WorkDetailSection.Cards(works, srcRec?.Manifest, callbacks));
+                    }
+                    AddRecommendations(L.Tr("同系列"), detail.Series);
+                    foreach (var section in detail.RelatedSections)
+                        AddRecommendations(string.IsNullOrWhiteSpace(section.Title) ? L.Tr("相关作品") : section.Title, section.Items);
+                    if (detail.HasRelated)
+                        outer.Children.Add(WorkDetailSection.Create(detail, srcRec?.Manifest, false, callbacks, ReviewSection, (address, label) => ContentLink(address, label)));
+                    else AddRecommendations(L.Tr("相关作品"), detail.Related);
                     scroll.Content = outer;
                     stageHost.Children.Add(scroll);
                 });
@@ -904,85 +911,7 @@ public static class WorkDetailAndReadersViews
             fields.Children.Add(promote);
             fields.Children.Add(follow);
             fields.Children.Add(feedback);
-            if (!verticalMode)
-            {
-                var policies = new[] { "off", "landscape", "always" };
-                var spreads = new ComboBox { Header = L.Tr("双页显示") };
-                foreach (var label in new[] { "关闭", "横屏时", "总是" }) spreads.Items.Add(L.Tr(label));
-                spreads.SelectedIndex = Array.IndexOf(policies, prefs.ReaderDual);
-                var cover = new CheckBox { Content = L.Tr("首页单独显示"), IsChecked = prefs.ReaderCoverSingle, IsEnabled = prefs.ReaderDual != "off" };
-                spreads.SelectionChanged += (_, _) =>
-                {
-                    if (spreads.SelectedIndex < 0) return;
-                    prefs.ReaderDual = policies[spreads.SelectedIndex];
-                    cover.IsEnabled = prefs.ReaderDual != "off";
-                };
-                cover.Click += (_, _) => prefs.ReaderCoverSingle = cover.IsChecked == true;
-                fields.Children.Add(spreads);
-                fields.Children.Add(cover);
-            }
-            var background = new ComboBox { Header = L.Tr("背景颜色") };
-            foreach (var label in new[] { "黑", "灰", "白" }) background.Items.Add(L.Tr(label));
-            background.SelectedIndex = prefs.ReaderBackground switch { "gray" => 1, "white" => 2, _ => 0 };
-            background.SelectionChanged += (_, _) => prefs.ReaderBackground = background.SelectedIndex switch { 1 => "gray", 2 => "white", _ => "black" };
-            fields.Children.Add(background);
-            void AddSlider(string label, double value, double maximum, Action<double> save, double step = 0.05)
-            {
-                var slider = new Slider { Header = L.Tr(label), Minimum = 0, Maximum = maximum, StepFrequency = step, Value = value };
-                slider.ValueChanged += (_, e) => save(e.NewValue);
-                fields.Children.Add(slider);
-            }
-            CheckBox AddToggle(string label, bool initial, Action<bool> save)
-            {
-                var toggle = new CheckBox { Content = L.Tr(label), IsChecked = initial };
-                toggle.Click += (_, _) => save(toggle.IsChecked == true);
-                fields.Children.Add(toggle);
-                return toggle;
-            }
-            AddToggle("翻页动画", prefs.ReaderAnimate, value => prefs.ReaderAnimate = value);
-            AddToggle("阅读时保持屏幕常亮", prefs.KeepScreenOn, value => prefs.KeepScreenOn = value);
-            if (ReaderRotation.Available)
-            {
-                var orientation = new ComboBox { Header = L.Tr("屏幕方向"), HorizontalAlignment = HorizontalAlignment.Stretch };
-                foreach (var label in new[] { "跟随系统", "竖屏", "横屏" }) orientation.Items.Add(L.Tr(label));
-                orientation.SelectedIndex = prefs.ReaderOrientation switch { "portrait" => 1, "landscape" => 2, _ => 0 };
-                orientation.SelectionChanged += (_, _) => prefs.ReaderOrientation = orientation.SelectedIndex switch
-                    { 1 => "portrait", 2 => "landscape", _ => "auto" };
-                fields.Children.Add(orientation);
-            }
-            AddSlider("页间距", prefs.ReaderGap, 32, value => prefs.ReaderGap = value, 1);
-            AddToggle("裁剪白边", prefs.ReaderCrop, value => prefs.ReaderCrop = value);
-            AddToggle("拆分宽页", prefs.ReaderSplitWide, value => prefs.ReaderSplitWide = value);
-            var tap = AddToggle("点击翻页", prefs.TapToPage, value => prefs.TapToPage = value);
-            var zones = new ComboBox { Header = L.Tr("点击区域"), IsEnabled = prefs.TapToPage };
-            foreach (var label in new[] { "自动（随阅读模式）", "左右分区", "L 形", "Kindle 式", "边缘", "已关闭" })
-                zones.Items.Add(L.Tr(label));
-            zones.SelectedIndex = prefs.ReaderTapLayout;
-            zones.SelectionChanged += (_, _) => { if (zones.SelectedIndex >= 0) prefs.ReaderTapLayout = zones.SelectedIndex; };
-            fields.Children.Add(zones);
-            var invertH = AddToggle("左右反转点击区域", prefs.ReaderTapInvertH, value => prefs.ReaderTapInvertH = value);
-            var invertV = AddToggle("上下反转点击区域", prefs.ReaderTapInvertV, value => prefs.ReaderTapInvertV = value);
-            invertH.IsEnabled = invertV.IsEnabled = prefs.TapToPage;
-            tap.Click += (_, _) => zones.IsEnabled = invertH.IsEnabled = invertV.IsEnabled = prefs.TapToPage;
-            AddSlider("调暗", prefs.ReaderDim, 0.75, value => prefs.ReaderDim = value);
-            AddSlider("护眼（暖色）", prefs.ReaderWarm, 0.6, value => prefs.ReaderWarm = value);
-            var numbers = new CheckBox { Content = L.Tr("显示页码"), IsChecked = prefs.ReaderShowPageNumber };
-            numbers.Click += (_, _) => prefs.ReaderShowPageNumber = numbers.IsChecked == true;
-            fields.Children.Add(numbers);
-            var grayscale = new CheckBox { Content = L.Tr("灰度"), IsChecked = prefs.ReaderGrayscale };
-            grayscale.Click += (_, _) => prefs.ReaderGrayscale = grayscale.IsChecked == true;
-            fields.Children.Add(grayscale);
-            var invert = new CheckBox { Content = L.Tr("反色"), IsChecked = prefs.ReaderInvert };
-            invert.Click += (_, _) => prefs.ReaderInvert = invert.IsChecked == true;
-            fields.Children.Add(invert);
-            var reset = new Button { Content = L.Tr("重置滤镜") };
-            reset.Click += (_, _) =>
-            {
-                prefs.ReaderDim = prefs.ReaderWarm = 0;
-                prefs.ReaderGrayscale = prefs.ReaderInvert = false;
-                displayFlyout.Hide();
-            };
-            fields.Children.Add(reset);
+            AddComicPreferences(fields, verticalMode, displayFlyout.Hide);
             displayFlyout.Content = new ScrollViewer { Content = fields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = Math.Max(180, root.ActualHeight - 100) };
         };
         displayBtn.Flyout = displayFlyout;
@@ -1377,7 +1306,91 @@ public static class WorkDetailAndReadersViews
         };
     }
 
-    private static async Task ShowNovelTypographyAsync(FrameworkElement anchor, Action redraw)
+    internal static void AddComicPreferences(StackPanel fields, bool verticalMode, Action close)
+    {
+        var prefs = AppSettings.Instance;
+        if (!verticalMode)
+        {
+            var policies = new[] { "off", "landscape", "always" };
+            var spreads = new ComboBox { Header = L.Tr("双页显示") };
+            foreach (var label in new[] { "关闭", "横屏时", "总是" }) spreads.Items.Add(L.Tr(label));
+            spreads.SelectedIndex = Array.IndexOf(policies, prefs.ReaderDual);
+            var cover = new CheckBox { Content = L.Tr("首页单独显示"), IsChecked = prefs.ReaderCoverSingle, IsEnabled = prefs.ReaderDual != "off" };
+            spreads.SelectionChanged += (_, _) =>
+            {
+                if (spreads.SelectedIndex < 0) return;
+                prefs.ReaderDual = policies[spreads.SelectedIndex];
+                cover.IsEnabled = prefs.ReaderDual != "off";
+            };
+            cover.Click += (_, _) => prefs.ReaderCoverSingle = cover.IsChecked == true;
+            fields.Children.Add(spreads);
+            fields.Children.Add(cover);
+        }
+        var background = new ComboBox { Header = L.Tr("背景颜色") };
+        foreach (var label in new[] { "黑", "灰", "白" }) background.Items.Add(L.Tr(label));
+        background.SelectedIndex = prefs.ReaderBackground switch { "gray" => 1, "white" => 2, _ => 0 };
+        background.SelectionChanged += (_, _) => prefs.ReaderBackground = background.SelectedIndex switch { 1 => "gray", 2 => "white", _ => "black" };
+        fields.Children.Add(background);
+        void AddSlider(string label, double value, double maximum, Action<double> save, double step = 0.05)
+        {
+            var slider = new Slider { Header = L.Tr(label), Minimum = 0, Maximum = maximum, StepFrequency = step, Value = value };
+            slider.ValueChanged += (_, e) => save(e.NewValue);
+            fields.Children.Add(slider);
+        }
+        CheckBox AddToggle(string label, bool initial, Action<bool> save)
+        {
+            var toggle = new CheckBox { Content = L.Tr(label), IsChecked = initial };
+            toggle.Click += (_, _) => save(toggle.IsChecked == true);
+            fields.Children.Add(toggle);
+            return toggle;
+        }
+        AddToggle("翻页动画", prefs.ReaderAnimate, value => prefs.ReaderAnimate = value);
+        AddToggle("阅读时保持屏幕常亮", prefs.KeepScreenOn, value => prefs.KeepScreenOn = value);
+        if (ReaderRotation.Available)
+        {
+            var orientation = new ComboBox { Header = L.Tr("屏幕方向"), HorizontalAlignment = HorizontalAlignment.Stretch };
+            foreach (var label in new[] { "跟随系统", "竖屏", "横屏" }) orientation.Items.Add(L.Tr(label));
+            orientation.SelectedIndex = prefs.ReaderOrientation switch { "portrait" => 1, "landscape" => 2, _ => 0 };
+            orientation.SelectionChanged += (_, _) => prefs.ReaderOrientation = orientation.SelectedIndex switch
+                { 1 => "portrait", 2 => "landscape", _ => "auto" };
+            fields.Children.Add(orientation);
+        }
+        AddSlider("页间距", prefs.ReaderGap, 32, value => prefs.ReaderGap = value, 1);
+        AddToggle("裁剪白边", prefs.ReaderCrop, value => prefs.ReaderCrop = value);
+        AddToggle("拆分宽页", prefs.ReaderSplitWide, value => prefs.ReaderSplitWide = value);
+        var tap = AddToggle("点击翻页", prefs.TapToPage, value => prefs.TapToPage = value);
+        var zones = new ComboBox { Header = L.Tr("点击区域"), IsEnabled = prefs.TapToPage };
+        foreach (var label in new[] { "自动（随阅读模式）", "左右分区", "L 形", "Kindle 式", "边缘", "已关闭" })
+            zones.Items.Add(L.Tr(label));
+        zones.SelectedIndex = prefs.ReaderTapLayout;
+        zones.SelectionChanged += (_, _) => { if (zones.SelectedIndex >= 0) prefs.ReaderTapLayout = zones.SelectedIndex; };
+        fields.Children.Add(zones);
+        var invertH = AddToggle("左右反转点击区域", prefs.ReaderTapInvertH, value => prefs.ReaderTapInvertH = value);
+        var invertV = AddToggle("上下反转点击区域", prefs.ReaderTapInvertV, value => prefs.ReaderTapInvertV = value);
+        invertH.IsEnabled = invertV.IsEnabled = prefs.TapToPage;
+        tap.Click += (_, _) => zones.IsEnabled = invertH.IsEnabled = invertV.IsEnabled = prefs.TapToPage;
+        AddSlider("调暗", prefs.ReaderDim, 0.75, value => prefs.ReaderDim = value);
+        AddSlider("护眼（暖色）", prefs.ReaderWarm, 0.6, value => prefs.ReaderWarm = value);
+        var numbers = new CheckBox { Content = L.Tr("显示页码"), IsChecked = prefs.ReaderShowPageNumber };
+        numbers.Click += (_, _) => prefs.ReaderShowPageNumber = numbers.IsChecked == true;
+        fields.Children.Add(numbers);
+        var grayscale = new CheckBox { Content = L.Tr("灰度"), IsChecked = prefs.ReaderGrayscale };
+        grayscale.Click += (_, _) => prefs.ReaderGrayscale = grayscale.IsChecked == true;
+        fields.Children.Add(grayscale);
+        var invert = new CheckBox { Content = L.Tr("反色"), IsChecked = prefs.ReaderInvert };
+        invert.Click += (_, _) => prefs.ReaderInvert = invert.IsChecked == true;
+        fields.Children.Add(invert);
+        var reset = new Button { Content = L.Tr("重置滤镜") };
+        reset.Click += (_, _) =>
+        {
+            prefs.ReaderDim = prefs.ReaderWarm = 0;
+            prefs.ReaderGrayscale = prefs.ReaderInvert = false;
+            close();
+        };
+        fields.Children.Add(reset);
+    }
+
+    internal static async Task ShowNovelTypographyAsync(FrameworkElement anchor, Action redraw)
     {
         var prefs = AppSettings.Instance;
         var fields = new StackPanel { Spacing = 10 };
@@ -1788,7 +1801,7 @@ public static class WorkDetailAndReadersViews
             {
                 if (!AppSettings.Instance.AutoTranslateContent &&
                     await new ContentDialog { XamlRoot = outer.XamlRoot, Title = L.Tr("双语对照"),
-                        Content = L.Tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。"),
+                        Content = L.Tr("内置翻译会将所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词发送至 Google 翻译。若遇限流或连接故障，相关文字会发送至微软翻译。命中当前语言词包的内容、账号凭据、Cookie 和阅读记录不会发送。"),
                         PrimaryButtonText = L.Tr("确定"), CloseButtonText = L.Tr("取消") }.ShowAsync() != ContentDialogResult.Primary)
                 { bilingualItem.IsChecked = false; return; }
                 var translated = new List<string>();

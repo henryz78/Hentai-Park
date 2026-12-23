@@ -83,7 +83,6 @@ extension ProgressSession {
             let category: String
             let capabilities: Capabilities
         }
-        struct Settings: Decodable, Sendable { let danmakuArea: String? }
         let root = directory
         let supported = try await run { _, request in
             let raw = try library.service(directory: root, request: request)
@@ -92,6 +91,11 @@ extension ProgressSession {
             return manifest.category == "live" && manifest.capabilities.liveChat == true
         }
         guard supported else { return nil }
+        return try await preferredDanmakuArea()
+    }
+
+    public func preferredDanmakuArea() async throws -> DanmakuArea {
+        struct Settings: Decodable, Sendable { let danmakuArea: String? }
         let saved = try await preferences(Settings.self)
         return saved.danmakuArea.flatMap(DanmakuArea.init(rawValue:)) ?? .topHalf
     }

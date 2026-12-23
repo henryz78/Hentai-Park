@@ -106,6 +106,7 @@ internal const val PORTRAIT_COVER_ASPECT = 0.7f
 internal fun coverFrameAspect(kind: String, category: String): Float = when {
     category == "shortvideo" || category == "aiDrama" -> 9f / 16f
     category == "live" || kind == "video" || kind == "article" -> 16f / 9f
+    kind == "voice" || kind == "game" -> 1f
     else -> PORTRAIT_COVER_ASPECT
 }
 
@@ -118,10 +119,7 @@ internal fun siteGridAspect(items: List<JSONObject>, kind: String): Float {
         item.optDouble("coverAspect").takeIf { it.isFinite() && it > 0.0 }
     }.sorted()
     if (aspects.isEmpty()) {
-        return when (kind) {
-            "video", "voice", "article" -> 16f / 9f
-            else -> PORTRAIT_COVER_ASPECT
-        }
+        return coverFrameAspect(kind, first?.optString("contentDomain").orEmpty())
     }
     // 沿用 0.15.x 的取法，偶数个样本取中间偏大的一个，整组共用同一个画框。
     return aspects[aspects.size / 2].coerceIn(0.5, 1.9).toFloat()

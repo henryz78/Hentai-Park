@@ -712,7 +712,7 @@ node tools/publish_sources.mjs --commit '<SHA>' --channel metadata --output '<�
 
 Implementar `comments` exporta automáticamente `capabilities.comments`; `resolveContentLink` y `searchLink` exportan las capacidades correspondientes. Declare solo lecturas verificadas. Esta interfaz no publica comentarios ni respuestas, vota ni denuncia contenido.
 
-Las implementaciones oficiales de comentarios incluyen Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X / Twitter y Telegram; la lectura sigue sujeta a los permisos del sitio original. X / Twitter y Telegram requieren iniciar sesión; Telegram admite publicaciones con debates habilitados. Conserva el enlace exacto al comentario original para los adjuntos que no puedan mostrarse directamente.
+Las implementaciones oficiales de comentarios incluyen Reddit, MRDS, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X / Twitter y Telegram; la lectura sigue sujeta a los permisos del sitio original. X / Twitter y Telegram requieren iniciar sesión; Telegram admite publicaciones con debates habilitados. Conserva el enlace exacto al comentario original para los adjuntos que no puedan mostrarse directamente.
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }
@@ -774,7 +774,7 @@ liveChatEvent(state, event) {
 - Respete el uso del sitio: `images` admite una URL o `{url, thumbnail?}`. `url` es la imagen grande del visor; `thumbnail` es la miniatura de la cuadrícula. Sin tamaños separados se reutiliza la misma URL. Elimine duplicados por URL grande y conserve su miniatura, hasta 100 entradas. Ambas URL usan la misma validación HTTPS. Las portadas de lista y detalle siguen al sitio; no adivine archivos ni evada restricciones de membresía. Los objetos de imagen requieren la aplicación 0.11.0 o posterior.
 - `metadataMagnets(id)` devuelve hasta 500 entradas `{url, name, size?, date?, tags?: string[]}`. Solo acepta `magnet:?xt=urn:btih:...` válido y elimina duplicados por hash. Información y magnets cargan y reintentan por separado; cambiar o cerrar cancela solicitudes antiguas. Copiar y abrir externamente requiere una acción del usuario. La búsqueda JAV usa el código real.
 
-`browseLayout: 'list'` o `'grid'` controla la navegación, categorías, resultados filtrados y búsqueda del sitio. Las novelas usan listas de texto; artículos y publicaciones conservan su presentación, y las carpetas de audio su jerarquía real. Inicio y páginas de categorías generales siempre usan tarjetas e iconos de contenido cuando falta una portada.
+`browseLayout: 'list'` o `'grid'` controla la navegación, categorías, resultados filtrados y búsqueda del sitio. Las novelas usan listas de texto; artículos y publicaciones conservan su presentación, y las carpetas de audio su jerarquía real. El inicio y las páginas de categorías generales muestran una fila horizontal por sitio. Si falta la portada, las novelas muestran una cubierta tipográfica, el audio una tarjeta compacta y el resto un icono de contenido.
 
 
 Lee acciones de formularios, campos ocultos, paginación y redirecciones del sitio sin listas fijas de rutas, campos o parámetros. Los encabezados nativos usan `requestHeaders: {'x-cdn-auth': {scope: 'playback-origin'}}` y solo se envían a recursos autorizados del origen de reproducción actual, sin limitar extensiones.

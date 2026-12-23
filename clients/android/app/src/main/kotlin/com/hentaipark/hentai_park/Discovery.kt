@@ -1105,7 +1105,6 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
                         for (row in group) {
                             val workId = row.optString("id")
                             val title = row.optString("title").ifBlank { row.optString("name") }
-                            val duration = if (authorGrid || live) "" else row.optString("duration").ifBlank { row.optString("length") }
                             val badge = if (authorGrid || live) "" else row.optString("badge").ifBlank {
                                 if (rankedFeed && row.has("rank")) prefs.tr("第 {rank} 名", mapOf("rank" to row.optString("rank"))) else ""
                             }
@@ -1121,45 +1120,16 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
                                     )
                                     .padding(top = ParkGap.xs, bottom = if (authorGrid) ParkGap.l else ParkGap.m),
                             ) {
-                                val url = row.optString("cover")
-                                WorkCoverBox(
-                                    images = images,
-                                    url = url,
-                                    title = title,
-                                    kind = if (authorGrid) "video" else kind,
-                                    prefs = prefs,
-                                    aspect = gridAspect,
-                                    origin = origin,
-                                    favorite = progress.isFavorite(source, workId),
-                                    sourceBlurred = row.optBoolean("coverBlurred"),
-                                    live = !authorGrid && live,
-                                    duration = duration,
-                                    badge = badge,
-                                )
                                 if (authorGrid) {
+                                    WorkCoverBox(images, row.optString("cover"), title, "video", prefs, gridAspect,
+                                        row.optBoolean("coverBlurred"), live = false, origin = origin,
+                                        favorite = progress.isFavorite(source, workId))
                                     Spacer(Modifier.height(6.dp))
-                                    RemoteText(
-                                        title,
-                                        linkTranslation,
-                                        prefs,
-                                        MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Serif),
-                                        maxLines = 2,
-                                    )
-                                } else if (!live) {
-                                    Spacer(Modifier.height(ParkGap.s))
-                                    RemoteText(title, translated, prefs,
-                                        style = workTileTitleStyle(tileWidth),
-                                        maxLines = 2, minLines = 2, cardTitle = true)
-                                    val meta = remember(row, kind, category, prefs) { workCardMetadata(row, kind, category, prefs) }
-                                    if (meta.isNotEmpty()) {
-                                        Text(
-                                            text = meta,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                    RemoteText(title, linkTranslation, prefs,
+                                        MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Serif), maxLines = 2)
+                                } else {
+                                    BrowseTileContent(source, row, kind, category, images, prefs, gridAspect,
+                                        tileWidth, translated, origin, progress.isFavorite(source, workId), badge = badge)
                                 }
                             }
                         }

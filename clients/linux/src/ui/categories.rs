@@ -250,7 +250,13 @@ fn open_category_works(shell: Rc<Shell>, name: String) {
             for (work, cover, stored) in works {
                 let card = column(6);
                 let domain = work.content_domain.as_deref().unwrap_or("");
-                if !cover.is_empty() && !data_saving {
+                let book = work.media == "novel"
+                    && cover.is_empty()
+                    && stored["coverBlurred"] != true
+                    && !s.app.pref_bool("blurCovers");
+                if book {
+                    card.append(&browse::covers::library_jacket(&work, &stored, 176, 240));
+                } else if !cover.is_empty() && !data_saving {
                     let pic = gtk::Picture::new();
                     pic.set_size_request(176, 240);
                     pic.set_can_shrink(true);
@@ -261,13 +267,15 @@ fn open_category_works(shell: Rc<Shell>, name: String) {
                 } else {
                     card.append(&make_cover_placeholder(176, 240, domain, &work.media));
                 }
-                let title = label(&work.title);
-                title.add_css_class("park-card-title");
-                title.set_lines(2);
-                title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                title.set_width_chars(16);
-                title.set_max_width_chars(22);
-                card.append(&title);
+                if !book {
+                    let title = label(&work.title);
+                    title.add_css_class("park-card-title");
+                    title.set_lines(if work.media == "game" { 3 } else { 2 });
+                    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    title.set_width_chars(16);
+                    title.set_max_width_chars(22);
+                    card.append(&title);
+                }
                 let meta = label(&work.source);
                 meta.add_css_class("park-card-meta");
                 card.append(&meta);

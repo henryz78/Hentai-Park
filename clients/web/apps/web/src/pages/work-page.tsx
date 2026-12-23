@@ -1,4 +1,5 @@
 // 读取作品详情和章节。验证完成后按当前作品及失败阶段恢复读取，避免重复加载已成功的内容。
+import { WorkHeading } from './work-heading.js';
 import { selectAlbum } from '../voice-timeline.js';
 import { useResultFilters } from '../result-filters.js';
 import { DetailTags, DetailTagActions } from './detail-tag-actions.js';
@@ -390,11 +391,7 @@ export function WorkPage({
               </div>
 
               <div className="work-overview-content">
-                <div className="work-heading">
-                  <h1>{work.title}</h1>
-                  {typeof work.subtitle === 'string' && work.subtitle && work.subtitle !== work.title && (
-                    <p className="chapter-state">{work.subtitle}</p>
-                  )}
+                <WorkHeading title={work.title} subtitle={typeof work.subtitle === 'string' ? work.subtitle : undefined}>
                   <p className="chapter-state" style={{ overflowWrap: 'anywhere' }}>
                     {t('来源：')}
                     <a
@@ -406,7 +403,7 @@ export function WorkPage({
                     {t(' · 编号：')}
                     {typeof work.workCode === 'string' && work.workCode ? work.workCode : work.workId}
                   </p>
-                </div>
+                </WorkHeading>
                 {Array.isArray(work.actors) && work.actors.length ? (
                   <p>
                     {t('出演：')}

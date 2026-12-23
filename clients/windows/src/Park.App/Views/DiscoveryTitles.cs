@@ -45,7 +45,7 @@ internal sealed class DiscoveryTitles
         menu.Items.Add(translate);
         menu.Items.Add(original);
         button.Flyout = menu;
-        ToolTipService.SetToolTip(button, L.Tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。"));
+        ToolTipService.SetToolTip(button, L.Tr("内置翻译会将所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词发送至 Google 翻译。若遇限流或连接故障，相关文字会发送至微软翻译。命中当前语言词包的内容、账号凭据、Cookie 和阅读记录不会发送。"));
         Controls = new StackPanel { Spacing = 4, Children = { button, _status } };
         Controls.Loaded += (_, _) => AppSettings.Instance.Changed += Changed;
         Controls.Unloaded += (_, _) => AppSettings.Instance.Changed -= Changed;

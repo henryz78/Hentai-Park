@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -16,8 +17,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.VerticalPager
@@ -40,14 +43,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -55,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -643,6 +656,41 @@ private fun ShortVideoSettingsSheet(prefs: ReaderPreferences, dismiss: () -> Uni
     }
 }
 
+// 标题和按钮盖在翻页区上方。把触摸同时交给下面的翻页区，手指落在文字或按钮上也能上下滑。
+private class OverlayTouch {
+    var pointer: PointerId? = null
+}
+
+private data class ShareTouchWithPager(val touch: OverlayTouch) : ModifierNodeElement<ShareTouchNode>() {
+    override fun create() = ShareTouchNode(touch)
+    override fun update(node: ShareTouchNode) { node.touch = touch }
+}
+
+private class ShareTouchNode(var touch: OverlayTouch) : Modifier.Node(), PointerInputModifierNode {
+    override fun sharePointerInputWithSiblings() = true
+    override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+        if (pass == PointerEventPass.Initial) {
+            pointerEvent.changes.firstOrNull { it.changedToDownIgnoreConsumed() }?.let { touch.pointer = it.id }
+        }
+    }
+    override fun onCancelPointerInput() { touch.pointer = null }
+}
+
+// 读屏按手指位置找控件。底部触摸同时交给翻页区时会找不到按钮，所以开着读屏就不共享。
+@Composable
+private fun rememberTouchExploration(): Boolean {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
+    var enabled by remember(manager) { mutableStateOf(manager.isTouchExplorationEnabled) }
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { enabled = it }
+        manager.addTouchExplorationStateChangeListener(listener)
+        enabled = manager.isTouchExplorationEnabled
+        onDispose { manager.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return enabled
+}
+
 @Composable
 private fun ShortVideoSiteSettingsDialog(
     source: String,
@@ -1068,6 +1116,8 @@ internal fun VerticalMovies(
         (!drama || !pager.isScrollInProgress)
     // 预测页回弹时保留原页的暂停状态。
     val playRequested = wantsPlay || playback?.identity != current?.identity
+    val overlayTouch = remember { OverlayTouch() }
+    val touchExploration = rememberTouchExploration()
     var expanded by rememberSaveable(current?.identity) { mutableStateOf(false) }
     var clean by rememberSaveable { mutableStateOf(false) }
     var translation by rememberSaveable(source) { mutableStateOf(PageTranslation.Default) }
@@ -1140,8 +1190,17 @@ internal fun VerticalMovies(
     val desired = buildList {
         if (current != null) add(current)
         for (id in prior) feed.find { it.identity == id }?.let { add(it) }
-        if (current != null && (!drama || prior.isEmpty()) && active?.ready == true && foreground) {
-            addAll(feed.drop(settledPage + 1).take(ahead))
+        if (current != null && foreground && ahead > 0) {
+            if (drama) {
+                if (prior.isEmpty() && active?.ready == true) feed.getOrNull(settledPage + 1)?.let { add(it) }
+            } else {
+                // 当前条加载或自动重试时只保留已就绪的后续视频，确认失败后继续预加载。
+                val open = active?.ready == true || (active?.failed == true && !failedPreload)
+                for (offset in 1..ahead) {
+                    val next = feed.getOrNull(settledPage + offset) ?: break
+                    if (open || slots[next.identity]?.ready == true) add(next)
+                }
+            }
         }
     }.distinctBy { it.identity }
     for (clip in desired) key(clip.identity) {
@@ -1315,10 +1374,28 @@ internal fun VerticalMovies(
                                 Modifier
                                     .fillMaxSize()
                                     .then(
-                                        if (player != null && isCurrent) {
+                                        if (!isCurrent) Modifier else {
+                                            val action = prefs.tr(if (playRequested) "暂停" else "播放")
+                                            Modifier.semantics {
+                                                onClick(action) { togglePlayback(); true }
+                                            }.onKeyEvent { event ->
+                                                val key = event.nativeKeyEvent
+                                                when (key.keyCode) {
+                                                    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> {
+                                                        if (key.action == KeyEvent.ACTION_UP && !key.isCanceled) togglePlayback()
+                                                        true
+                                                    }
+                                                    else -> false
+                                                }
+                                            }.focusable()
+                                        },
+                                    )
+                                    .then(
+                                        if (!isCurrent) Modifier else if (player != null) {
                                             Modifier.videoGestures(
                                                 player = player,
                                                 prefs = prefs,
+                                                overlayTouch = overlayTouch,
                                                 onToggleControls = { togglePlayback() },
                                                 onTogglePlay = { togglePlayback() },
                                                 onHint = { gestureHint.value = it },
@@ -1329,7 +1406,13 @@ internal fun VerticalMovies(
                                                 onHaptic = { dialogView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) },
                                             )
                                         } else {
-                                            Modifier.clickable { togglePlayback() }
+                                            val toggle by rememberUpdatedState { togglePlayback() }
+                                            Modifier.pointerInput(Unit) {
+                                                awaitEachGesture {
+                                                    awaitUnclaimedDown(overlayTouch) ?: return@awaitEachGesture
+                                                    if (waitForUpOrCancellation() != null) toggle()
+                                                }
+                                            }
                                         }
                                     ),
                             )
@@ -1419,10 +1502,14 @@ internal fun VerticalMovies(
 
                     // Bottom overlay (metadata + actions when !clean; timeline + info toggle always visible)
                     if (current != null) {
+                        // 文字放不下时在文字上滑动用来滚动，其余时候留给翻页。
+                        val textScroll = rememberScrollState()
+                        val textScrolls = !clean && textScroll.maxValue in 1 until Int.MAX_VALUE
                         Column(
                             Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
+                                .then(if (textScrolls || touchExploration) Modifier else ShareTouchWithPager(overlayTouch))
                                 .navigationBarsPadding()
                                 .padding(horizontal = ParkGap.page, vertical = ParkGap.s),
                         ) {
@@ -1447,7 +1534,7 @@ internal fun VerticalMovies(
                                         Column(
                                             Modifier
                                                 .weight(1f, fill = false)
-                                                .verticalScroll(rememberScrollState())
+                                                .verticalScroll(textScroll, enabled = textScrolls)
                                                 .combinedClickable(
                                                     onClick = { if (!drama) expanded = !expanded },
                                                     onLongClick = { if (!drama) showWorkActions = true },
@@ -1756,9 +1843,18 @@ internal fun VerticalMovies(
 
 private enum class GestureDrag { SEEK, BRIGHTNESS, VOLUME }
 
-internal fun Modifier.videoGestures(
+// 触摸先到翻页区，再到盖在上面的标题、按钮和进度条。等它们处理完，被接管的不算播放手势。
+private suspend fun AwaitPointerEventScope.awaitUnclaimedDown(overlay: OverlayTouch): PointerInputChange? {
+    val down = awaitFirstDown(requireUnconsumed = false)
+    if (overlay.pointer != down.id) return down
+    val claimed = awaitPointerEvent(PointerEventPass.Final).changes.any { it.id == down.id && it.isConsumed }
+    return down.takeUnless { claimed }
+}
+
+private fun Modifier.videoGestures(
     player: Player,
     prefs: ReaderPreferences,
+    overlayTouch: OverlayTouch,
     horizontalSeek: Boolean = true,
     getBrightness: (() -> Float)? = null,
     setBrightness: ((Float) -> Unit)? = null,
@@ -1781,7 +1877,7 @@ internal fun Modifier.videoGestures(
     }
     try {
         awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
+            val down = awaitUnclaimedDown(overlayTouch) ?: return@awaitEachGesture
             clearPendingTap()
             val width = size.width
             val height = size.height

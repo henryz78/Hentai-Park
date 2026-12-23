@@ -16,6 +16,8 @@ En la ficha de una obra de E-Hentai, nhentai, JM o WNACG, pulsa **Seleccionar et
 
 En Categorías de JM puedes combinar varias etiquetas y ordenar los resultados. Las etiquetas normales se buscan en el campo de etiquetas. Al añadir una palabra popular o una categoría especial se busca en todos los campos, incluidos el título y el autor.
 
+En Android, puedes expandir o contraer las etiquetas originales de un artículo de MRDS y tocar una para ver artículos relacionados. Los comentarios y las respuestas son de solo lectura.
+
 En dispositivos Apple, inicia sesión y abre los favoritos del sitio en la biblioteca para consultar los favoritos de E-Hentai, JM y PicACG. E-Hentai y JM permiten filtrar por carpeta. PicACG muestra primero las obras añadidas más recientemente. JM permite guardar obras en la ubicación predeterminada o en una carpeta personalizada existente. Los favoritos locales se guardan por separado. Para volver a iniciar sesión automáticamente cuando caduque la sesión de JM, activa esta opción en los ajustes del sitio y vuelve a iniciar sesión. El usuario y la contraseña se guardan en este dispositivo y se borran al cerrar sesión.
 
 En los ajustes del sitio puedes definir el User-Agent y las cabeceras de las solicitudes HTTPS que el complemento envía al sitio. Introduce las cabeceras como objeto JSON, por ejemplo `{"Accept-Language":"es"}`. Para importar cookies, introduce `name=value; theme=dark`. Al guardar, se combinan con las del dominio de la página de inicio (o del origen declarado si la página de inicio es externa) y se actualizan las del mismo nombre y ruta raíz (`/`). Las copias con cuentas de sitios o cookies requieren cifrado.
@@ -43,6 +45,8 @@ Al iniciar sesión manualmente en PicACG (哔咔漫画), la aplicación conserva
 | Taberna | Chub AI · Character Tavern · RisuRealm |
 | Recursos de juegos | KUN Galgame · GalgameX · 次元茶馆 · Juegos Shuishi |
 | Juegos en línea | itch.io · Gamcore |
+
+Rule34Video muestra primero los vídeos mejor valorados. También puedes ver los más recientes, los más populares o explorar por categoría.
 
 xHamster y las grabaciones de KoreanBJ.club usan primero el reproductor nativo. Para formatos exclusivos del sitio, la aplicación abre la página de reproducción. La reproducción web no permite descargas en la aplicación.
 
