@@ -50,10 +50,11 @@ type ResourceFetchSession = {
   readyPromise?: Promise<void>;
 };
 
+// 不比较 secure：宿主保存时一律记为 true，比较它会让带普通 Cookie 的站点每次都重开页面。
 const cookieKey = (cookies: SourceBrowserInput['cookies']) =>
   JSON.stringify(
     cookies
-      .map((c) => [c.domain, c.path, c.name, c.value, Math.floor(c.expires), c.httpOnly, c.secure, c.sameSite ?? 'Lax'])
+      .map((c) => [c.domain, c.path, c.name, c.value, Math.floor(c.expires), c.httpOnly, c.sameSite ?? 'Lax'])
       .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
   );
 
@@ -74,6 +75,8 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
   private readonly resourceSessions = new Map<string, ResourceFetchSession>();
   private readonly resourceInitLocks = new Map<string, Promise<ResourceFetchSession>>();
   private readonly queues = new Map<string, Promise<void>>();
+  /** 拦过页内 fetch 的站点。它们连反复使用同一页面也会触发验证，之后每次都新开页面。 */
+  private readonly freshOnly = new Set<string>();
   private creatingSessions = 0;
 
   constructor(
@@ -461,7 +464,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
       let reuseDocument = false;
 
       session = this.sessions.get(input.source);
-      if (session && (session.signature !== signature || session.cookies !== cookieKey(input.cookies) || session.guarded.page.isClosed())) {
+      if (session && ((documentRequest && this.freshOnly.has(input.source)) || session.signature !== signature || session.cookies !== cookieKey(input.cookies) || session.guarded.page.isClosed())) {
         await this.retire(input.source, session);
         session = undefined;
       }
@@ -704,6 +707,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
             request.bodyBase64 === undefined &&
             ((['GET', 'HEAD'].includes(method) && request.body === undefined) ||
               (method === 'POST' && request.readOnly === true && typeof request.body === 'string' && Buffer.byteLength(request.body) <= 2 * 1024 * 1024));
+          if (challenge && documentRequest) this.freshOnly.add(input.source);
           if (challenge === 'BLOCKED' || !safe) throw challengeFailure(challenge ?? 'VERIFICATION_REQUIRED', 'target-response');
           await guarded.page.goto(target.href, {
             waitUntil: 'domcontentloaded',
