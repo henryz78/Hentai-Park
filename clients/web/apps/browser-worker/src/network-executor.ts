@@ -19,7 +19,7 @@ import {
   type GuardedPageContext,
 } from './guarded-context.js';
 import { confirmPage, browserOperationError } from './confirmation.js';
-import type { Response } from 'playwright';
+import type { Page, Response } from 'playwright';
 import { waitForChallenge, challengeFailure } from './challenge.js';
 
 type RequestHandlers = {
@@ -50,12 +50,29 @@ type ResourceFetchSession = {
   readyPromise?: Promise<void>;
 };
 
+// 不比较 secure：宿主保存时一律记为 true，比较它会让带普通 Cookie 的站点每次都重开页面。
 const cookieKey = (cookies: SourceBrowserInput['cookies']) =>
   JSON.stringify(
     cookies
-      .map((c) => [c.domain, c.path, c.name, c.value, Math.floor(c.expires), c.httpOnly, c.secure, c.sameSite ?? 'Lax'])
+      .map((c) => [c.domain, c.path, c.name, c.value, Math.floor(c.expires), c.httpOnly, c.sameSite ?? 'Lax'])
       .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
   );
+
+/**
+ * 文档读完后页面还会保留一分钟供后续请求借用，此后只在其中 fetch 或重新导航，不再读取内容。
+ * 没有显卡时站点的循环动画由 CPU 重绘，能占满一个多核，所以不再绘制它；脚本和 Cookie 照常。
+ * 等三秒是让站点的后台校验脚本先跑完，换页后自动失效。
+ */
+const stopRendering = (page: Page) =>
+  void page
+    .evaluate(() => {
+      setTimeout(() => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(':root{display:none!important}');
+        document.adoptedStyleSheets = [sheet];
+      }, 3000);
+    })
+    .catch(() => {});
 
 const failure = (code: string) =>
   Object.assign(new Error('Browser network request failed'), { code, retryable: ['NETWORK', 'TIMEOUT'].includes(code) });
@@ -74,6 +91,8 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
   private readonly resourceSessions = new Map<string, ResourceFetchSession>();
   private readonly resourceInitLocks = new Map<string, Promise<ResourceFetchSession>>();
   private readonly queues = new Map<string, Promise<void>>();
+  /** 拦过页内 fetch 的站点。它们连反复使用同一页面也会触发验证，之后每次都新开页面。 */
+  private readonly freshOnly = new Set<string>();
   private creatingSessions = 0;
 
   constructor(
@@ -286,6 +305,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
           activeCount: 0,
         };
         this.resourceSessions.set(poolKey, created);
+        stopRendering(guarded.page);
         return created;
       })();
 
@@ -459,9 +479,11 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
       const signature = JSON.stringify([manifest, origin.href]);
       const handlers: RequestHandlers = { prepare: prepareRequest, response: responseReceived };
       let reuseDocument = false;
+      // 会话只在读取成功后保留，说明确认已经通过，不必再回首页确认一遍。
+      let confirmedOrigin = false;
 
       session = this.sessions.get(input.source);
-      if (session && (session.signature !== signature || session.cookies !== cookieKey(input.cookies) || session.guarded.page.isClosed())) {
+      if (session && ((documentRequest && this.freshOnly.has(input.source)) || session.signature !== signature || session.cookies !== cookieKey(input.cookies) || session.guarded.page.isClosed())) {
         await this.retire(input.source, session);
         session = undefined;
       }
@@ -472,7 +494,9 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         session.handlers.response = responseReceived;
         guarded = session.guarded;
         guarded.resetError();
-        reuseDocument = !confirmation && new URL(guarded.page.url()).origin === origin.origin;
+        confirmedOrigin = Boolean(confirmation);
+        // 需要确认的站点仍读取渲染后的网页：catalog-fc2 的标题由页面脚本翻译，直接 fetch 会得到另一种语言。
+        reuseDocument = !(confirmation && documentRequest) && new URL(guarded.page.url()).origin === origin.origin;
       } else if (this.sessions.size + this.creatingSessions >= 8) {
         const idle = [...this.sessions].find(([, value]) => !value.busy);
         if (idle) await this.retire(...idle);
@@ -525,7 +549,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
       };
       guarded.page.on('response', onResponse);
 
-      const bootstrap = documentRequest && !confirmation ? target : origin;
+      const bootstrap = documentRequest && (!confirmation || confirmedOrigin) ? target : origin;
       let documentContext = !reuseDocument && documentRequest && target.href === bootstrap.href;
       fetching = documentContext;
       const deadline = Date.now() + 30000;
@@ -537,7 +561,6 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         await waitForChallenge(guarded.page, () => documentResponse, signal, 'bootstrap', deadline, request.challengeDeadlineAt);
       }
 
-      let confirmedOrigin = false;
       const confirmDocument = async () => {
         if (confirmation) {
           let observedUntil: number | undefined;
@@ -628,7 +651,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         }
         await waitForChallenge(guarded.page, () => documentResponse, signal, 'target-document', deadline, request.challengeDeadlineAt);
       }
-      await confirmDocument();
+      if (!reuseDocument) await confirmDocument();
 
       const readDocument = async (): Promise<NetworkResponse> => {
         if (!documentResponse) throw guarded!.lastError ?? failure('NETWORK');
@@ -704,6 +727,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
             request.bodyBase64 === undefined &&
             ((['GET', 'HEAD'].includes(method) && request.body === undefined) ||
               (method === 'POST' && request.readOnly === true && typeof request.body === 'string' && Buffer.byteLength(request.body) <= 2 * 1024 * 1024));
+          if (challenge && documentRequest) this.freshOnly.add(input.source);
           if (challenge === 'BLOCKED' || !safe) throw challengeFailure(challenge ?? 'VERIFICATION_REQUIRED', 'target-response');
           await guarded.page.goto(target.href, {
             waitUntil: 'domcontentloaded',
@@ -752,6 +776,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         this.contexts.delete(guarded);
         if (session && succeeded && !signal.aborted) {
           session.busy = false;
+          stopRendering(guarded.page);
           session.idle = setTimeout(() => {
             void this.retire(input.source, session!).catch(() => {});
           }, 60000);

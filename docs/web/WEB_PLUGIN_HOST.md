@@ -51,15 +51,17 @@ network.confirmation仅执行声明的gate/ready、checkbox、成年日期与确
 
 - 可执行文件由 `scripts/build.mjs` 构建并复制到 `apps/source-runner/dist/park-runner`（Docker 镜像同理）；也可用 `PARK_RUNNER_BIN` 指定路径。找不到可执行文件或 `assets/runtime/runner_glue.js` 时自动退回 Node 运行器。
 - 清单规范化、调用映射、错误规范等逻辑仍是同一份 TypeScript（`apps/source-runner/src/glue.ts`），由 `scripts/build-glue.mjs` 打包为 `runner_glue.js`，在独立的受信 QuickJS 上下文中执行，与插件上下文只交换 JSON 字符串。
-- Linux 上插件加载完成后进入沙箱（Landlock 禁止读写文件与联网，seccomp 禁止联网/启动程序/ptrace 等），`PARK_RUNNER_SANDBOX=off` 可关闭，仅用于排错。Windows/macOS 目前没有沙箱，所以这些平台不要启用。
+- 三个固定脚本（`polyfills.js`、`park_runtime.js`、`runner_glue.js`）在构建时由 `park-runner --precompile <目录>` 预编译成同名 `.qbc` 字节码，省去每个进程启动时的编译。`.qbc` 缺失、与脚本不符或损坏时自动编译源码，单独改动脚本不会用到旧结果。插件脚本不使用字节码。
+- `scripts/build-polyfills.mjs` 会改写 linkedom 的几处解析热点。升级 linkedom 后若构建报 `linkedom changed`，需对照新源码更新替换规则。
+- Linux 上在执行任何脚本之前进入沙箱（Landlock 禁止读写文件与联网，seccomp 禁止联网/启动程序/ptrace 等），没有关闭开关。系统不支持而没能启用时，服务日志会记录一次 `RUNNER_SANDBOX_UNAVAILABLE` 和缺少的层，插件仍照常运行。Windows/macOS 目前没有沙箱，所以这些平台不要启用。
 
 ## 内置插件的升级
 
-`bootstrapBundled` 只注册数据卷里尚未安装的内置插件，已安装的会被跳过，所以换新镜像或新版本不会改变已装插件的版本。新版插件由用户在站点管理里手动更新（站点列表接口会显示可更新的版本号）。排查“镜像已更新但站点行为没变”时先核对已装插件的版本号。
+`bootstrapBundled` 只注册数据卷里尚未安装的内置插件，已安装的会被跳过，所以换新镜像或新版本不会改变已装插件的版本。新版插件由用户在站点管理里手动更新（站点页 → 账号与站点设置 → 更新）。排查“镜像已更新但站点行为没变”时先核对已装插件的版本号。
 
 ## 资源开关与回退
 
-以下环境变量都是可选的；不设置时用默认值，取值非数字或超出范围时也回到默认值（不会让服务起不来）。改完需要重启服务。
+以下环境变量都是可选的。用 Compose 部署时要写进 `compose.yaml` 中服务的 `environment`，只写在 `.env` 里不会传进容器；不设置时用默认值，取值非数字或超出范围时也回到默认值（不会让服务起不来）。改完需要重启服务。
 
 | 变量 | 默认 | 范围 | 作用 |
 |---|---|---|---|
@@ -72,8 +74,10 @@ network.confirmation仅执行声明的gate/ready、checkbox、成年日期与确
 场景建议：
 
 - **内存吃紧**：先把 `PARK_BROWSER_MAX_PAGES` 降到 6～8、`PARK_SOURCE_POOL_SIZE` 降到 4。实测同时打开 83 个站时，页面上限 16 降到 6，峰值内存约降 25%，但超时由 3 个升到 7 个，所以不建议默认降低。
-- **想更快释放内存**：把两个空闲秒数调小；代价是再次打开同一个站时多等插件冷启动（约 0.15 秒）或浏览器启动。
+- **想更快释放内存**：把两个空闲秒数调小；代价是再次打开同一个站时多等插件冷启动（约 0.06 秒）或浏览器启动。
 - **批量下载、订阅检查等特殊场景**：保持默认，或适当调高 `PARK_BROWSER_MAX_PAGES`。
+
+浏览器页面读完后保留 60 秒，三秒后停止绘制以免循环动画占用 CPU。后续请求优先在该页内 `fetch`；站点以验证拦下过一次 `fetch` 后，本次服务运行期间对它改为每次新开页面。声明了 `confirmation` 的站点仍读取渲染后的目标网页，但保留期内不再重复打开首页确认。
 
 回退顺序（从小到大）：
 

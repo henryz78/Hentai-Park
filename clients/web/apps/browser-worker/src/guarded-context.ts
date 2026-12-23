@@ -196,7 +196,9 @@ async function acquireSharedBrowser(executablePath?: string, webSocket?: WebSock
     }
     if (!entry) {
       // 首页后台读取不负责启动浏览器，交给用户手动重试。
-      if (backgroundRead.getStore()) throw failure('VERIFICATION_REQUIRED');
+      if (backgroundRead.getStore()) {
+        throw Object.assign(failure('VERIFICATION_REQUIRED'), { details: { reason: 'BROWSER_IDLE' } });
+      }
       const tunnel = await createBrowserTunnel(webSocket);
       try {
         const browser = await (await loadChromium()).launch({

@@ -1,8 +1,6 @@
-// Rust 宿主按长度处理字符串，二进制串无需转义；保留 __escBin/__unescBin 只为与 Node 运行器的脚本一致。
-    const __escBin = s => String(s);
-    const __unescBin = s => s;
-    globalThis.btoa = s => __hostBtoa(__escBin(s));
-    globalThis.atob = s => __unescBin(__hostAtob(String(s)));
+// 宿主函数只接受合法 Unicode 字符串，不成对的代理项先换成 U+FFFD。
+    globalThis.btoa = s => __hostBtoa(String(s).toWellFormed());
+    globalThis.atob = s => __hostAtob(String(s).toWellFormed());
     function __bytesToB64(input) {
       if (!input) return '';
       const u8 = ArrayBuffer.isView(input)
@@ -16,31 +14,31 @@
       for (let i = 0; i < u8.length; i += step) {
         bin += String.fromCharCode.apply(null, u8.subarray(i, i + step));
       }
-      return __hostBtoa(__escBin(bin));
+      return __hostBtoa(bin);
     }
     function __b64ToBytes(b64) {
       if (!b64) return new Uint8Array(0);
-      const bin = __unescBin(__hostAtob(b64));
+      const bin = __hostAtob(b64);
       const out = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
       return out;
     }
     globalThis.TextDecoder = class TextDecoder {
       constructor(label = 'utf-8', options = {}) {
-        this.encoding = __hostNormalizeEncoding(String(label).trim());
+        this.encoding = __hostNormalizeEncoding(String(label).trim().toWellFormed());
         this.fatal = Boolean(options && options.fatal);
         this.ignoreBOM = Boolean(options && options.ignoreBOM);
       }
       decode(input) {
         if (input === undefined) return '';
         const flags = (this.fatal ? 1 : 0) | (this.ignoreBOM ? 2 : 0);
-        return __unescBin(__hostTextDecode(this.encoding, __bytesToB64(input), flags));
+        return __hostTextDecode(this.encoding, __bytesToB64(input), flags);
       }
     };
     globalThis.TextEncoder = class TextEncoder {
       get encoding() { return 'utf-8'; }
       encode(input = '') {
-        return __b64ToBytes(__hostTextEncode(__escBin(input)));
+        return __b64ToBytes(__hostTextEncode(String(input).toWellFormed()));
       }
     };
     if (!globalThis.crypto) {

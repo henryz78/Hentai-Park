@@ -2183,5 +2183,7 @@
   "回滚到此处？": "¿Volver a este punto?",
   "保留此条消息，删除后续消息。若要保留原对话，请选择从此处分支。": "Conservar este mensaje y eliminar los posteriores. Para conservar la conversación original, elige Crear rama desde aquí.",
   "回滚到此处": "Volver a este punto",
-  "卸载所选第三方站点？": "¿Desinstalar los sitios de terceros seleccionados?"
+  "卸载所选第三方站点？": "¿Desinstalar los sitios de terceros seleccionados?",
+  "此站点需要启动浏览器，点击后加载。": "Este sitio necesita iniciar el navegador. Haz clic para cargarlo.",
+  "点击加载": "Haz clic para cargar"
 }

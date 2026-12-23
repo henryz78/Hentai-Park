@@ -2183,5 +2183,7 @@
   "回滚到此处？": "Roll back to here?",
   "保留此条消息，删除后续消息。若要保留原对话，请选择从此处分支。": "Keep this message and delete later messages. To preserve the original conversation, choose Branch from here.",
   "回滚到此处": "Roll back to here",
-  "卸载所选第三方站点？": "Uninstall the selected third-party sites?"
+  "卸载所选第三方站点？": "Uninstall the selected third-party sites?",
+  "此站点需要启动浏览器，点击后加载。": "This site needs the browser to start. Click to load it.",
+  "点击加载": "Click to load"
 }

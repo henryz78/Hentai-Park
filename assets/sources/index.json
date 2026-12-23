@@ -835,7 +835,7 @@
       "key": "canovel",
       "name": "CA情色小说",
       "description": "中文短篇与分篇小说，支持搜索和正文阅读",
-      "version": "0.0.11",
+      "version": "0.0.12",
       "type": "novel",
       "category": "novel",
       "file": "canovel.js",
@@ -1032,7 +1032,7 @@
     {
       "key": "metadata-javdb",
       "name": "JavDB",
-      "version": "0.0.6",
+      "version": "0.0.7",
       "minAppVersion": "0.11.0",
       "type": "video",
       "category": "jav",

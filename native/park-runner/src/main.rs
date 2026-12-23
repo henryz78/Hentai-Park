@@ -1,6 +1,7 @@
 //! Web 端插件运行器的 Rust 实现。一个进程运行一个插件，通过标准输入输出与主服务按行交换 JSON，
 //! 协议与 apps/source-runner（Node + WASM QuickJS）完全相同。清单规范化、调用映射和错误规范
 //! 由同一份 TypeScript 逻辑（runner_glue.js）在独立的 QuickJS 上下文中执行，这里只负责引擎、定时器、加解密和进程 IO。
+mod asset;
 mod crypto;
 mod sandbox;
 
@@ -8,7 +9,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use rquickjs::{
     function::Func, Context, Ctx, Exception, Function, Persistent, Runtime, Value as JsValue,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{json, value::RawValue, Value};
 use std::collections::{HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use std::io::{BufRead, Read, Write};
@@ -51,6 +52,57 @@ fn cancelled() -> Failure {
 
 fn truthy(value: &Value) -> bool {
     !matches!(value, Value::Null | Value::Bool(false)) && value.as_f64() != Some(0.0) && value.as_str() != Some("")
+}
+
+/// 把 JSON 文本里不成对的代理项转义（半个 emoji）换成 U+FFFD。
+fn repair_surrogates(text: &str) -> String {
+    let unit = |at: usize| -> Option<u16> {
+        if !text.get(at..)?.starts_with("\\u") {
+            return None;
+        }
+        u16::from_str_radix(text.get(at + 2..at + 6)?, 16).ok()
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(offset) = text[at..].find('\\') {
+        let escape = at + offset;
+        out.push_str(&text[at..escape]);
+        let end = match unit(escape) {
+            Some(0xd800..=0xdbff) if matches!(unit(escape + 6), Some(0xdc00..=0xdfff)) => escape + 12,
+            Some(0xd800..=0xdfff) => {
+                out.push_str("\\ufffd");
+                at = escape + 6;
+                continue;
+            }
+            _ => escape + 1 + text[escape + 1..].chars().next().map_or(0, char::len_utf8),
+        };
+        out.push_str(&text[escape..end]);
+        at = end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// JS 的 JSON 允许不成对的代理项，serde_json 会拒绝：解析失败时修复后再试一次。
+fn parse_json(text: &str) -> Option<Value> {
+    serde_json::from_str(text).ok().or_else(|| serde_json::from_str(&repair_surrogates(text)).ok())
+}
+
+/// 解析一条带 id 的消息；仍解析不了（例如嵌套过深）时保留 id，换成一条错误，只影响这一次调用。
+fn parse_message(text: &str) -> Value {
+    parse_json(text).unwrap_or_else(|| {
+        let fields: HashMap<String, Box<RawValue>> = serde_json::from_str(text).unwrap_or_default();
+        let id = fields.get("id").and_then(|id| parse_json(id.get())).unwrap_or(Value::Null);
+        json!({"id": id, "error": engine_error()})
+    })
+}
+
+fn parse_messages(text: &str) -> Result<Vec<Value>, Failure> {
+    if let Some(Value::Array(items)) = parse_json(text) {
+        return Ok(items);
+    }
+    let items: Vec<Box<RawValue>> = serde_json::from_str(text).map_err(|_| engine_error())?;
+    Ok(items.iter().map(|item| parse_message(item.get())).collect())
 }
 
 #[derive(Clone)]
@@ -157,7 +209,7 @@ fn install_natives<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
                 return Ok(text);
             }
             let mut decoder = if ignore_bom { encoding.new_decoder_without_bom_handling() } else { encoding.new_decoder_with_bom_removal() };
-            let mut text = String::with_capacity(bytes.len() + 4);
+            let mut text = String::with_capacity(decoder.max_utf8_buffer_length_without_replacement(bytes.len()).unwrap_or_default());
             let (result, _) = decoder.decode_to_string_without_replacement(&bytes, &mut text, true);
             match result {
                 encoding_rs::DecoderResult::InputEmpty => Ok(text),
@@ -216,7 +268,7 @@ impl Host {
             let mut options = rquickjs::context::EvalOptions::default();
             options.global = true;
             options.strict = false;
-            let value: rquickjs::Result<JsValue> = ctx.eval_with_options(format!("{}", source), options);
+            let value: rquickjs::Result<JsValue> = ctx.eval_with_options(source, options);
             match value {
                 Ok(value) => Ok(js_to_string(value)),
                 Err(_) => {
@@ -240,9 +292,15 @@ impl Host {
         }
     }
 
+    fn run_asset(&self, asset: &asset::Asset) -> Result<(), Failure> {
+        self.prepare_execution()?;
+        let done = self.plugin.with(|ctx| asset.eval(&ctx));
+        if done.is_err() || self.limits.interrupted.load(Ordering::Relaxed) { Err(self.engine_failure()) } else { Ok(()) }
+    }
+
     fn read(&self, source: &str) -> Result<Value, Failure> {
         let text = self.run(&format!("JSON.stringify({source})"), "read.js")?.unwrap_or_default();
-        serde_json::from_str(&text).map_err(|_| engine_error())
+        parse_json(&text).ok_or_else(engine_error)
     }
 
     fn call(&self, function: &Persistent<Function<'static>>, args: &[&str]) -> Result<Option<String>, Failure> {
@@ -270,8 +328,13 @@ impl Host {
         }
     }
 
+    /// 胶水层有自己的截止时间，不沿用上一次执行留下的；插件已被中断时仍要能规范化错误，所以执行期间先放下中断标记。
     fn glue_call(&self, name: &str, args: &[&str]) -> Result<String, Failure> {
-        self.glue
+        let deadline = if self.loaded { now_ms() + 2000 } else { self.startup_deadline };
+        self.limits.deadline.store(deadline, Ordering::Relaxed);
+        let interrupted = self.limits.interrupted.swap(false, Ordering::Relaxed);
+        let result = self
+            .glue
             .with(|ctx| {
                 let glue: rquickjs::Object = ctx.globals().get("__glue").map_err(|_| ())?;
                 let function: Function = glue.get(name).map_err(|_| ())?;
@@ -284,12 +347,14 @@ impl Host {
                     let _ = ctx.catch();
                 })
             })
-            .map_err(|_| engine_error())
+            .map_err(|_| self.engine_failure());
+        self.limits.interrupted.fetch_or(interrupted, Ordering::Relaxed);
+        result
     }
 
     fn normalize(&self, error: &Failure) -> Value {
         match self.glue_call("normalizeError", &[&error.to_string()]) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|_| error.clone()),
+            Ok(text) => parse_json(&text).unwrap_or_else(|| error.clone()),
             Err(_) => error.clone(),
         }
     }
@@ -337,17 +402,22 @@ impl Host {
             return;
         }
         if let Err(error) = self.drain_inner() {
-            let normalized = self.normalize(&error);
-            send(&json!({"id": "__runtime__", "error": normalized}));
-            exit(1);
+            self.runtime_failure(&error);
         }
+    }
+
+    /// 引擎已不可用：通知主服务后退出，主服务会在下次调用时启动新进程。
+    fn runtime_failure(&self, error: &Failure) -> ! {
+        let normalized = self.normalize(error);
+        send(&json!({"id": "__runtime__", "error": normalized}));
+        exit(1);
     }
 
     fn drain_inner(&mut self) -> Result<(), Failure> {
         for _ in 0..16 {
             self.jobs()?;
             let raw = self.call(&self.drain_out, &[])?.unwrap_or_else(|| "[]".into());
-            let messages: Vec<Value> = serde_json::from_str(&raw).map_err(|_| engine_error())?;
+            let messages = parse_messages(&raw)?;
             let mut progressed = false;
             for m in messages {
                 progressed = true;
@@ -389,7 +459,10 @@ impl Host {
                             self.network.insert(net_id.clone(), Network { bridge_id: id.clone(), invocation: None });
                             self.send(json!({"id": net_id, "type": "native", "operation": operation, "args": args}));
                         }
-                        _ => self.settle(&id, Some(&fail("UNSUPPORTED", "unknown host operation")), None)?,
+                        _ => {
+                            let error = m.get("error").cloned().unwrap_or_else(|| fail("UNSUPPORTED", "unknown host operation"));
+                            self.settle(&id, Some(&error), None)?;
+                        }
                     }
                     Ok(())
                 })();
@@ -402,7 +475,7 @@ impl Host {
             }
             self.jobs()?;
             let raw = self.call(&self.drain_results, &[])?.unwrap_or_else(|| "[]".into());
-            let results: Vec<Value> = serde_json::from_str(&raw).map_err(|_| engine_error())?;
+            let results = parse_messages(&raw)?;
             for result in results {
                 progressed = true;
                 let id = result.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -427,7 +500,7 @@ impl Host {
     }
 
     fn handle(&mut self, line: &str) {
-        let Ok(msg) = serde_json::from_str::<Value>(line) else { return };
+        let msg = parse_message(line);
         let Some(id) = msg.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string) else { return };
         if let Err(error) = self.handle_inner(&msg, &id) {
             let normalized = self.normalize(&error);
@@ -476,6 +549,10 @@ impl Host {
             self.settle(&entry.bridge_id, error, result)?;
             self.drain();
             return Ok(());
+        }
+        // 解析不了的调用，或已取消请求的迟到回复：没有可执行的内容。
+        if let (None, Some(error)) = (method, msg.get("error").filter(|e| truthy(e))) {
+            return Err(error.clone());
         }
         match method {
             Some("cancel") => {
@@ -564,21 +641,25 @@ fn build_host(plugin_path: &str, runtime_path: &str) -> Result<Host, Failure> {
     let plugin = Context::full(&runtime).map_err(|_| engine_error())?;
     let glue = Context::full(&runtime).map_err(|_| engine_error())?;
     let runtime_dir = PathBuf::from(runtime_path).parent().map(PathBuf::from).unwrap_or_default();
-    let read = |path: PathBuf| std::fs::read_to_string(path).map_err(|_| fail("CONFIG", "runtime asset is unavailable"));
+    let read = |path: PathBuf, strict| asset::Asset::load(&path, strict).map_err(|_| fail("CONFIG", "runtime asset is unavailable"));
     let source = std::fs::read_to_string(plugin_path).map_err(|_| fail("CONFIG", "plugin path missing"))?;
     if source.len() > 8 * 1024 * 1024 {
         return Err(fail("PARSE", "plugin exceeds size limit"));
     }
-    let polyfills = read(runtime_dir.join("polyfills.js"))?;
-    let runtime_source = read(PathBuf::from(runtime_path))?;
-    let glue_source = read(runtime_dir.join("runner_glue.js"))?;
+    let polyfills = read(runtime_dir.join("polyfills.js"), false)?;
+    let runtime_source = read(PathBuf::from(runtime_path), false)?;
+    let glue_source = read(runtime_dir.join("runner_glue.js"), true)?;
 
-    // 可信胶水层：独立全局对象，自带 URL 等补丁，与插件上下文只交换 JSON 字符串。
+    // 资源文件都已读入，之后不再需要访问文件系统和网络：在执行任何脚本之前收紧权限。
+    let unavailable = sandbox::enter();
+    if !unavailable.is_empty() {
+        send(&json!({"id": "__sandbox__", "unavailable": unavailable}));
+    }
+
+    // 可信胶水层：独立全局对象，自带 URL 补丁，与插件上下文只交换 JSON 字符串。
     glue.with(|ctx| -> Result<(), Failure> {
-        ctx.eval::<(), _>(polyfills.as_str()).map_err(|_| engine_error())?;
         ctx.eval::<(), _>(GLUE_PRELUDE).map_err(|_| engine_error())?;
-        ctx.eval::<(), _>(glue_source.as_str()).map_err(|_| engine_error())?;
-        Ok(())
+        glue_source.eval(&ctx).map_err(|_| engine_error())
     })?;
 
     plugin.with(|ctx| install_natives(&ctx)).map_err(|_| engine_error())?;
@@ -624,8 +705,8 @@ fn build_host(plugin_path: &str, runtime_path: &str) -> Result<Host, Failure> {
     host.drain_results = ManuallyDrop::new(drain_results);
     host.invoke = ManuallyDrop::new(invoke);
 
-    host.run(&polyfills, "polyfills.js")?;
-    host.run(&runtime_source, "park_runtime.js")?;
+    host.run_asset(&polyfills)?;
+    host.run_asset(&runtime_source)?;
     host.run(NATIVE_BINDING, "native-binding.js")?;
     host.run(&normalize_export(&source), "plugin.js")?;
     host.run(REGISTER, "register.js")?;
@@ -673,6 +754,13 @@ enum Input {
 }
 
 fn main() {
+    if let Some(directory) = argument("--precompile") {
+        if let Err(error) = asset::precompile(directory.as_ref()) {
+            eprintln!("{error}");
+            exit(1);
+        }
+        return;
+    }
     let Some(plugin_path) = argument("--plugin") else {
         startup_failure(fail("CONFIG", "plugin path missing"), None)
     };
@@ -682,11 +770,6 @@ fn main() {
         Err(error) => startup_failure(error, None),
     };
 
-    // 资源文件都已读入，之后不再需要访问文件系统和网络。
-    let notes = sandbox::enter();
-    if std::env::var_os("PARK_RUNNER_DEBUG").is_some() {
-        eprintln!("[sandbox] {}", notes.join("; "));
-    }
     if std::env::var_os("PARK_RUNNER_SELFTEST").is_some() {
         sandbox::selftest();
     }
@@ -736,8 +819,66 @@ fn main() {
                 }
             }
         }
+        // 中断标记不会自动清除，留着进程只会让之后的调用全部超时。
+        if host.limits.interrupted.load(Ordering::Relaxed) {
+            host.runtime_failure(&timeout_error());
+        }
     }
 }
 
-#[allow(dead_code)]
-fn _unused(_: Map<String, Value>) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repairs_only_unpaired_surrogates() {
+        assert_eq!(parse_json(r#"["\ud83d","\ude00x","\ud83d\ude00","\\ud83d","\ud83d\n"]"#), Some(json!(["\u{fffd}", "\u{fffd}x", "😀", "\\ud83d", "\u{fffd}\n"])));
+        assert_eq!(parse_json(r#""\ud83"#), None);
+    }
+
+    #[test]
+    fn unparsable_message_fails_alone() {
+        let deep = format!(r#"{{"id":"b","result":{}{}}}"#, "[".repeat(200), "]".repeat(200));
+        let items = parse_messages(&format!(r#"[{{"id":"a","result":1}},{deep}]"#)).unwrap();
+        assert_eq!(items[0], json!({"id": "a", "result": 1}));
+        assert_eq!(items[1], json!({"id": "b", "error": engine_error()}));
+    }
+
+    // 需要先构建 Web 端（生成 runner_glue.js）。build_host 会收紧当前线程的权限，所以只放在一个测试里启动一次。
+    #[test]
+    #[ignore = "需要 clients/web/assets/runtime 的构建产物"]
+    fn engine_regressions() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let plugin = root.join("assets/sources/pixibb.js");
+        let runtime = root.join("clients/web/assets/runtime/park_runtime.js");
+        let mut host = match build_host(plugin.to_str().unwrap(), runtime.to_str().unwrap()) {
+            Ok(host) => host,
+            Err(error) => panic!("{error}"),
+        };
+        let interrupted = |host: &Host| host.limits.interrupted.load(Ordering::Relaxed);
+
+        // 上次执行留下的过期截止时间不影响胶水层。
+        host.glue.with(|ctx| ctx.eval::<(), _>("__glue.spin = () => { for (let i = 0; i < 100000; i++); return 'ok'; };")).unwrap();
+        host.limits.deadline.store(1, Ordering::Relaxed);
+        assert_eq!(host.glue_call("spin", &[]), Ok("ok".to_string()));
+        assert!(!interrupted(&host));
+        // 插件已被中断时仍能规范化错误，标记保留给主循环退出进程。
+        host.limits.interrupted.store(true, Ordering::Relaxed);
+        assert_eq!(host.glue_call("spin", &[]), Ok("ok".to_string()));
+        assert_eq!(host.normalize(&timeout_error())["code"], "TIMEOUT");
+        assert!(interrupted(&host));
+        host.limits.interrupted.store(false, Ordering::Relaxed);
+
+        assert_eq!(host.read("Array.from(new TextEncoder().encode('a\\ud83d'))"), Ok(json!([97, 239, 191, 189])));
+        assert_eq!(host.read("new TextDecoder('gbk', { fatal: true }).decode(new Uint8Array(200).fill(0xb0)).length"), Ok(json!(100)));
+
+        // 含半个 emoji 的网络回复不能被丢弃，含它的结果也不能让进程退出。
+        host.network.insert("n".into(), Network { bridge_id: "x".into(), invocation: None });
+        host.handle(r#"{"id":"n","result":"\ud83d"}"#);
+        assert!(host.network.is_empty());
+        host.request_deadlines.insert("r".into(), now_ms() + 10_000);
+        host.run("__bridge.results.set('r', { id: 'r', result: '\\ud83d' })", "test.js").unwrap();
+        host.drain();
+        assert!(host.request_deadlines.is_empty());
+    }
+}

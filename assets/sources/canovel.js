@@ -83,7 +83,7 @@
     },
     key: 'canovel',
     name: 'CA情色小说',
-    version: '0.0.11', minAppVersion: '0.9.2',
+    version: '0.0.12', minAppVersion: '0.9.2',
     type: 'novel',
     category: 'novel',
     language: 'zh',
