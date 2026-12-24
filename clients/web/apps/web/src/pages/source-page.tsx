@@ -1121,6 +1121,7 @@ export function SourcePage({
   );
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [searchOpened, setSearchOpened] = useState('');
+  const [managementOpened, setManagementOpened] = useState('');
   useBackDismissable(filterDrawerOpen, () => setFilterDrawerOpen(false));
 
   const isShortVideoList = state.data?.manifest?.category === 'shortvideo' && (initialBrowseView === 'list' || layoutOverride === 'list');
@@ -1574,7 +1575,9 @@ export function SourcePage({
       </StateView>
 
       {result ? (
-        <details id="source-management" className="browse-tools source-management-tools">
+        // 账号状态同样要读一次站点，展开后再加载。
+        <details key={source} id="source-management" className="browse-tools source-management-tools"
+          onToggle={(event) => { if (event.currentTarget.open) setManagementOpened(source); }}>
           <summary>{t('账号与站点设置')}</summary>
           <SourceStatus source={result[0]} manifest={manifest} />
           <div className="action-row">
@@ -1689,7 +1692,7 @@ export function SourcePage({
             </form>
           ) : null}
 
-          {details?.installed !== false ? <SourceManagement key={source} source={source} manifest={manifest} enabled={details?.enabled === true} /> : null}
+          {details?.installed !== false && managementOpened === source ? <SourceManagement key={source} source={source} manifest={manifest} enabled={details?.enabled === true} /> : null}
         </details>
       ) : null}
     </>

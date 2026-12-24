@@ -8,7 +8,7 @@ Park.register({
     ru: {"上月": "Прошлый месяц", "官方卖家榜": "Официальный рейтинг продавцов"},
     ar: {"上月": "الشهر الماضي", "官方卖家榜": "ترتيب البائعين الرسمي"},
   },
-  key: 'catalog-fc2', name: 'FC2', version: '0.0.14', minAppVersion: '0.11.0',
+  key: 'catalog-fc2', name: 'FC2', version: '0.0.15', minAppVersion: '0.11.0',
   type: 'video', category: 'jav', metadataOnly: true,
   description: '排行榜与作品资料', homepage: 'https://adult.contents.fc2.com/',
   domains: ['fc2.com'],
@@ -32,7 +32,7 @@ Park.register({
     async logout() { await this.cookies.clear(this.homepage); },
     async status() {
       const doc=Park.html.parse(await this.http.text(this.homepage+'ranking/article/weekly'));
-      if (doc.querySelector('a[data-tag="login"]')) return {loggedIn:false};
+      if (doc.querySelector('a[data-tag="login"], a[href$="/lk/services/id/login"]')) return {loggedIn:false};
       const logout=doc.querySelector('a[href*="/logout"], a[data-tag="logout"]');
       if (!logout) throw Park.error('PARSE','账号状态无效');
       return {loggedIn:true,name:''};
