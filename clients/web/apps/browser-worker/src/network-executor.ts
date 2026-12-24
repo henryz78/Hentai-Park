@@ -17,6 +17,9 @@ import {
   createGuardedContext,
   // 记录执行器持有的页面及其关闭接口。
   type GuardedPageContext,
+  // 页面名额不够时让出空闲页面。
+  contextSlotsWanted,
+  idleReclaimers,
 } from './guarded-context.js';
 import { confirmPage, browserOperationError } from './confirmation.js';
 import type { Page, Response } from 'playwright';
@@ -105,7 +108,14 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
       lookup?: typeof dns.lookup;
       transport?: (request: import('@hentai-park/source-host').NetworkRequest, domains: string[]) => Promise<NetworkResponse>;
     } = {},
-  ) {}
+  ) {
+    idleReclaimers.add(() => {
+      const page = [...this.sessions].find(([, value]) => !value.busy);
+      const resource = page ? undefined : [...this.resourceSessions].find(([, value]) => value.activeCount === 0);
+      if (page) void this.retire(...page).catch(() => {});
+      if (resource) void this.retireResourceSession(...resource).catch(() => {});
+    });
+  }
 
   async request(input: SourceBrowserInput): Promise<NetworkResponse & { cookies?: SourceBrowserInput['cookies'] }> {
     const abort = new AbortController();
@@ -406,7 +416,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
           if (resSession.activeCount === 0) {
             void this.retireResourceSession(poolKey, resSession).catch(() => {});
           }
-        }, 60000);
+        }, contextSlotsWanted() ? 0 : 60000);
         resSession.idle.unref();
       }
     }
@@ -785,7 +795,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
       if (guarded) {
         if (onResponse) guarded.page.off('response', onResponse);
         this.contexts.delete(guarded);
-        if (session && succeeded && !signal.aborted) {
+        if (session && succeeded && !signal.aborted && !contextSlotsWanted()) {
           session.busy = false;
           stopRendering(guarded.page);
           session.idle = setTimeout(() => {

@@ -66,6 +66,9 @@ const MAX_ACTIVE_CONTEXTS = envNumber('PARK_BROWSER_MAX_PAGES', 16, 4, 64);
 const BROWSER_IDLE_MS = envNumber('PARK_BROWSER_IDLE_SECONDS', 120, 10, 3600) * 1000;
 let activeContexts = 0;
 const contextWaiters: Array<{ wake: () => void; cancel: () => void }> = [];
+/** 名额用满时，请持有空闲页面的一方立即关掉一个，不让新请求等保留时间到期。 */
+export const idleReclaimers = new Set<() => void>();
+export const contextSlotsWanted = () => contextWaiters.length > 0;
 
 async function acquireContextSlot(signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
@@ -87,6 +90,7 @@ async function acquireContextSlot(signal?: AbortSignal): Promise<void> {
       },
     };
     contextWaiters.push(waiter);
+    for (const reclaim of idleReclaimers) reclaim();
     signal?.addEventListener('abort', waiter.cancel, { once: true });
   });
 }
