@@ -1120,6 +1120,7 @@ export function SourcePage({
     initialBrowseView === 'list' ? 'list' : initialBrowseView === 'grid' ? 'grid' : undefined,
   );
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
+  const [searchOpened, setSearchOpened] = useState('');
   useBackDismissable(filterDrawerOpen, () => setFilterDrawerOpen(false));
 
   const isShortVideoList = state.data?.manifest?.category === 'shortvideo' && (initialBrowseView === 'list' || layoutOverride === 'list');
@@ -1391,9 +1392,11 @@ export function SourcePage({
             </nav>
           ) : null}
           {capabilities.search === true || capabilities.metadataSearch === true ? (
-            <details id="source-search" className="browse-tools">
+            // 动态筛选项要读一次站点，展开后再加载，免得排在目录列表前面。
+            <details key={source} id="source-search" className="browse-tools"
+              onToggle={(event) => { if (event.currentTarget.open) setSearchOpened(source); }}>
               <summary>{t('站内搜索与筛选')}</summary>
-              <SourceSearchForm key={source} source={source} manifest={manifest} navigate={navigate} />
+              {searchOpened === source ? <SourceSearchForm key={source} source={source} manifest={manifest} navigate={navigate} /> : null}
             </details>
           ) : null}
         </>

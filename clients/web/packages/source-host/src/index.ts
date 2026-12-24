@@ -2116,7 +2116,7 @@ export class SourceHost {
           signal,
         );
       } catch (error) {
-        throw toPluginError(error);
+        throw runnerError(toPluginError(error));
       } finally {
         this.releaseRunnerSlot(entry);
       }
@@ -2206,7 +2206,7 @@ export class SourceHost {
           signal,
         );
       } catch (error) {
-        throw toPluginError(error);
+        throw runnerError(toPluginError(error));
       } finally {
         this.releaseRunnerSlot(entry);
       }
