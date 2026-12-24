@@ -152,7 +152,17 @@ const STEALTH_INIT_SCRIPT = `(() => {
   } catch {}
 })();`;
 
+// 完整 Chromium 会给每个窗口的地址栏下拉框另起一个渲染进程（约 25 MB），无界面时用不到。
+// 重复的 --disable-features 只有最后一个生效，所以要带上 Playwright 1.65 的默认清单，升级时对照。
+const DISABLED_FEATURES = [
+  'AvoidUnnecessaryBeforeUnloadCheckSync', 'DestroyProfileOnBrowserClose', 'HttpsUpgrades', 'HttpsFirstBalancedModeAutoEnable',
+  'LensOverlay', 'MediaRouter', 'PaintHolding', 'ThirdPartyStoragePartitioning', 'AvoidCorsURLLoaderRestartOnRedirect',
+  'TcpPortRandomizationWin', 'OptimizationHints', 'NetworkTimeServiceQuerying', 'AimEnabled', 'PreconnectToSearch',
+  'WebUIOmniboxPopup',
+];
+
 const CHROMIUM_STEALTH_ARGS = [
+  '--disable-features=' + DISABLED_FEATURES.join(','),
   '--autoplay-policy=no-user-gesture-required',
   '--disable-blink-features=AutomationControlled',
   '--disable-quic',
