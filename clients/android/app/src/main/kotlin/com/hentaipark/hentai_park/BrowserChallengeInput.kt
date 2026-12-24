@@ -222,18 +222,3 @@ internal fun waitForChallengeDocument(view: WebView, url: String, current: () ->
     }
     poll()
 }
-
-/** document.write does not necessarily produce another WebView onPageFinished callback. */
-internal fun waitForWrittenDocument(view: WebView, token: String, current: () -> Boolean, onWritten: (String) -> Unit) {
-    val handler = Handler(Looper.getMainLooper())
-    fun poll() {
-        if (!current()) return
-        view.evaluateJavascript("document.documentElement?.getAttribute('data-park-reverse-upload') === ${JSONObject.quote(token)}") { raw ->
-            if (!current()) return@evaluateJavascript
-            if (raw == "true") {
-                view.url?.let(onWritten)
-            } else handler.postDelayed(::poll, 300)
-        }
-    }
-    poll()
-}

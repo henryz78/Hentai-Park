@@ -171,7 +171,11 @@ internal fun Discovery(store: ProgressStore, prefs: ReaderPreferences, initialSo
     // load returns before DetailBarActions is composed, so an unkeyed slot
     // otherwise keeps the previous site's title and actions.
     val toolbarActions = remember(source, id, aggregate, reverse, special) { mutableStateOf<DetailToolbar?>(null) }
-    CompositionLocalProvider(LocalReaderToolbar provides changeToolbar, LocalDetailActions provides toolbarActions.takeUnless { readerToolbar }) {
+    CompositionLocalProvider(
+        LocalReaderToolbar provides changeToolbar,
+        LocalDetailActions provides toolbarActions.takeUnless { readerToolbar },
+        LocalInsetReader provides true,
+    ) {
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         if(!readerToolbar)Row(Modifier.fillMaxWidth().padding(horizontal = ParkGap.iconEdge), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
             ParkBackButton(prefs) { if (dispatcher != null) dispatcher.onBackPressed() else up() }
@@ -226,7 +230,7 @@ internal fun Discovery(store: ProgressStore, prefs: ReaderPreferences, initialSo
             return@Column
         }
         if(special=="排行榜"){
-            Rankings(store,prefs,baseline,catalog,domain)
+            Rankings(store,prefs,baseline,catalog,domain) { special = "" }
             return@Column
         }
         if(special.isNotEmpty()){
@@ -421,7 +425,7 @@ private fun SiteSettingsDialog(source: String, prefs: ReaderPreferences, closeDi
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:String, id:String?, preview:JSONObject?, initialEpisode:String?=null,catalog:List<JSONObject> = emptyList(), initialSearch:String="", chart:RankingBoard?=null, chartOptions:String="{}", openChartSearch:((String)->Unit)?=null, chartDetails:((JSONObject)->Unit)?=null, metadataView:Boolean=false, metadataContext:JSONObject?=null, initialFilters:String="{}", searchLink:String?=null, initialFeed:String?=null, dedicatedSearch:Boolean=false, initialResults:SearchFirstPage?=null, initialShowBlocked:Boolean=false, initialHidePreviews:Boolean=false, chartShowBlocked:Boolean=false, postTarget:String?=null, linkHeader:(@Composable () -> Unit)?=null, linkTranslation:Boolean=false, select:(JSONObject)->Unit) {
+internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:String, id:String?, preview:JSONObject?, initialEpisode:String?=null,catalog:List<JSONObject> = emptyList(), initialSearch:String="", chart:RankingBoard?=null, chartOptions:String="{}", openChartSearch:((String)->Unit)?=null, chartDetails:((JSONObject)->Unit)?=null, chartHeader:(@Composable () -> Unit)?=null, chartTranslated:Boolean=false, metadataView:Boolean=false, metadataContext:JSONObject?=null, initialFilters:String="{}", searchLink:String?=null, initialFeed:String?=null, dedicatedSearch:Boolean=false, initialResults:SearchFirstPage?=null, initialShowBlocked:Boolean=false, initialHidePreviews:Boolean=false, chartShowBlocked:Boolean=false, postTarget:String?=null, linkHeader:(@Composable () -> Unit)?=null, linkTranslation:Boolean=false, select:(JSONObject)->Unit) {
     val context=LocalContext.current
     val siteReader = rememberSiteReader(prefs)
     var manifest by remember(source, chart) { mutableStateOf<JSONObject?>(null) }
@@ -873,7 +877,7 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
         return
     }
     val sitePage = chart == null && linkHeader == null
-    val translated = translation.enabled(prefs)
+    val translated = if (chart != null) chartTranslated else translation.enabled(prefs)
     if (showTranslation) PageTranslationSheet(prefs, translation, { showTranslation = false }) { translation = it }
     val browseTools = postTarget == null && searchLink == null && chart == null
     val siteName = site.optString("name", source)
@@ -1073,16 +1077,16 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
         landscape = gridAspect > 1f,
     ) else 1
     val tileWidth = (configuration.screenWidthDp.dp - ParkGap.page * 2 - ParkGap.s * (columns - 1)) / columns
-    val headerCount = if (authorGrid) 1 else 0
+    val headerCount = (if (authorGrid) 1 else 0) + (if (chartHeader != null) 1 else 0)
     PreserveWorkAnchor(list, columns, view.size, headerCount, pages.anchor)
     PullToRefreshBox(
-        isRefreshing = busy && jumpTarget == 1,
+        isRefreshing = busy && jumpTarget == 1 && (chartHeader == null || view.isNotEmpty()),
         onRefresh = {
             if (canLoad) restartFeed()
         },
         modifier = Modifier.fillMaxWidth()
     ) {
-        if (linkHeader == null && view.isEmpty() && problem == null && (!optionsReady || busy && canLoad)) {
+        if (linkHeader == null && chartHeader == null && view.isEmpty() && problem == null && (!optionsReady || busy && canLoad)) {
             SiteBrowseSkeleton(prefs, grid, columns, gridAspect, live)
             return@PullToRefreshBox
         }
@@ -1092,6 +1096,26 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
             contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
         ) {
             if (linkHeader != null) item(key = "link-header") { linkHeader() }
+            if (chartHeader != null) item(key = "chart-header") {
+                Column(Modifier.fillMaxWidth()) {
+                    chartHeader()
+                    val hidden = (allRows.size - view.size).coerceAtLeast(0)
+                    if (hidden > 0) {
+                        Text(
+                            prefs.tr("（已屏蔽 {value0} 部）", mapOf("value0" to hidden.toString())),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = ParkGap.page, vertical = ParkGap.s),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (view.isEmpty() && problem == null && (!optionsReady || busy && canLoad)) {
+                        Box(Modifier.fillMaxWidth().padding(ParkGap.xl), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
+                        }
+                    }
+                }
+            }
             if (grid) {
                 items((view.size + columns - 1) / columns) { rowIndex ->
                     val start = rowIndex * columns
@@ -1174,8 +1198,17 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     )
                 } else if(ranking || rankedFeed) key(key,item.optString("rank"),item.optString("title")) {
-                    RankingResultRow(item,site,prefs,images,allowed,searchRank,open,
-                        chartDetails?.takeIf {boardKind=="work"}?.let{details->{details(item)}})
+                    val itemKind = item.optString("kind").ifBlank { boardKind ?: "work" }
+                    val opensWork = rankedFeed || (ranking && !(spec?.optString("feed").isNullOrBlank()) && (boardKind ?: "work") == "work")
+                    val rowCategory = spec?.optString("category")?.ifBlank { null } ?: site.optString("category")
+                    val onDetail: (() -> Unit)? = when {
+                        itemKind != "work" -> null
+                        chartDetails != null -> { { chartDetails(item) } }
+                        opensWork && allowed -> open
+                        else -> null
+                    }
+                    val onSearch: (() -> Unit)? = if (boardKind != "seller" && !opensWork && allowed) open else null
+                    RankingResultRow(item, site, prefs, images, rowCategory, boardKind ?: "work", translated, onDetail, onSearch)
                 } else {
                     val synopsis = remember(item, prefs.copy, kind, category) {
                         workListMetadata(item, kind, category, prefs)
@@ -1218,12 +1251,12 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
                             }
                         }
                     }
-                    busy -> Box(Modifier.fillMaxWidth().padding(ParkGap.l), contentAlignment = Alignment.Center) {
+                    busy -> if (chartHeader == null || view.isNotEmpty()) Box(Modifier.fillMaxWidth().padding(ParkGap.l), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(24.dp))
                     }
                     more -> SiteLoadMore(pages, list, prefs,
                         active = !postMode && !filtering && !choosingPage && joined == null && workMenu == null && !showTranslation)
-                    allRows.isEmpty()->Text(prefs.tr(when {
+                    allRows.isEmpty() -> if (chartHeader != null) RankingEmptyState(prefs.tr("暂无可用排行榜")) else Text(prefs.tr(when {
                         searchOnly && !capabilities.optBoolean("search")->"此站点不支持搜索"
                         searchOnly && query.isBlank() && !useInitialFilters->"站点页不自动加载作品，输入关键词后搜索"
                         else->"暂无内容"

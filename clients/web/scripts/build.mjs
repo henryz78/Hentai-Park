@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { copyFile, rm, writeFile } from 'node:fs/promises';
-import { prepareSharedAssets, repositoryRoot } from './shared-assets.mjs';
+import { prepareSharedAssets, prepareVocabulary, sharedAssetsCurrent, repositoryRoot } from './shared-assets.mjs';
 import { buildInputFingerprint, buildStamp } from './build-inputs.mjs';
 
 assertSupportedNode();
@@ -29,6 +29,7 @@ const externalDaemon = process.argv.includes('--external-daemon');
 const inputFingerprint = !typesOnly && !externalDaemon && process.platform === 'win32'
   ? await buildInputFingerprint(repositoryRoot)
   : undefined;
+await prepareVocabulary();
 const projects = [
   'packages/source-contract',
   'packages/domain-model',
@@ -94,6 +95,9 @@ run(join(root, 'scripts/source-index.mjs'), []);
 const webRequire = createRequire(new URL('../apps/web/package.json', import.meta.url));
 run(join(dirname(webRequire.resolve('vite/package.json')), 'bin/vite.js'), ['build', 'apps/web']);
 await compressWebAssets(join(root, 'apps/web/dist'));
-if (inputFingerprint && inputFingerprint === await buildInputFingerprint(repositoryRoot)) {
+if (inputFingerprint) {
+  if (inputFingerprint !== await buildInputFingerprint(repositoryRoot) || !(await sharedAssetsCurrent())) {
+    throw Error('Build inputs changed during the build. Restart after editing finishes.');
+  }
   await writeFile(join(root, buildStamp), inputFingerprint + '\n');
 }

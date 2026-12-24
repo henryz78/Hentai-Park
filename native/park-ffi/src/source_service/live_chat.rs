@@ -34,13 +34,8 @@ impl SourceService {
         request: Arc<Request>,
         output: Box<dyn LiveChatOutput>,
     ) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(25);
-        let call = || {
-            Invocation::child(
-                deadline.saturating_duration_since(Instant::now()),
-                &request.cancelled,
-            )
-        };
+        let connect_budget = request.invocation(25);
+        let call = || connect_budget.clone();
         let manifest = self.catalog.manifest(&source, call())?;
         if manifest["capabilities"]["liveChat"] != true || manifest["category"] != "live" {
             return Err(SourceFailure::Unsupported);
@@ -55,6 +50,7 @@ impl SourceService {
             .sessions
             .partition(&source, Purpose::Source)
             .map_err(|_| SourceFailure::Storage)?;
+        let deadline = Instant::now() + connect_budget.remaining();
         let mut socket = self
             .routes
             .runtime

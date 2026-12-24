@@ -1,9 +1,10 @@
 import { uuid } from './uuid.js';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { confirmAction, showToast } from '@hentai-park/design-system';
 import { api, request } from './api.js';
 import { t, useLanguage } from './i18n.js';
-import { useConversationInput } from './conversation-input.js';
+import { TavernMessages } from './tavern-messages.js';
+import { TavernComposer, type ComposerHandle } from './tavern-composer.js';
 // 读取实例的无痕状态，切换模式时销毁临时会话。
 import { useSharedState } from './native.js';
 import { TavernConnectionEditor, type TavernConnection } from './tavern-connections.js';
@@ -170,6 +171,10 @@ async function generate(path: string, body: unknown, signal: AbortSignal, onDelt
   }
 }
 
+const MessageText = memo(function MessageText({text}: {text: string}) {
+  return <div style={{ marginTop: 6 }}>{renderSafeRpMessage(text)}</div>;
+});
+
 type ChatProps = {
   assetId: string;
   initialGreeting: string;
@@ -204,8 +209,7 @@ function ChatSession({
   const [connection, setConnection] = useState<TavernConnection>();
   const [useTranslated, setUseTranslated] = useState(false);
   const [settings, setSettings] = useState<Settings>({...defaults, ...conversation.settings});
-  const input = useConversationInput(assetId, conversation.conversationId);
-  const draft = input.value;
+  const composer = useRef<ComposerHandle>(null);
   const [history, setHistory] = useState<Conversation[]>([]);
   const [characters,setCharacters]=useState<Array<{assetId:string;name:string}>>([]);
   const [sessionQuery,setSessionQuery]=useState('');
@@ -261,10 +265,11 @@ function ChatSession({
   }, [path]);
 
   const save = async (messages = rows, submitted?: string) => {
+    const owner = composer.current;
     if (!active.current) return;
     if (privateSession) {
       // 临时会话只清空已发送的输入，沿用输入框本身的无痕隔离。
-      input.afterSave(undefined, submitted);
+      owner?.afterSave(undefined, submitted);
       return;
     }
     const value = await request<Conversation>(path + '/conversations', {
@@ -272,7 +277,7 @@ function ChatSession({
       body: JSON.stringify({ ...conversation, messages, settings }),
     });
     if (active.current) {
-      input.afterSave(value.conversationId, submitted);
+      owner?.afterSave(value.conversationId, submitted);
       setConversation(value);
       await refresh();
       return value;
@@ -307,7 +312,7 @@ function ChatSession({
     }
   };
 
-  const start = async (continuation = false, regenerate = false) => {
+  const start = async (draft: string, continuation = false, regenerate = false) => {
     if (!continuation && !regenerate && !draft.trim()) return;
     if (regenerate && (rows.at(-1)?.alternatives?.length??0)>=maxReplyVariants) return;
     const lastName=rows.at(-1)?.name;
@@ -396,7 +401,7 @@ function ChatSession({
   const [editing, setEditing] = useState<number>();
   const [editText, setEditText] = useState('');
 
-  const hasUnsaved = () => input.failed ||
+  const hasUnsaved = () => composer.current?.flush() === false ||
     (editing !== undefined && editText !== rows[editing]?.content) ||
     JSON.stringify(rows) !==
       JSON.stringify(conversation.messages ?? (initialGreeting ? [{ role: 'assistant', content: initialGreeting }] : [])) ||
@@ -435,6 +440,7 @@ function ChatSession({
     setBusy(true);
     try {
       const next = rows.slice(0, index + 1);
+      followTail.current = true;
       const value = await request<Conversation>(path + '/conversations', {
         method: 'POST',
         body: JSON.stringify({ messages: next, settings:{...settings,parentId:conversation.conversationId} }),
@@ -456,6 +462,7 @@ function ChatSession({
   };
 
   const resetToNewConversation = () => {
+    followTail.current = true;
     setEditing(undefined);
     setEditText('');
     setSuggestedMemory('');
@@ -479,7 +486,7 @@ function ChatSession({
     setBusy(true);
     try {
       await api.tavernDeleteConversation(assetId, conversation.conversationId);
-      input.change('');
+      composer.current?.discard();
       resetToNewConversation();
       await refresh();
       showToast(t('会话已删除'), 'success');
@@ -498,41 +505,70 @@ function ChatSession({
     return () => window.removeEventListener('beforeunload', handler);
   });
 
+  const container = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const element = container.current;
+    const visual = window.visualViewport;
+    if (!element) return;
+    const compact = matchMedia('(max-width: 839px)');
+    const update = () => {
+      if (!compact.matches || !visual) {
+        element.style.removeProperty('--chat-height');
+        return;
+      }
+      element.style.setProperty('--chat-height', visual.height + 'px');
+      const input = element.querySelector<HTMLElement>('.tavern-composer textarea:focus');
+      if (input) {
+        const bottom = input.getBoundingClientRect().bottom - (visual.offsetTop + visual.height);
+        if (bottom > -8) window.scrollBy({top: bottom + 8, behavior: 'instant'});
+      }
+    };
+    update();
+    if (compact.matches) element.scrollIntoView({block: 'start', behavior: 'instant'});
+    compact.addEventListener('change', update);
+    visual?.addEventListener('resize', update);
+    return () => {
+      compact.removeEventListener('change', update);
+      visual?.removeEventListener('resize', update);
+    };
+  }, []);
+
+  const focusConnection = useRef(false);
   const connectionPanel = useRef<HTMLDetailsElement>(null);
-  const messages = useRef<HTMLOListElement>(null);
   const followTail = useRef(true);
   const [toolsOpen, setToolsOpen] = useState(false);
-  useEffect(() => {
-    if (followTail.current && messages.current) messages.current.scrollTop = messages.current.scrollHeight;
-  }, [rows]);
+  useLayoutEffect(() => {
+    const details = connectionPanel.current;
+    if (!toolsOpen || !details || !focusConnection.current) return;
+    focusConnection.current = false;
+    details.open = true;
+    const tools = details.closest<HTMLElement>('.tavern-tools');
+    details.querySelector('summary')?.focus({preventScroll: true});
+    if (tools) tools.scrollTop += details.getBoundingClientRect().top - tools.getBoundingClientRect().top - 12;
+  }, [toolsOpen]);
 
   return (
-    <section className="section-block tavern-conversation">
+    <section ref={container} className="section-block tavern-conversation">
       <header className="tavern-chat-header">
         <div>
           <h3>{name || t('会话')}</h3>
           <span role="status">{busy ? t('正在生成') : connection?.usable ? t('可以开始对话') : t('尚未配置服务')}</span>
+        </div>
+        <button className="chip" aria-expanded={toolsOpen} onClick={() => setToolsOpen((value) => !value)}>
+          {t(toolsOpen ? '关闭会话设置' : '会话设置')}
+        </button>
+        <div className="tavern-disclosure">
           <p>{t('生成时，消息、对话历史、角色、人设、记忆和匹配的世界书内容可能发送给 {host}。', {
             host: connection ? new URL(connection.endpoint).host : t('你配置的 AI 服务'),
           })}</p>
           {privateSession && <p>{t('无痕模式下此会话不会保存。')}</p>}
         </div>
-        <button className="chip" aria-expanded={toolsOpen} onClick={() => setToolsOpen((value) => !value)}>
-          {t(toolsOpen ? '关闭会话设置' : '会话设置')}
-        </button>
       </header>
 
-      <ol
-        ref={messages}
-        className="tavern-messages"
-        aria-live="polite"
-        onScroll={() => {
-          const node = messages.current;
-          if (node) followTail.current = node.scrollHeight - node.clientHeight - node.scrollTop < 64;
-        }}
-      >
-        {rows.map((message, index) => (
-          <li key={index} data-role={message.role}>
+      <TavernMessages key={conversation.conversationId} rows={rows} followTail={followTail} editing={editing !== undefined}>
+        {(message, index) => (
+          <li key={index} data-role={message.role} data-message-index={index}
+            aria-setsize={rows.length} aria-posinset={index + 1}>
             <div className="tavern-identity">
               {message.role === 'assistant' && avatar ? (
                 <img src={avatar} alt="" />
@@ -572,7 +608,7 @@ function ChatSession({
               </form>
             ) : (
               <>
-                <div style={{ marginTop: 6 }}>{renderSafeRpMessage(replace(message.content))}</div>
+                <MessageText text={replace(message.content)} />
                 {message.status === 'length' ? (
                   <small className="chapter-state">{t('回复达到输出上限，可继续生成。')}</small>
                 ) : null}
@@ -624,71 +660,17 @@ function ChatSession({
               </div>
             </details>
           </li>
-        ))}
-      </ol>
+        )}
+      </TavernMessages>
 
-      <div className="tavern-composer">
-        <label className="tavern-message-field">
-          <span className="sr-only">{t('消息')}</span>
-          <textarea
-            rows={2}
-            placeholder={t('输入消息…')}
-            aria-label={t('消息')}
-            onKeyDown={(event) => {
-              if (
-                (event.ctrlKey || event.metaKey) &&
-                event.key === 'Enter' &&
-                !event.nativeEvent.isComposing &&
-                !busy &&
-                connection?.usable &&
-                draft.trim()
-              ) {
-                event.preventDefault();
-                followTail.current = true;
-                void start();
-              }
-            }}
-            style={textAreaStyle}
-            disabled={busy || !input.ready}
-            value={draft}
-            maxLength={100000}
-            onChange={(e) => input.change(e.target.value)}
-          />
-        </label>
-        {input.failed && <p role="alert">{t('操作失败，请重试')} <button className="chip" onClick={() => input.change(draft)}>{t('重试保存')}</button></p>}
-        <div className="action-row">
-          <button
-            className="primary-link"
-            disabled={busy || !draft.trim() || !connection?.usable}
-            onClick={() => {
-              followTail.current = true;
-              void start();
-            }}
-          >
-            {t('发送')}
-          </button>
-          <button
-            className="chip"
-            disabled={busy || rows.at(-1)?.role !== 'assistant' || !connection?.usable}
-            onClick={() => void start(true)}
-          >
-            {t('续写')}
-          </button>
-          <button
-            className="chip"
-            disabled={busy || rows.at(-1)?.role !== 'assistant' || rows.length < 2 || (rows.at(-1)?.alternatives?.length??0)>=maxReplyVariants || !connection?.usable}
-            onClick={() => void start(false, true)}
-          >
-            {t('重新生成')}{(rows.at(-1)?.alternatives?.length??0)>=maxReplyVariants?' (8/8)':''}
-          </button>
-          {busy ? (
-            <button className="chip" onClick={() => abort.current?.abort()}>
-              {t('取消生成')}
-            </button>
-          ) : null}
-        </div>
-        {note ? <p role="status">{note}</p> : null}
-      </div>
+      <TavernComposer ref={composer} asset={assetId} conversation={conversation.conversationId}
+        connected={!!connection?.usable} busy={busy} note={note} assistant={rows.at(-1)?.role === 'assistant'}
+        hasHistory={rows.length > 1} variantsFull={(rows.at(-1)?.alternatives?.length ?? 0) >= maxReplyVariants}
+        onStart={(text, continuation, regenerate) => {
+          followTail.current = true;
+          void start(text, continuation, regenerate);
+        }}
+        onCancel={() => abort.current?.abort()} />
 
       {!connection?.usable ? (
         <div className="action-row tavern-connection-hint">
@@ -696,11 +678,8 @@ function ChatSession({
           <button
             className="chip"
             onClick={() => {
+              focusConnection.current = true;
               setToolsOpen(true);
-              if (connectionPanel.current) {
-                connectionPanel.current.open = true;
-                connectionPanel.current.querySelector<HTMLElement>('input,select,button')?.focus();
-              }
             }}
           >
             {t('AI连接设置')}

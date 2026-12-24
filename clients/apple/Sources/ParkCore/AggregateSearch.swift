@@ -50,13 +50,18 @@ extension ProgressSession {
   public func querySuggestions(_ library:SourceLibrary,site:InstalledSite,keyword:String,locale:String,
     confirmation: ManualRead? = nil) async throws -> [SiteQuerySuggestion]{
     let word=keyword.trimmingCharacters(in:.whitespacesAndNewlines)
-    guard site.searchSuggestions,!word.isEmpty,word.utf8.count<=4096 else{return []}
+    guard site.searchSuggestions, !word.isEmpty, word.utf8.count <= 4096,
+          keyword.last?.isWhitespace == false, !word.contains("://") else { return [] }
+    try Task.checkCancellation()
+    let settings = try await privacySettings()
+    guard settings.onlineSearchSuggestions == true, settings.incognito != true else { return [] }
     var dictionary:[Any]=[]
     for language in locale=="zh-Hans" ? [locale] : [locale,"zh-Hans"] {
       if let pack=try await tagDictionary(source:site.key,locale:language),
          let rows=try JSONSerialization.jsonObject(with:Data(pack.suggestions(query:word).utf8)) as? [Any],!rows.isEmpty {dictionary=rows;break}
     }
     let args=try JSONSerialization.data(withJSONObject:[word,["dictionary":dictionary]])
+    try Task.checkCancellation()
     let raw=try await siteRead(library,site:site.key,method:.searchSuggestions,arguments:String(decoding:args,as:UTF8.self),confirmation:confirmation)
     guard let rows=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [[String:Any]] else{throw SiteReadError.malformed}
     var seen=Set<String>(),found=[SiteQuerySuggestion]()

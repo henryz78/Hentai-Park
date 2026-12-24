@@ -55,21 +55,25 @@ import SwiftUI
   @State private var suggestions:[String:[SiteQuerySuggestion]]=[:]
   @State private var suggestionsFor:[String]=[]
   @FocusState private var queryFocused:Bool
+  @Environment(\.onlineSearchSuggestions) private var suggestionsEnabled
+  @State private var composing = false
   private var suggestionSites:[InstalledSite]{
     guard let scope,!metadataOnly else{return []}
     return scope.included.filter(\.searchSuggestions)
   }
-  private var suggestionKey:[String]{
-    guard queryFocused,suggestedRoute==nil,selected==nil,group==nil else{return []}
-    let word=query.trimmingCharacters(in:.whitespacesAndNewlines)
-    guard !word.isEmpty, !word.contains("://") else{return []}
-    return [word,locale]+suggestionSites.map(\.key)
+  private var suggestionKey: [String] {
+    guard suggestedRoute == nil, selected == nil, group == nil, direct == nil else { return [] }
+    return SearchSuggestionInput.key(query, locale: locale, sites: suggestionSites.map(\.key),
+      enabled: suggestionsEnabled, incognito: incognito, focused: queryFocused, composing: composing)
   }
   @State private var choosing = false
   @State private var excluded = Set<String>()
   @State private var saving = false
   @State private var revealBlocked=false
   @State private var hidePreviews=false
+  private var previewsAvailable: Bool {
+    scope?.included.contains { (group == nil || group == $0.key) && $0.previewContent } == true
+  }
   @State private var translatePrompt=false
   @State private var translatedWords:[String]=[]
   @State private var confirmReveal=false
@@ -88,6 +92,7 @@ import SwiftUI
       } else {
         ParkSearchCapsule(text: $query, placeholder: tr("搜索"), accessibilityID: "aggregate-keyword") { submit() }
           .focused($queryFocused)
+          .modifier(SearchComposition(focused: queryFocused, marked: $composing))
           .submitLabel(.search)
         Button { submit() } label: {
           Label(tr("搜索"), systemImage: "arrow.up").labelStyle(.iconOnly)
@@ -126,7 +131,9 @@ import SwiftUI
             Button(tr(revealBlocked ? "隐藏被过滤内容" : "显示被过滤内容")) {
               if revealBlocked { setReveal(false) } else { confirmReveal = true }
             }
-            Button(tr(hidePreviews ? "显示预览内容" : "隐藏预览内容")) { hidePreviews.toggle() }
+            if previewsAvailable {
+              Button(tr(hidePreviews ? "显示预览内容" : "隐藏预览内容")) { hidePreviews.toggle() }
+            }
           } label: {
             if compact { Image(systemName: "slider.horizontal.3") } else { Label(tr("筛选"), systemImage: "slider.horizontal.3") }
           }.buttonStyle(ParkGlassPillButtonStyle()).disabled(scope == nil)
@@ -198,7 +205,7 @@ import SwiftUI
     let ids = matches
     let sections = rows.compactMap { row -> ResultGroup? in
       guard group == nil || group == row.id else { return nil }
-      var visible = hidePreviews ? row.items.filter { !$0.onlyPreviews } : row.items
+      var visible = hidePreviews && row.site.previewContent ? row.items.filter { !$0.onlyPreviews } : row.items
       guard !visible.isEmpty || group != nil else { return nil }
       let target = ids[row.id] ?? term
       let index = visible.firstIndex { $0.id == target }
@@ -384,6 +391,7 @@ import SwiftUI
       let key=suggestionKey;suggestions=[:];suggestionsFor=key
       guard key.count>2,let library=InstalledSources.library,let word=key.first else{return}
       do{try await Task.sleep(nanoseconds:300_000_000)}catch{return}
+      guard !Task.isCancelled, key == suggestionKey else { return }
       let sites=suggestionSites
       // At most four active suggestion requests. One failing site does not remove another's rows.
       for i in stride(from:0,to:sites.count,by:4){

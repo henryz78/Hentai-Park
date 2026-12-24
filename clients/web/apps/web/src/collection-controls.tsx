@@ -69,6 +69,8 @@ export function ChapterDownloads({ source, workId, chapters, renderChapter, isVi
   useEffect(() => { if (selecting) selectionTools.current?.querySelector<HTMLButtonElement>('button')?.focus({preventScroll:true}); }, [selecting]);
   const rows = chapters.map(chapter => { const update = readUpdates[chapter.chapterId]; return update && update.version >= chapter.version ? {...chapter, ...update} : chapter; });
   const eligible = rows.filter(chapter => !chapter.nodeType || ['audio','video','image','script','subtitle'].includes(chapter.nodeType));
+  const readActions = useRef<HTMLDialogElement>(null);
+  const eligibleIds = new Set(eligible.map(chapter => chapter.chapterId));
   const chosen = eligible.filter(chapter => selected.has(chapter.chapterId));
   const failed = eligible.filter(chapter => results[chapter.chapterId]?.error);
   const accepted = Object.values(results).filter(result => result.task).length;
@@ -114,16 +116,44 @@ export function ChapterDownloads({ source, workId, chapters, renderChapter, isVi
   };
   return <section id="chapter-downloads" tabIndex={-1} className="chapter-downloads" aria-label={t(isVideo ? '选集' : '章节')}
     onKeyDown={event => {
-      if (event.key === 'Escape' && selecting && !busy) {
+      if (event.key === 'Escape' && selecting && !busy && !readActions.current?.open) {
         event.preventDefault();
         event.stopPropagation();
         finishSelection();
       }
     }}>
     {!selecting ? <div className="section-header"><h2>{t(isVideo ? '选集' : '章节')} · {hasMore ? t('已加载') + ' ' : ''}{rows.length}{!isVideo && unread ? '（' + t('未读') + ' ' + unread + '）' : ''}</h2><div className="action-row"><button className="chip" disabled={busy} onClick={()=>setReversed(value=>!value)} aria-label={t('切换章节排序')}>{t(reversed ? '倒序' : '正序')}</button><button ref={selectButton} className="chip" disabled={!eligible.length || busy} onClick={beginSelection}>{t('选择章节')}</button></div></div> :
-      <div ref={selectionTools} className="chapter-download-tools" role="group" aria-label={t('章节选择操作')}><div className="action-row"><button className="chip" disabled={busy} onClick={finishSelection}>{t('取消选择')}</button><span>{t('已选 ')}{chosen.length}</span><button className="chip" disabled={busy || !eligible.length} onClick={()=>setSelected(new Set(eligible.map(chapter=>chapter.chapterId)))}>{t('全选已加载章节')}</button>{allowDownload ? <button className="chip" disabled={busy || !chosen.length} onClick={()=>void submit(chosen)}>{t('下载所选章节')}</button> : null}</div>{!isVideo ? <div className="action-row"><button className="chip" disabled={busy || !chosen.length} onClick={()=>void mark(chosen,'read')}>{t('标为已读')}</button><button className="chip" disabled={busy || !chosen.length} onClick={()=>void mark(chosen,'unread')}>{t('标为未读')}</button>{chosen.length === 1 ? <button className="chip" disabled={busy || !previous.length} onClick={()=>void mark(previous,'read')}>{t('此前已加载章节标为已读')}</button> : null}</div> : null}{allowDownload && busy && total > submitted ? <p>{t('已接收任务会在后台继续。请等待提交结束后再关闭页面。')}</p> : null}</div>}
+      <div ref={selectionTools} className="chapter-download-tools" role="group" aria-label={t('章节选择操作')}>
+        <div className="action-row">
+          <button className="chip" disabled={busy} onClick={finishSelection}>{t('取消选择')}</button>
+          <span role="status" style={{fontVariantNumeric: 'tabular-nums'}}>
+            {t('已选 ')}<span style={{display: 'inline-block', minInlineSize: String(eligible.length).length + 'ch'}}>{chosen.length}</span>
+          </span>
+          {allowDownload && <button className="primary-link" disabled={busy || !chosen.length}
+            onClick={() => void submit(chosen)}>{t('下载所选章节')}</button>}
+        </div>
+        <div className="action-row">
+          <button className="chip" disabled={busy || !eligible.length}
+            onClick={() => setSelected(new Set(eligibleIds))}>{t('全选已加载章节')}</button>
+          {!isVideo && <button className="chip" aria-haspopup="dialog" disabled={busy}
+            onClick={() => readActions.current?.showModal()}>{t('更多')}</button>}
+        </div>
+        {!isVideo && (
+          <dialog ref={readActions} aria-label={t('章节选择操作')} className="chapter-selection-dialog">
+            <form method="dialog">
+              <button className="chip" disabled={busy || !chosen.length} onClick={() => void mark(chosen, 'read')}>{t('标为已读')}</button>
+              <button className="chip" disabled={busy || !chosen.length} onClick={() => void mark(chosen, 'unread')}>{t('标为未读')}</button>
+              <button className="chip" disabled={busy || !previous.length} onClick={() => void mark(previous, 'read')}>
+                {t('此前已加载章节标为已读')}
+              </button>
+              <button className="chip">{t('关闭')}</button>
+            </form>
+          </dialog>
+        )}
+        {allowDownload && busy && total > submitted && <p>{t('已接收任务会在后台继续。请等待提交结束后再关闭页面。')}</p>}
+      </div>}
 
-    <ul className="chapter-list">{ordered.map(chapter=><li key={chapter.chapterId}>{selecting && eligible.includes(chapter) ? <label className="chapter-select"><input type="checkbox" aria-label={t('选择章节') + ' ' + chapter.title} checked={selected.has(chapter.chapterId)} disabled={busy} onChange={event=>setSelected(values=>{const next=new Set(values);if(event.target.checked)next.add(chapter.chapterId);else next.delete(chapter.chapterId);return next;})}/></label> : null}{renderChapter(chapter)}</li>)}</ul>
+    <ul className="chapter-list">{ordered.map(chapter=><li key={chapter.chapterId}>{selecting && eligibleIds.has(chapter.chapterId) ? <label className="chapter-select"><input type="checkbox" aria-label={t('选择章节') + ' ' + chapter.title} checked={selected.has(chapter.chapterId)} disabled={busy} onChange={event=>setSelected(values=>{const next=new Set(values);if(event.target.checked)next.add(chapter.chapterId);else next.delete(chapter.chapterId);return next;})}/></label> : null}{renderChapter(chapter)}</li>)}</ul>
     {readMessage ? <p role="status">{readMessage}</p> : null}{readError ? <StatusMessage tone="danger" title={t('已读状态保存失败')}>{readError}<button className="chip" disabled={busy} onClick={()=>window.dispatchEvent(new Event('hp:retry-read'))}>{t('重新读取章节')}</button></StatusMessage> : null}
     {total > 0 ? <p role="status">{busy && total > submitted ? t('正在提交 ') + submitted + ' / ' + total : t('提交结束')} · {accepted}{t(' 项已接收，')}{failed.length}{t(' 项未提交')} <a href="/downloads">{t('查看下载任务')}</a></p> : null}
     {failed.length ? <><button className="chip" disabled={busy} onClick={()=>void submit(failed)}>{t('重试失败章节')}</button><ul className="download-failures">{failed.map(chapter=><li key={chapter.chapterId}>{chapter.title}：{results[chapter.chapterId]?.error}<button className="chip" disabled={busy} aria-label={t('重试下载 ') + chapter.title} onClick={()=>void submit([chapter])}>{t('重试此章')}</button></li>)}</ul></> : null}

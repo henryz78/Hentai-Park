@@ -42,6 +42,27 @@ impl From<backup::Error> for StorageError {
         }
     }
 }
+impl ProgressStore {
+    // The caller owns the recovery gate for the entire export. SQLite pins
+    // the rows with the read transaction in backup::encode; compression,
+    // atomic publication and rotation never need the shared ledger mutex.
+    fn backup_reader(&self, request: &Request) -> Result<rusqlite::Connection, StorageError> {
+        request.check()?;
+        let path = self
+            .lock()?
+            .path()
+            .filter(|path| !path.is_empty())
+            .ok_or(StorageError::MissingDatabase)?
+            .to_owned();
+        let db = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        request.check()?;
+        Ok(db)
+    }
+}
+
 #[uniffi::export]
 impl ProgressStore {
     pub fn restore_backup(
@@ -112,7 +133,7 @@ impl ProgressStore {
         request: Arc<Request>,
     ) -> Result<String, StorageError> {
         let _gate = park_storage::recovery::gate(&self.root, true)?;
-        let db = self.lock()?;
+        let db = self.backup_reader(&request)?;
         let installed = serde_json::from_str(&registry).map_err(|_| StorageError::InvalidBackup)?;
         Ok(backup::save_desktop(
             &db,
@@ -141,7 +162,7 @@ impl ProgressStore {
     ) -> Result<String, StorageError> {
         let scope = scope.into();
         let _gate = park_storage::recovery::gate(&self.root, true)?;
-        let db = self.lock()?;
+        let db = self.backup_reader(&request)?;
         Ok(backup::save(
             &db,
             &self.root,
@@ -164,7 +185,7 @@ impl ProgressStore {
         request: Arc<Request>,
     ) -> Result<Option<String>, StorageError> {
         let _gate = park_storage::recovery::gate(&self.root, true)?;
-        let db = self.lock()?;
+        let db = self.backup_reader(&request)?;
         let installed = serde_json::from_str(&registry).map_err(|_| StorageError::InvalidBackup)?;
         Ok(backup::automatic_desktop_if_due(
             &db,
@@ -183,7 +204,7 @@ impl ProgressStore {
         request: Arc<Request>,
     ) -> Result<Option<String>, StorageError> {
         let _gate = park_storage::recovery::gate(&self.root, true)?;
-        let db = self.lock()?;
+        let db = self.backup_reader(&request)?;
         Ok(backup::automatic_if_due(
             &db,
             &self.root,

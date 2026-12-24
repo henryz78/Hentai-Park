@@ -4,7 +4,11 @@ using Park.Core.Models;
 namespace Park.Engine.Sources;
 
 public sealed record RankingBoard(SourceManifest Source, string Script, string Key, string Label,
-    string Category, string Section, string Metric, string Kind, JsonArray Options);
+    string Category, string Section, string Metric, string Kind, string Feed, JsonArray Options)
+{
+    public string Id => Source.Key + ":" + Key;
+    public bool OpensWork => Feed.Length > 0 && Kind == "work";
+}
 
 public sealed record RankingPage(IReadOnlyList<WorkItem> Items, bool HasNext, JsonNode? Cursor);
 
@@ -12,6 +16,8 @@ public sealed partial class SourceManager
 {
     public IEnumerable<RankingBoard> RankingBoards(string? category = null)
     {
+        var commercial = new List<RankingBoard>();
+        var community = new List<RankingBoard>();
         foreach (var source in AllSources)
         {
             var manifest = source.Manifest;
@@ -21,12 +27,28 @@ public sealed partial class SourceManager
             {
                 var domain = board["category"]?.ToString() ?? manifest.Category;
                 if (category != null && domain != category || board["key"]?.ToString() is not { Length: > 0 } key) continue;
-                yield return new RankingBoard(manifest, source.ScriptSha256, key, board["label"]?.ToString() ?? key,
-                    domain, board["section"]?.ToString() ?? (manifest.Capabilities.RankingOnly ? "market" : "site"),
-                    board["metric"]?.ToString() ?? "", board["kind"]?.ToString() ?? "work",
+                var rawSection = board["section"]?.ToString();
+                var section = string.IsNullOrWhiteSpace(rawSection)
+                    ? (manifest.Capabilities.RankingOnly ? "market" : "site")
+                    : rawSection;
+                var rawKind = board["kind"]?.ToString();
+                var kind = string.IsNullOrWhiteSpace(rawKind) ? "work" : rawKind;
+                var entry = new RankingBoard(
+                    manifest,
+                    source.ScriptSha256,
+                    key,
+                    board["label"]?.ToString() ?? key,
+                    domain,
+                    section,
+                    board["metric"]?.ToString() ?? "",
+                    kind,
+                    board["feed"]?.ToString() ?? "",
                     board["options"] as JsonArray ?? []);
+                if (section == "market") commercial.Add(entry);
+                else community.Add(entry);
             }
         }
+        return commercial.Concat(community);
     }
 
     public async Task<JsonArray> RankingOptionsAsync(RankingBoard board, CancellationToken ct, SiteVerification? resume = null)

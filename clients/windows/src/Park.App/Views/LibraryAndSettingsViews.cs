@@ -26,7 +26,7 @@ public static partial class LibraryAndSettingsViews
     public static FrameworkElement CreateDownloadsView(MainWindow hostWindow, WorkNavigationCallbacks callbacks)
     {
         var c = ParkTheme.Current;
-        var stack = new StackPanel { Spacing = 18, Padding = new Thickness(24, 18, 24, 36) };
+        var stack = new StackPanel { Spacing = 10, Padding = new Thickness(24, 14, 24, 10) };
 
         var headerRow = new Grid();
         headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -44,7 +44,7 @@ public static partial class LibraryAndSettingsViews
 
         var manager = AppHost.Instance.Downloads;
         var selected = new HashSet<string>(StringComparer.Ordinal);
-        var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var tools = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
         var mediaFilter = new ComboBox { Header = L.Tr("媒体类型") };
         mediaFilter.Items.Add(new ComboBoxItem { Content = L.Tr("全部") });
         foreach (var (kind, label) in new[] { ("comic", "漫画"), ("video", "视频"), ("voice", "音声"), ("novel", "小说"),
@@ -62,7 +62,9 @@ public static partial class LibraryAndSettingsViews
         removeSelected.IsEnabled = false;
         stack.Children.Add(tools);
         var queueControls = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
-        var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        feedback.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+            feedback.Visibility = string.IsNullOrEmpty(feedback.Text) ? Visibility.Collapsed : Visibility.Visible);
         var transfer = ParkKit.TonalButton(L.Tr("下载任务"));
         var transferMenu = new MenuFlyout();
         foreach (var (label, resume, all) in new[] {
@@ -206,10 +208,10 @@ public static partial class LibraryAndSettingsViews
             }
         }
 
-        void RenderTasks()
+        var list = new DownloadList(manager, BuildRow, RenderTasks) { Header = stack };
+        list.SelectionChanged += SelectionChanged;
+        void RenderTasks(DownloadList list)
         {
-            if (listHost.Children.OfType<ListView>().FirstOrDefault() is { } previous)
-                previous.SelectionChanged -= SelectionChanged;
             listHost.Children.Clear();
             var state = (statusFilter.SelectedItem as ComboBoxItem)?.Tag as DownloadStatus?;
             var kind = (mediaFilter.SelectedItem as ComboBoxItem)?.Tag as string;
@@ -276,8 +278,7 @@ public static partial class LibraryAndSettingsViews
                         {
                             if (movie.Work.MediaKind == "novel")
                             {
-                                hostWindow.NavigatePrimary(() => WorkDetailAndReadersViews.CreateNovelReaderView(
-                                    detail,chapter.Id,chapter.Title,hostWindow,offlineNovel: true));
+                                NovelReaderView.Open(hostWindow, detail, chapter, offline: true);
                                 return;
                             }
                             if (movie.Work.MediaKind == "bundle")
@@ -286,9 +287,9 @@ public static partial class LibraryAndSettingsViews
                                 return;
                             }
                             var progress = await AppHost.Instance.Library.GetChapterProgressAsync(movie.Work.Source, movie.Work.Id);
-                            if (stack.IsLoaded)
-                                hostWindow.NavigatePrimary(() => WorkDetailAndReadersViews.CreateMediaPlayerView(detail,
-                                    chapter.Id, chapter.Title, progress.GetValueOrDefault(chapter.Id)?.Position ?? 0, hostWindow, offline: true));
+                            if (hostWindow.OwnsActivePage(stack))
+                                MediaPlayerView.Open(hostWindow, detail, chapter,
+                                    progress.GetValueOrDefault(chapter.Id)?.Position ?? 0, offline: true);
                         }
                         catch { feedback.Text = L.Tr("操作失败，请重试"); }
                     };
@@ -369,27 +370,45 @@ public static partial class LibraryAndSettingsViews
                         finally { stack.Unloaded -= Leave; showingDialog = false; choose.IsEnabled = true; }
                     };
                 }
-                listHost.Children.Add(new Expander { Header = movie.Work.Title, Content = chapters, HorizontalAlignment = HorizontalAlignment.Stretch });
-            }
-            if (tasks.Count == 0)
-            {
-                if (damaged.Count == 0 && movies.Count == 0)
+                string kindLabel = movie.Work.MediaKind switch
                 {
-                    empty=ParkKit.EmptyState("\uE896",L.Tr(emptyQueue ? "没有下载任务" : "没有结果"));
-                    empty.Visibility=games.HasRows?Visibility.Collapsed:Visibility.Visible;
-                    listHost.Children.Add(empty);
-                }
-                return;
+                    "novel" => L.Tr("小说"), "voice" => L.Tr("音声"), "video" => L.Tr("视频"), _ => "",
+                };
+                listHost.Children.Add(new Expander
+                {
+                    Header = new TextBlock
+                    {
+                        Text = kindLabel.Length > 0 ? $"{kindLabel} · {movie.Work.Title}" : movie.Work.Title,
+                        TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis,
+                    },
+                    Content = chapters, HorizontalAlignment = HorizontalAlignment.Stretch,
+                });
             }
-
-            var rows = tasks.Select(t =>
+            list.SelectionChanged -= SelectionChanged;
+            try
             {
-                var g = new Grid { ColumnSpacing = 14, Tag = t.Uid };
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(180) });
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                list.ItemsSource = tasks;
+                foreach (var task in tasks)
+                    if (selected.Contains(task.Uid)) list.SelectedItems.Add(task);
+            }
+            finally { list.SelectionChanged += SelectionChanged; }
+            if (tasks.Count == 0 && damaged.Count == 0 && movies.Count == 0)
+            {
+                empty = ParkKit.EmptyState("\uE896", L.Tr(emptyQueue ? "没有下载任务" : "没有结果"));
+                empty.Visibility = games.HasRows ? Visibility.Collapsed : Visibility.Visible;
+                listHost.Children.Add(empty);
+            }
+            listHost.Visibility = listHost.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
 
-                var info = new StackPanel { Spacing = 4 };
+        DownloadList.Row BuildRow(DownloadTaskItem t)
+        {
+            var g = new Grid { ColumnSpacing = 14, RowSpacing = 8, Tag = t.Uid };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var info = new StackPanel { Spacing = 4 };
                 var titleLink = new HyperlinkButton
                 {
                     Content = new TextBlock { Text = $"{t.Work.Title} · {t.ChapterTitle}",
@@ -398,13 +417,14 @@ public static partial class LibraryAndSettingsViews
                 };
                 titleLink.Click += (_, _) => callbacks.OpenWork(t.Work, false);
                 info.Children.Add(titleLink);
-                info.Children.Add(new TextBlock
-                {
-                    Text = $"{StateLabel(t.Status)} · {t.CompletedUnits}/{t.TotalUnits}",
+            var progress = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
                     FontFamily = ParkTheme.MonoFont,
                     FontSize = 12,
                     Foreground = c.OnSurfaceVariant,
-                });
+            };
+            info.Children.Add(progress);
                 g.Children.Add(info);
 
                 var pb = new ProgressBar
@@ -414,19 +434,30 @@ public static partial class LibraryAndSettingsViews
                     Value = t.ProgressRatio,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
-                Grid.SetColumn(pb, 1);
-                g.Children.Add(pb);
+            info.Children.Add(pb);
 
-                var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var btns = new FlowWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6,
+                VerticalAlignment = VerticalAlignment.Center };
                 var captured = t;
                 if(t.Status==DownloadStatus.Completed && t.Work.MediaKind=="comic")
                 {
                     btns.Children.Add(ComicExportControls.Menu(captured, manager, feedback));
-                    btns.Children.Add(ParkKit.TonalButton(L.Tr("开始阅读"),onClick:async () => {
-                        var chapters=await AppHost.Instance.Library.GetChapterProgressAsync(captured.Work.Source,captured.Work.Id);
-                        int page=chapters.GetValueOrDefault(captured.ChapterId)?.LastPage??0;
-                        hostWindow.NavigatePrimary(()=>WorkDetailAndReadersViews.CreateComicReaderView(captured.Work,captured.ChapterId,captured.ChapterTitle,page,hostWindow,captured));
-                    }));
+                    var read = ParkKit.TonalButton(L.Tr("开始阅读"));
+                    read.Click += async (_, _) =>
+                    {
+                        read.IsEnabled = false;
+                        try
+                        {
+                            var chapters = await AppHost.Instance.Library.GetChapterProgressAsync(captured.Work.Source, captured.Work.Id);
+                            if (!hostWindow.OwnsActivePage(read)) return;
+                            int page = chapters.GetValueOrDefault(captured.ChapterId)?.LastPage ?? 0;
+                            ComicReaderView.Open(hostWindow, captured.Work, new ChapterInfo(captured.ChapterId, captured.ChapterTitle),
+                                page, downloaded: captured);
+                        }
+                        catch { feedback.Text = L.Tr("操作失败，请重试"); }
+                        finally { read.IsEnabled = true; }
+                    };
+                    btns.Children.Add(read);
                 }
                 if (t.Status is DownloadStatus.Queued or DownloadStatus.Running)
                     btns.Children.Add(ParkKit.TonalButton(L.Tr("暂停"), onClick: () => AppHost.Instance.Downloads.Pause(captured.Uid)));
@@ -434,52 +465,46 @@ public static partial class LibraryAndSettingsViews
                     btns.Children.Add(ParkKit.TonalButton(L.Tr("继续"), onClick: () => AppHost.Instance.Downloads.ResumeTask(captured.Uid)));
 
                 btns.Children.Add(ParkKit.TonalButton(L.Tr("删除"), onClick: () => _ = ConfirmRemoval([captured])));
-                Grid.SetColumn(btns, 2);
-                g.Children.Add(btns);
-                return g;
-            });
-
-            var list = new ListView { SelectionMode = ListViewSelectionMode.Extended, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-            foreach (var row in rows)
+            g.Children.Add(btns);
+            void Arrange(double width)
             {
-                list.Items.Add(row);
-                if (selected.Contains((string)row.Tag)) list.SelectedItems.Add(row);
+                bool narrow = width < 620;
+                Grid.SetColumnSpan(info, narrow ? 2 : 1);
+                Grid.SetColumn(btns, narrow ? 0 : 1);
+                Grid.SetColumnSpan(btns, narrow ? 2 : 1);
+                Grid.SetRow(btns, narrow ? 1 : 0);
+                btns.MaxWidth = narrow ? double.PositiveInfinity : 360;
             }
-            list.SelectionChanged += SelectionChanged;
-            listHost.Children.Add(list);
+            Arrange(0);
+            g.SizeChanged += (_, e) => Arrange(e.NewSize.Width);
+            return new DownloadList.Row(g, () =>
+            {
+                progress.Text = $"{StateLabel(t.Status)} · {t.CompletedUnits}/{t.TotalUnits}";
+                pb.Value = t.ProgressRatio;
+            });
         }
 
         void SelectionChanged(object sender, SelectionChangedEventArgs args)
         {
-            foreach (var row in args.RemovedItems.OfType<Grid>()) selected.Remove((string)row.Tag);
-            foreach (var row in args.AddedItems.OfType<Grid>()) selected.Add((string)row.Tag);
+            foreach (var row in args.RemovedItems.OfType<DownloadTaskItem>()) selected.Remove(row.Uid);
+            foreach (var row in args.AddedItems.OfType<DownloadTaskItem>()) selected.Add(row.Uid);
             removeSelected.IsEnabled = !showingDialog && selected.Count > 0;
             removeSelected.Visibility = selected.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        void Handler() => stack.DispatcherQueue.TryEnqueue(() =>
-        {
-            if (stack.IsLoaded) RenderTasks();
-        });
         mediaFilter.SelectionChanged += (_, _) =>
         {
             hostWindow.DownloadMediaFilter = (mediaFilter.SelectedItem as ComboBoxItem)?.Tag as string;
-            RenderTasks();
+            RenderTasks(list);
             games.Refresh();
         };
         statusFilter.SelectionChanged += (_, _) =>
         {
             hostWindow.DownloadFilter = (statusFilter.SelectedItem as ComboBoxItem)?.Tag as DownloadStatus?;
-            RenderTasks();
+            RenderTasks(list);
             games.Refresh();
         };
-        stack.Loaded += (_, _) =>
-        {
-            manager.TasksChanged += Handler;
-            RenderTasks();
-        };
-        stack.Unloaded += (_, _) => manager.TasksChanged -= Handler;
-        return new ScrollViewer { Content = stack };
+        return list;
     }
 
     internal enum SubscriptionSection { Overview, Targets, Updates }
@@ -708,7 +733,7 @@ public static partial class LibraryAndSettingsViews
                     if (kind!="chapter" || chapter!=null) await app.Database.ReadSubscriptionEventAsync(key,ct);
                     ct.ThrowIfCancellationRequested();
                     if (chapter!=null && detail.Item.MediaKind is "comic" or "novel" or "video" or "voice")
-                        WorkDetailAndReadersViews.OpenConsumptionView(detail,chapter.Id,chapter.Title,progress?.LastPage??0,progress?.Position??0,window);
+                        WorkDestination.OpenConsumptionView(detail,chapter.Id,chapter.Title,progress?.LastPage??0,progress?.Position??0,window);
                     else
                         window.NavigatePrimary(()=>WorkDetailAndReadersViews.CreateWorkDetailView(detail.Item,window,callbacks,detail));
                 })));
@@ -1231,6 +1256,26 @@ public static partial class LibraryAndSettingsViews
         foreach (var label in new[] { "关闭", "普通省流", "超级省流" }) saving.Items.Add(L.Tr(label));
         saving.SelectedIndex = Math.Max(0, Array.IndexOf(levels, AppSettings.Instance.DataSavingLevel));
         saving.SelectionChanged += (_, _) => { if (saving.SelectedIndex >= 0) AppSettings.Instance.DataSavingLevel = levels[saving.SelectedIndex]; };
+        var backgroundVoice = new ToggleSwitch { Header = L.Tr("后台播放"),
+            IsOn = AppSettings.Instance.VoiceBackgroundPlayback };
+        backgroundVoice.Toggled += (_, _) => AppSettings.Instance.VoiceBackgroundPlayback = backgroundVoice.IsOn;
+        AddSection("音声", ParkKit.RowGroupCard(L.Tr("音声"), [backgroundVoice]));
+        var prefsForUpdates = AppSettings.Instance;
+        var periods = new[] { 0, 6, 12, 24, 48, 72, 168, prefsForUpdates.LibraryUpdateHours }.Distinct().Order().ToArray();
+        var period = new ComboBox
+        {
+            Header = L.Tr("自动检查"),
+            ItemsSource = periods.Select(hours => hours == 0 ? L.Tr("不自动检查更新") :
+                L.Tr("每 {hours} 小时", new Dictionary<string, object?> { ["hours"] = hours })).ToArray(),
+            SelectedIndex = Array.IndexOf(periods, prefsForUpdates.LibraryUpdateHours)
+        };
+        period.SelectionChanged += (_, _) =>
+        {
+            if (period.SelectedIndex >= 0) prefsForUpdates.LibraryUpdateHours = periods[period.SelectedIndex];
+        };
+        var autoDownload = new ToggleSwitch { Header = L.Tr("自动下载新章节"), IsOn = prefsForUpdates.AutoDownloadNew };
+        autoDownload.Toggled += (_, _) => prefsForUpdates.AutoDownloadNew = autoDownload.IsOn;
+        AddSection("书库更新", ParkKit.RowGroupCard(L.Tr("书库更新"), [period, autoDownload]));
         var subscriptionChecks = new ToggleSwitch { IsOn = AppSettings.Instance.SubscriptionUpdateHours > 0,
             Header = L.Tr("自动检查订阅更新"), OnContent = string.Empty, OffContent = string.Empty };
         subscriptionChecks.Toggled += (_, _) => AppSettings.Instance.SubscriptionUpdateHours = subscriptionChecks.IsOn ? 6 : 0;
@@ -1388,6 +1433,7 @@ public static partial class LibraryAndSettingsViews
         [
             MakeSettingRow(L.Tr("无痕模式"), incognitoSwitch),
             MakeSettingRow(L.Tr("在线搜索联想"), onlineSuggestionsSwitch),
+            SearchSuggestions.ExclusionControl(),
             MakeSettingRow(L.Tr("防截屏"), secureSwitch),
             MakeSettingRow(L.Tr("模糊封面"), blurSwitch),
             lockGroup,

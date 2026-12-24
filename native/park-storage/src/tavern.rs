@@ -23,6 +23,9 @@ pub struct Entry {
     pub updated_ms: i64,
     pub search_terms: String,
     pub parent_id: Option<String>,
+    pub message_count: u32,
+    pub preview: String,
+    pub has_draft: bool,
 }
 pub struct Editor {
     pub portrait: Option<Vec<u8>>,
@@ -31,33 +34,48 @@ pub struct Editor {
     pub recovered: bool,
 }
 
+// The projection is shared by the full library and the per-character chooser.
+// Never pass full chat documents or attachments across the bridge for a list.
+const SESSION_ROWS: &str = "
+    SELECT id, 'session', COALESCE(json_extract(data_json,'$.title'),id), 0, updated_at,
+           COALESCE(json_extract(data_json,'$.tags'),'') || ' ' || COALESCE(json_extract(data_json,'$.notes'),''),
+           json_extract(data_json,'$.parentId'),
+           COALESCE(json_array_length(data_json,'$.messages'),0),
+           substr(COALESCE(NULLIF(trim(json_extract(data_json,'$.inputDraft')),''),
+                           json_extract(data_json,'$.messages[#-1].content'),''),1,120),
+           COALESCE(length(trim(json_extract(data_json,'$.inputDraft')))>0,0)
+    FROM tavern_sessions";
+
+fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        title: r.get(2)?,
+        pinned: r.get(3)?,
+        updated_ms: r.get(4)?,
+        search_terms: r.get(5)?,
+        parent_id: r.get(6)?,
+        message_count: r.get(7)?,
+        preview: r.get(8)?,
+        has_draft: r.get(9)?,
+    })
+}
+
 pub fn catalog(db: &Connection) -> Result<Vec<Entry>> {
-    let mut query = db.prepare(
+    let mut query = db.prepare(&format!(
         "SELECT uid, kind, COALESCE(json_extract(item_json,'$.title'),uid),
                 COALESCE(json_extract(item_json,'$.tavernPinned')=1,0), saved_at,
                 COALESCE((SELECT group_concat(value,' ') FROM json_each(item_json,'$.tags') WHERE type='text'),'') || ' ' ||
                 COALESCE((SELECT group_concat(value,' ') FROM json_each(card_json,
                     CASE WHEN json_type(card_json,'$.data.tags')='array' THEN '$.data.tags' ELSE '$.tags' END)
-                    WHERE type='text'),''), NULL
+                    WHERE type='text'),''), NULL, 0, '', 0
          FROM tavern_resources
-         UNION ALL
-         SELECT id, 'session', COALESCE(json_extract(data_json,'$.title'),id), 0, updated_at,
-                COALESCE(json_extract(data_json,'$.tags'),'') || ' ' || COALESCE(json_extract(data_json,'$.notes'),''), json_extract(data_json,'$.parentId')
-         FROM tavern_sessions ORDER BY 3,1",
-    )?;
-    let rows = query.query_map([], |r| {
-        Ok(Entry {
-            id: r.get(0)?,
-            kind: r.get(1)?,
-            title: r.get(2)?,
-            pinned: r.get(3)?,
-            updated_ms: r.get(4)?,
-            search_terms: r.get(5)?,
-            parent_id: r.get(6)?,
-        })
-    })?;
+         UNION ALL {SESSION_ROWS} ORDER BY 3,1"
+    ))?;
+    let rows = query.query_map([], entry)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
+
 pub fn pin_resource(db: &Connection, uid: &str, pinned: bool) -> Result<()> {
     let changed = db.execute(
         "UPDATE tavern_resources SET item_json=json_set(item_json,'$.tavernPinned',?1) WHERE uid=?2",
@@ -139,22 +157,13 @@ pub fn save_source_resource(
 }
 
 pub fn resource_sessions(db: &Connection, uid: &str) -> Result<Vec<Entry>> {
-    let mut query = db.prepare("SELECT id,COALESCE(json_extract(data_json,'$.title'),''),updated_at, COALESCE(json_extract(data_json,'$.tags'),'') || ' ' || COALESCE(json_extract(data_json,'$.notes'),''), json_extract(data_json,'$.parentId') FROM tavern_sessions WHERE resource_uid=? ORDER BY updated_at DESC,id")?;
-    let entries = query
-        .query_map([uid], |row| {
-            Ok(Entry {
-                id: row.get(0)?,
-                kind: "session".into(),
-                title: row.get(1)?,
-                pinned: false,
-                updated_ms: row.get(2)?,
-                search_terms: row.get(3)?,
-                parent_id: row.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(entries)
+    let mut query = db.prepare(&format!(
+        "{SESSION_ROWS} WHERE resource_uid=? ORDER BY updated_at DESC,id"
+    ))?;
+    let rows = query.query_map([uid], entry)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
+
 pub fn import_card(db: &mut Connection, bytes: &[u8], now: i64) -> Result<String> {
     import_card_kind(db, bytes, now, None)
 }

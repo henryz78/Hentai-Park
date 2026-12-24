@@ -5,6 +5,25 @@ import { fileURLToPath } from 'node:url';
 export const webRoot = fileURLToPath(new URL('../', import.meta.url));
 export const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
+const vocabulary = join(repositoryRoot, 'assets/block-vocabulary.json');
+const vocabularyFile = 'block-vocabulary.generated.json';
+const domainModel = join(webRoot, 'packages/domain-model');
+
+// Keep the TypeScript project inside rootDir. Its emitted JSON travels with
+// the package in production, where the repository assets are not mounted.
+export async function prepareVocabulary() {
+  const output = join(domainModel, 'src', vocabularyFile);
+  const data = await readFile(vocabulary);
+  try {
+    if (data.equals(await readFile(output))) return;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  await writeFile(output, data);
+}
+
+if (import.meta.main && process.argv[2] === '--vocabulary') await prepareVocabulary();
+
 export async function applicationVersion() {
   const text = await readFile(join(repositoryRoot, 'clients/web/package.json'), 'utf8');
   const version = JSON.parse(text).version;
@@ -61,6 +80,9 @@ export async function prepareSharedAssets() {
 
 export async function sharedAssetsCurrent() {
   try {
+    const packaged = join(domainModel, 'dist', vocabularyFile);
+    const json = async (path) => JSON.stringify(JSON.parse(await readFile(path, 'utf8')));
+    if (await json(vocabulary) !== await json(packaged)) return false;
     const current = JSON.parse(await readFile(join(webRoot, 'assets/application.json'), 'utf8'));
     if (
       current.version !== (await applicationVersion()) ||
@@ -81,7 +103,7 @@ export async function sharedAssetsCurrent() {
     }
     return true;
   } catch (error) {
-    if (error.code === 'ENOENT') return false;
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return false;
     throw error;
   }
 }

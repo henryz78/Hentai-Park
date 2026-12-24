@@ -5,6 +5,8 @@ import {request as httpRequest, type IncomingMessage} from 'node:http';
 import {fileURLToPath} from 'node:url';
 import type {FastifyReply, FastifyRequest} from 'fastify';
 
+export type DictionaryTerm = {namespace: string; name: string; translation: string};
+
 function unavailable() {
     return Object.assign(new Error('Rust service unavailable'), {
         code: 'STORAGE', statusCode: 503, publicError: true, retryable: true, causeCategory: 'storage',
@@ -57,7 +59,29 @@ export class WebDaemon {
         finally { clearTimeout(timeout); this.child = undefined; }
     }
 
-    async forward(request: FastifyRequest, reply: FastifyReply, path: string, body?: object) {
+    async dictionary(keyword: string, sources: string[], single: boolean, signal?: AbortSignal): Promise<DictionaryTerm[]> {
+    if (!sources.length || !this.origin) return [];
+    const target = this.origin + '/api/v1/tags/suggestions';
+    signal?.throwIfAborted();
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const req = httpRequest(target, {
+        method: 'POST', signal,
+        headers: {authorization: 'Bearer ' + this.credential, 'content-type': 'application/json'},
+      }, resolve);
+      req.once('error', reject);
+      req.end(JSON.stringify({keyword, sources, single}));
+    });
+    if (response.statusCode !== 200) {
+      response.resume();
+      throw unavailable();
+    }
+    const chunks: Buffer[] = [];
+    for await (const part of response) chunks.push(part);
+    signal?.throwIfAborted();
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as DictionaryTerm[];
+  }
+
+  async forward(request: FastifyRequest, reply: FastifyReply, path: string, body?: object) {
         if (!this.origin) throw unavailable();
         const headers: Record<string,string> = {authorization: 'Bearer ' + this.credential};
         if (request.headers.range) headers.range = request.headers.range;

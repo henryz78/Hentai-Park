@@ -51,6 +51,9 @@ pub(super) fn toolbar(body: &gtk::Box, window: &gtk::ApplicationWindow, app: &Rc
             }
             let store = app.store.clone();
             let result = gio::spawn_blocking(move || store.delete_read_downloads()).await;
+            if matches!(result, Ok(Ok(_))) {
+                downloads_changed();
+            }
             notice(
                 &window,
                 &app,
@@ -72,17 +75,15 @@ fn bulk(window: &gtk::ApplicationWindow, app: Rc<App>, resume: bool) {
     let (store, weak) = (app.store.clone(), window.downgrade());
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(move || {
-            let rows = store.library_works()?;
+            let rows = store.download_summaries()?;
             let many = rows
                 .into_iter()
                 .filter(|r| {
-                    r.downloaded
-                        && !r.invalid_download
-                        && r.pending_deletion.is_none()
+                    !r.deleting
                         && if resume {
-                            matches!(r.download_status, Some(2 | 4))
+                            matches!(r.status, Some(2 | 4))
                         } else {
-                            matches!(r.download_status, Some(0 | 1))
+                            matches!(r.status, Some(0 | 1))
                         }
                 })
                 .map(|r| DownloadTarget {
@@ -148,6 +149,7 @@ fn bulk(window: &gtk::ApplicationWindow, app: Rc<App>, resume: bool) {
             }
             _ => true,
         };
+        downloads_changed();
         if let Some(w) = weak.upgrade().filter(|_| failed) {
             notice(&w, &app, "操作失败，请重试");
         }

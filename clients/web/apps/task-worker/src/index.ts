@@ -1,16 +1,28 @@
-import { diagnosticCode } from '@hentai-park/source-contract';
+import { downloadPlan } from './download-plan.js';
+import { transferPlan, writeDownloadPart } from './download-transfer.js';
+import { recordLive } from './recording.js';
+import { aborted, abortableDelay, errorCode, classifySourceError, permanent, retryable, runtimeText } from './task-errors.js';
+import type {
+    DownloadContext, DownloadEntry, DownloadResult, DownloadTaskAdapter, RecordingRequest,
+    SourceHostInvoker, SourceHostResolver, TaskLease,
+} from './download-types.js';
+export type {
+    DownloadContext, DownloadResult, DownloadTaskAdapter, SourceHostInvoker, SourceHostResolver, TaskLease,
+} from './download-types.js';
+export { classifySourceError } from './task-errors.js';
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, createDecipheriv, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { decodeImage,unwrapHlsResource } from '@hentai-park/source-host';
 export interface PendingTask {
     task_id: string;
+    source: string;
     status: string;
 }
-export function recoverPendingTasks(db: DatabaseSync): PendingTask[] {
-    return db.prepare("SELECT task_id,status FROM download_tasks WHERE status IN ('queued','running','cancelling')").all() as unknown as PendingTask[];
+export function recoverPendingTasks(db: DatabaseSync, includeQueued = true): PendingTask[] {
+    const states = includeQueued ? "'queued','running','cancelling'" : "'running','cancelling'";
+    return db.prepare(`SELECT task_id,source,status FROM download_tasks WHERE status IN (${states})`).all() as unknown as PendingTask[];
 }
 const DOWNLOAD_TRANSITIONS: Record<string, readonly string[]> = {
     pause: ['running'],
@@ -360,67 +372,68 @@ export interface WorkerSchedulerOptions {
     fileExists?: (path: string) => boolean;
     onError?: (error: unknown) => void;
 }
-export interface TaskLease {
-    taskId: string;
-    leaseOwner: string;
-    leaseExpiresAt: string;
-    leaseGeneration: number;
-}
-export interface DownloadTaskAdapter {
-    execute(task: Record<string, unknown>, context: DownloadContext): Promise<DownloadResult>;
-}
-export interface DownloadContext {
-    lease: TaskLease;
-    assertLease: () => void;
-    signal?: AbortSignal;
-}
-interface DownloadEntry {
-    url: string;
-    kind: string;
-    data?: Uint8Array;
-    key?: Uint8Array;
-    iv?: Uint8Array;
-    mediaContext?:string;image?:boolean;
-    transform?:unknown;format?:string;blockIndex?:number;previewOnly?:boolean;
-    identity?:string;
-    recording?:{sequence:number;duration:number;discontinuity?:boolean;map?:boolean;initialization?:string;codec?:string;volume?:number};
-    attachment?:{read(options:{signal?:AbortSignal;method?:'GET'|'HEAD';range?:string}):Promise<Response>};
-}
-export interface DownloadResult {
-    status: 'completed' | 'retryable_failure' | 'permanent_failure';
-    completedCount?: number;
-    totalCount?: number;
-    bytes?: number;
-    failureCode?: string;
-}
 export interface SubscriptionAdapter {
     fetch(subscription: Record<string, unknown>, options?: {
         signal?: AbortSignal;
     }): Promise<readonly ObservedContent[]|SubscriptionBatch>;
 }
 export interface SubscriptionBatch {items:ObservedContent[];complete:boolean;cursor?:string;context?:string;visited?:string[];}
-export interface SourceHostInvoker {
-    artifact?:string;
-    manifest?: {
-        type?: string;
-        category?: string;
-        metadataOnly?: boolean;
-        capabilities?: Record<string, boolean | undefined>;
-        imageDecrypt?: Parameters<typeof decodeImage>[1];
-    };
-    invoke(method: string, params: unknown, options?: {
-        signal?: AbortSignal;
-        timeoutMs?: number;
-    }): Promise<unknown>;
-    fetchResource?(url: string, options?: {
-        signal?: AbortSignal;
-        mediaContext?:string;image?:boolean;
-    }): Promise<Response>;
-    mediaContext?(row:unknown):string|undefined;
-    subscriptionContext?():Promise<string>;
-    downloadPlan?(workId:string,nodeId:string,options:{signal?:AbortSignal;variant?:string;lineKey?:string}):Promise<{entries:Array<{url?:string;identity?:string;blockIndex?:number;previewOnly?:boolean;kind:string;data?:Uint8Array;format?:string;hls?:{manifest:string;keys:Record<string,string>};transform?:unknown;mediaContext?:string;attachment?:DownloadEntry['attachment']}>;release?:()=>Promise<void>}>;
+interface FileCommit {
+    db: DatabaseSync;
+    context: DownloadContext;
+    taskId: string;
+    resourceKey: string;
+    fileKey: string;
+    path: string;
+    entry: DownloadEntry;
+    size: number;
+    digest: string;
+    hasSha256Col: boolean;
+    legacyHashes: Record<string,string>;
+    planFingerprint: string;
+    completed: number;
+    bytes: number;
+    total: number;
+    recordedSeconds?: number;
+    publish: boolean;
 }
-export type SourceHostResolver = (source: string) => SourceHostInvoker | undefined;
+
+function commitDownloadFile({
+    db, context, taskId, resourceKey, fileKey, path, entry, size, digest, hasSha256Col,
+    legacyHashes, planFingerprint, completed, bytes, total, recordedSeconds, publish,
+}: FileCommit) {
+    const metaJson = JSON.stringify({kind:entry.kind,format:entry.format,transform:entry.transform,recording:entry.recording,blockIndex:entry.blockIndex,previewOnly:entry.previewOnly});
+    db.exec('BEGIN IMMEDIATE');
+    try {
+        context.assertLease();
+        const now = new Date().toISOString();
+        if (hasSha256Col) {
+            db.prepare("INSERT INTO download_files(task_id,resource_key,path,status,bytes,created_at,updated_at,metadata_json,sha256) VALUES(?,?,?,'completed',?,?,?,?,?) ON CONFLICT(resource_key) DO UPDATE SET path=excluded.path,status='completed',bytes=excluded.bytes,updated_at=excluded.updated_at,metadata_json=excluded.metadata_json,sha256=excluded.sha256").run(taskId, fileKey, path, size, now, now, metaJson, digest);
+        } else {
+            db.prepare("INSERT INTO download_files(task_id,resource_key,path,status,bytes,created_at,updated_at,metadata_json) VALUES(?,?,?,'completed',?,?,?,?) ON CONFLICT(resource_key) DO UPDATE SET path=excluded.path,status='completed',bytes=excluded.bytes,updated_at=excluded.updated_at,metadata_json=excluded.metadata_json").run(taskId, fileKey, path, size, now, now, metaJson);
+            legacyHashes[fileKey] = digest;
+            db.prepare('INSERT INTO restore_checkpoints(task_id,checkpoint_json,updated_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET checkpoint_json=excluded.checkpoint_json,updated_at=excluded.updated_at').run(taskId, JSON.stringify({ hashes: legacyHashes, planFingerprint }), now);
+        }
+        if (recordedSeconds === undefined) {
+            db.prepare('UPDATE download_tasks SET completed_count=?,total_count=?,bytes=?,updated_at=?,version=version+1 WHERE task_id=?')
+                .run(completed, total, bytes, now, taskId);
+        } else {
+            // Commit only actual media duration and preserve concurrently requested stop flags.
+            db.prepare(`UPDATE download_tasks SET completed_count=?,total_count=?,bytes=?,updated_at=?,version=version+1,
+                recording_json=json_set(recording_json,'$.recordedSeconds',?) WHERE task_id=?`)
+                .run(completed, total, bytes, now, recordedSeconds, taskId);
+        }
+        if (publish) {
+            recordEvent(db, 'download.statusChanged', 'download', taskId, {
+                taskId, resourceKey, completedCount: completed, totalCount: total, bytes,
+            });
+        }
+        db.exec('COMMIT');
+    } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+    }
+}
 export class SourceHostDownloadAdapter implements DownloadTaskAdapter {
     private readonly resolve: SourceHostResolver;
     private readonly options?: {
@@ -442,7 +455,7 @@ export class SourceHostDownloadAdapter implements DownloadTaskAdapter {
     async execute(task: Record<string, unknown>, context: DownloadContext): Promise<DownloadResult> {
         context.assertLease();
         const source = runtimeText(task.source, 'source');
-        const recording=task.recording_json?JSON.parse(String(task.recording_json)) as {durationSeconds:number;maxBytes:number;stopRequested?:boolean}:undefined;
+        const recording = task.recording_json ? JSON.parse(String(task.recording_json)) as RecordingRequest : undefined;
         const host:SourceHostInvoker|undefined = recording?.stopRequested?{manifest:{type:'video',category:'live'},invoke:async()=>{throw permanent('RECORDING_STOPPED');},fetchResource:async()=>{throw permanent('RECORDING_STOPPED');}}:this.resolve(source);
         if (!host)
             throw retryable('SOURCE_HOST_UNAVAILABLE');
@@ -458,292 +471,153 @@ export class SourceHostDownloadAdapter implements DownloadTaskAdapter {
             throw permanent('INVALID_VARIANT');
         const resourceKey = runtimeText(task.resource_key, 'resourceKey', 4096);
         const params = { source, workId, chapterId };
-        const options = { signal: context.signal };
-        let entries: DownloadEntry[];
-        let releasePlan:(()=>Promise<void>)|undefined;
+        const lineKey = typeof task.line_key === 'string' ? task.line_key : undefined;
+        const {entries, release} = recording ? {entries: [] as DownloadEntry[], release: undefined}
+            : await downloadPlan(this.options.db, host, params, context, variant, lineKey);
         try {
-            const work=this.options.db.prepare('SELECT media_kind,metadata_json FROM works WHERE source=? AND work_id=?').get(source,workId);
-            const node=this.options.db.prepare('SELECT node_type,node_metadata_json FROM chapters WHERE source=? AND work_id=? AND chapter_id=?').get(source,workId,chapterId);
-            const kind=String(work?.media_kind??host.manifest.type);
-            const lineKey = typeof task.line_key === 'string' ? task.line_key : undefined;
-            if(recording){entries=[];}
-            else if(lineKey || kind==='article'||kind==='mixed'||work&&JSON.parse(String(work.metadata_json??'{}')).presentation==='post'||node&&(typeof JSON.parse(String(node.node_metadata_json??'{}')).postMediaId==='string'||JSON.parse(String(node.node_metadata_json??'{}')).postText===true)){
-                if(!host.downloadPlan)throw permanent('UNSUPPORTED');const plan=await host.downloadPlan(workId,chapterId,{...options,variant,lineKey});let released=false;releasePlan=async()=>{if(released)return;released=true;await plan.release?.();};if(!Array.isArray(plan.entries)||!plan.entries.length||plan.entries.length>20000)throw permanent('SOURCE_PROTOCOL_ERROR');entries=[];for(const entry of plan.entries){if(entry.format==='hls'){const group=await hlsEntries(host,runtimeText(entry.url,'url',16384),context,undefined,entry.mediaContext,entry.hls,false,entries.length);entries.push(...group.map(file=>({...file,...(file.kind==='manifest'?{blockIndex:entry.blockIndex,previewOnly:entry.previewOnly}:{} )}))); }else{if(!['image','video','audio','data','script','subtitle'].includes(entry.kind)||!entry.url&&!entry.attachment&&!entry.data)throw permanent('SOURCE_PROTOCOL_ERROR');entries.push({...entry,kind:entry.kind==='data'?['txt','text'].includes(entry.format??'')?'script':'attachment':entry.kind,url:entry.url??''});}if(entries.length>20000)throw permanent('HLS_LIMIT');}
+            const db = this.options.db;
+            const taskId = runtimeText(task.task_id, 'taskId', 4096);
+            // Resume only an unchanged complete plan. This checks plan identity and local
+            // integrity; it does not claim remote URLs are immutable snapshots.
+            const directFormats = new Set(['mp4','webm','mkv','mov','mp3','m4a','aac','wav','flac','ogg','opus']);
+            for (const entry of entries) {
+                if ((entry.kind === 'video' || entry.kind === 'audio') && entry.format && !directFormats.has(entry.format.toLowerCase()))
+                    throw permanent('UNSUPPORTED');
             }
-            else if(kind==='novel'){
-                const body=await host.invoke('textChapter',params,options) as Record<string,unknown>;
-                if(!body||!Array.isArray(body.paragraphs)||!body.paragraphs.length||body.paragraphs.some(p=>typeof p!=='string'||!p||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(p))||JSON.stringify(body.paragraphs).length>2_000_000)throw permanent('SOURCE_PROTOCOL_ERROR');
-                entries=[{url:'',identity:chapterId,kind:'novel',format:'json',data:Buffer.from(JSON.stringify({title:typeof body.title==='string'?body.title:'',paragraphs:body.paragraphs}))}];
+            const stablePlan=entries.every(entry=>entry.data!==undefined||entry.url.length>0||entry.identity!==undefined);
+            const planContext=await host.subscriptionContext?.();let planFingerprint=createHash('sha256').update(JSON.stringify([host.artifact??null,planContext??null,source,workId,chapterId,variant,entries.map(entry=>({identity:entry.identity,url:entry.url,kind:entry.kind,format:entry.format,transform:entry.transform,blockIndex:entry.blockIndex,previewOnly:entry.previewOnly,data:entry.data?createHash('sha256').update(entry.data).digest('hex'):undefined}))])).digest('hex');
+            const checkpointRow=db.prepare('SELECT checkpoint_json FROM restore_checkpoints WHERE task_id=?').get(taskId);const checkpoint=checkpointRow?JSON.parse(String(checkpointRow.checkpoint_json)):undefined;
+            if(recording?.stopRequested&&typeof checkpoint?.planFingerprint==='string')planFingerprint=checkpoint.planFingerprint;
+            const existingFiles=db.prepare('SELECT resource_key,path FROM download_files WHERE task_id=?').all(taskId) as {resource_key:string;path:string}[];
+            if(recording&&!recording.stopRequested&&existingFiles.length&&checkpoint?.planFingerprint!==planFingerprint)throw permanent('RECORDING_CONTEXT_CHANGED');
+            if(!recording&&task.status!=='completed'&&existingFiles.length&&(checkpoint?.planFingerprint!==planFingerprint||!stablePlan)){context.assertLease();for(const file of existingFiles){const path=canonicalDownloadPath(this.options!.downloadDir,{task_id:taskId,resource_key:resourceKey},file);await rm(path,{force:true});}db.exec('SAVEPOINT reset_plan');try{context.assertLease();db.prepare('DELETE FROM download_files WHERE task_id=?').run(taskId);db.prepare('DELETE FROM restore_checkpoints WHERE task_id=?').run(taskId);db.prepare('UPDATE download_tasks SET completed_count=0,total_count=0,bytes=0 WHERE task_id=?').run(taskId);db.exec('RELEASE reset_plan');}catch(error){db.exec('ROLLBACK TO reset_plan;RELEASE reset_plan');throw error;}}
+            const folder = join(resolve(this.options!.downloadDir), createHash('sha256').update(taskId).digest('hex'));
+            mkdirSync(this.options!.downloadDir, { recursive: true });
+            safePath(this.options!.downloadDir, folder);
+            await mkdir(folder, { recursive: true });
+            const hasSha256Col = db.prepare('PRAGMA table_info(download_files)').all().some(col => (col as { name?: string }).name === 'sha256');
+            const legacyHashes: Record<string, string> = checkpoint?.hashes && typeof checkpoint.hashes === 'object' ? { ...(checkpoint.hashes as Record<string, string>) } : {};
+            if (!checkpoint || checkpoint.planFingerprint !== planFingerprint) {
+                db.prepare('INSERT INTO restore_checkpoints(task_id,checkpoint_json,updated_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET checkpoint_json=excluded.checkpoint_json,updated_at=excluded.updated_at').run(taskId, JSON.stringify({ ...(hasSha256Col ? {} : { hashes: legacyHashes }), planFingerprint }), new Date().toISOString());
             }
-            else if(node?.node_type&&['subtitle','script','image','other'].includes(String(node.node_type))){
-                const resource=await host.invoke('voiceResource',{...params,nodeId:chapterId},options) as Record<string,unknown>;
-                entries=[{url:runtimeText(resource.url,'url',16384),identity:chapterId,kind:node.node_type==='image'?'image':node.node_type==='subtitle'?'subtitle':node.node_type==='other'?'attachment':'script',format:typeof resource.format==='string'?resource.format:undefined}];
-            }
-            else if (kind === 'comic') {
-                const raw = await host.invoke('chapter', params, options) as Record<string, unknown>;
-                if (!raw || !Array.isArray(raw.pages) || !raw.pages.length || raw.pages.length > 20000)
-                    throw permanent('SOURCE_PROTOCOL_ERROR');
-                entries = [];
-                for (let index = 0; index < raw.pages.length; index++) {
-                    context.assertLease();
-                    let page:Record<string,unknown> = typeof raw.pages[index]==='string'?{url:raw.pages[index]}:raw.pages[index] as Record<string, unknown>;
-                    if (!page || typeof page !== 'object')
-                        throw permanent('SOURCE_PROTOCOL_ERROR');
-                    if (!page.url && page.token !== undefined)
-                        page = await host.invoke('resolveImage', { ...params, index, token: page.token, retry: 0 }, options) as Record<string, unknown>;
-                    entries.push({ url: runtimeText(page.url, 'url', 16384),identity:typeof page.id==='string'?runtimeText(page.id,'page.id'):undefined, kind: 'image',transform:page.transform,mediaContext:host.mediaContext?.(page) });
-                }
-            }
-            else if (kind === 'video' || kind === 'voice'||node?.node_type==='audio'||node?.node_type==='video') {
-                const raw = await host.invoke('videos', params, options);
-                if (!Array.isArray(raw) || !raw.length)
-                    throw permanent('SOURCE_PROTOCOL_ERROR');
-                const candidates = raw.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object');
-                const selected = variant === 'original' || variant === 'stream' ? candidates.find(item => item.preferred === true) ?? candidates[0] : candidates.find(item => String(item.quality) === variant || item.label === variant);
-                if (!selected)
-                    throw permanent('UNSUPPORTED_VARIANT');
-                const url = runtimeText(selected.url, 'url', 16384);
-                const mediaContext=host.mediaContext?.(selected);
-                entries = selected.format === 'hls' ? await hlsEntries(host, url, context, typeof selected.quality === 'number' ? selected.quality : undefined,mediaContext,selected.hls as {manifest:string;keys:Record<string,string>}|undefined) : [{ url,identity:chapterId, kind:node?.node_type==='audio'||kind==='voice'?'audio':'video',format:typeof selected.format==='string'?selected.format:undefined,mediaContext }];
-            }
-            else
-                throw permanent('UNSUPPORTED');
-        }
-        catch (error) {
-            await releasePlan?.();
-            throw classifySourceError(error);
-        }
-        try{
-        const db = this.options.db;
-        const taskId = runtimeText(task.task_id, 'taskId', 4096);
-        // Resume only an unchanged complete plan. This checks plan identity and local
-        // integrity; it does not claim remote URLs are immutable snapshots.
-        const directFormats = new Set(['mp4','webm','mkv','mov','mp3','m4a','aac','wav','flac','ogg','opus']);
-        for (const entry of entries) {
-            if ((entry.kind === 'video' || entry.kind === 'audio') && entry.format && !directFormats.has(entry.format.toLowerCase()))
-                throw permanent('UNSUPPORTED');
-        }
-        const stablePlan=entries.every(entry=>entry.data!==undefined||entry.url.length>0||entry.identity!==undefined);
-        const planContext=await host.subscriptionContext?.();let planFingerprint=createHash('sha256').update(JSON.stringify([host.artifact??null,planContext??null,source,workId,chapterId,variant,entries.map(entry=>({identity:entry.identity,url:entry.url,kind:entry.kind,format:entry.format,transform:entry.transform,blockIndex:entry.blockIndex,previewOnly:entry.previewOnly,data:entry.data?createHash('sha256').update(entry.data).digest('hex'):undefined}))])).digest('hex');
-        const checkpointRow=db.prepare('SELECT checkpoint_json FROM restore_checkpoints WHERE task_id=?').get(taskId);const checkpoint=checkpointRow?JSON.parse(String(checkpointRow.checkpoint_json)):undefined;
-        if(recording?.stopRequested&&typeof checkpoint?.planFingerprint==='string')planFingerprint=checkpoint.planFingerprint;
-        const existingFiles=db.prepare('SELECT resource_key,path FROM download_files WHERE task_id=?').all(taskId) as {resource_key:string;path:string}[];
-        if(recording&&!recording.stopRequested&&existingFiles.length&&checkpoint?.planFingerprint!==planFingerprint)throw permanent('RECORDING_CONTEXT_CHANGED');
-        if(!recording&&task.status!=='completed'&&existingFiles.length&&(checkpoint?.planFingerprint!==planFingerprint||!stablePlan)){context.assertLease();for(const file of existingFiles){const path=canonicalDownloadPath(this.options!.downloadDir,{task_id:taskId,resource_key:resourceKey},file);await rm(path,{force:true});}db.exec('SAVEPOINT reset_plan');try{context.assertLease();db.prepare('DELETE FROM download_files WHERE task_id=?').run(taskId);db.prepare('DELETE FROM restore_checkpoints WHERE task_id=?').run(taskId);db.prepare('UPDATE download_tasks SET completed_count=0,total_count=0,bytes=0 WHERE task_id=?').run(taskId);db.exec('RELEASE reset_plan');}catch(error){db.exec('ROLLBACK TO reset_plan;RELEASE reset_plan');throw error;}}
-        const folder = join(resolve(this.options!.downloadDir), createHash('sha256').update(taskId).digest('hex'));
-        mkdirSync(this.options!.downloadDir, { recursive: true });
-        safePath(this.options!.downloadDir, folder);
-        await mkdir(folder, { recursive: true });
-        const hasSha256Col = db.prepare('PRAGMA table_info(download_files)').all().some(col => (col as { name?: string }).name === 'sha256');
-        const legacyHashes: Record<string, string> = checkpoint?.hashes && typeof checkpoint.hashes === 'object' ? { ...(checkpoint.hashes as Record<string, string>) } : {};
-        if (!checkpoint || checkpoint.planFingerprint !== planFingerprint) {
-            db.prepare('INSERT INTO restore_checkpoints(task_id,checkpoint_json,updated_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET checkpoint_json=excluded.checkpoint_json,updated_at=excluded.updated_at').run(taskId, JSON.stringify({ ...(hasSha256Col ? {} : { hashes: legacyHashes }), planFingerprint }), new Date().toISOString());
-        }
-        let bytes = 0;
-        let count = 0;
+            let bytes = 0;
+            let count = 0;
+            let recordedSeconds = 0;
         let lastMilestoneEventAt = 0;
-        let received=0,currentReceived=0,lastReceived=0,lastSample=performance.now();const inflight=new Map<number,number>();
-        const transferAbort=new AbortController();
-        const transferSignal=context.signal?AbortSignal.any([context.signal,transferAbort.signal]):transferAbort.signal;
-        const sample=()=>{const at=performance.now(),elapsed=at-lastSample;if(elapsed<1000)return;const speed=Math.max(0,Math.round((received-lastReceived)*1000/elapsed));
-            context.assertLease();aborted(transferSignal);
-            const total=bytes+currentReceived;
-            const prior=db.prepare('SELECT bytes,speed,total_count FROM download_tasks WHERE task_id=?').get(taskId) as {bytes:number;speed:number|null;total_count:number}|undefined;
-            if(prior&&(prior.bytes!==total||prior.speed!==speed||prior.total_count!==entries.length)){
-                db.prepare('UPDATE download_tasks SET bytes=?,speed=?,total_count=?,updated_at=? WHERE task_id=?').run(total,speed,entries.length,new Date().toISOString(),taskId);
-                this.options?.publishTelemetry?.({eventType:'download.telemetry',taskId,resourceKey,status:'running',bytes:total,speed,completedCount:count,totalCount:entries.length});
-            }
-            lastSample=at;lastReceived=received;
-        };
-        const progress=setInterval(()=>{try{sample();}catch(error){transferAbort.abort(error);}},1000);
-        progress.unref();
-        // 任务归属不逐块查库：progress 每秒核对一次，失效即中止传输；落盘和提交前仍各查一次。
-        const receiveFor=(index:number)=>(size:number)=>{aborted(transferSignal);received+=size;inflight.set(index,(inflight.get(index)??0)+size);currentReceived=[...inflight.values()].reduce((a,b)=>a+b,0);};
-        const transfer=async(index:number)=>{
-            const receive=receiveFor(index);
-            context.assertLease();
-            aborted(context.signal);
-            const entry = entries[index]!;
-            const fileKey = `${resourceKey}:file:${index}`;
-            const path = canonicalDownloadPath(this.options!.downloadDir, { task_id: taskId, resource_key: resourceKey }, { resource_key: fileKey }, entry.kind === 'manifest' || entry.kind === 'child-manifest' ? 'm3u8' : 'bin');
-            const prior = db.prepare(hasSha256Col ? 'SELECT path,bytes,status,sha256 FROM download_files WHERE resource_key=? AND task_id=?' : 'SELECT path,bytes,status FROM download_files WHERE resource_key=? AND task_id=?').get(fileKey, taskId) as Record<string, unknown> | undefined;
-            const expectedHash = typeof prior?.sha256 === 'string' && prior.sha256 ? prior.sha256 : legacyHashes[fileKey];
-            if (prior?.status === 'completed' && prior.path === path && existsSync(path) && statSync(path).size === Number(prior.bytes)&&typeof expectedHash==='string'&&fileDigest(path)===expectedHash&&(!entry.data||expectedHash===createHash('sha256').update(entry.data).digest('hex'))) {
-                bytes += Number(prior.bytes);
-                count++;
-                return;
-            }
-            const part = safePath(this.options!.downloadDir, `${path}.${context.lease.leaseGeneration}.part`);
-            let size = 0;
-            const hash = createHash('sha256');
-            try {
-                let response = entry.data ? new Response(entry.data as BodyInit) : entry.attachment?await entry.attachment.read({signal:transferSignal}):await host.fetchResource!(entry.url, {...options,signal:transferSignal,mediaContext:entry.mediaContext,image:entry.kind==='image'});
-                if (entry.key) {
-                    const cipher = unwrapHlsResource(await limitedBody(response, 32 * 1024 * 1024, transferSignal,receive),32*1024*1024);
-                    const decipher = createDecipheriv('aes-128-cbc', entry.key, entry.iv!);
-                    response = new Response(Buffer.concat([decipher.update(cipher), decipher.final()]));
+            let received=0,currentReceived=0,lastReceived=0,lastSample=performance.now();const inflight=new Map<number,number>();
+            const transferAbort=new AbortController();
+            const transferSignal=context.signal?AbortSignal.any([context.signal,transferAbort.signal]):transferAbort.signal;
+            const sample=()=>{const at=performance.now(),elapsed=at-lastSample;if(elapsed<1000)return;const speed=Math.max(0,Math.round((received-lastReceived)*1000/elapsed));
+                context.assertLease();aborted(transferSignal);
+                const total=bytes+currentReceived;
+                const prior=db.prepare('SELECT bytes,speed,total_count FROM download_tasks WHERE task_id=?').get(taskId) as {bytes:number;speed:number|null;total_count:number}|undefined;
+                if(prior&&(prior.bytes!==total||prior.speed!==speed||prior.total_count!==entries.length)){
+                    db.prepare('UPDATE download_tasks SET bytes=?,speed=?,total_count=?,updated_at=? WHERE task_id=?').run(total,speed,entries.length,new Date().toISOString(),taskId);
+                    this.options?.publishTelemetry?.({eventType:'download.telemetry',taskId,resourceKey,status:'running',bytes:total,speed,completedCount:count,totalCount:entries.length});
                 }
-                else if(entry.kind==='segment')response=new Response(unwrapHlsResource(await limitedBody(response,32*1024*1024,transferSignal,receive),32*1024*1024) as BodyInit);
-                let wholeRange: number | undefined;
-                if (response.status === 206 && (entry.kind === 'video' || entry.kind === 'audio')) {
-                    const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
-                    const total = range ? Number(range[2]) : 0;
-                    if (range && Number.isSafeInteger(total) && total > 0 && Number(range[1]) === total-1 &&
-                        (response.headers.get('content-encoding') ?? 'identity').toLowerCase() === 'identity') wholeRange = total;
-                }
-                if ((response.status !== 200 && wholeRange === undefined) || !response.body) {
-                    await response.body?.cancel();
-                    throw response.status === 401 ? permanent('LOGIN_REQUIRED') : retryable(`MEDIA_HTTP_${response.status}`);
-                }
-                const type = response.headers.get('content-type')?.split(';')[0]?.toLowerCase() ?? '';
-                if (!entry.data&&(type === 'text/html' || type === 'application/json' || entry.kind === 'image' && type && !type.startsWith('image/') && type !== 'application/octet-stream' && type !== 'binary/octet-stream')) {
-                    await response.body.cancel();
-                    throw permanent('MEDIA_CONTENT_TYPE');
-                }
-                const max = entry.kind === 'image' ? 20 * 1024 * 1024 : entry.kind === 'segment' ? 32 * 1024 * 1024 : this.options!.maxFileBytes ?? 512 * 1024 * 1024;
-                const expected = response.headers.get('content-length');
-                if ((wholeRange !== undefined && wholeRange > max) || expected !== null && (!/^\d+$/.test(expected) || Number(expected) > max)) {
-                    await response.body.cancel();
-                    throw permanent('MEDIA_TOO_LARGE');
-                }
-                if (entry.kind === 'image' && response.headers.get('x-hp-image-decoded') !== '1') {
-                    const encoded = await limitedBody(response, 20 * 1024 * 1024, transferSignal,receive);
-                    let decoded: ReturnType<typeof decodeImage>;
-                    try {
-                        decoded = decodeImage(encoded, host.manifest!.imageDecrypt);
-                    }
-                    catch (error) {
-                        throw classifySourceError(error);
-                    }
-                    response = new Response(decoded.bytes as BodyInit, { headers: { 'content-type': decoded.mime } });
-                }
-                if (!response.body)
-                    throw permanent('MEDIA_EMPTY');
-                const file = await open(part, 'w');
-                const reader = response.body.getReader();
-                const cancelRead = () => { void reader.cancel().catch(() => undefined); };
-                transferSignal.addEventListener('abort', cancelRead, { once: true });
-                try {
-                    while (true) {
-                        aborted(context.signal);
-                        aborted(transferSignal);
-                        const chunk = await reader.read();
-                        if (chunk.done)
-                            break;
-                        size += chunk.value.length;
-                        if(recording&&entry.kind!=='manifest'&&bytes+size>recording.maxBytes-Math.min(1024*1024,Math.floor(recording.maxBytes/2)))throw permanent('RECORDING_BUDGET');
-                        if (size > max||recording&&bytes+size>recording.maxBytes)
-                            throw permanent('MEDIA_TOO_LARGE');
-                        if(!entry.data&&!entry.key&&entry.kind!=='image'&&entry.kind!=='segment')receive(chunk.value.length);
-                        hash.update(chunk.value);
-                        await file.writeFile(chunk.value);
-                    }
-                    await file.sync();
-                }
-                finally {
-                    transferSignal.removeEventListener('abort', cancelRead);
-                    await reader.cancel().catch(() => undefined);
-                    await file.close();
-                }
-                aborted(transferSignal);
-                if (!size || (wholeRange !== undefined && size !== wholeRange) || entry.kind !== 'image' && expected !== null && Number(expected) !== size)
-                    throw retryable('MEDIA_TRUNCATED');
+                lastSample=at;lastReceived=received;
+            };
+            const progress=setInterval(()=>{try{sample();}catch(error){transferAbort.abort(error);}},1000);
+            progress.unref();
+            // 任务归属不逐块查库：progress 每秒核对一次，失效即中止传输；落盘和提交前仍各查一次。
+            const receiveFor=(index:number)=>(size:number)=>{aborted(transferSignal);received+=size;inflight.set(index,(inflight.get(index)??0)+size);currentReceived=[...inflight.values()].reduce((a,b)=>a+b,0);};
+            const reset = (index: number) => {
+                inflight.delete(index);
+                currentReceived = [...inflight.values()].reduce((a, b) => a + b, 0);
+            };
+            const transfer = async (index: number, reserved = 0) => {
+                const receive=receiveFor(index);
                 context.assertLease();
                 aborted(context.signal);
-                safePath(this.options!.downloadDir, path);
-                await rename(part, path);
-                const digest = hash.digest('hex');
-                const metaJson = JSON.stringify({kind:entry.kind,format:entry.format,transform:entry.transform,recording:entry.recording,blockIndex:entry.blockIndex,previewOnly:entry.previewOnly});
-                db.exec('BEGIN IMMEDIATE');
+                const entry = entries[index]!;
+                const fileKey = `${resourceKey}:file:${index}`;
+                const path = canonicalDownloadPath(this.options!.downloadDir, { task_id: taskId, resource_key: resourceKey }, { resource_key: fileKey }, entry.kind === 'manifest' || entry.kind === 'child-manifest' ? 'm3u8' : 'bin');
+                const prior = db.prepare(hasSha256Col ? 'SELECT path,bytes,status,sha256 FROM download_files WHERE resource_key=? AND task_id=?' : 'SELECT path,bytes,status FROM download_files WHERE resource_key=? AND task_id=?').get(fileKey, taskId) as Record<string, unknown> | undefined;
+                const expectedHash = typeof prior?.sha256 === 'string' && prior.sha256 ? prior.sha256 : legacyHashes[fileKey];
+                if (prior?.status === 'completed' && prior.path === path && existsSync(path) && statSync(path).size === Number(prior.bytes)&&typeof expectedHash==='string'&&fileDigest(path)===expectedHash&&(!entry.data||expectedHash===createHash('sha256').update(entry.data).digest('hex'))) {
+                    bytes += Number(prior.bytes);
+                    count++;
+                    return;
+                }
+                const part = safePath(this.options!.downloadDir, `${path}.${context.lease.leaseGeneration}.part`);
+                const headroom = recording && entry.kind !== 'manifest'
+                    ? Math.max(reserved, Math.min(1024 * 1024, Math.floor(recording.maxBytes / 2))) : 0;
                 try {
+                    const {size, digest} = await writeDownloadPart({
+                        entry, part, host, context, receive, transferSignal, maxFileBytes: this.options!.maxFileBytes,
+                        recordingRemaining: recording ? recording.maxBytes - bytes - headroom : undefined,
+                    });
                     context.assertLease();
-                    const now = new Date().toISOString();
-                    if (hasSha256Col) {
-                        db.prepare("INSERT INTO download_files(task_id,resource_key,path,status,bytes,created_at,updated_at,metadata_json,sha256) VALUES(?,?,?,'completed',?,?,?,?,?) ON CONFLICT(resource_key) DO UPDATE SET path=excluded.path,status='completed',bytes=excluded.bytes,updated_at=excluded.updated_at,metadata_json=excluded.metadata_json,sha256=excluded.sha256").run(taskId, fileKey, path, size, now, now, metaJson, digest);
-                    } else {
-                        db.prepare("INSERT INTO download_files(task_id,resource_key,path,status,bytes,created_at,updated_at,metadata_json) VALUES(?,?,?,'completed',?,?,?,?) ON CONFLICT(resource_key) DO UPDATE SET path=excluded.path,status='completed',bytes=excluded.bytes,updated_at=excluded.updated_at,metadata_json=excluded.metadata_json").run(taskId, fileKey, path, size, now, now, metaJson);
-                        legacyHashes[fileKey] = digest;
-                        db.prepare('INSERT INTO restore_checkpoints(task_id,checkpoint_json,updated_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET checkpoint_json=excluded.checkpoint_json,updated_at=excluded.updated_at').run(taskId, JSON.stringify({ hashes: legacyHashes, planFingerprint }), now);
-                    }
-                    db.prepare('UPDATE download_tasks SET completed_count=?,total_count=?,bytes=?,updated_at=?,version=version+1 WHERE task_id=?').run(count + 1, entries.length, bytes + size, now, taskId);
+                    aborted(context.signal);
+                    safePath(this.options!.downloadDir, path);
+                    await rename(part, path);
                     const nowMs = performance.now();
-                    if (count === 0 || count + 1 >= entries.length || nowMs - lastMilestoneEventAt >= 2500) {
-                        lastMilestoneEventAt = nowMs;
-                        recordEvent(db, 'download.statusChanged', 'download', taskId, { taskId, resourceKey, completedCount: count + 1, totalCount: entries.length, bytes: bytes + size });
-                    }
-                    db.exec('COMMIT');
+                    const publish = count === 0 || (!recording && count + 1 >= entries.length) ||
+                        entry.kind === 'manifest' || nowMs - lastMilestoneEventAt >= 2500;
+                    const duration = entry.kind === 'segment' && !entry.recording?.map ? entry.recording?.duration ?? 0 : 0;
+                commitDownloadFile({
+                        db, context, taskId, resourceKey, fileKey, path, entry, size, digest, hasSha256Col, legacyHashes,
+                        planFingerprint, completed: count + 1, bytes: bytes + size, total: entries.length, publish,
+                    recordedSeconds: recording ? recordedSeconds + duration : undefined,
+                    });
+                    if (recording) recordedSeconds += duration;
+                if (publish) lastMilestoneEventAt = nowMs;
+                    bytes += size;
+                    reset(index);
+                    count++;
+                    this.options?.publishTelemetry?.({
+                    eventType:'download.telemetry', taskId, resourceKey, status:'running', bytes,
+                    completedCount:count, totalCount:entries.length, recordedSeconds: recording ? recordedSeconds : undefined,
+                });
                 }
                 catch (error) {
-                    db.exec('ROLLBACK');
+                    await rm(part, { force: true });
                     throw error;
                 }
-                bytes += size;
-                inflight.delete(index);currentReceived=[...inflight.values()].reduce((a,b)=>a+b,0);
-                count++;
-                this.options?.publishTelemetry?.({eventType:'download.telemetry',taskId,resourceKey,status:'running',bytes,completedCount:count,totalCount:entries.length});
-            }
-            catch (error) {
-                await rm(part, { force: true });
-                throw error;
-            }
-        };
-        try{if(recording){
-            const recorded=db.prepare("SELECT * FROM download_files WHERE task_id=? ORDER BY id").all(taskId);
-            let elapsed=0;for(const file of recorded){const metadata=JSON.parse(String(file.metadata_json));if(!metadata.recording)throw permanent('INVALID_RECORDING_CHECKPOINT');canonicalDownloadPath(this.options!.downloadDir,{task_id:taskId,resource_key:resourceKey},{resource_key:String(file.resource_key),path:String(file.path)});const recordedHash=typeof file.sha256==='string'&&file.sha256?file.sha256:checkpoint?.hashes?.[String(file.resource_key)];if(metadata.kind!=='manifest'&&(file.status!=='completed'||!existsSync(String(file.path))||statSync(String(file.path)).size!==Number(file.bytes)||recordedHash!==fileDigest(String(file.path))))throw permanent('RECORDING_FILES_MISSING');entries.push({url:'',kind:String(metadata.kind),recording:metadata.recording});elapsed+=Number(metadata.recording.duration);if(file.status==='completed'){bytes+=Number(file.bytes);count++;}}
-            const volumeLimit=Math.floor(this.options.recordingVolumeSegments??20000);if(volumeLimit<1||volumeLimit>20000)throw permanent('INVALID_RECORDING_LIMIT');
-            const stopped=()=>Boolean(JSON.parse(String(db.prepare('SELECT recording_json FROM download_tasks WHERE task_id=?').get(taskId)?.recording_json??'{}')).stopRequested);
-            const writeVolume=async(volume:number)=>{
-                const parts=entries.map((entry,index)=>({entry,index})).filter(({entry})=>entry.kind==='segment'&&entry.recording?.volume===volume);const segments=parts.filter(({entry})=>!entry.recording?.map);if(!segments.length)return;
-                const lines=['#EXTM3U','#EXT-X-VERSION:'+(parts.some(({entry})=>entry.recording?.map)?6:3),'#EXT-X-TARGETDURATION:'+Math.ceil(Math.max(...segments.map(({entry})=>entry.recording!.duration))),'#EXT-X-MEDIA-SEQUENCE:0','#EXT-X-PLAYLIST-TYPE:VOD'];
-                for(const {entry,index}of parts){const name=String(index).padStart(6,'0')+'.bin';if(entry.recording?.discontinuity)lines.push('#EXT-X-DISCONTINUITY');if(entry.recording?.map)lines.push('#EXT-X-MAP:URI="'+name+'"');else lines.push('#EXTINF:'+entry.recording!.duration+',',name);}lines.push('#EXT-X-ENDLIST');
-                let index=entries.findIndex(entry=>entry.kind==='manifest'&&entry.recording?.volume===volume);const entry:DownloadEntry={url:'',kind:'manifest',format:'hls',recording:{sequence:0,duration:0,volume},data:Buffer.from(lines.join('\n'))};
-                if(index<0){index=entries.length;entries.push(entry);}else{const prior=db.prepare("SELECT bytes FROM download_files WHERE task_id=? AND resource_key=? AND status='completed'").get(taskId,resourceKey+':file:'+index);if(prior){bytes-=Number(prior.bytes);count--;}entries[index]=entry;}
-                await transfer(index);
             };
-            let volume=entries.reduce((max,entry)=>Math.max(max,entry.recording?.volume??0),0),volumeSegments=entries.filter(entry=>entry.kind==='segment'&&!entry.recording?.map&&entry.recording?.volume===volume).length;
-            let initialization=entries.filter(entry=>entry.kind==='segment'&&!entry.recording?.map).at(-1)?.recording?.initialization,codec=entries.filter(entry=>entry.kind==='segment'&&!entry.recording?.map).at(-1)?.recording?.codec;
-            let lastSequence:number|undefined,first=true,pendingBoundary=false,budgetReached=false,durationReached=false,lastAdvance=performance.now(),deadline=performance.now()+60000+Math.max(0,recording.durationSeconds-elapsed)*1000;
-            const resolveLiveStream = async () => {
-                const candidates=await host.invoke('videos',params,{signal:context.signal}) as Array<Record<string,unknown>>;
-                if(!Array.isArray(candidates))throw permanent('SOURCE_PROTOCOL_ERROR');
-                const supported=candidates.filter(value=>value?.format==='hls'),selected=supported.find(value=>value.preferred===true)??supported[0];
-                if(!selected||selected.audio!==undefined)throw permanent('UNSUPPORTED_LIVE_RECORDING_FORMAT');
-                return { url: runtimeText(selected.url,'url',16384), mediaContext: host.mediaContext?.(selected), hls: selected.hls as {manifest:string;keys:Record<string,string>}|undefined };
-            };
-            let liveStream = await resolveLiveStream();
-            while(elapsed<recording.durationSeconds&&performance.now()<deadline&&!stopped()&&!budgetReached&&!durationReached){
-                context.assertLease();aborted(context.signal);
-                let fresh: DownloadEntry[];
-                try {
-                    fresh = await hlsEntries(host, liveStream.url, context, undefined, liveStream.mediaContext, liveStream.hls, true);
-                } catch (err) {
-                    aborted(context.signal);
-                    liveStream = await resolveLiveStream();
-                    fresh = await hlsEntries(host, liveStream.url, context, undefined, liveStream.mediaContext, liveStream.hls, true);
+            try {
+                if (recording) {
+                    const recorded = db.prepare('SELECT * FROM download_files WHERE task_id=? ORDER BY id').all(taskId);
+                    for (const file of recorded) {
+                        context.assertLease();
+                        const metadata = JSON.parse(String(file.metadata_json));
+                        if (!metadata.recording || file.resource_key !== `${resourceKey}:file:${entries.length}`)
+                            throw permanent('INVALID_RECORDING_CHECKPOINT');
+                        const path = canonicalDownloadPath(this.options!.downloadDir, {task_id: taskId, resource_key: resourceKey},
+                            {resource_key: file.resource_key, path: file.path});
+                        if (metadata.kind !== 'manifest') {
+                            const digest = file.sha256 || legacyHashes[String(file.resource_key)];
+                            if (file.status !== 'completed' || !existsSync(path) ||
+                                statSync(path).size !== Number(file.bytes) || digest !== fileDigest(path))
+                                throw permanent('RECORDING_FILES_MISSING');
+                            if (!metadata.recording.map && Number.isFinite(metadata.recording.duration)) {
+                            recordedSeconds += metadata.recording.duration;
+                        }
+                        bytes += Number(file.bytes);
+                            count++;
+                        }
+                        // Manifests are verified or regenerated by recordLive, then counted by transfer.
+                        entries.push({url: '', kind: String(metadata.kind), recording: metadata.recording});
+                    }
+                    const query = db.prepare('SELECT recording_json FROM download_tasks WHERE task_id=?');
+                    await recordLive({
+                        host, context, params, recording, entries, transfer,
+                        volumeLimit: Math.floor(this.options.recordingVolumeSegments ?? 20000),
+                        stopped: () => Boolean(JSON.parse(String(query.get(taskId)?.recording_json ?? '{}')).stopRequested),
+                        savedBytes: () => bytes,
+                    });
+                } else {
+                    const parallel = Math.min(16, Math.max(1, Math.floor(this.options.pageConcurrency?.() ?? 1)));
+                    await transferPlan(entries, parallel, transferAbort, transferSignal, transfer, reset);
                 }
-                const segments=fresh.filter(entry=>entry.recording&&!entry.recording.map);if(!segments.length)throw permanent('SOURCE_PROTOCOL_ERROR');const latest=segments.at(-1)!.recording!.sequence;
-                const targetDurationMs = Math.max(1000, Math.min(6000, Math.round((segments.at(-1)!.recording!.duration || 2) * 500)));
-                const reset=lastSequence!==undefined&&latest<lastSequence;
-                if(lastSequence===undefined||reset){lastSequence=latest;lastAdvance=performance.now();if(reset)pendingBoundary=true;}
-                const selectedSegments=reset?[]:segments.filter(entry=>entry.recording!.sequence>lastSequence!);
-                for(const segment of selectedSegments){
-                    if(stopped()||elapsed>=recording.durationSeconds||performance.now()>=deadline)break;
-                    const info=segment.recording!,boundary=info.discontinuity||pendingBoundary||first&&recorded.length>0||info.sequence!==lastSequence!+1||initialization!==info.initialization||codec!==info.codec||volumeSegments>=volumeLimit;
-                    if(elapsed+info.duration>recording.durationSeconds){durationReached=true;break;}if(entries.length>=200000){budgetReached=true;break;}
-                    if(boundary&&volumeSegments){volume++;volumeSegments=0;}const discontinuity=Boolean(boundary&&entries.some(entry=>entry.kind==='segment'&&!entry.recording?.map));
-                    if(!volumeSegments&&info.initialization){const init=fresh.find(entry=>entry.recording?.map&&entry.recording.initialization===info.initialization);if(!init)throw permanent('SOURCE_PROTOCOL_ERROR');entries.push({...init,recording:{...init.recording!,volume}});await transfer(entries.length-1);}
-                    entries.push({...segment,recording:{...info,volume,discontinuity}});try{await transfer(entries.length-1);}catch(error){if(errorCode(error,'')!=='RECORDING_BUDGET'||!entries.slice(0,-1).some(entry=>entry.kind==='segment'&&!entry.recording?.map))throw error;entries.pop();budgetReached=true;break;}
-                    elapsed+=info.duration;lastSequence=info.sequence;initialization=info.initialization;codec=info.codec;volumeSegments++;lastAdvance=performance.now();pendingBoundary=false;if(first){deadline=performance.now()+Math.max(0,recording.durationSeconds-elapsed)*1000+1000;first=false;}await writeVolume(volume);
-                }
-                if(fresh.at(-1)?.data&&new TextDecoder().decode(fresh.at(-1)!.data).includes('#EXT-X-ENDLIST')||bytes>=recording.maxBytes)break;
-                if(performance.now()-lastAdvance>60000)throw retryable('LIVE_STALLED');await abortableDelay(Math.min(targetDurationMs,Math.max(20,deadline-performance.now())),context.signal);
+                return {status: 'completed', completedCount: count, totalCount: entries.length, bytes};
+            } finally {
+                clearInterval(progress);
+                resetTransferProgress(db, context.lease);
             }
-            if(!entries.some(entry=>entry.kind==='segment'&&!entry.recording?.map))throw permanent('RECORDING_EMPTY');
-            for(const value of new Set(entries.filter(entry=>entry.kind==='segment').map(entry=>entry.recording!.volume!)))await writeVolume(value);
-        }else{const parallel=Math.min(16,Math.max(1,Math.floor(this.options.pageConcurrency?.()??1)));let next=0;let firstFailure:unknown;const results=await Promise.allSettled(Array.from({length:Math.min(parallel,entries.length)},async()=>{while(next<entries.length){const index=next++;try{for(let attempt=0;;attempt++){try{await transfer(index);break;}catch(error){const code=errorCode(error,'UNKNOWN');if(attempt>=2||transferSignal.aborted||!entries[index]!.url||entries[index]!.attachment||!['NETWORK','ECONNRESET','ETIMEDOUT','EPIPE','TIMEOUT','MEDIA_TRUNCATED'].includes(code)||(error as {retryable?:boolean})?.retryable===false)throw error;inflight.delete(index);currentReceived=[...inflight.values()].reduce((a,b)=>a+b,0);await abortableDelay(250*(attempt+1),transferSignal);}}}catch(error){if(!transferAbort.signal.aborted)firstFailure=error;transferAbort.abort(error);throw error;}}}));const failure=results.find(result=>result.status==='rejected');if(failure?.status==='rejected')throw firstFailure??failure.reason;}
-        return { status: 'completed', completedCount: count, totalCount: entries.length, bytes };
-        }finally{clearInterval(progress);resetTransferProgress(db,context.lease);await releasePlan?.();}
-        }catch(error){await releasePlan?.();throw error;}
+        } finally {
+            await release?.();
+        }
     }
 }
 export class SourceHostSubscriptionAdapter implements SubscriptionAdapter {
@@ -815,16 +689,6 @@ export class SourceHostSubscriptionAdapter implements SubscriptionAdapter {
         return {items:result,complete:false,cursor,context,visited:[...visited]};
     }
 }
-function runtimeText(value: unknown, name: string, max = 512): string {
-    if (typeof value !== 'string' || value.length === 0 || value.length > max || /[\u0000-\u001f\u007f]/.test(value))
-        throw permanent(`INVALID_${name.toUpperCase()}`);
-    return value;
-}
-function aborted(signal?: AbortSignal) {
-    if (signal?.aborted)
-        throw signal.reason ?? permanent('CANCELLED');
-}
-async function abortableDelay(ms:number,signal?:AbortSignal){aborted(signal);await new Promise<void>((resolve,reject)=>{const timer=setTimeout(done,ms);function done(){signal?.removeEventListener('abort',cancel);resolve();}function cancel(){clearTimeout(timer);signal?.removeEventListener('abort',cancel);reject(signal?.reason??permanent('CANCELLED'));}signal?.addEventListener('abort',cancel,{once:true});});}
 function fileDigest(path: string) {
     const hash = createHash('sha256');
     const descriptor = openSync(path, 'r');
@@ -863,197 +727,6 @@ function safePath(root: string, candidate: string) {
     }
     return target;
 }
-async function limitedBody(response: Response, max: number, signal?: AbortSignal,onChunk?:(size:number)=>void) {
-    if (!response.ok || !response.body)
-        throw retryable('MEDIA_FETCH_FAILED');
-    const expected = response.headers.get('content-length');
-    if (expected !== null && (!/^\d+$/.test(expected) || Number(expected) > max)) {
-        await response.body.cancel();
-        throw permanent('MEDIA_TOO_LARGE');
-    }
-    const parts: Uint8Array[] = [];
-    let size = 0;
-    const reader = response.body.getReader();
-    const cancelRead = () => { void reader.cancel().catch(() => undefined); };
-    signal?.addEventListener('abort', cancelRead, { once: true });
-    try {
-        while (true) {
-            aborted(signal);
-            const item = await reader.read();
-            if (item.done)
-                break;
-            size += item.value.length;
-            if (size > max)
-                throw permanent('MEDIA_TOO_LARGE');
-            onChunk?.(item.value.length);
-            parts.push(item.value);
-        }
-    }
-    finally {
-        signal?.removeEventListener('abort', cancelRead);
-        await reader.cancel().catch(() => undefined);
-    }
-    if (!size)
-        throw permanent('MEDIA_EMPTY');
-    if (expected !== null && Number(expected) !== size)
-        throw retryable('MEDIA_TRUNCATED');
-    return Buffer.concat(parts);
-}
-async function hlsEntries(host: SourceHostInvoker, url: string, context: DownloadContext, quality?: number,mediaContext?:string,inline?:{manifest:string;keys:Record<string,string>},live=false,offset=0): Promise<DownloadEntry[]> {
-    if(inline&&(typeof inline.manifest!=='string'||Buffer.byteLength(inline.manifest)>2*1024*1024||!inline.keys||typeof inline.keys!=='object'||Object.keys(inline.keys).length>32||Object.values(inline.keys).some(value=>typeof value!=='string'||Buffer.from(value,'base64').length!==16)))throw permanent('SOURCE_PROTOCOL_ERROR');
-    const options = { signal: context.signal,mediaContext };
-    let response = inline?new Response(inline.manifest):await host.fetchResource!(url, options);
-    if (response.url) url = response.url;
-    let text = new TextDecoder().decode(unwrapHlsResource(await limitedBody(response, 2 * 1024 * 1024, context.signal),2*1024*1024));
-    let codec:string|undefined;
-    if (!text.startsWith('#EXTM3U'))
-        throw permanent('SOURCE_PROTOCOL_ERROR');
-    if (text.includes('#EXT-X-STREAM-INF:')) {
-        const lines = text.split(/\r?\n/).map(line => line.trim());
-        const audioTracks = new Map<string, string>();
-        for (const line of lines) {
-            if (!line.startsWith('#EXT-X-MEDIA:') || !/TYPE=AUDIO\b/.test(line)) continue;
-            const groupId = /GROUP-ID="([^"]+)"/.exec(line)?.[1];
-            const uri = /URI="([^"]+)"/.exec(line)?.[1];
-            if (groupId && uri && (!audioTracks.has(groupId) || /DEFAULT=YES\b/.test(line))) {
-                audioTracks.set(groupId, new URL(uri, url).href);
-            }
-        }
-        const choices: Array<{
-            url: string;
-            quality: number;
-            bandwidth: number;
-            codec?:string;
-            audioGroup?:string;
-            rawInf:string;
-        }> = [];
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i]!;
-            if (!line.startsWith('#EXT-X-STREAM-INF:'))
-                continue;
-            const next = lines[i + 1];
-            if (!next || next.startsWith('#'))
-                throw permanent('SOURCE_PROTOCOL_ERROR');
-            choices.push({ url: new URL(next, url).href, quality: Number(/RESOLUTION=\d+x(\d+)/.exec(line)?.[1] ?? 0), bandwidth: Number(/BANDWIDTH=(\d+)/.exec(line)?.[1] ?? 0),codec:/CODECS="([^"]+)"/.exec(line)?.[1],audioGroup:/AUDIO="([^"]+)"/.exec(line)?.[1],rawInf:line });
-        }
-        choices.sort((a, b) => b.quality - a.quality || b.bandwidth - a.bandwidth);
-        const selected = quality ? choices.find(item => item.quality <= quality) ?? choices[0] : choices[0];
-        if (!selected)
-            throw permanent('SOURCE_PROTOCOL_ERROR');
-        const separateAudioUrl = selected.audioGroup ? audioTracks.get(selected.audioGroup) : undefined;
-        if (separateAudioUrl) {
-            if (live) throw permanent('UNSUPPORTED_HLS_AUDIO_DOWNLOAD');
-            const videoEntries = await hlsEntries(host, selected.url, context, undefined, mediaContext, inline, false, offset);
-            const videoManifestIndex = offset + videoEntries.length - 1;
-            videoEntries[videoEntries.length - 1]!.kind = 'child-manifest';
-            const audioOffset = offset + videoEntries.length;
-            const audioEntries = await hlsEntries(host, separateAudioUrl, context, undefined, mediaContext, inline, false, audioOffset);
-            const audioManifestIndex = audioOffset + audioEntries.length - 1;
-            audioEntries[audioEntries.length - 1]!.kind = 'child-manifest';
-            const videoName = `${String(videoManifestIndex).padStart(6, '0')}.m3u8`;
-            const audioName = `${String(audioManifestIndex).padStart(6, '0')}.m3u8`;
-            const masterLines = [
-                '#EXTM3U',
-                '#EXT-X-VERSION:4',
-                `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="${audioName}"`,
-                selected.rawInf.replace(/AUDIO="[^"]+"/, 'AUDIO="audio"'),
-                videoName,
-            ];
-            return [...videoEntries, ...audioEntries, { url: '', kind: 'manifest', data: new TextEncoder().encode(masterLines.join('\n')) }];
-        }
-        url = selected.url;
-        codec=selected.codec===undefined?undefined:runtimeText(selected.codec,'codec',512);
-        response = await host.fetchResource!(url, options);
-        if (response.url) url = response.url;
-        text = new TextDecoder().decode(unwrapHlsResource(await limitedBody(response, 2 * 1024 * 1024, context.signal),2*1024*1024));
-    }
-    if (!text.startsWith('#EXTM3U') || !live&&!text.includes('#EXT-X-ENDLIST') || /#EXT-X-(?:STREAM-INF|MEDIA:|BYTERANGE|GAP|PART|PRELOAD-HINT)/.test(text))
-        throw permanent('UNSUPPORTED_HLS');
-    const entries: DownloadEntry[] = [];
-    const output: string[] = [];
-    let key: Uint8Array | undefined;
-    let iv: Uint8Array | undefined;
-    let sequence = 0;
-    let mapSeen = false;
-    let duration=0,discontinuity=false,initialization:string|undefined;
-    for (const raw of text.split(/\r?\n/)) {
-        context.assertLease();
-        aborted(context.signal);
-        const line = raw.trim();
-        if(line.startsWith('#EXTINF:')){duration=Number(line.slice(8).split(',')[0]);if(!Number.isFinite(duration)||duration<=0||duration>600)throw permanent('SOURCE_PROTOCOL_ERROR');}
-        if(line==='#EXT-X-DISCONTINUITY')discontinuity=true;
-        if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
-            sequence = Number(line.slice(line.indexOf(':') + 1));
-            if (!Number.isSafeInteger(sequence) || sequence < 0)
-                throw permanent('SOURCE_PROTOCOL_ERROR');
-        }
-        if (line.startsWith('#EXT-X-KEY:')) {
-            const method = /METHOD=([^,]+)/.exec(line)?.[1];
-            if (method === 'NONE') {
-                key = undefined;
-                iv = undefined;
-                continue;
-            }
-            if (method !== 'AES-128' || /KEYFORMAT=/.test(line) && !/KEYFORMAT="identity"/.test(line))
-                throw permanent('UNSUPPORTED_HLS');
-            const keyUrl = /URI="([^"]+)"/.exec(line)?.[1];
-            if (!keyUrl)
-                throw permanent('SOURCE_PROTOCOL_ERROR');
-            const keyAddress=new URL(keyUrl,url).href;
-            key = inline?.keys[keyAddress]?Buffer.from(inline.keys[keyAddress],'base64'):await limitedBody(await host.fetchResource!(keyAddress, options), 16, context.signal);
-            if (key.length !== 16)
-                throw permanent('HLS_KEY_INVALID');
-            const encoded = /IV=0x([a-fA-F0-9]+)/.exec(line)?.[1];
-            if (encoded && encoded.length > 32)
-                throw permanent('HLS_IV_INVALID');
-            iv = encoded ? Buffer.from(encoded.padStart(32, '0'), 'hex') : undefined;
-            continue;
-        }
-        const map = line.startsWith('#EXT-X-MAP:') ? /URI="([^"]+)"/.exec(line)?.[1] : undefined;
-        if (line.startsWith('#EXT-X-MAP:') && (!map || !live&&(mapSeen || entries.length) || /BYTERANGE=/.test(line)))
-            throw permanent('UNSUPPORTED_HLS');
-        if (map || line && !line.startsWith('#')) {
-            if (entries.length >= 20000)
-                throw permanent('HLS_LIMIT');
-            if (map)
-                mapSeen = true;
-            const sequenceIv = Buffer.alloc(16);
-            sequenceIv.writeBigUInt64BE(BigInt(sequence), 8);
-            if (map && key && !iv)
-                throw permanent('HLS_IV_INVALID');
-            const name = `${String(offset+entries.length).padStart(6, '0')}.bin`;
-            if(live&&!map&&!duration)throw permanent('SOURCE_PROTOCOL_ERROR');
-            if(map)initialization=createHash('sha256').update(JSON.stringify([new URL(map,url).href,key?Buffer.from(key).toString('hex'):null,iv?Buffer.from(iv).toString('hex'):null])).digest('hex');
-            entries.push({ url: new URL(map ?? line, url).href, kind: 'segment',mediaContext,...(live?{recording:{sequence,duration:map?0:duration,discontinuity,map:!!map,initialization,codec}}:{}), ...(key ? { key, iv: iv ?? sequenceIv } : {}) });
-            if(!map){duration=0;discontinuity=false;}
-            output.push(map ? `#EXT-X-MAP:URI="${name}"` : name);
-            if (!map)
-                sequence++;
-            continue;
-        }
-        if (line.startsWith('#EXT-X-') && /URI=/.test(line))
-            throw permanent('UNSUPPORTED_HLS');
-        if (!line.startsWith('#EXT-X-TOKEN'))
-            output.push(line);
-    }
-    if (!entries.length)
-        throw permanent('SOURCE_PROTOCOL_ERROR');
-    entries.push({ url: '', kind: 'manifest', data: new TextEncoder().encode(output.join('\n')) });
-    return entries;
-}
-function errorCode(error: unknown, fallback: string) {
-    return diagnosticCode(error && typeof error === 'object' && 'code' in error ? error.code : undefined, fallback);
-}
-function retryable(code: string) { return Object.assign(new Error(code), { retryable: true, code }); }
-function permanent(code: string) { return Object.assign(new Error(code), { retryable: false, code }); }
-export function classifySourceError(error: unknown) {
-    const code = errorCode(error, 'SOURCE_NETWORK_ERROR');
-    if (/AUTH|LOGIN|VERIFY|VERIFICATION|CHALLENGE|PERMISSION|UNAUTHORIZED|FORBIDDEN/i.test(code))
-        return permanent(code);
-    if (/PROTOCOL|INVALID|IDENTITY|SCHEMA|UNSUPPORTED|PARSE|BLOCKED|INCOMPATIBLE|CONFIG/i.test(code))
-        return permanent(code);
-    return retryable(code);
-}
 export class WorkerScheduler {
     private readonly db: DatabaseSync;
     private readonly options: WorkerSchedulerOptions;
@@ -1061,6 +734,7 @@ export class WorkerScheduler {
     private stopping = false;
     private running = false;
     private readonly active = new Map<string, {
+        source: string;
         controller: AbortController;
         promise: Promise<void>;
     }>();
@@ -1172,7 +846,16 @@ export class WorkerScheduler {
             }, this.intervalMs);
     }
     private async processTasks() {
-        for (const task of recoverPendingTasks(this.db)) {
+        const limits = this.options.downloadSettings?.();
+        const sites = Math.max(1, limits?.siteConcurrency ?? 1);
+        const perSite = Math.max(1, limits?.taskConcurrency ?? 1);
+        const capacity = limits ? sites * perSite : this.options.maxConcurrentTasks ?? 3;
+        const activeBySite = new Map<string, number>();
+        for (const { source } of this.active.values()) {
+            activeBySite.set(source, (activeBySite.get(source) ?? 0) + 1);
+        }
+        // Even a saturated worker must finish cancellations and recover interrupted recordings.
+        for (const task of recoverPendingTasks(this.db, this.active.size < capacity)) {
             if (this.stopping || this.active.has(task.task_id))
                 continue;
             if(task.status==='running'){
@@ -1194,9 +877,10 @@ export class WorkerScheduler {
             }
             if (!this.options.processTask && !this.options.downloadAdapter)
                 continue;
-            const limits=this.options.downloadSettings?.();if(limits){const activeSources=[...this.active.keys()].map(id=>String(this.db.prepare('SELECT source FROM download_tasks WHERE task_id=?').get(id)?.source));const source=String(this.db.prepare('SELECT source FROM download_tasks WHERE task_id=?').get(task.task_id)?.source);if(activeSources.filter(value=>value===source).length>=Math.max(1,limits.taskConcurrency)||!activeSources.includes(source)&&new Set(activeSources).size>=Math.max(1,limits.siteConcurrency))continue;}
-            if (this.active.size >= (limits?Math.max(1,limits.siteConcurrency)*Math.max(1,limits.taskConcurrency):this.options.maxConcurrentTasks ?? 3))
-                break;
+            if (this.active.size >= capacity) continue;
+            const source = task.source;
+            const count = activeBySite.get(source) ?? 0;
+            if (limits && (count >= perSite || (count === 0 && activeBySite.size >= sites))) continue;
             let lease: TaskLease;
             try {
                 lease = acquireLease(this.db, task.task_id, this.owner, this.leaseTtlMs);
@@ -1210,7 +894,8 @@ export class WorkerScheduler {
             }
             const controller = new AbortController();
             const promise = this.runTask(task, lease, controller).catch(error => this.options.onError?.(error)).finally(() => this.active.delete(task.task_id));
-            this.active.set(task.task_id, { controller, promise });
+            this.active.set(task.task_id, { controller, promise, source });
+            activeBySite.set(source, count + 1);
         }
     }
     private async processOutbox() {

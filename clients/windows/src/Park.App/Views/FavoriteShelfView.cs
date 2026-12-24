@@ -77,40 +77,11 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
             {
                 long? id = requestedCategory is null ? null :
                     (await library.GetCategoriesAsync(pending.Token)).Single(group => group.Name == requestedCategory).Id;
-                var manifests = new JsonObject();
-                foreach (var site in host.Sources.AllSources.Where(site => site.Enabled))
-                    manifests[site.Key] = site.Manifest.RawManifest.DeepClone();
                 status.Text = L.Tr("正在检查书库更新");
-                using var batch = await library.BeginFavoriteCheckAsync(id, manifests.ToJsonString(), pending.Token);
-                if (batch is null)
-                {
-                    await Refresh();
-                    return;
-                }
-                var books = JsonNode.Parse(batch.Targets())!.AsArray();
-                int updated = 0, chapters = 0, failures = 0;
                 Task<bool> Review(SiteVerification url, CancellationToken ct) => SiteReview.ShowAsync(reviewHost, window, url, ct);
-                for (int i = 0; i < books.Count; i++)
-                {
-                    pending.Token.ThrowIfCancellationRequested();
-                    var row = books[i]!;
-                    string source = row["source"]!.GetValue<string>(), work = row["id"]!.GetValue<string>();
-                    try
-                    {
-                        var preview = WorkItem.FromJson(source, row["item"]!.AsObject());
-                        var detail = await host.Sources.FetchDetailAsync(source, work, preview, pending.Token, Review);
-                        var result = await library.ApplyFavoriteDetailAsync(batch, i, detail, pending.Token);
-                        var fresh = result["chapters"]!.AsArray();
-                        if (fresh.Count == 0) continue;
-                        updated++;
-                        chapters += fresh.Count;
-                        if ((bool?)result["autoDownload"] == true)
-                            await host.Downloads.AdoptFavoriteChaptersAsync(detail.Item, fresh.Select(ch => ch!["id"]!.GetValue<string>()).ToArray(),host.Sources.GetSource(source)?.Manifest.Type);
-                    }
-                    catch (OperationCanceledException) { throw; }
-                    catch { failures++; }
-                }
-                if (requestedCategory is null) Settings.MarkLibraryChecked();
+                var result = await host.LibraryUpdates.CheckAsync(id, Review, pending.Token);
+                if (result == null) { status.Text = L.Tr("正在检查书库更新"); return; }
+                var (updated, chapters, failures) = result.Value;
                 if (category != requestedCategory || history || pending.IsCancellationRequested) return;
                 await Refresh();
                 if (category != requestedCategory || history || pending.IsCancellationRequested) return;
@@ -151,6 +122,8 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                     selecting = false;
                     _ = Refresh();
                 }));
+            tabs.Children.Insert(1, ParkKit.TonalButton(L.Tr("更新"), onClick: () =>
+                FavoriteUpdatesView.Open(window, category)));
             try
             {
                 if (history)

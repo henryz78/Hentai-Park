@@ -5,7 +5,7 @@ import {hasHttpProxy,pinnedProxyAgent} from './proxy.js';
 import dns from 'node:dns/promises';
 import {createHash,randomBytes} from 'node:crypto';
 import type {Duplex} from 'node:stream';
-import {isPrivateAddress,HostError,type NetworkRequest,type NetworkResponse} from './index.js';
+import {isPrivateAddress,HostError,type NetworkRequest,type NetworkResponse} from './network-primitives.js';
 import type {PluginManifest} from '@hentai-park/source-contract';
 export interface ChatEvent {type:'open'|'message'|'tick'|'close';data?:string;event?:string;}
 export interface ChatConnection {send(text:string,binary?:boolean):void;close():void;}

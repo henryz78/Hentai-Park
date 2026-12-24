@@ -1,10 +1,12 @@
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+mod ownership;
 mod queue;
+pub use ownership::owned_directory;
 pub use queue::{
     change_queue_batch, change_status, finish_chapter, plan, record_failure, record_progress,
     video_pending, with_chapter, ActiveDownloads, DownloadPlan, DownloadSlot,
@@ -23,6 +25,42 @@ type Result<T> = std::result::Result<T, Error>;
 
 fn hash(id: &str) -> String {
     format!("{:x}", Sha256::digest(id.as_bytes()))
+}
+
+fn completed_ids(task: &Value) -> HashSet<&str> {
+    task["completed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+// Count chapter identities, not the length or order of a legacy completed list.
+// Only the terminal transition overrides an explicit pause or a failure.
+fn reconcile(task: &mut Value) -> Result<bool> {
+    let chapters = task["chapters"].as_array().ok_or(Error::Invalid)?;
+    let completed = completed_ids(task);
+    let total = chapters.len();
+    let done = chapters
+        .iter()
+        .filter(|chapter| {
+            chapter["id"]
+                .as_str()
+                .is_some_and(|id| completed.contains(id))
+        })
+        .count();
+    task["total"] = total.into();
+    task["done"] = done.into();
+    let finished = done != 0 && done == total;
+    if finished {
+        task["status"] = 3.into();
+        task["error"] = Value::Null;
+        task.as_object_mut()
+            .ok_or(Error::Invalid)?
+            .remove("transfer");
+    }
+    Ok(finished)
 }
 
 /// 调用方持有写事务。重复添加同一章不会清除完成记录或移动原文件。
@@ -76,7 +114,7 @@ pub fn enqueue_chapters(
                 default_root.join(hash(source)).join(hash(work)),
                 serde_json::json!({
                     "item": record, "media": media, "chapters": [], "completed": [], "status": 0,
-                    "done": 0, "total": 0, "bytes": 0
+                    "done": 0, "total": 0, "bytes": 0, "chapterBytes": {}
                 }),
             )
         }
@@ -117,7 +155,7 @@ pub fn enqueue_chapters(
     if data["status"] != 1 {
         data["status"] = 0.into();
     }
-    data["total"] = total.into();
+    reconcile(&mut data)?;
     data["error"] = Value::Null;
     db.execute(
         "INSERT INTO download_tasks(uid,source,json,dir,created_at) VALUES(?,?,?,?,?)
@@ -133,51 +171,27 @@ pub fn enqueue_chapters(
     Ok(())
 }
 
-/// 基线在每条任务记录内保存所选卷。只在能够确认卷、站点和作品归属后操作文件。
-pub fn owned_directory(db: &Connection, source: &str, work: &str, dir: &Path) -> Result<PathBuf> {
-    let base = dir.parent().and_then(Path::parent).ok_or(Error::Invalid)?;
-    let source_dir = hash(source);
-    let work_dir = hash(work);
-    if !dir.is_absolute()
-        || dir.components().any(|c| c == Component::ParentDir)
-        || base.join(&source_dir).join(&work_dir) != dir
-    {
-        return Err(Error::Invalid);
-    }
-    let base = base.canonicalize().map_err(|_| Error::Unavailable)?;
-    if !base.is_dir() {
-        return Err(Error::Unavailable);
-    }
-    let real = base.join(source_dir).join(work_dir);
-    let mut other = db.prepare("SELECT dir FROM download_tasks WHERE uid != ?1")?;
-    for path in other.query_map([format!("{source}:{work}")], |r| r.get::<_, String>(0))? {
-        let path = PathBuf::from(path?);
-        if dir.starts_with(&path) || path.starts_with(dir) {
-            return Err(Error::Invalid);
-        }
-        if let Ok(path) = path.canonicalize() {
-            if real.starts_with(&path) || path.starts_with(&real) {
-                return Err(Error::Invalid);
-            }
-        }
-    }
-    for path in [real.parent().ok_or(Error::Invalid)?, &real] {
-        match fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_dir() && path.canonicalize().ok().as_deref() == Some(path) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Ok(_) => return Err(Error::Invalid),
-            Err(_) => return Err(Error::Unavailable),
-        }
-    }
-    Ok(real)
+fn task(db: &Connection, uid: &str, source: &str, work: &str) -> Result<(PathBuf, Value)> {
+    task_version(db, uid, source, work).map(|(dir, task, _)| (dir, task))
 }
 
-fn task(db: &Connection, uid: &str, source: &str, work: &str) -> Result<(PathBuf, Value)> {
-    let (dir, raw) = db
+fn task_version(
+    db: &Connection,
+    uid: &str,
+    source: &str,
+    work: &str,
+) -> Result<(PathBuf, Value, i64)> {
+    let (dir, raw, created_at) = db
         .query_row(
-            "SELECT dir,json FROM download_tasks WHERE uid=? AND source=?",
+            "SELECT dir,json,created_at FROM download_tasks WHERE uid=? AND source=?",
             params![uid, source],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
         )
         .optional()?
         .ok_or(Error::Unavailable)?;
@@ -187,7 +201,7 @@ fn task(db: &Connection, uid: &str, source: &str, work: &str) -> Result<(PathBuf
     {
         return Err(Error::Invalid);
     }
-    Ok((dir.into(), value))
+    Ok((dir.into(), value, created_at))
 }
 
 /// 只替换仍有该未完分集的现有任务。确认期间删除、完成或进入删除流程时保留原状。
@@ -440,13 +454,32 @@ fn delete_selected(
                 .ok_or(Error::Invalid)?
                 .remove("transfer");
         }
-        data["total"] = Value::from(data["chapters"].as_array().map_or(0, Vec::len));
-        data["done"] = Value::from(data["completed"].as_array().map_or(0, Vec::len));
-        for name in ["videoFiles", "bundleNodes"] {
+        for name in ["videoFiles", "bundleNodes", "chapterBytes"] {
             if let Some(map) = data[name].as_object_mut() {
                 map.retain(|id, _| !scope.contains(id));
             }
         }
+        // Old versions only stored a single cumulative counter. Never apply a
+        // stale aggregate to a smaller set. The host can measure missing sizes
+        // from the surviving manifests after releasing the database lock.
+        let mut known = 0u64;
+        let mut missing = false;
+        for id in completed_ids(&data) {
+            if let Some(n) = data["chapterBytes"][id].as_u64() {
+                known = known.saturating_add(n);
+            } else {
+                missing = true;
+            }
+        }
+        data["bytes"] = known.into();
+        if missing {
+            data["recountBytes"] = true.into();
+        } else {
+            data.as_object_mut()
+                .ok_or(Error::Invalid)?
+                .remove("recountBytes");
+        }
+        reconcile(&mut data)?;
         data.as_object_mut()
             .ok_or(Error::Invalid)?
             .remove("deletingChapters");

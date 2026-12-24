@@ -76,7 +76,6 @@ fn build_css(dark: bool) -> String {
         danger_soft,
         toast_bg,
         toast_fg,
-        skeleton_bg,
         shadow,
     ) = if dark {
         (
@@ -97,7 +96,6 @@ fn build_css(dark: bool) -> String {
             "rgba(229, 107, 111, 0.18)",
             "#2B2926",
             "#F5F2EC",
-            "#2A2825",
             "rgba(0, 0, 0, 0.45)",
         )
     } else {
@@ -110,8 +108,8 @@ fn build_css(dark: bool) -> String {
             "#1F1E1C",
             "#625E57",
             "#E0DCD4",
-            "#C96442",
-            "#B85434",
+            "#B54F31",
+            "#A3462B",
             "#FFFFFF",
             "rgba(201, 100, 66, 0.14)",
             "#A34829",
@@ -119,7 +117,6 @@ fn build_css(dark: bool) -> String {
             "rgba(198, 61, 61, 0.12)",
             "#242220",
             "#FAF8F5",
-            "#E6E2DA",
             "rgba(31, 30, 28, 0.16)",
         )
     };
@@ -177,6 +174,7 @@ button {{
 }}
 
 button.suggested-action {{
+    background-image: none;
     background-color: {accent};
     color: {accent_fg};
     border: 1px solid {accent};
@@ -410,24 +408,6 @@ button.park-card:hover {{
     border-color: {accent};
 }}
 
-.park-skeleton {{
-    background-color: {skeleton_bg};
-    border: 1px solid {outline};
-    border-radius: 12px;
-    padding: 8px;
-}}
-
-.park-skeleton-thumb {{
-    background-color: {highest};
-    border-radius: 8px;
-}}
-
-.park-skeleton-line {{
-    background-color: {highest};
-    border-radius: 4px;
-    min-height: 12px;
-}}
-
 .park-toast {{
     background-color: {toast_bg};
     color: {toast_fg};
@@ -442,11 +422,16 @@ button.park-card:hover {{
 }}
 
 .park-toast button {{
+    background-image: none;
     background-color: {accent};
     color: {accent_fg};
     border-radius: 8px;
     padding: 3px 10px;
     font-weight: 600;
+}}
+
+.park-toast button label {{
+    color: {accent_fg};
 }}
 
 .park-lock-overlay {{
@@ -574,7 +559,33 @@ separator {{
     background-color: {outline};
 }}
 
+gridview.park-library {{
+    background: transparent;
+    color: {on_surface};
+}}
+
+.park-ranking-row {{
+    padding: 12px 4px;
+}}
+
+.park-ranking-rank {{
+    color: {on_surface};
+    font-size: 16px;
+    font-weight: 600;
+}}
+
+.park-ranking-title {{
+    color: {on_surface};
+    font-size: 14px;
+    font-weight: 600;
+}}
+
+.park-ranking-actions {{
+    margin-top: 2px;
+}}
+
 .dim-label {{
+    opacity: 1;
     color: {on_variant};
 }}
 "#

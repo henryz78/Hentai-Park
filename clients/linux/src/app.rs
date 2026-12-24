@@ -13,6 +13,29 @@ use std::{
     sync::Arc,
 };
 
+const FILTER_KEYS: [&str; 5] = [
+    "blockedWorks",
+    "blockedAuthors",
+    "blockedTags",
+    "blockedTagAliases",
+    "blockPresets",
+];
+
+fn build_filter(
+    settings: &Value,
+) -> Result<(Arc<ContentFilter>, Rc<str>), park_ffi::PreferenceError> {
+    let inputs: serde_json::Map<_, _> = FILTER_KEYS
+        .iter()
+        .filter_map(|&k| settings.get(k).map(|v| (k.to_owned(), v.clone())))
+        .collect();
+    let raw = Value::Object(inputs).to_string();
+    let revision = Sha256::new()
+        .chain_update(park_ffi::block_vocabulary())
+        .chain_update(&raw)
+        .finalize();
+    Ok((ContentFilter::new(raw)?, format!("{revision:x}").into()))
+}
+
 fn lock_pin_path() -> std::path::PathBuf {
     glib::user_config_dir()
         .join("hentai-park")
@@ -89,6 +112,7 @@ pub struct App {
     pub data: PathBuf,
     pub cache: PathBuf,
     filter: RefCell<Arc<ContentFilter>>,
+    filter_revision: RefCell<Rc<str>>,
     preferences: RefCell<Value>,
     pub exclusions: Rc<RefCell<Vec<Value>>>,
     pub geometry: Value,
@@ -150,6 +174,9 @@ impl App {
     pub fn filter(&self) -> Arc<ContentFilter> {
         self.filter.borrow().clone()
     }
+    pub fn filter_revision(&self) -> Rc<str> {
+        self.filter_revision.borrow().clone()
+    }
     pub fn set_pref_in_memory(&self, key: &str, value: Value) {
         let mut prefs = self.preferences.borrow_mut();
         if !prefs.is_object() {
@@ -158,18 +185,22 @@ impl App {
         prefs[key] = value;
     }
     pub fn apply_preferences(&self, updates: Vec<(String, Value)>) {
-        let raw = {
+        {
             let mut prefs = self.preferences.borrow_mut();
             if !prefs.is_object() {
                 *prefs = serde_json::json!({});
             }
+            let mut dirty = false;
             for (k, v) in updates {
+                dirty |= FILTER_KEYS.contains(&k.as_str()) && prefs[&k] != v;
                 prefs[k] = v;
             }
-            prefs.to_string()
-        };
-        if let Ok(next) = ContentFilter::new(raw) {
-            *self.filter.borrow_mut() = next;
+            if dirty {
+                if let Ok((next, revision)) = build_filter(&prefs) {
+                    *self.filter.borrow_mut() = next;
+                    *self.filter_revision.borrow_mut() = revision;
+                }
+            }
         }
         self.service
             .set_site_dns_fallback(self.pref_bool("siteDnsFallback"));
@@ -323,7 +354,7 @@ async fn initialize() -> Result<App, &'static str> {
     .map_err(|_| COMPONENTS)?
     .map_err(|_: ()| COMPONENTS)?;
     service.set_site_dns_fallback(preferences["siteDnsFallback"] == true);
-    let filter = ContentFilter::new(preferences.to_string()).map_err(|_| DATA)?;
+    let (filter, filter_revision) = build_filter(&preferences).map_err(|_| DATA)?;
     let copy = catalog(&preferences);
     let exclusions = Rc::new(RefCell::new(
         preferences["aggregateExcluded"]
@@ -338,6 +369,7 @@ async fn initialize() -> Result<App, &'static str> {
         data,
         cache,
         filter: RefCell::new(filter),
+        filter_revision: RefCell::new(filter_revision),
         preferences: RefCell::new(preferences),
         exclusions,
         geometry,

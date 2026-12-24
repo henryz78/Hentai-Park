@@ -37,6 +37,9 @@ internal sealed class GameDownloadRows : StackPanel
         heading.Visibility = Visibility.Collapsed;
         Children.Add(heading);
         Children.Add(rows);
+        feedback.Visibility = Visibility.Collapsed;
+        feedback.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+            feedback.Visibility = string.IsNullOrEmpty(feedback.Text) ? Visibility.Collapsed : Visibility.Visible);
         Children.Add(feedback);
         Loaded+=(_,_)=>{ AppHost.Instance.Downloads.GamesChanged+=Changed; Refresh(); };
         Unloaded+=(_,_)=>{ AppHost.Instance.Downloads.GamesChanged-=Changed;timer.Stop();revision++; };

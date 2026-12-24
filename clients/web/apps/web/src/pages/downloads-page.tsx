@@ -1,9 +1,9 @@
 import { FolderBooks } from '../folder-books.js';
 import { uuid } from '../uuid.js';
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useContext, useEffect, useState, type CSSProperties } from 'react';
 import { AdaptiveSheet, StatusMessage, confirmAction } from '@hentai-park/design-system';
-import { allPages, api, ApiError, request, requestErrorMessage, type DownloadTask } from '../api.js';
-import { navigateClick } from '../app/app-context.js';
+import { allPages, api, request, requestErrorMessage, type DownloadTask } from '../api.js';
+import { navigateClick, SourceCatalog } from '../app/app-context.js';
 import { mediaLabels } from '../browse-ui.js';
 import { DownloadExtras, ImportComic } from '../data-controls.js';
 import { CoverImage } from '../cover-image.js';
@@ -13,45 +13,53 @@ import { usePreferences } from '../preferences.js';
 import { useDownloadTelemetry } from '../native.js';
 import { PageHeader, StateView, errorMessage, useAsync, useServerVersion } from '../page-ui.js';
 import { GameDownloadList } from './game-download-list.js';
-import { RecordingControls, StopRecording } from '../recording-controls.js';
+import { ShelfTools } from '../shared/shelf-tools.js';
+import { StopRecording } from '../recording-controls.js';
+
+type PdfPlan = { pages: number; maxPages: number; maxVolumeBytes: number; defaultPages: number; needsSplit: boolean };
 
 function PdfExportOptions({ href, close }: { href: string; close: () => void }) {
   const [revision, refresh] = useState(0);
-  const snapshot = useAsync(() => api.settings(), [revision]);
   const [draft, setDraft] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState('');
-  const stored = Number(snapshot.data?.settings.pdfPagesPerFile ?? 300);
-  const value = draft ?? (snapshot.data ? String(stored) : '');
-  const submit = async () => {
-    if (busy || !snapshot.data || !/^\d{1,4}$/.test(value) || Number(value) > 5000) return;
-    setBusy(true);
-    setFailure('');
-    try {
-      if (Number(value) !== stored) await api.updateSettings({ pdfPagesPerFile: Number(value) }, snapshot.data.version);
-      const url = new URL(href);
-      url.searchParams.set('pagesPerFile', String(Number(value)));
-      window.location.assign(url.href);
-      close();
-    } catch (reason) {
-      setFailure(errorMessage(reason));
-      if (reason instanceof ApiError && reason.status === 409) refresh(current => current + 1);
-    } finally {
-      setBusy(false);
-    }
+  const url = new URL(href, window.location.origin);
+  const previous = url.searchParams.get('pagesPerFile');
+  const snapshot = useAsync((signal) => {
+    const endpoint = url.pathname.slice(url.pathname.indexOf('/api/v1/'));
+    return request<PdfPlan>(endpoint + '?format=pdf&preview=1', { signal });
+  }, [href, revision]);
+  const plan = snapshot.data;
+  const value = draft ?? (plan ? previous ?? String(plan.defaultPages) : '');
+  const needsSplit = plan?.needsSplit && Number(value) === 0;
+  const valid = plan && /^\d{1,4}$/.test(value) && !needsSplit && Number(value) <= plan.maxPages;
+  const submit = () => {
+    if (!valid) return;
+    // A per-export choice must not change the user's global default, including
+    // when the browser later redirects here because a file went missing.
+    url.searchParams.set('pagesPerFile', String(Number(value)));
+    window.location.assign(url.href);
+    close();
   };
+  const whole = url.pathname.includes('/api/v1/works/');
   return (
-    <AdaptiveSheet open title={t('整部PDF')} onClose={() => { if (!busy) close(); }}>
-      <form onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <AdaptiveSheet open title={whole ? t('整部PDF') : t('导出PDF')} onClose={close}>
+      <form onSubmit={event => { event.preventDefault(); submit(); }}>
         <label>{t('每个 PDF 页数（0 为不分卷）')}
-          <input required type="number" min={0} max={5000} step={1} value={value}
-            disabled={busy || snapshot.loading || !snapshot.data}
-            onChange={event => setDraft(event.currentTarget.value)} />
+          <input required type="number" min={plan?.needsSplit ? 1 : 0} max={plan?.maxPages} step={1} value={value}
+            disabled={!plan} onChange={event => setDraft(event.currentTarget.value)} />
         </label>
-        {failure || snapshot.error ? <p role="alert">{failure || errorMessage(snapshot.error)}</p> : null}
+        {plan && <p>{t('已下载 {count} 页。每卷最多 {limit} 页，原图合计不超过 {size} MiB。', {
+          count: plan.pages, limit: plan.maxPages, size: plan.maxVolumeBytes / 1048576,
+        })}</p>}
+        {plan && !valid && <p role="alert">
+          {(needsSplit || Number(value) > plan.maxPages) && t('超过单卷上限，请分卷导出。')}{' '}
+          <button type="button" className="chip" onClick={() => setDraft(String(plan.maxPages))}>
+            {t('每卷 {count} 页', { count: plan.maxPages })}
+          </button>
+        </p>}
+        {snapshot.error ? <p role="alert">{errorMessage(snapshot.error)}</p> : null}
         <div className="action-row">
-          <button className="primary-link" type="submit" disabled={busy || snapshot.loading || !snapshot.data}>{t('导出PDF')}</button>
-          <button className="chip" type="button" disabled={busy} onClick={close}>{t('取消')}</button>
+          <button className="primary-link" type="submit" disabled={!valid}>{t('导出PDF')}</button>
+          <button className="chip" type="button" onClick={close}>{t('取消')}</button>
           {snapshot.error ? <button className="chip" type="button" onClick={() => refresh(current => current + 1)}>{t('重试')}</button> : null}
         </div>
       </form>
@@ -88,6 +96,19 @@ function DownloadLineOptions({ task, close, saved }: { task: DownloadTask; close
   </AdaptiveSheet>;
 }
 
+function elapsed(seconds: number) {
+  const whole = Math.floor(seconds);
+  return Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
+}
+
+function recordingProgress(task: DownloadTask) {
+  const recording = task.recording;
+  if (!recording || recording.recordedSeconds === undefined) return null;
+  return t('已录 {value0} · 上限 {value1}', {
+    value0: elapsed(recording.recordedSeconds), value1: elapsed(recording.durationSeconds),
+  });
+}
+
 const sizeFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 
 export function DownloadsPage({ navigate, active }: { navigate: (url: string) => void; active:boolean }) {
@@ -112,7 +133,7 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
     if (state.data) setPrevious(state.data);
   }, [state.data]);
   const items = (state.data ?? previous).map((task) => {
-    const live = telemetry[task.taskId];
+    const live = task.status === 'running' ? telemetry[task.taskId] : undefined;
     return live
       ? {
           ...task,
@@ -120,11 +141,14 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
           completedCount: live.completedCount ?? task.completedCount,
           totalCount: live.totalCount ?? task.totalCount,
           speed: live.speed !== undefined ? live.speed : task.speed,
+          recording: task.recording && live.recordedSeconds !== undefined
+            ? {...task.recording, recordedSeconds: Math.max(task.recording.recordedSeconds ?? 0, live.recordedSeconds)}
+            : task.recording,
         }
       : task;
   });
 
-  const sourceState = useAsync(() => allPages(api.sources), [version], undefined, { cacheKey: 'source-catalog' });
+  const sourceState = useContext(SourceCatalog);
   const sourceLabel = (id: string) => String(sourceState.data?.find((item) => item.source === id)?.manifest?.name ?? id);
 
   const params = new URLSearchParams(window.location.search);
@@ -132,8 +156,8 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
   const kind = params.get('kind') ?? '';
   const status = params.get('status') ?? '';
   const source = params.get('source') ?? '';
-  function exportUrl(site: string, work: string, format: 'pdf' | 'cbz', split?: string | null) {
-    const url = new URL(api.workExportUrl(site, work, format), window.location.origin);
+  function exportUrl(site: string, work: string, format: 'pdf' | 'cbz', split?: string | null, task?: string | null) {
+    const url = new URL(task ? api.downloadExportUrl(task, format) : api.workExportUrl(site, work, format), window.location.origin);
     for (const key of ['status', 'kind', 'q', 'source']) {
       const value = params.get(key);
       if (value) url.searchParams.set(key, value);
@@ -143,9 +167,10 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
   }
   const exportSource = params.get('exportSource');
   const exportWork = params.get('exportWork');
+  const exportTask = params.get('exportTask');
   const exportFormat = params.get('exportFormat');
   const exportRetry = exportSource && exportWork && (exportFormat === 'pdf' || exportFormat === 'cbz')
-    ? exportUrl(exportSource, exportWork, exportFormat, params.get('pagesPerFile')) : undefined;
+    ? exportUrl(exportSource, exportWork, exportFormat, params.get('pagesPerFile'), exportTask) : undefined;
   useEffect(() => setSelectedTasks([]), [query, kind, status, source]);
 
   const filter = (name: string, value: string) => {
@@ -272,13 +297,19 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
     }
   };
 
-  void RecordingControls;
+  const statusLabel = (task: DownloadTask) => {
+    if (task.recording && (task.status === 'running' || task.status === 'queued')) {
+      if (task.recording.stopRequested) return t('正在保存已录内容');
+      if (task.status === 'running') return t('录制中');
+    }
+    return statusNames[task.status] ?? task.status;
+  };
 
   return (
     <>
       {pdfExport ? <PdfExportOptions href={pdfExport} close={() => setPdfExport(undefined)} /> : null}
       {lineTask && <DownloadLineOptions task={lineTask} close={() => setLineTask(undefined)} saved={() => {setLineTask(undefined);retry();}} />}
-      <PageHeader title={t('下载')} description={t('按作品聚合管理离线任务，支持边下边读与服务端无损导出。')}>
+      <PageHeader title={t('下载')} description={items.length ? undefined : t('按作品聚合管理离线任务，支持边下边读与服务端无损导出。')}>
         {state.loading || state.error ? (
           <span className="muted" aria-label={t('下载列表同步状态')}>
             {state.error ? t('更新失败') : t('正在同步')}
@@ -286,19 +317,68 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
         ) : null}
       </PageHeader>
       <GameDownloadList active={active} onEmpty={setGamesEmpty} />
-      <details className="browse-tools">
-        <summary>{t('导入本地漫画')}</summary>
-        <ImportComic />
-        <FolderBooks />
-      </details>
-
+      <ShelfTools title={t('搜索')} value={query} onChange={value => filter('q', value)}
+        total={visible.length} lookup={items.length > 0} filtered={Boolean(kind || status || source)}>
+        <details className="browse-tools">
+          <summary>{t('导入本地漫画')}</summary>
+          <ImportComic />
+          <FolderBooks />
+        </details>
+        {items.length > 0 && (
+          <div className="filter-row">
+            <label>
+              {t('下载视图')}
+              <select value={grid ? 'grid' : 'list'} disabled={!prefs.ready}
+                onChange={event => void prefs.save({downloadDisplay:event.target.value})}>
+                <option value="list">{t('列表')}</option>
+                <option value="grid">{t('网格')}</option>
+              </select>
+            </label>
+            <label>
+              {t('媒体类型')}
+              <select aria-label={t('媒体类型')} value={kind} onChange={(event) => filter('kind', event.target.value)}>
+                <option value="">{t('全部')}</option>
+                {Object.entries(mediaLabels).map(([value, label]) => (
+                  <option key={value} value={value}>
+                      {t(label)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {t('状态')}
+              <select aria-label={t('状态')} value={status} onChange={(event) => filter('status', event.target.value)}>
+                <option value="">{t('全部')}</option>
+                {Object.entries(statusNames).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {t('站点')}
+              <select aria-label={t('站点')} value={source} onChange={(event) => filter('source', event.target.value)}>
+                <option value="">{t('全部')}</option>
+                {[...new Set(items.map((item) => item.source))].map((value) => (
+                  <option key={value} value={value}>
+                    {sourceLabel(value)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+        {items.some(task => eligible(task, 'pause') || eligible(task, 'resume')) && (
+          <div className="action-row">
+            <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'pause'))}
+              onClick={() => void batch('pause', items)}>{t('全部暂停')}</button>
+            <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'resume'))}
+              onClick={() => void batch('resume', items)}>{t('全部继续')}</button>
+          </div>
+        )}
+      </ShelfTools>
       {items.length > 0 && <>
-        <div className="action-row">
-          <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'pause'))}
-            onClick={() => void batch('pause', items)}>{t('全部暂停')}</button>
-          <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'resume'))}
-            onClick={() => void batch('resume', items)}>{t('全部继续')}</button>
-        </div>
         {selected.length ? (
           <div className="selection-toolbar action-row" role="toolbar">
             <strong>{t('已选 {value0}', { value0: selected.length })}</strong>
@@ -316,54 +396,6 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
             </button>
           </div>
         ) : null}
-
-        <div className="filter-row">
-          <label>
-            {t('下载视图')}
-            <select value={grid ? 'grid' : 'list'} disabled={!prefs.ready}
-              onChange={event => void prefs.save({downloadDisplay:event.target.value})}>
-              <option value="list">{t('列表')}</option>
-              <option value="grid">{t('网格')}</option>
-            </select>
-          </label>
-          <label>
-            {t('搜索')}
-            <input aria-label={t('搜索')} value={query} onChange={(event) => filter('q', event.target.value)} />
-          </label>
-          <label>
-            {t('媒体类型')}
-            <select aria-label={t('媒体类型')} value={kind} onChange={(event) => filter('kind', event.target.value)}>
-              <option value="">{t('全部')}</option>
-              {Object.entries(mediaLabels).map(([value, label]) => (
-                <option key={value} value={value}>
-                    {t(label)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            {t('状态')}
-            <select aria-label={t('状态')} value={status} onChange={(event) => filter('status', event.target.value)}>
-              <option value="">{t('全部')}</option>
-              {Object.entries(statusNames).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            {t('站点')}
-            <select aria-label={t('站点')} value={source} onChange={(event) => filter('source', event.target.value)}>
-              <option value="">{t('全部')}</option>
-              {[...new Set(items.map((item) => item.source))].map((value) => (
-                <option key={value} value={value}>
-                  {sourceLabel(value)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
         {!visible.length && <button type="button" className="chip" onClick={() => navigate('/downloads')}>{t('清除筛选')}</button>}
       </>}
 
@@ -371,11 +403,18 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
         <StatusMessage tone="danger" title={t('下载操作失败')}>
           {items.find((item) => item.source === exportSource && item.workId === exportWork)?.workTitle ?? exportWork}
           {' · '}{exportFormat?.toUpperCase()}{' '}
-          <a className="chip" href={exportRetry} onClick={() => {
+          {params.get('exportError') === 'PDF_REQUIRES_CLIENT_TRANSCODE' && exportSource && exportWork ? <>
+            {t('此图片格式无法直接导出为 PDF，请改用 CBZ。')}{' '}
+            <a className="chip" href={exportUrl(exportSource, exportWork, 'cbz', null, exportTask)}>{exportTask ? t('导出CBZ') : t('整部CBZ')}</a>
+          </> : <a className="chip" href={exportRetry} onClick={event => {
+            if (exportFormat === 'pdf') {
+              event.preventDefault();
+              setPdfExport(exportRetry);
+            }
             const clean = new URL(window.location.href);
-            for (const key of ['exportSource', 'exportWork', 'exportFormat']) clean.searchParams.delete(key);
+            for (const key of ['exportSource', 'exportWork', 'exportTask', 'exportFormat', 'exportError', 'pagesPerFile']) clean.searchParams.delete(key);
             navigate(clean.pathname + clean.search);
-          }}>{t('重试下载')}</a>
+          }}>{t('重试下载')}</a>}
         </StatusMessage>
       )}
       {error ? (
@@ -412,6 +451,8 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
         <div className={grid ? 'downloads-grid' : 'downloads-list'}>
         {[...grouped].map(([key, group]) => {
           const head = group[0]!;
+          const recording = group.find(item => item.recording && item.status === 'running') ??
+            group.find(item => item.recording && item.status !== 'completed');
           const totalFiles = group.reduce((acc, row) => acc + Math.max(1, row.totalCount || 1), 0);
           const doneFiles = group.reduce(
             (acc, row) => acc + (row.status === 'completed' ? Math.max(1, row.totalCount || 1) : row.completedCount || 0),
@@ -435,10 +476,10 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
           return (
             <section className="download-work-card" key={key}>
               <div className="download-work-header">
-                <div className="download-progress-ring" style={{ '--progress': progressPct } as CSSProperties}>
+                <div className="download-progress-ring" style={{ '--progress': recording ? 0 : progressPct } as CSSProperties}>
                   <div className="download-progress-ring-inner" style={{ display: 'grid', placeItems: 'center', padding: 6 }}>
                     {head.coverAuthorization && <CoverImage authorization={head.coverAuthorization} alt="" scope="cards" />}
-                    <strong className="download-cover-percent">{progressPct}%</strong>
+                    {!recording && <strong className="download-cover-percent">{progressPct}%</strong>}
                     <a className="download-cover-target" href={coverHref}
                       aria-label={(grid && readerHref ? t('开始阅读') : t('作品详情')) + ' · ' + (head.workTitle || head.workId)}
                       onClick={e => navigateClick(e, navigate, coverHref)} />
@@ -452,7 +493,9 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
                     </a>
                   </h2>
                   <p className="chapter-state" style={{ margin: 0 }}>
-                    {sourceLabel(head.source)} · {completedChapters}/{group.length} {t('章节')} · {size(totalBytes)}
+                    {sourceLabel(head.source)} · {recording
+                      ? statusLabel(recording)
+                      : <>{completedChapters}/{group.length} {t('章节')}</>} · {size(totalBytes)}
                     {activeSpeed > 0 ? ` · ${size(activeSpeed)}/s` : ''}
                   </p>
                 </div>
@@ -524,19 +567,20 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
                               {size(item.bytes)}
                               {item.status === 'running' && item.speed !== null ? t(' · 速度：') + size(item.speed) + '/s' : null}
                               {' · '}
-                              {item.completedCount ?? 0}
-                              {total ? ' / ' + total : ''}
+                              {item.recording
+                                ? recordingProgress(item) ?? t('录制直播')
+                                : (item.completedCount ?? 0) + (total ? ' / ' + total : '')}
                             </small>
                             {item.failureCode ? (
                               <div className="chapter-state">
                                 <p>{requestErrorMessage(item.failureCode)}</p>
                               </div>
                             ) : null}
-                            {total ? <progress max={total} value={item.completedCount ?? 0} aria-label={t('下载进度')} /> : null}
+                            {total && !item.recording ? <progress max={total} value={item.completedCount ?? 0} aria-label={t('下载进度')} /> : null}
                           </span>
                         </div>
                         <span className="action-row">
-                          <b>{statusNames[item.status] ?? item.status}</b>
+                          <b>{statusLabel(item)}</b>
                           {canOpenPartial ? (
                             <a
                               className="chip"
@@ -574,7 +618,7 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
                         </span>
                         <div className="download-extra">
                           <StopRecording task={item} />
-                          <DownloadExtras task={item} />
+                          <DownloadExtras task={item} configurePdf={() => setPdfExport(exportUrl(item.source, item.workId, 'pdf', null, item.taskId))} />
                         </div>
                       </li>
                     );

@@ -1,3 +1,4 @@
+import { ImageRequests } from './image-requests.js';
 import type { MediaAttachment } from './album-resource.js';
 import { createHash, randomBytes } from 'node:crypto';
 import dns from 'node:dns/promises';
@@ -119,7 +120,7 @@ export class MediaProxy {
   private imageCacheBytes = 0;
   private readonly imageCacheMaxBytes = 96 * 1024 * 1024;
   private readonly imageCacheLifetime = 3_600_000;
-  private readonly inflightImages = new Map<string, Promise<{ bytes: Buffer; mime: string; etag: string }>>();
+  private readonly inflightImages = new ImageRequests();
   private diskCacheDir?: string;
   private diskCacheLimitBytes: () => number = () => 512 * 1024 * 1024;
   private diskWritesSincePrune = 0;
@@ -494,14 +495,7 @@ export class MediaProxy {
     const grantSignal = this.controllers.get(token)?.signal;
     const readSignal = signal && grantSignal ? AbortSignal.any([signal, grantSignal]) : (signal ?? grantSignal);
     const grant = this.grants.get(token);
-    let hostKey = grant?.source ?? 'default';
-    if (grant?.image && grant.url && grant.url !== 'inline') {
-      try {
-        hostKey = new URL(grant.url).hostname || hostKey;
-      } catch {
-        // fallback to source
-      }
-    }
+    readSignal?.throwIfAborted();
     // Fast-path cache check before acquiring upstream concurrency slot!
     if (grant?.image && !grant.revokedAt && grant.expiresAt > this.now() && (!grant.sessionId || grant.sessionId === sessionId) && !resourceId && grant.url !== 'inline') {
       const cacheKey = JSON.stringify([grant.source, grant.url, grant.imageDecrypt ?? null]);
@@ -510,19 +504,16 @@ export class MediaProxy {
         return { ...this.serveCachedImage(memHit, new Headers(headers), method), signal: grantSignal };
       }
       const diskHit = await this.readDiskImage(cacheKey);
+      readSignal?.throwIfAborted();
       if (diskHit) {
         this.storeMemoryImage(cacheKey, diskHit.bytes, diskHit.mime, diskHit.etag);
         return { ...this.serveCachedImage(diskHit, new Headers(headers), method), signal: grantSignal };
       }
-      const inflight = this.inflightImages.get(cacheKey);
-      if (inflight) {
-        const resolved = await inflight;
-        readSignal?.throwIfAborted();
-        return { ...this.serveCachedImage(resolved, new Headers(headers), method), signal: grantSignal };
-      }
     }
 
-    const release = grant?.image ? await this.imageSlot(hostKey, readSignal) : undefined;
+    // External images take a single slot per upstream request, irrespective of reader count.
+    const release = grant?.image && (grant.attachment || grant.url === 'inline' && !resourceId)
+      ? await this.imageSlot(grant.source, readSignal) : undefined;
     try {
       const result = await this.fetchContent(token, headers, method, resourceId, sessionId, readSignal, false);
       return { ...result, signal: grantSignal };
@@ -579,6 +570,91 @@ export class MediaProxy {
     };
   }
 
+  private async loadImage(
+    token: string, grant: MediaGrant, canonical: string, cacheKey: string,
+    signal: AbortSignal, canRefresh: boolean,
+  ) {
+    signal.throwIfAborted();
+    const release = await this.imageSlot(new URL(canonical).hostname, signal);
+    try {
+      signal.throwIfAborted();
+      if (this.grants.get(token) !== grant || grant.expiresAt <= this.now())
+        throw Object.assign(new Error('media token expired'), { statusCode: 404 });
+      const cached = this.getMemoryImage(cacheKey);
+      if (cached) return cached;
+      const upstream = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+      const get = (url: string) => this.fetchImpl !== fetch
+        ? this.fetchImpl(url, {method: 'GET', redirect: 'manual', signal: upstream})
+        : grant.fetchResource
+          ? grant.fetchResource(url, {signal: upstream, method: 'GET'})
+          : fetchPinnedResource(url, undefined, {signal: upstream, method: 'GET', allowPort: true});
+      let response = await get(canonical);
+      if ([401, 403, 410].includes(response.status) && canRefresh) {
+        await response.body?.cancel().catch(() => {});
+        if (await this.tryTransparentRefresh(token, grant, upstream)) {
+          upstream.throwIfAborted();
+          response = await get(grant.url);
+        }
+      }
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => {});
+        throw Object.assign(new Error('media redirect blocked'), { statusCode: 502 });
+      }
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw Object.assign(new Error('Upstream media failed'), {
+          statusCode: response.status,
+          code: response.status === 401 || response.status === 403 ? 'AUTH' : response.status === 404 ? 'NOT_FOUND' : 'NETWORK',
+          causeCategory: 'source',
+          publicError: true,
+          retryable: response.status >= 500 || response.status === 404,
+        });
+      }
+      const reader = response.body?.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      const cancel = () => { void reader?.cancel().catch(() => {}); };
+      upstream.addEventListener('abort', cancel, {once: true});
+      try {
+        upstream.throwIfAborted();
+        if (reader) {
+          for (;;) {
+            const next = await reader.read();
+            upstream.throwIfAborted();
+            if (next.done) break;
+            size += next.value.length;
+            if (size > 20 * 1024 * 1024) throw Object.assign(new Error('image too large'), { statusCode: 502 });
+            chunks.push(next.value);
+          }
+        }
+      } finally {
+        upstream.removeEventListener('abort', cancel);
+        await reader?.cancel().catch(() => {});
+      }
+      upstream.throwIfAborted();
+      const rawBytes = Buffer.concat(chunks);
+      let bytes: Buffer;
+      let mime: string;
+      if (response.headers.get('x-hp-image-decoded') === '1') {
+        bytes = rawBytes;
+        mime = response.headers.get('content-type') || 'image/jpeg';
+      } else {
+        try {
+          const decoded = decodeImage(rawBytes, grant.imageDecrypt);
+          bytes = decoded.bytes;
+          mime = decoded.mime;
+        } catch (error) {
+          throw Object.assign(error as Error, { statusCode: 502, publicError: true, causeCategory: 'source' });
+        }
+      }
+      const etag = `"${createHash('sha256').update(cacheKey).digest('hex').slice(0, 24)}"`;
+      this.storeMemoryImage(cacheKey, bytes, mime, etag);
+      this.writeDiskImage(cacheKey, bytes, mime);
+      return { bytes, mime, etag };
+    } finally {
+      release();
+    }
+  }
   private async fetchContent(
     token: string,
     headers: HeadersInit = {},
@@ -623,97 +699,10 @@ export class MediaProxy {
       const memHit = this.getMemoryImage(cacheKey);
       if (memHit) return this.serveCachedImage(memHit, requestHeaders, method);
 
-      let pending = this.inflightImages.get(cacheKey);
-      if (!pending) {
-        const fetchImageOnce = async (): Promise<{ bytes: Buffer; mime: string; etag: string }> => {
-          const init: RequestInit = {
-            method: 'GET',
-            redirect: 'manual',
-            signal: AbortSignal.any([
-              AbortSignal.timeout(30_000),
-              ...(this.controllers.has(token) ? [this.controllers.get(token)!.signal] : []),
-            ]),
-          };
-          let response =
-            this.fetchImpl !== fetch
-              ? await this.fetchImpl(canonical, init)
-              : grant.fetchResource
-                ? await grant.fetchResource(canonical, { signal: init.signal ?? undefined, method: 'GET' })
-                : await fetchPinnedResource(canonical, undefined, {
-                    signal: init.signal ?? undefined,
-                    method: 'GET',
-                    allowPort: true,
-                  });
-          if ((response.status === 401 || response.status === 403 || response.status === 410) && !retried && !resourceId) {
-            await response.body?.cancel().catch(() => {});
-            if (await this.tryTransparentRefresh(token, grant, signal)) {
-              const refreshedUrl = grant.url;
-              response =
-                this.fetchImpl !== fetch
-                  ? await this.fetchImpl(refreshedUrl, init)
-                  : grant.fetchResource
-                    ? await grant.fetchResource(refreshedUrl, { signal: init.signal ?? undefined, method: 'GET' })
-                    : await fetchPinnedResource(refreshedUrl, undefined, {
-                        signal: init.signal ?? undefined,
-                        method: 'GET',
-                        allowPort: true,
-                      });
-            }
-          }
-          if (response.status >= 300 && response.status < 400) {
-            await response.body?.cancel().catch(() => {});
-            throw Object.assign(new Error('media redirect blocked'), { statusCode: 502 });
-          }
-          if (!response.ok) {
-            await response.body?.cancel().catch(() => {});
-            throw Object.assign(new Error('Upstream media failed'), {
-              statusCode: response.status,
-              code: response.status === 401 || response.status === 403 ? 'AUTH' : response.status === 404 ? 'NOT_FOUND' : 'NETWORK',
-              causeCategory: 'source',
-              publicError: true,
-              retryable: response.status >= 500 || response.status === 404,
-            });
-          }
-          const reader = response.body?.getReader();
-          const chunks: Uint8Array[] = [];
-          let size = 0;
-          try {
-            if (reader) {
-              for (;;) {
-                const next = await reader.read();
-                if (next.done) break;
-                size += next.value.length;
-                if (size > 20 * 1024 * 1024) throw Object.assign(new Error('image too large'), { statusCode: 502 });
-                chunks.push(next.value);
-              }
-            }
-          } finally {
-            await reader?.cancel().catch(() => {});
-          }
-          const rawBytes = Buffer.concat(chunks);
-          let bytes: Buffer;
-          let mime: string;
-          if (response.headers.get('x-hp-image-decoded') === '1') {
-            bytes = rawBytes;
-            mime = response.headers.get('content-type') || 'image/jpeg';
-          } else {
-            try {
-              const decoded = decodeImage(rawBytes, grant.imageDecrypt);
-              bytes = decoded.bytes;
-              mime = decoded.mime;
-            } catch (error) {
-              throw Object.assign(error as Error, { statusCode: 502, publicError: true, causeCategory: 'source' });
-            }
-          }
-          const etag = `"${createHash('sha256').update(cacheKey).digest('hex').slice(0, 24)}"`;
-          this.storeMemoryImage(cacheKey, bytes, mime, etag);
-          this.writeDiskImage(cacheKey, bytes, mime);
-          return { bytes, mime, etag };
-        };
-        pending = fetchImageOnce().finally(() => this.inflightImages.delete(cacheKey));
-        this.inflightImages.set(cacheKey, pending);
-      }
-      const resolved = await pending;
+      const owner = this.controllers.get(token);
+      if (!owner) throw Object.assign(new Error('media token expired'), { statusCode: 404 });
+      const resolved = await this.inflightImages.read(cacheKey, owner.signal, signal,
+        upstream => this.loadImage(token, grant, canonical, cacheKey, upstream, !retried && !resourceId));
       signal?.throwIfAborted();
       return this.serveCachedImage(resolved, requestHeaders, method);
     }

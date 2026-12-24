@@ -71,6 +71,15 @@ pub(super) fn open(shell: Rc<Shell>) {
     catalog(shell, page, list);
 }
 
+pub(super) fn session(shell: Rc<Shell>, id: String, title: &str) {
+    let page = shell.page(title, false);
+    let (store, private) = (shell.app.store.clone(), shell.app.incognito());
+    page.scope.clone().run(
+        move |_| store.open_tavern_chat(id, private).map_err(|_| "加载失败"),
+        move |result| conversation(shell, page, result),
+    );
+}
+
 fn catalog(shell: Rc<Shell>, page: Page, list: gtk::Box) {
     loading(&list, &shell.app);
     let store = shell.app.store.clone();
@@ -100,6 +109,10 @@ fn catalog(shell: Rc<Shell>, page: Page, list: gtk::Box) {
                 list.append(&line);
                 let (id, pinned, session) = (item.id.clone(), item.pinned, item.kind == "session");
                 let open = button(&caption, move || {
+                    if item.kind == "session" {
+                        self::session(s.clone(), item.id.clone(), &item.title);
+                        return;
+                    }
                     let page = s.page(&item.title, false);
                     let (id, kind, store, private, s) = (
                         item.id.clone(),
@@ -108,12 +121,7 @@ fn catalog(shell: Rc<Shell>, page: Page, list: gtk::Box) {
                         s.app.incognito(),
                         s.clone(),
                     );
-                    if kind == "session" {
-                        page.scope.clone().run(
-                            move |_| store.open_tavern_chat(id, private).map_err(|_| "加载失败"),
-                            move |result| conversation(s, page, result),
-                        );
-                    } else {
+                    {
                         let (card, uid) = (kind == "character", id.clone());
                         page.scope.clone().run(
                             move |_| {
@@ -424,6 +432,56 @@ async fn edit_message(shell: &Shell, original: &str) -> Option<String> {
     result
 }
 
+fn bundled_terms(locale: &str) -> UiResult<String> {
+    let file = crate::app::assets()
+        .map_err(|_| "加载失败")?
+        .join("worldbook_terms")
+        .join(format!("{locale}.json"));
+    let raw = std::fs::read_to_string(file).map_err(|_| "加载失败")?;
+    let terms = parse(&raw)?;
+    if !terms["terms"].is_object() {
+        return Err("加载失败");
+    }
+    Ok(terms["terms"].to_string())
+}
+
+fn transcript(history: &gtk::Box) -> gtk::ScrolledWindow {
+    let scroll = gtk::ScrolledWindow::builder()
+        .vexpand(true)
+        .min_content_height(112)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(
+            &gtk::Viewport::builder()
+                .scroll_to_focus(false)
+                .child(history)
+                .build(),
+        )
+        .build();
+    let tail = Rc::new(Cell::new(true));
+    let following = tail.clone();
+    let adjustment = scroll.vadjustment();
+    adjustment.connect_value_changed(move |a| {
+        following.set(a.value() + a.page_size() >= a.upper() - 8.);
+    });
+    // GTK computes its viewport transform during allocation. Scroll after allocation
+    // so the content moves along with the thumb on first presentation.
+    let queued = Rc::new(Cell::new(false));
+    adjustment.connect_changed(move |a| {
+        if tail.get() && !queued.replace(true) {
+            let (pending, weak) = (queued.clone(), a.downgrade());
+            glib::idle_add_local_once(move || {
+                pending.set(false);
+                if let Some(adj) = weak.upgrade() {
+                    adj.set_value((adj.upper() - adj.page_size()).max(adj.lower()));
+                }
+            });
+        }
+    });
+    scroll
+}
+
+mod draft;
+
 fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>) {
     let chat = match result {
         Ok(c) => c,
@@ -451,9 +509,12 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
     controls.append(&model);
     controls.append(&key);
     config.set_child(Some(&controls));
-    config.set_expanded(true);
+    config.set_expanded(false);
     page.body.append(&config);
-    page.body.append(&history);
+    let scroll = transcript(&history);
+    page.body.append(&scroll);
+    state.set_visible(false);
+    state.connect_label_notify(|v| v.set_visible(!v.text().is_empty()));
     page.body.append(&state);
     let bar = row(8);
     let input = gtk::Entry::new();
@@ -494,7 +555,6 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
             );
         });
     });
-    page.body.append(&save);
     let picker = gtk::DropDown::from_strings(&[]);
     picker.set_tooltip_text(Some(&shell.tr("消息操作")));
     let snapshot = Rc::new(RefCell::new(Arc::new(Value::Null)));
@@ -504,7 +564,15 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
     session_actions.append(&picker);
     session_actions.append(&selected_actions);
     session_actions.append(&generation);
-    page.body.append(&session_actions);
+    session_actions.append(&save);
+    let tools = gtk::Expander::new(Some(&shell.tr("消息操作")));
+    tools.set_child(Some(&session_actions));
+    page.body.append(&tools);
+    let draft = draft::Draft::attach(&shell, &input, &chat);
+    send.set_sensitive(false);
+    input.set_editable(false);
+    let (editor, submit, feedback) = (input.clone(), send.clone(), state.clone());
+    let error = shell.tr("加载失败");
     let c = chat.clone();
     let h = history.clone();
     let selected = picker.clone();
@@ -513,7 +581,12 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
         move |_| parse(&c.document().map_err(|_| "加载失败")?),
         move |result| {
             if let Ok(doc) = result {
+                editor.set_text(&string(&doc, "inputDraft"));
+                editor.set_editable(true);
+                submit.set_sensitive(true);
                 messages(&h, doc, &selected, &loaded);
+            } else {
+                feedback.set_text(&error);
             }
         },
     );
@@ -648,10 +721,10 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
         (continuation, "continuation"),
         (summary, "summary"),
     ] {
-        let (shell, chat, page, base, model, key, input, state, config, history, send, actions) = (
+        let (shell, chat, scope, base, model, key, input, state, config, history, send, actions) = (
             shell.clone(),
             chat.clone(),
-            page.clone(),
+            page.scope.clone(),
             base.clone(),
             model.clone(),
             key.clone(),
@@ -659,11 +732,13 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
             state.clone(),
             config.clone(),
             history.clone(),
-            send.clone(),
+            send.downgrade(),
             session_actions.downgrade(),
         );
         let (picker, snapshot) = (picker.clone(), snapshot.clone());
+        let draft = draft.clone();
         trigger.connect_clicked(move |_| {
+        let Some(send) = send.upgrade() else { return; };
         let (picker,loaded)=(picker.clone(),snapshot.clone());
         let (endpoint, model, key, text) = (
             base.text().to_string(),
@@ -689,19 +764,34 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
             shell.clone(),
         );
         let Some(actions)=actions.upgrade() else {return;};
+        let locale = shell.app.locale();
+            let barrier = draft.before_generation();
         actions.set_sensitive(false);
         send.set_sensitive(false);
         input.set_editable(false);
         config.set_expanded(false);
         state.set_text(&shell.tr("加载中…"));
-        page.scope.run(
+        scope.run(
             move |request| {
-                let snapshot=chat.document().map_err(|_|"加载失败")?;
-                let summary=mode=="summary";
-                if !summary {
-                    chat.change(json!({"action":"begin","mode":mode,"text":if mode=="reply" {&text} else {""}}).to_string())
-                        .map_err(|_|"操作失败，请重试")?;
-                }
+                let snapshot = {
+                    let _guard = barrier.lock().map_err(|_| "操作失败，请重试")?;
+                    if mode!="reply" {draft::Draft::persist(&chat,&text)?;}
+                    let snapshot = chat.document().map_err(|_| "加载失败")?;
+                    if mode != "summary" {
+                        let mut op = json!({"action":"begin","mode":mode,"text":if mode=="reply" {&text} else {""}});
+                        if mode == "reply" {
+                            let current = parse(&snapshot)?;
+                            if let Some(last) = rows(&current["messages"]).last().filter(|m|
+                                m["role"] == "user" && m["content"] == text.trim()
+                            ) {
+                                op["retryUser"] = last.clone();
+                            }
+                        }
+                        chat.change(op.to_string()).map_err(|_| "操作失败，请重试")?;
+                    }
+                    snapshot
+                };
+                let summary = mode == "summary";
                 let buf = Arc::new(Mutex::new(String::new()));
                 let generated = (|| {
                     let messages=if summary {
@@ -714,7 +804,7 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
                         if visible.trim().is_empty() || visible.len()>256*1024 {return Err("操作失败，请重试")}
                         json!([{"role":"system","content":"Summarize established events, characters, relationships and unresolved goals into concise story memory. Do not invent events."},{"role":"user","content":visible}])
                     }else{
-                        parse(&chat.prompt("{}".into(),"{}".into(),mode.into()).map_err(|_|"模型配置无效")?)?["messages"].clone()
+                        parse(&chat.prompt("{}".into(),bundled_terms(&locale)?,mode.into()).map_err(|_|"模型配置无效")?)?["messages"].clone()
                     };
                     service
                         .generate_tavern(
@@ -735,10 +825,10 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
                     if reply.trim().is_empty() || reply.len()>256*1024 {return Err("操作失败，请重试")}
                     return Ok((parse(&snapshot)?,Ok(()),Some((chat,snapshot,reply))))
                 }
-                let status = if generated.is_ok() {
-                    "complete"
-                } else {
-                    "cancelled"
+                let status = match generated {
+                    Ok(()) => "complete",
+                    Err("已取消") => "cancelled",
+                    Err(_) => "error",
                 };
                 let doc = chat
                     .change(json!({"action":"finish","text":reply,"status":status}).to_string())
@@ -763,8 +853,14 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
                         }));
                     }
                     Ok((doc, generated,None)) => {
+                        let unanswered = rows(&doc["messages"]).last()
+                            .is_some_and(|last| last["role"] == "user");
+                        if mode == "reply" && (!unanswered || generated.is_ok()) {
+                            input.set_editable(false);
+                            input.set_text("");
+                            input.set_editable(true);
+                        }
                         messages(&history, doc, &picker, &loaded);
-                        if mode=="reply" && generated.is_ok(){input.set_text("");}
                         state.set_text(&generated.err().map(|e| s.tr(e)).unwrap_or_default());
                     }
                     Err(e) => state.set_text(&s.tr(e)),

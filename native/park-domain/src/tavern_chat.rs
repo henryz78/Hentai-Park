@@ -374,7 +374,18 @@ pub fn apply(s: &mut Value, op: &Value) -> Result<()> {
                     if input.is_empty() {
                         return Err(InvalidResource);
                     }
-                    messages.push(json!({"role":"user","content":input,"name":user}));
+                    let message = json!({"role":"user","content":input,"name":user});
+                    if let Some(expected) = op.get("retryUser") {
+                        // Reopen an unanswered turn without committing the user's text twice.
+                        if messages.last() != Some(expected)
+                            || expected["role"] != "user"
+                            || expected["content"] != input
+                        {
+                            return Err(InvalidResource);
+                        }
+                    } else {
+                        messages.push(message);
+                    }
                     s["inputDraft"] = "".into();
                     speaker
                 }

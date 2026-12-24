@@ -8,7 +8,7 @@ import type {WebDaemon} from './daemon.js';
 import type {DatabaseSync} from 'node:sqlite';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {requestPinnedStream} from '@hentai-park/source-host';
-import {toPluginError,type PluginManifest} from '@hentai-park/source-contract';
+import {toPluginError} from '@hentai-park/source-contract';
 import type {SourceCatalog} from './catalog.js';
 import type {ContentRouteOptions} from './content-routes.js';
 import {contentError,contentObject,contentText,contentUrl} from './content-model.js';
@@ -278,7 +278,13 @@ export function registerSpecialRoutes(app:FastifyInstance,catalog:SourceCatalog,
    }
  });
  app.post('/api/v1/games/:source/:workId/play',async r=>({...await games.open(source(r),work(r),options.sessionId(r),await catalog.onlineGame(source(r),work(r),options.sessionId(r),sig(r)),sig(r)),requestId:r.id}));
- app.get('/api/v1/game-sessions/:gameId/frame',async(r,reply)=>reply.type('image/jpeg').header('cache-control','private, no-store').send(await games.frame(contentText(p(r).gameId,128),options.sessionId(r))));
+  app.head('/api/v1/game-sessions/:gameId/frame', async (request, reply) => {
+    games.keepAlive(contentText(p(request).gameId, 128), options.sessionId(request));
+    return reply.header('cache-control', 'private, no-store').code(204).send();
+  });
+  app.get('/api/v1/game-sessions/:gameId/frame', {exposeHeadRoute: false}, async (request, reply) =>
+    reply.type('image/jpeg').header('cache-control', 'private, no-store')
+      .send(await games.frame(contentText(p(request).gameId, 128), options.sessionId(request))));
  app.get('/api/v1/game-sessions/:gameId/audio',async(r,reply)=>games.audio(contentText(p(r).gameId,128),options.sessionId(r),reply));
  app.post('/api/v1/game-sessions/:gameId/input',async r=>games.input(contentText(p(r).gameId,128),options.sessionId(r),body(r)));
  app.get('/api/v1/game-sessions/:gameId/saves',async r=>games.exportSaves(contentText(p(r).gameId,128),options.sessionId(r)));

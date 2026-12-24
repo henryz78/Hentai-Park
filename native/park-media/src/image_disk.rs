@@ -4,12 +4,39 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::SystemTime,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio_util::sync::CancellationToken;
 
-static DISK: Mutex<()> = Mutex::new(());
+// Writers share a budget only within their cache root. The registry never
+// holds a lock across filesystem I/O. Active roots cannot be evicted.
+type Account = Arc<Mutex<Option<Usage>>>;
+static ROOTS: LazyLock<Mutex<std::collections::HashMap<PathBuf, Account>>> =
+    LazyLock::new(Default::default);
+
+fn account(root: &Path) -> Account {
+    let mut roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+    if roots.len() >= 8 && !roots.contains_key(root) {
+        roots.retain(|_, account| Arc::strong_count(account) > 1);
+    }
+    roots.entry(root.to_owned()).or_default().clone()
+}
+
+struct Usage {
+    bytes: u64,
+    media: u64,
+    media_stamp: Option<SystemTime>,
+    scanned: Instant,
+}
+
+fn media_stamp(root: &Path) -> Option<SystemTime> {
+    fs::symlink_metadata(root.join("subscription_media"))
+        .ok()?
+        .modified()
+        .ok()
+}
+
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const MAX_IMAGE: u64 = 20 * 1024 * 1024;
 
@@ -17,16 +44,22 @@ const MAX_IMAGE: u64 = 20 * 1024 * 1024;
 pub fn cache_bytes(cache: &Path, home: bool, clear: bool) -> std::io::Result<u64> {
     use std::io::{Error, ErrorKind};
     use std::sync::atomic::Ordering;
-    let _guard = DISK.lock().map_err(|_| Error::other("cache_lock"))?;
     let root = cache.join("park_cache");
+    let disk = account(&root);
+    let mut usage = disk.lock().map_err(|_| Error::other("cache_lock"))?;
+    if !home {
+        // Explicit maintenance is also a reconciliation point for files
+        // written or removed by a different process.
+        *usage = None;
+        if clear {
+            GENERATION.fetch_add(1, Ordering::SeqCst);
+        }
+    }
     match fs::symlink_metadata(&root) {
         Ok(meta) if meta.is_dir() => (),
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
         Ok(_) => return Err(Error::new(ErrorKind::InvalidData, "cache_root")),
         Err(e) => return Err(e),
-    }
-    if clear && !home {
-        GENERATION.fetch_add(1, Ordering::SeqCst);
     }
     let names: &[&str] = if home {
         &["home_metadata"]
@@ -57,6 +90,7 @@ pub fn cache_bytes(cache: &Path, home: bool, clear: bool) -> std::io::Result<u64
 
 #[derive(Clone)]
 pub struct ImageCacheEntry {
+    disk: Account,
     root: PathBuf,
     key: String,
     limit: u64,
@@ -91,6 +125,7 @@ impl ImageCacheEntry {
         );
         Self {
             root: cache.join("park_cache"),
+            disk: account(&cache.join("park_cache")),
             generation: GENERATION.load(std::sync::atomic::Ordering::SeqCst),
             key,
             limit,
@@ -124,25 +159,38 @@ impl ImageCacheEntry {
         cache: &Path,
         token: &CancellationToken,
     ) -> Result<Option<ImageAsset>, Error> {
-        let snapshot = {
-            let _guard = DISK.lock().map_err(|_| Error::Storage)?;
-            let Some(path) = self.path(false) else {
-                return Ok(None);
-            };
-            let Ok(f) = fs::File::open(&path) else {
-                return Ok(None);
-            };
-            if !f
-                .metadata()
-                .is_ok_and(|m| (1..=MAX_IMAGE).contains(&m.len()))
-            {
-                let _ = fs::remove_file(path);
-                return Ok(None);
-            }
-            let mut temp = tempfile::NamedTempFile::new_in(cache).map_err(|_| Error::Storage)?;
-            std::io::copy(&mut f.take(MAX_IMAGE + 1), &mut temp).map_err(|_| Error::Storage)?;
-            temp
+        if token.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        // Writers always replace the file. The handle pins the old contents
+        // even if a concurrent eviction unlinks this path during the copy.
+        let Some(path) = self.path(false) else {
+            return Ok(None);
         };
+        let Ok(file) = fs::File::open(&path) else {
+            return Ok(None);
+        };
+        if !file
+            .metadata()
+            .is_ok_and(|m| (1..=MAX_IMAGE).contains(&m.len()))
+        {
+            drop(file);
+            let mut usage = self.disk.lock().map_err(|_| Error::Storage)?;
+            if let Some(current) = self.path(false) {
+                if fs::symlink_metadata(&current)
+                    .is_ok_and(|m| m.is_file() && !(1..=MAX_IMAGE).contains(&m.len()))
+                {
+                    let _ = fs::remove_file(current);
+                    *usage = None;
+                }
+            }
+            return Ok(None);
+        }
+        let mut snapshot = tempfile::NamedTempFile::new_in(cache).map_err(|_| Error::Storage)?;
+        std::io::copy(&mut file.take(MAX_IMAGE + 1), &mut snapshot).map_err(|_| Error::Storage)?;
+        if token.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let fingerprint = checksum(snapshot.path())?;
         match prepare(PageFile::Temporary(snapshot), 0, false, cache, token) {
             Ok(asset) => Ok(Some(asset)),
@@ -154,35 +202,62 @@ impl ImageCacheEntry {
         }
     }
     pub fn remove_if(&self, digest: &[u8]) {
-        let Ok(_guard) = DISK.lock() else { return };
+        let Ok(mut usage) = self.disk.lock() else {
+            return;
+        };
         if let Some(path) = self
             .path(false)
             .filter(|p| checksum(p).is_ok_and(|d| d == digest))
         {
-            let _ = fs::remove_file(path);
+            if fs::remove_file(path).is_ok() {
+                *usage = None;
+            }
         }
     }
     pub fn store(&self, bytes: &[u8], token: &CancellationToken) {
-        if bytes.len() as u64 > self.limit || token.is_cancelled() {
+        let len = bytes.len() as u64;
+        let cancelled = || {
+            token.is_cancelled()
+                || self.generation != GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        if len == 0 || len > MAX_IMAGE.min(self.limit) || cancelled() {
             return;
         }
-        let Ok(_guard) = DISK.lock() else { return };
-        if self.generation != GENERATION.load(std::sync::atomic::Ordering::SeqCst) {
+        // Stage outside the managed buckets so a concurrent clear never sees a partial file.
+        let Some(parent) = self.root.parent() else {
             return;
-        }
-        let Some(path) = self.path(true) else { return };
-        let Some(parent) = path.parent() else { return };
+        };
         let Ok(mut temp) = tempfile::NamedTempFile::new_in(parent) else {
             return;
         };
-        if temp.write_all(bytes).is_err() || token.is_cancelled() {
+        if temp.write_all(bytes).is_err() || cancelled() {
             return;
         }
-        if temp.persist(path).is_ok() {
-            self.trim()
+        let Ok(mut usage) = self.disk.lock() else {
+            return;
+        };
+        if cancelled() {
+            return;
         }
+        let Some(path) = self.path(true) else { return };
+        let old = fs::symlink_metadata(&path).map_or(0, |m| m.len());
+        if cancelled() || temp.persist(path).is_err() {
+            return;
+        }
+        if let Some(known) = &mut *usage {
+            if old <= known.bytes
+                && known.scanned.elapsed() < Duration::from_secs(60)
+                && known.media_stamp == media_stamp(&self.root)
+            {
+                known.bytes = (known.bytes - old).saturating_add(len);
+                if known.bytes.saturating_add(known.media) <= self.limit {
+                    return;
+                }
+            }
+        }
+        *usage = Some(self.trim());
     }
-    fn trim(&self) {
+    fn trim(&self) -> Usage {
         let mut images = Vec::new();
         let mut bytes = 0u64;
         let mut media = 0u64;
@@ -231,17 +306,22 @@ impl ImageCacheEntry {
             }
         }
         let budget = self.limit.saturating_sub(media);
-        if bytes <= budget {
-            return;
+        if bytes > budget {
+            images.sort_unstable();
+            for (_, file, len) in images {
+                if bytes <= budget / 5 * 4 {
+                    break;
+                }
+                if fs::remove_file(file).is_ok() {
+                    bytes = bytes.saturating_sub(len)
+                }
+            }
         }
-        images.sort_unstable();
-        for (_, file, len) in images {
-            if bytes <= budget / 5 * 4 {
-                break;
-            }
-            if fs::remove_file(file).is_ok() {
-                bytes = bytes.saturating_sub(len)
-            }
+        Usage {
+            bytes,
+            media,
+            media_stamp: media_stamp(&self.root),
+            scanned: Instant::now(),
         }
     }
 }

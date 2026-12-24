@@ -1,4 +1,4 @@
-import data from './block-vocabulary.json' with { type: 'json' };
+import data from './block-vocabulary.generated.json' with { type: 'json' };
 
 export interface BlockPresetDefinition {
   readonly id: string;

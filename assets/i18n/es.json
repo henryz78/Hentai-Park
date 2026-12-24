@@ -2294,5 +2294,11 @@
   "内置翻译会将所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词发送至 Google 翻译。若遇限流或连接故障，相关文字会发送至微软翻译。命中当前语言词包的内容、账号凭据、Cookie 和阅读记录不会发送。": "La traducción integrada envía los títulos, descripciones, etiquetas, comentarios, textos, subtítulos, mensajes en directo y búsquedas seleccionados a Google Traductor. Si Google limita las solicitudes o falla la conexión, el texto se envía a Microsoft Translator. Se excluyen las coincidencias del diccionario actual, las credenciales, las cookies y el historial de lectura.",
   "选择要安装的站点": "Elige los sitios que quieres instalar",
   "新站点默认全选，安装后启用。": "Todos los sitios nuevos se seleccionan de forma predeterminada y se activan al instalarlos.",
-  "仅选当前结果": "Seleccionar solo estos resultados"
+  "仅选当前结果": "Seleccionar solo estos resultados",
+  "恢复已完成。请退出并重新打开应用，使恢复的设置生效。": "Restauración completada. Cierra y vuelve a abrir la aplicación para aplicar los ajustes restaurados.",
+  "以下站点需要重新安装": "Vuelve a instalar los siguientes sitios",
+  "内容已更改，无法撤销": "El elemento ha cambiado y ya no se puede deshacer la acción",
+  "进度已保存，清理失败，请在下载中重试": "Progreso guardado. La limpieza falló. Vuelve a intentarlo en Descargas.",
+  "阅读进度尚未保存": "No se ha guardado el progreso de lectura",
+  "不保存，继续": "Continuar sin guardar"
 }

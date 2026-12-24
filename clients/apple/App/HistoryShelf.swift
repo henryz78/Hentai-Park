@@ -410,7 +410,8 @@ enum HistoryVisible {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sizeCategory) private var textSize
     @Environment(\.colorScheme) private var scheme
-    @State private var works = [LibraryWork]()
+    @ObservedObject private var model: LibraryModel
+    private var works: [LibraryWork] { (model.works ?? []).filter { $0.historyMs != nil } }
     @State private var positions = [LibraryWorkID: HistoryPosition]()
     @State private var scope: Scope
     @State private var source: String?
@@ -427,9 +428,10 @@ enum HistoryVisible {
     @State private var confirming = false
     @State private var revision = 0
 
-    init(session: ProgressSession, locale: String, incognito: Bool, tr: @escaping (String) -> String,
+    init(session: ProgressSession, model: LibraryModel, locale: String, incognito: Bool, tr: @escaping (String) -> String,
          scope: Scope = .all, resume: @escaping (LibraryWork, String) -> Void) {
         self.session = session
+        self.model = model
         self.locale = locale
         self.incognito = incognito
         self.tr = tr
@@ -555,10 +557,9 @@ enum HistoryVisible {
         #endif
         .disabled(busy)
         .interactiveDismissDisabled(selecting || busy || target != nil)
-        .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in revision += 1 }
-        .task(id: revision) {
+        .task(id: [model.historyRevision, revision]) {
             do {
-                let rows = try await session.libraryWorks().filter { $0.historyMs != nil }
+                let rows = works
                 let savedPositions = try await session.historyPositionsByWork()
                 let layout = try await session.historyGrid()
                 var domains = [String: String]()
@@ -566,7 +567,7 @@ enum HistoryVisible {
                     for site in sites { domains[site.key] = site.category }
                 }
                 try Task.checkCancellation()
-                sourceDomains = domains; works = rows; positions = savedPositions; grid = layout; failed = false
+                sourceDomains = domains; positions = savedPositions; grid = layout; failed = false
                 selected.formIntersection(rows.map(\.libraryID))
             } catch { if !Task.isCancelled { failed = true } }
             if !Task.isCancelled { loading = false }
@@ -600,7 +601,7 @@ enum HistoryVisible {
                 if grid {
                     VStack(alignment: .leading, spacing: 6) {
                         ZStack(alignment: .topLeading) {
-                            DownloadArtwork(session: session, work: work, allowRemote: true, aspect: aspect)
+                            DownloadArtwork(session: session, work: work, aspect: aspect)
                             if selecting {
                                 ParkCoverSelection(selected: selected.contains(work.libraryID))
                                     .padding(6)
@@ -617,7 +618,7 @@ enum HistoryVisible {
                             Image(systemName: selected.contains(work.libraryID) ? "checkmark.circle.fill" : "circle")
                                 .foregroundColor(selected.contains(work.libraryID) ? ParkPalette.defaultAccent(scheme) : .secondary)
                         }
-                        DownloadArtwork(session: session, work: work, allowRemote: true, aspect: aspect)
+                        DownloadArtwork(session: session, work: work, aspect: aspect)
                             .frame(width: aspect > 1 ? 88 : 54)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(work.title).font(.subheadline.weight(.medium)).lineLimit(textSize.isAccessibilityCategory ? nil : 2).foregroundStyle(.primary)

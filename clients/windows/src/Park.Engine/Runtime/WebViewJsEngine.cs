@@ -664,7 +664,7 @@ internal sealed class IsolatedSourceRuntime : IAsyncDisposable
                 resume.Operation != method || _scriptDigest == null || resume.ScriptIdentity != Convert.ToHexStringLower(_scriptDigest) ||
                 resume.ArgumentIdentity != ArgumentIdentity() || resume.RequestIdentity == null))
                 throw new SourceError("BLOCKED", "访问受限");
-            var expr = $"Park.invoke({JsonSerializer.Serialize(_sourceKey)}, {JsonSerializer.Serialize(method)}, {argsJson}, {JsonSerializer.Serialize(invocation)})";
+            var expr = $"Park.__invokeEncoded({JsonSerializer.Serialize(_sourceKey)}, {JsonSerializer.Serialize(method)}, {argsJson}, {JsonSerializer.Serialize(invocation)})";
             async Task<JsonNode?> Evaluate()
             {
                 var envelope = await EvaluateAsyncPromiseAsync(expr, operation.Token) as JsonObject
@@ -673,7 +673,10 @@ internal sealed class IsolatedSourceRuntime : IAsyncDisposable
                 {
                     operation.Token.ThrowIfCancellationRequested();
                     if (resume != null && scope.Requests != 1) throw new SourceError("BLOCKED", "访问受限");
-                    return envelope["value"];
+                    if (envelope["json"]?.GetValue<string>() is not { } encoded)
+                        throw new SourceError("PARSE", "站点返回了无效结果");
+                    try { return JsonNode.Parse(encoded); }
+                    catch (JsonException) { throw new SourceError("PARSE", "站点返回了无效结果"); }
                 }
                 using var errDoc = JsonDocument.Parse(envelope["error"]?.ToJsonString() ?? "{}");
                 throw SourceError.FromJson(errDoc.RootElement);
@@ -795,7 +798,7 @@ internal sealed class IsolatedSourceRuntime : IAsyncDisposable
                 {
                     JsonNode? valueNode = payload.TryGetProperty("value", out var valEl) &&
                         valEl.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
-                        ? JsonNode.Parse(valEl.GetRawText())
+                        ? valEl.Deserialize<JsonNode>()
                         : null;
                     evalTcs.TrySetResult(valueNode);
                 }
@@ -850,10 +853,16 @@ internal sealed class IsolatedSourceRuntime : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            var storage = name == "park_persist" || ex is Park.Native.Bindings.StorageException;
             var errReply = JsonSerializer.Serialize(new
             {
                 id,
-                __error = new { code = "NETWORK", message = ex.Message },
+                __error = new
+                {
+                    code = storage ? "STORAGE" : "NETWORK",
+                    message = storage ? Park.Core.Localization.L.Tr("无法打开本地数据。请检查磁盘空间和数据目录的读写权限，再重试。")
+                        : Park.Core.Localization.L.Tr("站点加载失败，请重试"),
+                },
             });
             TryPostMessage(sender, errReply);
         }
@@ -1149,7 +1158,7 @@ internal sealed class IsolatedSourceRuntime : IAsyncDisposable
         if (_onPersist is null) return null;
         var flush = payload.TryGetProperty("flush", out var f) && f.ValueKind == JsonValueKind.True;
         var dataNode = payload.TryGetProperty("data", out var d)
-            ? JsonNode.Parse(d.GetRawText()) as JsonObject ?? []
+            ? d.Deserialize<JsonObject>() ?? []
             : [];
         await _onPersist(_sourceKey, dataNode, flush);
         return null;

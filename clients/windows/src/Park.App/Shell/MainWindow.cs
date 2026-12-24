@@ -38,7 +38,7 @@ public sealed class MainWindow : Window
         public WorkItem? InitialWork { get; init; }
         public Func<FrameworkElement>? CurrentBuilder { get; set; }
         public List<NavEntry> BackStack { get; } = [];
-        public Stack<NavEntry> ForwardStack { get; } = new();
+        public List<NavEntry> ForwardStack { get; } = [];
     }
 
     private readonly WorkItem? _standaloneWork;
@@ -55,6 +55,7 @@ public sealed class MainWindow : Window
 
     private Grid _rootGrid = null!;
     private readonly WorkspacePanel _workspace = new();
+    internal VoiceMiniPlayer VoiceBar { get; } = new();
 
     // Leave the native title bar and its caption hit rectangles in window coordinates.
     private sealed class WorkspacePanel : Panel
@@ -110,13 +111,13 @@ public sealed class MainWindow : Window
     internal bool IsActiveWindow => _active;
     // 原生 WebView2 是独立 HWND，应用锁和窗口关闭必须同步隐藏它。
     internal event Action? StopVerification;
+    internal event Action? ActiveTabChanged;
     internal bool HasVerification => StopVerification != null;
     internal static MainWindow? OwnerOf(FrameworkElement element) =>
         OpenWindows.FirstOrDefault(window => window.Content.XamlRoot == element.XamlRoot);
     private bool _closing;
     private bool _allowClose;
     private bool _hiddenToTray;
-    private bool _trayExitRequested;
     private WindowsTray? _tray;
     private DataTransferManager? _shareManager;
     private StorageFile? _shareFile;
@@ -212,6 +213,7 @@ public sealed class MainWindow : Window
             _toastTimer?.Stop();
             ClearShareRequest();
             OpenWindows.Remove(this);
+            VoiceBar.Stop();
             AppSettings.Instance.Changed -= OnSettingsChanged;
             L.LocaleChanged -= RefreshShellLocale;
             _systemTheme.Changed -= OnContrastChanged;
@@ -220,6 +222,15 @@ public sealed class MainWindow : Window
     }
 
     private FrameworkElement? CurrentActiveView => _activeTab?.StageHost.Child as FrameworkElement;
+
+    internal bool OwnsActivePage(FrameworkElement element)
+    {
+        if (IsGated || !element.IsLoaded || CurrentActiveView is not { } page) return false;
+        // Playlist players are nested, while a collapsed tab is still loaded.
+        for (DependencyObject? node = element; node != null; node = VisualTreeHelper.GetParent(node))
+            if (ReferenceEquals(node, page)) return true;
+        return false;
+    }
 
     private WorkNavigationCallbacks CreateCallbacks() => new(
         OpenWork: (work, backgroundTab) =>
@@ -376,8 +387,14 @@ public sealed class MainWindow : Window
             _workspace.Children.Add(_navView);
         }
         _workspace.ApplyScale();
-        Grid.SetRow(_workspace, 1);
-        _rootGrid.Children.Add(_workspace);
+        var content = new Grid();
+        content.RowDefinitions.Add(new RowDefinition());
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.Children.Add(_workspace);
+        Grid.SetRow(VoiceBar, 1);
+        content.Children.Add(VoiceBar);
+        Grid.SetRow(content, 1);
+        _rootGrid.Children.Add(content);
 
         // Non-blocking Toast / InfoBar host (above workspace, below lock/onboarding overlays)
         _toastHost = new Border
@@ -409,7 +426,7 @@ public sealed class MainWindow : Window
 
         RefreshOverlaysVisibility();
         if (_standaloneWork is null) SelectPrimarySection("discover", domainFilter: null);
-        else NavigatePrimary(() => WorkDetailAndReadersViews.CreateWorkDetailView(_standaloneWork, this, CreateCallbacks()), recordHistory: false);
+        else NavigatePrimary(() => WorkDestination.Create(_standaloneWork, this, CreateCallbacks()), recordHistory: false);
     }
 
     internal void ShowToast(
@@ -566,8 +583,10 @@ public sealed class MainWindow : Window
             QueryIcon = new SymbolIcon(Symbol.Find),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        SearchSuggestions.Attach(_globalSearchBox);
         _globalSearchBox.QuerySubmitted += (_, args) =>
         {
+            if (SearchSuggestions.OpenSelection(_globalSearchBox, args)) return;
             var q = args.QueryText?.Trim() ?? string.Empty;
             if (string.IsNullOrEmpty(q)) { SearchAcrossSources("", returnView: CurrentActiveView); return; }
 
@@ -829,6 +848,7 @@ public sealed class MainWindow : Window
         _activeTab.StageHost.Visibility = Visibility.Collapsed;
         _activeTab = tab;
         _activeTab.StageHost.Visibility = Visibility.Visible;
+        ActiveTabChanged?.Invoke();
         RebuildTabStrip();
         UpdateBackButtonState();
     }
@@ -908,8 +928,7 @@ public sealed class MainWindow : Window
 
     internal void SearchAcrossSources(string keyword, string? category = null, bool metadataOnly = false, bool remember = false, FrameworkElement? returnView = null)
     {
-        var results = DiscoverAndSearchViews.CreateAggregateSearchView(keyword, CreateCallbacks(), this, category, metadataOnly, remember);
-        NavigateInActiveTab(() => results, recordHistory: true, returnView: returnView ?? CurrentActiveView);
+        NavigateInActiveTab(() => DiscoverAndSearchViews.CreateAggregateSearchView(keyword, CreateCallbacks(), this, category, metadataOnly, remember), recordHistory: true, returnView: returnView ?? CurrentActiveView);
     }
 
     public void OpenWorkInTab(WorkItem work, bool selectImmediately)
@@ -926,7 +945,7 @@ public sealed class MainWindow : Window
             CornerRadius = new CornerRadius(12, 0, 0, 0),
             Visibility = Visibility.Collapsed,
         };
-        Func<FrameworkElement> builder = () => WorkDetailAndReadersViews.CreateWorkDetailView(work, this, CreateCallbacks());
+        Func<FrameworkElement> builder = () => WorkDestination.Create(work, this, CreateCallbacks());
         var tab = new WorkspaceTab
         {
             Id = Guid.NewGuid().ToString("N"),
@@ -948,14 +967,13 @@ public sealed class MainWindow : Window
     }
 
     internal void OpenWork(WorkItem work, FrameworkElement? returnView = null) =>
-        NavigateInActiveTab(() => WorkDetailAndReadersViews.CreateWorkDetailView(work, this, CreateCallbacks()), recordHistory: true, returnView: returnView ?? CurrentActiveView);
+        NavigateInActiveTab(() => WorkDestination.Create(work, this, CreateCallbacks()), recordHistory: true, returnView: returnView ?? CurrentActiveView);
 
     internal void OpenSource(string source, string? keyword = null, System.Text.Json.Nodes.JsonObject? filters = null,
         string? link = null, WorkPage? initialPage = null, string? category = null, FrameworkElement? returnView = null,
         bool focusSearch = false)
     {
-        var list = DiscoverAndSearchViews.CreateSourceBrowseView(source, keyword, CreateCallbacks(), this, filters, link, initialPage, category, focusSearch);
-        NavigateInActiveTab(() => list, recordHistory: true, returnView: returnView ?? CurrentActiveView);
+        NavigateInActiveTab(() => DiscoverAndSearchViews.CreateSourceBrowseView(source, keyword, CreateCallbacks(), this, filters, link, initialPage, category, focusSearch), recordHistory: true, returnView: returnView ?? CurrentActiveView);
     }
 
     public void NavigatePrimary(Func<FrameworkElement> pageBuilder, bool recordHistory = true) =>
@@ -979,8 +997,8 @@ public sealed class MainWindow : Window
             var canRetain = currentView is not null && currentView is not ReaderSurface &&
                             (returnView is null || ReferenceEquals(currentView, returnView));
             tab.BackStack.Add(new NavEntry(tab.CurrentBuilder, canRetain ? currentView : null, offset));
-            TrimRetainedViews(tab.BackStack);
             tab.ForwardStack.Clear();
+            TrimRetainedViews(tab);
         }
 
         tab.CurrentBuilder = pageBuilder;
@@ -990,15 +1008,21 @@ public sealed class MainWindow : Window
         UpdateBackButtonState();
     }
 
-    private static void TrimRetainedViews(List<NavEntry> stack)
+    private static void TrimRetainedViews(WorkspaceTab tab)
     {
-        var retained = 0;
-        for (var i = stack.Count - 1; i >= 0; i--)
+        int budget = MaxRetainedViewsPerTab;
+        // Both stacks are nearest at the tail. Keep nearby pages in either direction.
+        for (int distance = 1; distance <= Math.Max(tab.BackStack.Count, tab.ForwardStack.Count); distance++)
         {
-            if (stack[i].RetainedView is null) continue;
-            retained++;
-            if (retained > MaxRetainedViewsPerTab)
-                stack[i] = stack[i] with { RetainedView = null };
+            Visit(tab.BackStack, distance);
+            Visit(tab.ForwardStack, distance);
+        }
+
+        void Visit(List<NavEntry> stack, int distance)
+        {
+            if (stack.Count < distance || stack[^distance].RetainedView is null) return;
+            if (budget > 0) budget--;
+            else stack[^distance] = stack[^distance] with { RetainedView = null };
         }
     }
 
@@ -1029,6 +1053,10 @@ public sealed class MainWindow : Window
         }
     }
 
+    internal void OpenSourceManagement() =>
+        NavigateInActiveTab(() => LibraryAndSettingsViews.CreateSourceManageView(
+            source => OpenSource(source.Key, returnView: CurrentActiveView)), true, CurrentActiveView);
+
     internal void OpenSubscriptionSettings() =>
         NavigateInActiveTab(() => LibraryAndSettingsViews.CreateSubscriptionsView(this, CreateCallbacks(),
             LibraryAndSettingsViews.SubscriptionSection.Targets), recordHistory: true, returnView: CurrentActiveView);
@@ -1044,11 +1072,12 @@ public sealed class MainWindow : Window
         if (tab.CurrentBuilder is not null)
         {
             var canRetain = currentView is not null && currentView is not ReaderSurface;
-            tab.ForwardStack.Push(new NavEntry(tab.CurrentBuilder, canRetain ? currentView : null, CaptureScrollOffset(currentView)));
+            tab.ForwardStack.Add(new NavEntry(tab.CurrentBuilder, canRetain ? currentView : null, CaptureScrollOffset(currentView)));
         }
 
         var prev = tab.BackStack[^1];
         tab.BackStack.RemoveAt(tab.BackStack.Count - 1);
+        TrimRetainedViews(tab);
         tab.CurrentBuilder = prev.Build;
         var view = prev.RetainedView ?? prev.Build();
         tab.StageHost.Child = view;
@@ -1066,10 +1095,11 @@ public sealed class MainWindow : Window
         {
             var canRetain = currentView is not null && currentView is not ReaderSurface;
             tab.BackStack.Add(new NavEntry(tab.CurrentBuilder, canRetain ? currentView : null, CaptureScrollOffset(currentView)));
-            TrimRetainedViews(tab.BackStack);
         }
 
-        var next = tab.ForwardStack.Pop();
+        var next = tab.ForwardStack[^1];
+        tab.ForwardStack.RemoveAt(tab.ForwardStack.Count - 1);
+        TrimRetainedViews(tab);
         tab.CurrentBuilder = next.Build;
         var view = next.RetainedView ?? next.Build();
         tab.StageHost.Child = view;
@@ -1328,6 +1358,8 @@ public sealed class MainWindow : Window
                 _incognitoPill.Visibility = AppSettings.Instance.Incognito ? Visibility.Visible : Visibility.Collapsed;
 
             if (key == "desktopScale") _workspace.ApplyScale();
+            if (key == "voiceBackgroundPlayback" && !AppSettings.Instance.VoiceBackgroundPlayback)
+                VoiceBar.Stop();
             if (key is "secureScreen" or "appLock")
                 ApplySecurityAndTheme();
             if (key == "appLock" && !AppSettings.Instance.AppLock) SetLocked(false);
@@ -1454,20 +1486,14 @@ public sealed class MainWindow : Window
         });
     }
 
-    private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        StopVerification?.Invoke();
         if (_allowClose) return;
-        if (OpenWindows.Count > 1)
+        args.Cancel = true;
+        if (_closing) return;
+        StopVerification?.Invoke();
+        if (OpenWindows.Count == 1 && AppSettings.Instance.CloseToTray && !_hiddenToTray)
         {
-            var next = OpenWindows.First(w => w != this);
-            AppHost.Instance.Sources.HostWindowHandle = NativeWindowHelper.GetHwnd(next);
-            AppHost.Instance.JsEngine.ChangeParent(AppHost.Instance.Sources.HostWindowHandle);
-            return;
-        }
-        if (AppSettings.Instance.CloseToTray && !_trayExitRequested && !_hiddenToTray && !_closing)
-        {
-            args.Cancel = true;
             _hiddenToTray = true;
             _tray ??= new WindowsTray(
                 restore: () => DispatcherQueue.TryEnqueue(() =>
@@ -1477,42 +1503,80 @@ public sealed class MainWindow : Window
                 }),
                 exit: () => DispatcherQueue.TryEnqueue(() =>
                 {
-                    _trayExitRequested = true;
                     _hiddenToTray = false;
                     _tray?.Dispose();
                     _tray = null;
                     NativeWindowHelper.Show(this);
-                    Close();
+                    _ = RequestExitAsync();
                 }),
                 openLabel: L.Tr("打开"),
                 exitLabel: L.Tr("退出"));
             NativeWindowHelper.Hide(this);
             return;
         }
-        args.Cancel = true;
-        if (_closing) return;
-        _closing = true;
-        if (_shutdownOverlay is not null)
-            _shutdownOverlay.Visibility = Visibility.Visible;
+        _ = RequestExitAsync();
+    }
 
+    private async Task RequestExitAsync()
+    {
+        if (_closing || _allowClose) return;
+        _closing = true;
+        StopVerification?.Invoke();
+        // Closing may have originated in AppWindow.Closing itself.
+        await Task.Yield();
+        if (OpenWindows.FirstOrDefault(window => window != this && !window._allowClose) is { } next)
+        {
+            AppHost.Instance.Sources.HostWindowHandle = NativeWindowHelper.GetHwnd(next);
+            AppHost.Instance.JsEngine.ChangeParent(AppHost.Instance.Sources.HostWindowHandle);
+            _allowClose = true;
+            Close();
+            return;
+        }
+
+        _shutdownOverlay.Visibility = Visibility.Visible;
         DesktopAudio.Pause();
         RestorePlayerLayout();
-        // 先卸载页面，令播放进度进入写入队列，再关闭数据库。
-        foreach (var tab in _tabs)
-            tab.StageHost.Child = null;
-        await Task.Yield();
-        var ok = await AppHost.Instance.Shutdown.ExitAsync();
-        if (ok)
+        var detached = new List<(WorkspaceTab Tab, NavEntry Entry)>();
+        async Task DetachViews()
+        {
+            VoiceBar.Stop();
+            foreach (var tab in _tabs)
+            {
+                if (tab.CurrentBuilder is null || tab.StageHost.Child is not FrameworkElement view) continue;
+                detached.Add((tab, new NavEntry(tab.CurrentBuilder,
+                    view is ReaderSurface ? null : view, CaptureScrollOffset(view))));
+                tab.StageHost.Child = null;
+            }
+            // Allow Unloaded to queue the last position before the barrier drains.
+            await Task.Yield();
+        }
+
+        var shutdown = AppHost.Instance.Shutdown;
+        if (await shutdown.ExitAsync(DetachViews))
         {
             _allowClose = true;
             Close();
+            return;
         }
-        else if (_shutdownOverlay is not null)
+
+        _closing = false;
+        if (shutdown.Detached)
         {
-            _closing = false;
-            _shutdownOverlay.Visibility = Visibility.Collapsed;
-            if (!AppHost.Instance.Shutdown.Detached && _activeTab.CurrentBuilder is not null)
-                _activeTab.StageHost.Child = _activeTab.CurrentBuilder();
+            // Stop is committed. Only retrying shutdown is safe.
+            _shutdownOverlay.Children.Clear();
+            var retry = ParkKit.PrimaryButton(L.Tr("重试"), onClick: () => _ = RequestExitAsync());
+            retry.HorizontalAlignment = HorizontalAlignment.Center;
+            retry.VerticalAlignment = VerticalAlignment.Center;
+            _shutdownOverlay.Children.Add(retry);
+            return;
         }
+        _shutdownOverlay.Visibility = Visibility.Collapsed;
+        foreach (var (tab, entry) in detached)
+        {
+            var view = entry.RetainedView ?? entry.Build();
+            tab.StageHost.Child = view;
+            RestoreScrollOffset(view, entry.VerticalOffset);
+        }
+        RefreshOverlaysVisibility();
     }
 }

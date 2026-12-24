@@ -384,24 +384,68 @@ enum ParkAspect {
 
 // MARK: - In-Memory Cover Cache
 
-@MainActor final class ParkCoverCache {
+private struct CoverRequest: Hashable {
+    let source: String
+    let address: String
+    let size: Int
+    let allowRemote: Bool
+
+    func key(_ pixels: Int) -> String { "\(pixels)|\(source)|\(address)" }
+}
+
+@MainActor private final class ParkCoverCache {
     static let shared = ParkCoverCache()
     private final class Box {
         let image: CGImage
         init(_ image: CGImage) { self.image = image }
     }
+    private struct Flight {
+        let task: Task<CGImage, Error>
+        var readers = Set<UUID>()
+    }
+    private var flights = [String: Flight]()
     private let cache: NSCache<NSString, Box> = {
         let store = NSCache<NSString, Box>()
         store.countLimit = 180
+        store.totalCostLimit = 64 * 1024 * 1024
         return store
     }()
 
-    func image(source: String, address: String) -> CGImage? {
-        cache.object(forKey: (source + "|" + address) as NSString)?.image
+    func image(_ request: CoverRequest, load: @escaping @MainActor () async throws -> CGImage) async throws -> CGImage? {
+        try Task.checkCancellation()
+        let key = request.key(request.size)
+        if let image = cache.object(forKey: key as NSString)?.image { return image }
+        for size in [240, 320, 360, 440] where size > request.size {
+            if let image = cache.object(forKey: request.key(size) as NSString)?.image { return image }
+        }
+        // A library row in data saving mode may use decoded covers but must not
+        // initiate a request, including after switching back from another tab.
+        guard request.allowRemote else { return nil }
+        let token = UUID()
+        let task: Task<CGImage, Error>
+        if let inFlight = flights[key] {
+            task = inFlight.task
+        } else {
+            task = Task { try await load() }
+            flights[key] = Flight(task: task)
+        }
+        flights[key]?.readers.insert(token)
+        defer { release(key, token) }
+        let image = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            Task { @MainActor in self.release(key, token) }
+        }
+        try Task.checkCancellation()
+        if cache.object(forKey: key as NSString) == nil {
+            cache.setObject(Box(image), forKey: key as NSString, cost: image.bytesPerRow * image.height)
+        }
+        return image
     }
 
-    func store(_ image: CGImage, source: String, address: String) {
-        cache.setObject(Box(image), forKey: (source + "|" + address) as NSString)
+    private func release(_ key: String, _ token: UUID) {
+        guard flights[key]?.readers.remove(token) != nil, flights[key]?.readers.isEmpty == true else { return }
+        flights.removeValue(forKey: key)?.task.cancel()
     }
 }
 
@@ -433,10 +477,20 @@ enum ParkAspect {
 
     @Environment(\.blurCovers) private var globalBlur
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pixels: CGImage?
-    @State private var fromCache = false
-    @State private var appeared = false
+    var libraryArtwork = false
+    @Environment(\.dataSavingMode) private var savingMode
+    @State private var frame: (CoverRequest, CGImage)?
+
+    private var request: CoverRequest {
+        CoverRequest(source: source, address: address, size: maxDecodeSize,
+                     allowRemote: !libraryArtwork || savingMode.loadsLibraryCovers)
+    }
+
+    private var pixels: CGImage? {
+        guard let frame, frame.0.source == source, frame.0.address == address,
+              frame.0.size >= maxDecodeSize else { return nil }
+        return frame.1
+    }
 
     private var shouldBlur: Bool { globalBlur || coverBlurred }
 
@@ -540,23 +594,20 @@ enum ParkAspect {
                     .stroke(ParkPalette.outlineVariant(scheme), lineWidth: 0.5)
             )
             .accessibilityHidden(true)
-            .task(id: source + "|" + address) {
-                appeared = false
-                guard !address.isEmpty else { pixels = nil; return }
-                if let cached = ParkCoverCache.shared.image(source: source, address: address) {
-                    fromCache = true
-                    pixels = cached
-                    return
-                }
-                fromCache = false
-                pixels = nil
-                guard let library = InstalledSources.library else { return }
+            .task(id: request) {
+                let key = request
+                guard !key.address.isEmpty else { frame = nil; return }
+                if pixels == nil { frame = nil }
                 do {
-                    let asset = try await session.siteImage(library, site: source, address: address)
-                    let decoded = try await decodedPage(asset, maxSize: maxDecodeSize)
-                    try Task.checkCancellation()
-                    ParkCoverCache.shared.store(decoded, source: source, address: address)
-                    pixels = decoded
+                    if let image = try await ParkCoverCache.shared.image(key, load: {
+                        guard let library = InstalledSources.library else { throw CancellationError() }
+                        let asset = try await session.siteImage(library, site: key.source, address: key.address)
+                        try Task.checkCancellation()
+                        return try await decodedPage(asset, maxSize: key.size)
+                    }) {
+                        try Task.checkCancellation()
+                        frame = (key, image)
+                    }
                 } catch { }
             }
     }
@@ -607,38 +658,6 @@ enum ParkAspect {
                 }
             }
             .padding(.horizontal, ParkGap.page)
-        }
-        .modifier(ParkSkeletonPulse())
-        .accessibilityHidden(true)
-    }
-}
-
-@MainActor struct ParkGridSkeleton: View {
-    let columns: [GridItem]
-    let aspect: CGFloat
-    var count: Int = 9
-    var liveMode: Bool = false
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: ParkGap.l) {
-            ForEach(0..<count, id: \.self) { _ in
-                VStack(alignment: .leading, spacing: 6) {
-                    Color.clear
-                        .aspectRatio(aspect, contentMode: .fit)
-                        .background(ParkPalette.surfaceHigh(scheme))
-                        .clipShape(RoundedRectangle(cornerRadius: ParkRadii.small, style: .continuous))
-                    if !liveMode {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(ParkPalette.surfaceHigh(scheme))
-                            .frame(height: 12)
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(ParkPalette.surfaceHigh(scheme))
-                            .frame(maxWidth: 80)
-                            .frame(height: 10)
-                    }
-                }
-            }
         }
         .modifier(ParkSkeletonPulse())
         .accessibilityHidden(true)
@@ -1546,6 +1565,41 @@ struct ParkAdaptiveToolbar<Content: View>: View {
         } else {
             ParkFlowLayout { controls(true) }
         }
+    }
+}
+
+// SwiftUI on supported OS versions does not expose the IME's marked range.
+@MainActor struct SearchComposition: ViewModifier {
+    let focused: Bool
+    @Binding var marked: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: focused) { if !$0 { marked = false } }
+            #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidChangeNotification)) { event in
+                guard focused, let field = event.object as? UITextField, field.isFirstResponder,
+                      field.window?.isKeyWindow == true else { return }
+                marked = field.markedTextRange != nil
+            }
+            #else
+            .onReceive(NotificationCenter.default.publisher(for: NSControl.textDidChangeNotification)) { event in
+                guard focused, let field = event.object as? NSTextField, field.window?.isKeyWindow == true,
+                      let editor = field.currentEditor() as? NSTextView else { return }
+                marked = editor.hasMarkedText()
+            }
+            #endif
+    }
+}
+
+enum SearchSuggestionInput {
+    static func key(_ text: String, locale: String, sites: [String], enabled: Bool, incognito: Bool,
+                    focused: Bool, composing: Bool) -> [String] {
+        guard enabled, !incognito, focused, !composing, !sites.isEmpty,
+              text.last?.isWhitespace == false else { return [] }
+        let word = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty, word.utf8.count <= 4096, !word.contains("://") else { return [] }
+        return [word, locale] + sites
     }
 }
 

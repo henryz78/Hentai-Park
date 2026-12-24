@@ -10,7 +10,7 @@ COPY assets/public-contract.json ./assets/
 COPY assets/i18n ./assets/i18n
 COPY assets/search/TSCharacters.txt ./assets/search/
 COPY assets/sources/index.json ./assets/sources/
-COPY clients/web/packages/domain-model/src/block-vocabulary.json ./clients/web/packages/domain-model/src/block-vocabulary.json
+COPY assets/block-vocabulary.json ./assets/
 # BuildKit checks content, but Cargo can treat older source timestamps as unchanged.
 # Rebuild workspace crates on a layer miss while retaining third-party dependencies.
 RUN --mount=type=cache,id=hpweb-cargo-reg-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \

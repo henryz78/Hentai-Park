@@ -818,7 +818,7 @@ private suspend fun prepareClip(
     try {
         suspend fun open() {
             val resume = writer.resume()
-            val service = AndroidSources.get(context)
+            val service = withContext(Dispatchers.IO) { AndroidSources.get(context) }
             if (clip.attachment != null) {
                 val address = withContext(Dispatchers.IO) {
                     service.openPostVideo(source, clip.work, clip.episode, clip.attachment.toString(), request)

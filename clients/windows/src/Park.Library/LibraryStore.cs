@@ -188,6 +188,23 @@ public sealed class LibraryStore
         return JsonNode.Parse(await _db.Progress.FavoriteCardStatsAsync(ct).ConfigureAwait(false))!.AsObject();
     }
 
+    public async Task<JsonArray> FavoriteUpdatesAsync(long? category, CancellationToken ct)
+    {
+        await FlushAsync(ct).ConfigureAwait(false);
+        var raw = await _db.Progress.FavoriteUpdatesAsync(category, ct).ConfigureAwait(false);
+        return JsonNode.Parse(raw)!["items"]!.AsArray();
+    }
+
+    public async Task<WorkItem> StoredWorkAsync(string source, string id, CancellationToken ct)
+    {
+        var raw = await _db.Progress.StoredWorkAsync(source, id, ct).ConfigureAwait(false)
+            ?? throw new InvalidDataException();
+        return ReadWork(source, JsonNode.Parse(raw)!.AsObject());
+    }
+
+    public Task QueueUpdatesAsync(ChapterKey[] chapters, Dictionary<string, string> types, CancellationToken ct) =>
+        _db.Progress.QueueUpdatesAsync(chapters, types, AppSettings.Instance.DownloadDirectory, ct);
+
     public async Task<HostFavoriteCheck?> BeginFavoriteCheckAsync(long? category, string manifests, CancellationToken ct)
     {
         await FlushAsync(ct).ConfigureAwait(false);
@@ -811,42 +828,5 @@ public sealed class LibraryStore
             map.Parameters.AddWithValue("$name", name.Trim());
             await map.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
-    }
-
-    private static async Task UpsertHistoryInternalAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        string source,
-        string workId,
-        long timeMs,
-        string? chapterId,
-        string? chapterTitle,
-        int page,
-        int pageCount,
-        int? position,
-        CancellationToken ct)
-    {
-        await using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = """
-            INSERT INTO history (source, work_id, time, chapter_id, chapter_title, page, page_count, position)
-            VALUES ($src, $wid, $time, $cid, $ctitle, $page, $pcount, $pos)
-            ON CONFLICT(source, work_id) DO UPDATE SET
-                time = excluded.time,
-                chapter_id = excluded.chapter_id,
-                chapter_title = excluded.chapter_title,
-                page = excluded.page,
-                page_count = excluded.page_count,
-                position = excluded.position;
-            """;
-        cmd.Parameters.AddWithValue("$src", source);
-        cmd.Parameters.AddWithValue("$wid", workId);
-        cmd.Parameters.AddWithValue("$time", timeMs);
-        cmd.Parameters.AddWithValue("$cid", chapterId is not null ? chapterId : DBNull.Value);
-        cmd.Parameters.AddWithValue("$ctitle", chapterTitle is not null ? chapterTitle : DBNull.Value);
-        cmd.Parameters.AddWithValue("$page", Math.Max(0, page));
-        cmd.Parameters.AddWithValue("$pcount", Math.Max(0, pageCount));
-        cmd.Parameters.AddWithValue("$pos", position is { } p ? p : DBNull.Value);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 }

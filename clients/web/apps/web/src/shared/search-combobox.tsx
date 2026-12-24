@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { domainOrder, keywordHistoryBuckets } from '@hentai-park/domain-model';
-import { api, request } from '../api.js';
-import { navigateClick, searchSelectionQuery } from '../app/app-context.js';
+import { request } from '../api.js';
+import { ActiveRoot, navigateClick, searchSelectionQuery } from '../app/app-context.js';
+import { useSearchSuggestions } from './search-suggestions.js';
+import { SuggestionList } from './suggestion-list.js';
 import { NavigationIcon } from '../browse-ui.js';
 import { t } from '../i18n.js';
 import { usePreferences } from '../preferences.js';
@@ -12,17 +14,6 @@ import {
   useSearchInputPrivacy,
 } from '../search-tools.js';
 
-function looksResolvable(input: string): boolean {
-  const trimmed = input.trim();
-  if (!trimmed) return false;
-  return (
-    /^https?:\/\//i.test(trimmed) ||
-    /^(?:RJ|BJ|VJ)\d{5,10}$/i.test(trimmed) ||
-    /^[A-Z]{2,6}-\d{2,6}$/i.test(trimmed) ||
-    /^d_\d{5,10}$/i.test(trimmed) ||
-    /^\d{5,9}$/.test(trimmed)
-  );
-}
 
 export function SearchBox({
   navigate,
@@ -32,6 +23,7 @@ export function SearchBox({
   view = 'grouped',
   filters = '',
   historyCategory,
+  suggestionSources,
   onSearch,
 }: {
   navigate: (to: string) => void;
@@ -41,6 +33,7 @@ export function SearchBox({
   view?: string;
   filters?: string;
   historyCategory?: string;
+  suggestionSources?: string[];
   onSearch?: (query: string) => void;
 }) {
   const { incognito, allowSuggestions, recordInput } = useSearchInputPrivacy();
@@ -48,8 +41,7 @@ export function SearchBox({
   const [value, setValue] = useState(initial);
   const [composing, setComposing] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [suggestions, setSuggestions] = useState<Array<{ keyword: string; label: string; subtitle?: string }>>([]);
-  const [resolved, setResolved] = useState<Array<{ source: string; type: string; workId?: string; href?: string; url?: string }>>([]);
+  const active = useContext(ActiveRoot);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -78,23 +70,25 @@ export function SearchBox({
     } catch { setHistoryError(true); return false; }
   };
 
-  const recordHistory = (term: string) => {
+  const recordHistory = (term: string, target = source) => {
     const clean = term.trim();
     if (!clean || privateMode.current === true) return;
     // A fast first submit may precede preference hydration. Only the server knows
     // whether it is an ordinary search; never put an unconfirmed term on disk.
     void editHistory('remember', clean).then(saved => {
       if (!saved || privateMode.current !== false) return;
-      try { sessionStorage.setItem('hp-last-search', JSON.stringify({ q: clean, scope, source, view, filters })); }
+      try { sessionStorage.setItem('hp-last-search', JSON.stringify({ q: clean, scope, source: target, view: target === source ? view : 'grid', filters: target === source ? filters : '' })); }
       catch { /* Optional sessionStorage */ }
     });
   };
 
-  const commitSearch = (queryValue: string) => {
+  const commitSearch = (queryValue: string, target = source) => {
     const clean = queryValue.trim();
-    recordHistory(clean);
+    recordHistory(clean, target);
     setFocused(false);
-    if (onSearch) onSearch(clean);
+    if (target && target !== source) {
+      navigate('/search?' + new URLSearchParams({q: clean, scope: 'all', source: target, view: 'grid'}));
+    } else if (onSearch) onSearch(clean);
     else {
       navigate(
         '/search?q=' +
@@ -109,44 +103,21 @@ export function SearchBox({
     }
   };
 
-  const effectiveSource =
-    source ||
-    (new URLSearchParams(window.location.search).getAll('sources').length === 1
-      ? new URLSearchParams(window.location.search).get('sources') ?? ''
-      : '');
+  const requested = inSearch ? new URLSearchParams(location.search).getAll('sources') : [];
+  const effectiveSource = source || (requested.length === 1 ? requested[0] : '');
+  const selected = suggestionSources ?? (requested.length ? requested : undefined);
+  const {suggestions, resolved} = useSearchSuggestions({
+    term: active && allowSuggestions && scope !== 'metadata' && !composing && focused && !/\s$/.test(value)
+      ? value.trim() : '',
+    source,
+    sources: selected && JSON.stringify(selected),
+    category: !suggestionSources && category ? category : undefined,
+    excluded: JSON.stringify(prefs.settings.aggregateExcluded),
+  });
 
   useEffect(() => {
-    const trimmed = value.trim();
-    // 自动识别可能调用站点插件，和联想共用授权与取消逻辑。
-    if (!allowSuggestions || !trimmed || composing || !focused) {
-      setSuggestions([]);
-      setResolved([]);
-      return;
-    }
-    const abort = new AbortController();
-    const timer = setTimeout(() => {
-      void api
-        .suggestions(trimmed, effectiveSource || undefined, abort.signal)
-        .then((res) => {
-          if (!abort.signal.aborted) setSuggestions(res.items.slice(0, 12));
-        })
-        .catch(() => {});
-      if (looksResolvable(trimmed)) {
-        void api
-          .resolveSearch(trimmed, effectiveSource || undefined, abort.signal)
-          .then((res) => {
-            if (!abort.signal.aborted) setResolved(res.items.slice(0, 4));
-          })
-          .catch(() => {});
-      } else {
-        setResolved([]);
-      }
-    }, 200);
-    return () => {
-      clearTimeout(timer);
-      abort.abort();
-    };
-  }, [value, composing, focused, effectiveSource, allowSuggestions]);
+    if (!active) setFocused(false);
+  }, [active]);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -162,7 +133,16 @@ export function SearchBox({
     focused && !composing && (resolved.length > 0 || suggestions.length > 0 || (!value.trim() && historyItems.length > 0));
 
   return (
-    <div ref={wrapRef} className="search-combobox-wrap">
+    <div ref={wrapRef} className="search-combobox-wrap"
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }}
+      onKeyDown={event => {
+        if (!composing && event.key === 'Escape' && showDropdown) {
+          event.preventDefault();
+          setFocused(false);
+        }
+      }}>
       <form
         className="search-box"
         role="search"
@@ -178,7 +158,7 @@ export function SearchBox({
           onFocus={() => setFocused(true)}
           onCompositionStart={() => setComposing(true)}
           onCompositionEnd={() => setComposing(false)}
-          onChange={(event) => { recordInput(); setValue(event.target.value); }}
+          onChange={(event) => { recordInput(); setFocused(true); setValue(event.target.value); }}
           placeholder={t('搜索作品、标签或番号')}
           aria-label={t('搜索关键词')}
           autoComplete="off"
@@ -190,8 +170,6 @@ export function SearchBox({
             aria-label={t('清除输入')}
             onClick={() => {
               setValue('');
-              setSuggestions([]);
-              setResolved([]);
             }}
           >
             ×
@@ -201,7 +179,6 @@ export function SearchBox({
           {t('搜索')}
         </button>
         <SearchTools
-          requestSuggestions={false}
           keyword={composing ? '' : value}
           source={effectiveSource}
           navigate={navigate}
@@ -226,7 +203,7 @@ export function SearchBox({
       {historyError ? <p role="alert">{t('请求失败，请稍后重试。')}</p> : null}
 
       {showDropdown ? (
-        <div className="search-combobox-dropdown" role="listbox" aria-label={t('搜索建议')}>
+        <div className="search-combobox-dropdown" role="group" aria-label={t('搜索建议')}>
           {resolved.map((item, idx) =>
             item.href ? (
               <a
@@ -269,23 +246,7 @@ export function SearchBox({
             </section>
           ) : null}
 
-          {suggestions.length > 0 ? (
-            <section>
-              {suggestions.map((item) => (
-                <button
-                  key={item.keyword + ':' + item.label}
-                  type="button"
-                  className="search-suggestion-item"
-                  onClick={() => commitSearch(item.keyword)}
-                >
-                  <strong>{item.label}</strong>
-                  {item.subtitle && item.subtitle !== item.label ? (
-                    <small className="muted">{item.subtitle}</small>
-                  ) : null}
-                </button>
-              ))}
-            </section>
-          ) : null}
+          {suggestions.length > 0 && <SuggestionList items={suggestions} choose={commitSearch} />}
         </div>
       ) : null}
     </div>

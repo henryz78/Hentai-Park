@@ -70,12 +70,11 @@ public sealed class PendingDisposals
 }
 
 /// <summary>
-/// Four-stage desktop shutdown barrier aligned with lib/engine/desktop_shutdown.dart:
+/// Desktop shutdown barrier.
 /// Reversible before Flush completes; once committed, retries Stop until databases and runtimes close cleanly.
 /// </summary>
 public sealed class DesktopShutdown(
     Func<Task> prepare,
-    Func<Task> detach,
     Func<Task> flush,
     Func<Task> stop,
     Func<Task> resume)
@@ -87,7 +86,7 @@ public sealed class DesktopShutdown(
     public bool Failed { get; private set; }
     public event Action? StateChanged;
 
-    public async Task<bool> ExitAsync()
+    public async Task<bool> ExitAsync(Func<Task> detachViews)
     {
         if (_busy) return false;
         _busy = true;
@@ -98,10 +97,11 @@ public sealed class DesktopShutdown(
         {
             if (!_committed)
             {
-                await prepare().ConfigureAwait(false);
+                // The window detaches on its dispatcher only after preparation succeeds.
+                await prepare();
                 Detached = true;
                 StateChanged?.Invoke();
-                await detach().ConfigureAwait(false);
+                await detachViews().ConfigureAwait(false);
                 await PendingDisposals.Instance.DrainAsync().ConfigureAwait(false);
                 await flush().ConfigureAwait(false);
                 _committed = true;

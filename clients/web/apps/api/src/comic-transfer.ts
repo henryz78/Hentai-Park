@@ -375,79 +375,56 @@ function decodePngForPdf(bytes: Buffer): { width: number; height: number; colorS
 }
 
 /** Supports both JPEG (/DCTDecode) and PNG (/FlateDecode) directly on the server. */
-export function createComicPdf(images: Buffer[]): Buffer {
-  if (!images.length || images.length > 1000 || images.reduce((n, b) => n + b.length, 0) > 256 * 1024 * 1024) {
-    throw invalid();
-  }
-  const objects: Buffer[] = [];
-  const put = (value: string | Buffer) => {
-    objects.push(Buffer.isBuffer(value) ? value : Buffer.from(value));
-    return objects.length;
-  };
-  put('<< /Type /Catalog /Pages 2 0 R >>');
-  put('');
-  const pages: number[] = [];
-  const pageWidth = 595.28;
+export const pdfLimits = { pages: 1000, bytes: 256 * 1024 * 1024 } as const;
 
+export function createComicPdf(images: Buffer[]): Buffer {
+  return Buffer.concat([...comicPdfChunks(images, images.length)]);
+}
+
+export function* comicPdfChunks(images: Iterable<Buffer>, count: number): Generator<Buffer> {
+  if (!count || count > pdfLimits.pages) throw invalid();
+  const header = Buffer.from('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n', 'latin1');
+  const offsets = [0];
+  let length = header.length, inputBytes = 0;
+  function* object(...parts: Array<string | Buffer>) {
+    const id = offsets.length;
+    offsets.push(length);
+    for (const part of [`${id} 0 obj\n`, ...parts, '\nendobj\n']) {
+      const buffer = typeof part === 'string' ? Buffer.from(part) : part;
+      length += buffer.length;
+      yield buffer;
+    }
+  }
+  yield header;
+  yield* object('<< /Type /Catalog /Pages 2 0 R >>');
+  const pages = Array.from({ length: count }, (_, i) => `${5 + i * 3} 0 R`);
+  yield* object(`<< /Type /Pages /Count ${count} /Kids [${pages.join(' ')}] >>`);
+  const pageWidth = 595.28;
   for (const bytes of images) {
-    let width: number;
-    let height: number;
-    let imageObjId: number;
+    if ((inputBytes += bytes.length) > pdfLimits.bytes) throw invalid();
+    const image = offsets.length;
+    let width: number, height: number;
     if (bytes[0] === 255 && bytes[1] === 216) {
       const info = jpegSize(bytes);
-      width = info.width;
-      height = info.height;
-      imageObjId = put(
-        Buffer.concat([
-          Buffer.from(
-            `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /${info.components === 1 ? 'DeviceGray' : 'DeviceRGB'} /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>\nstream\n`,
-          ),
-          bytes,
-          Buffer.from('\nendstream'),
-        ]),
+      ({ width, height } = info);
+      yield* object(
+        `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /${info.components === 1 ? 'DeviceGray' : 'DeviceRGB'} /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>\nstream\n`,
+        bytes, '\nendstream',
       );
     } else {
       const png = decodePngForPdf(bytes);
-      width = png.width;
-      height = png.height;
-      imageObjId = put(
-        Buffer.concat([
-          Buffer.from(
-            `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /${png.colorSpace} /BitsPerComponent 8 /Filter /FlateDecode /Length ${png.compressed.length} >>\nstream\n`,
-          ),
-          png.compressed,
-          Buffer.from('\nendstream'),
-        ]),
+      ({ width, height } = png);
+      yield* object(
+        `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /${png.colorSpace} /BitsPerComponent 8 /Filter /FlateDecode /Length ${png.compressed.length} >>\nstream\n`,
+        png.compressed, '\nendstream',
       );
     }
-    const pageHeight = (pageWidth * height) / width;
+    const pageHeight = pageWidth * height / width;
     const draw = Buffer.from(`q\n${pageWidth} 0 0 ${pageHeight} 0 0 cm\n/Im0 Do\nQ`);
-    const content = put(
-      Buffer.concat([Buffer.from(`<< /Length ${draw.length} >>\nstream\n`), draw, Buffer.from('\nendstream')]),
-    );
-    pages.push(
-      put(
-        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /XObject << /Im0 ${imageObjId} 0 R >> >> /Contents ${content} 0 R >>`,
-      ),
-    );
+    yield* object(`<< /Length ${draw.length} >>\nstream\n`, draw, '\nendstream');
+    yield* object(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /XObject << /Im0 ${image} 0 R >> >> /Contents ${image + 1} 0 R >>`);
   }
-  objects[1] = Buffer.from(`<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((id) => `${id} 0 R`).join(' ')}] >>`);
-  const chunks = [Buffer.from('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n', 'latin1')];
-  const offsets = [0];
-  let length = chunks[0]!.length;
-  objects.forEach((body, index) => {
-    offsets.push(length);
-    const object = Buffer.concat([Buffer.from(`${index + 1} 0 obj\n`), body, Buffer.from('\nendobj\n')]);
-    chunks.push(object);
-    length += object.length;
-  });
-  chunks.push(
-    Buffer.from(
-      `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets
-        .slice(1)
-        .map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`)
-        .join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`,
-    ),
-  );
-  return Buffer.concat(chunks);
+  if (offsets.length !== 3 + 3 * count) throw invalid();
+  const xref = offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+  yield Buffer.from(`xref\n0 ${offsets.length}\n0000000000 65535 f \n${xref}trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`);
 }

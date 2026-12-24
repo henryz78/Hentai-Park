@@ -29,7 +29,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -466,9 +465,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
             }) { Text(prefs.tr("查看游戏资源")) }
         }
         if(isGame)Button(onClick={playingGame=true}){Text(prefs.tr("开始游戏"))}
-        Row(Modifier.widthIn(max=560.dp).fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),
-            verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-            if(episodes.isNotEmpty()) {
+        DetailActions(primary = if (episodes.isEmpty()) null else { modifier ->
                 val resume=episodes.find{it.id==lastChapter?.getOrNull()?.chapterId}
                 val saved=lastChapter?.getOrNull()
                 val label=when {
@@ -482,12 +479,13 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
                         "chapter" to saved.chapterTitle?.takeIf { directory != null }?.let { "$it · " }.orEmpty(),
                         "page" to (saved.page.coerceIn(0,saved.pageCount-1)+1).toString(),"total" to saved.pageCount.toString()))
                 }
-                Button(modifier=Modifier.weight(1f).heightIn(min=48.dp),contentPadding=if(phoneLayout) PaddingValues(horizontal=24.dp) else ButtonDefaults.ContentPadding,enabled=lastChapter?.isSuccess==true,onClick={watching=(resume ?: episodes.first()).id}) {
+            Button(modifier = modifier.heightIn(min = 48.dp), contentPadding = ButtonDefaults.ContentPadding,
+                enabled = lastChapter?.isSuccess == true, onClick = { watching = (resume ?: episodes.first()).id }) {
                     Icon(androidx.compose.ui.res.painterResource(if(isVideo) R.drawable.play_action else R.drawable.read_action),null,Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(label,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(label, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }
-            }
+        }) {
             if(!metadata){
                 summary?.let { snapshot ->
                     var editingCategories by rememberSaveable(source,id) { mutableStateOf(false) }
@@ -1177,19 +1175,7 @@ private fun ArticleVideo(
             val actual = streamVolume()
             if (actual > 0) { unmutedVolume = actual; changeVolume(0f) } else changeVolume(unmutedVolume)
         }
-        val scheme = MaterialTheme.colorScheme
-        val menuColors = remember(scheme) {
-            VideoMenuColors(
-                surface = scheme.surfaceContainerHigh.toArgb(),
-                textPrimary = scheme.onSurface.toArgb(),
-                textSecondary = scheme.onSurfaceVariant.toArgb(),
-                textHint = scheme.onSurfaceVariant.copy(alpha = 0.6f).toArgb(),
-                divider = scheme.outlineVariant.toArgb(),
-                accent = scheme.primary.toArgb(),
-                selection = scheme.secondaryContainer.toArgb(),
-                onSelection = scheme.onSecondaryContainer.toArgb(),
-            )
-        }
+        val menuColors = rememberVideoMenuColors()
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             if (hostActivity != null) {
                 AndroidView(

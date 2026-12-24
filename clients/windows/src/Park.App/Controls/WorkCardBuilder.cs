@@ -32,6 +32,12 @@ public static class WorkCardBuilder
     private static readonly SolidColorBrush PillTextBrush = new(Windows.UI.Color.FromArgb(255, 245, 243, 239));
     private static readonly SolidColorBrush ProgressTrackBrush = new(Windows.UI.Color.FromArgb(150, 0, 0, 0));
 
+    private static string SourceLabel(string key, SourceManifest? manifest) => key switch
+    {
+        "local" => L.Tr("本地导入"),
+        "tavern-session" => L.Tr("酒馆") + " · " + L.Tr("会话"),
+        _ => manifest?.Name ?? key,
+    };
     // UTF-8 FNV-1a keeps the same artwork across devices and translated titles.
     private static BitmapImage BookPaper(WorkItem item)
     {
@@ -292,7 +298,7 @@ public static class WorkCardBuilder
                         TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis });
                 else metaParts.Add(authors);
             }
-            if (showSource) metaParts.Add(srcManifest?.Name ?? item.Source);
+            if (showSource) metaParts.Add(SourceLabel(item.Source, srcManifest));
             if (!string.IsNullOrEmpty(shelfStatus)) metaParts.Add(shelfStatus);
             if (item.Pages is > 0) metaParts.Add(L.Tr("{count} 页", new Dictionary<string, object?> { ["count"] = item.Pages }));
             if (!showDurationOnCover && !string.IsNullOrEmpty(item.Duration)) metaParts.Add(item.Duration);
@@ -445,7 +451,7 @@ public static class WorkCardBuilder
         }
 
         var meta = new List<string>();
-        if (showSource) meta.Add(srcManifest?.Name ?? item.Source);
+        if (showSource) meta.Add(SourceLabel(item.Source, srcManifest));
         if (!string.IsNullOrEmpty(shelfStatus)) meta.Add(shelfStatus);
         if (!string.IsNullOrEmpty(item.Language)) meta.Add(item.Language);
         if (item.Authors.Count > 0) meta.Add(string.Join(", ", item.Authors));

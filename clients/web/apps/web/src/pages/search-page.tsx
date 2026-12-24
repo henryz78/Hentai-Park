@@ -1,6 +1,7 @@
 // 从地址栏恢复搜索条件，分别处理分组与混合分页。人工验证完成后只更新失败来源。
+import { resetDependents } from '../shared/filter-dependencies.js';
 import { useResultFilters } from '../result-filters.js';
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AdaptiveSheet, Button, StatusMessage } from '@hentai-park/design-system';
 import type { WorkTag } from '@hentai-park/domain-model';
 import {
@@ -567,6 +568,15 @@ export function SearchPage({
   const applied = initialSource && !['from','to','filters'].some(key => dateParams.has(key)) ?
     new URLSearchParams(presets[JSON.stringify([initialSource,null])]) : dateParams;
   const initialFilters = routeFilters || applied.get('filters') || '';
+  const filterPanel = useRef<HTMLDetailsElement>(null);
+  const parsedFilters = useMemo(() => {
+    if (!initialFilters) return undefined;
+    try {
+      const value = JSON.parse(initialFilters);
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value as NonNullable<WorkTag['filters']>;
+    } catch { /* The request effect reports the invalid address and offers to clear it. */ }
+    return null;
+  }, [initialFilters]);
   const from = applied.get('from') ?? '';
   const to = applied.get('to') ?? '';
   const manifest = sourceCatalog.data?.find(item => item.source === initialSource)?.manifest;
@@ -610,14 +620,8 @@ export function SearchPage({
       setLoading(false);
       return () => abortRef.current?.abort();
     }
-    let filters: WorkTag['filters'];
-    try {
-      if (initialFilters) {
-        const parsed = JSON.parse(initialFilters);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(t('筛选条件必须是对象'));
-        filters = parsed;
-      }
-    } catch {
+    const filters = parsedFilters;
+    if (filters === null) {
       setError(new Error(t('URL筛选条件无效，请清除筛选后重试')));
       setLoading(false);
       return;
@@ -767,6 +771,10 @@ export function SearchPage({
     return () => abortRef.current?.abort();
   }, [selection, initialQuery, initialKeywords, initialScope, initialSource, initialCursor, initialLimit, initialFilters, initialView, awaitingCatalog, execution]);
 
+  const filtersForQuery = (query: string) => {
+    if (query === initialQuery || !parsedFilters || !Array.isArray(manifest?.searchFilters)) return initialFilters;
+    return JSON.stringify(resetDependents({...parsedFilters}, manifest.searchFilters));
+  };
   const submitUrl = (
     queryValue: string,
     scope = initialScope,
@@ -774,7 +782,7 @@ export function SearchPage({
     cursor = '',
     limit = initialLimit,
     nextView = view,
-    filters = initialFilters,
+    filters = filtersForQuery(queryValue),
   ) =>
     '/search?q=' +
     encodeURIComponent(queryValue) +
@@ -936,6 +944,12 @@ export function SearchPage({
     navigate(submitUrl(initialQuery, initialScope, initialSource, initialCursor, initialLimit, next));
   };
 
+  const filterCount = Object.keys(parsedFilters ?? {}).length + Number(!!from) + Number(!!to);
+  const cleared = new URLSearchParams(dateParams);
+  for (const key of ['cursor', 'from', 'to']) cleared.delete(key);
+  // Explicit empty filters keep remembered source defaults from reappearing on this visit.
+  cleared.set('filters', '');
+  const clearFiltersHref = '/search?' + cleared;
   const scopeHref = (scope: string) => submitUrl(initialQuery, scope);
   const nextHref = nextCursor ? submitUrl(initialQuery, initialScope, initialSource, nextCursor) : undefined;
   const firstHref = submitUrl(initialQuery);
@@ -957,7 +971,7 @@ export function SearchPage({
 
   return (
     <div className="search-page">
-      <PageHeader title={t('搜索')} description={t('提交关键词后并发查询各站点，命中结果实时流式呈现。')}>
+      <PageHeader title={t('搜索')} description={initialQuery || filterCount ? undefined : t('提交关键词后并发查询各站点，命中结果实时流式呈现。')}>
         <SearchBox
           navigate={navigate}
           initial={initialQuery}
@@ -970,9 +984,21 @@ export function SearchPage({
       </PageHeader>
 
       {initialSource && resultFilter.controls}
-      {initialSource && manifest ? <details className="browse-tools"><summary>{t('筛选')}</summary>
-        <SourceSearchForm source={initialSource} manifest={manifest} navigate={navigate} results />
-      </details> : null}
+      {(initialSource && manifest) || filterCount || initialFilters ? (
+        <div className="search-filter-summary">
+          {initialSource && manifest && (
+            <details ref={filterPanel} className="browse-tools" data-active={filterCount > 0}>
+              <summary>{t('筛选')}{filterCount > 0 && ' · ' + filterCount}</summary>
+              <SourceSearchForm source={initialSource} manifest={manifest} navigate={navigate} results
+                onApplied={() => { if (filterPanel.current) filterPanel.current.open = false; }} />
+            </details>
+          )}
+          {(filterCount > 0 || initialFilters) && (
+            <a className="chip" href={clearFiltersHref}
+              onClick={event => navigateClick(event, navigate, clearFiltersHref)}>{t('清除来源筛选')}</a>
+          )}
+        </div>
+      ) : null}
       <p className="search-scope-label">
         {t('搜索范围：')}
         {(initialSource ? sourceLabel(initialSource) : '') ||
@@ -983,13 +1009,10 @@ export function SearchPage({
         {streamingProgress ? ` · ${streamingProgress.done} / ${streamingProgress.total}` : ''}
       </p>
 
-      <details
-        className="browse-tools search-options"
-        open={Boolean(initialFilters) || new URLSearchParams(window.location.search).get('mode') === 'reverse'}
-      >
+      <details className="browse-tools search-options">
         <summary>{t('更多')}</summary>
         <SearchScope navigate={navigate} />
-        <details className="browse-tools" id="reverse-search" open={new URLSearchParams(window.location.search).get('mode') === 'reverse'}>
+        <details className="browse-tools" id="reverse-search">
           <summary>{t('以图搜图')}</summary>
           <ReverseSearch navigate={navigate} />
         </details>
@@ -1017,17 +1040,6 @@ export function SearchPage({
           ) : null}
         </div>
         <div className="filter-row" role="group" aria-label={t('范围')}>
-          {initialFilters ? (
-            <a
-              className="chip"
-              href={submitUrl(initialQuery, initialScope, initialSource, '', initialLimit, view, '')}
-              onClick={(event) =>
-                navigateClick(event, navigate, submitUrl(initialQuery, initialScope, initialSource, '', initialLimit, view, ''))
-              }
-            >
-              {t('清除来源筛选')}
-            </a>
-          ) : null}
           <a
             href={scopeHref('all')}
             className={'chip ' + (initialScope === 'all' ? 'active' : '')}

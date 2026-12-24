@@ -7,10 +7,14 @@ import UniformTypeIdentifiers
   import UIKit
 #endif
 
+extension Notification.Name {
+  static let parkDownloadsChanged = Notification.Name("ParkDownloadsChanged")
+}
+
 @MainActor final class DownloadQueue: ObservableObject {
   let exports = ComicExportJobs()
   let recordings = BroadcastRecorder()
-  @Published private(set) var revision = 0
+  @Published private(set) var gameRevision = 0
   @Published private(set) var failed = false
   private var windows = Set<UUID>()
   private var monitor: NWPathMonitor?
@@ -67,14 +71,14 @@ import UniformTypeIdentifiers
   func toggle(_ work: LibraryWork, resume: Bool, fallback: ProgressSession) async {
     do {
       try await (session ?? fallback).setDownloadQueued(work, resume: resume)
-      revision += 1
+      downloadChanged([work.libraryID])
       refresh()
     } catch { failed = true }
   }
 
   func change(_ works: [LibraryWork], resume: Bool, fallback: ProgressSession) async throws {
     try await (session ?? fallback).changeQueue(works, resume: resume)
-    revision += 1
+    downloadChanged(Set(works.map(\.libraryID)))
     refresh()
   }
 
@@ -93,17 +97,17 @@ import UniformTypeIdentifiers
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     try await (session ?? fallback).importComic(from: url, chapterTitle: chapterTitle)
-    revision += 1
+    downloadChanged()
   }
 
   func remove(_ work: LibraryWork, fallback: ProgressSession) async throws {
-    defer { revision += 1 }
+    defer { downloadChanged([work.libraryID]) }
     try await (session ?? fallback).removeDownload(work)
   }
 
   func recoverRecord(_ work: LibraryWork, remove: Bool, fallback: ProgressSession) async throws {
     let library = session ?? fallback
-    defer { revision += 1 }
+    defer { downloadChanged([work.libraryID]) }
     if remove { try await library.removeInvalidDownloadRecord(work) }
     else {
       try await library.retryDownloadRecord(work)
@@ -113,12 +117,12 @@ import UniformTypeIdentifiers
 
   func removeRead(fallback: ProgressSession) async throws -> UInt64 {
     let count = try await (session ?? fallback).deleteReadDownloads()
-    if count > 0 { revision += 1 }
+    if count > 0 { downloadChanged() }
     return count
   }
 
-  func didEnqueue() {
-    revision += 1
+  func didEnqueue(_ id: LibraryWorkID? = nil) {
+    downloadChanged(id.map { Set([$0]) })
     refresh()
   }
 
@@ -140,13 +144,15 @@ import UniformTypeIdentifiers
       try? await Task.sleep(nanoseconds: 120_000_000_000)
       if let self, let grant, self.gameGrants[key] === grant { self.gameGrants.removeValue(forKey: key) }
     }
-    didEnqueue()
+    gameRevision += 1
+    refresh()
   }
 
   func changeGame(_ item: GameDownloadRecord, action: String, fallback: ProgressSession) async throws {
     try await (session ?? fallback).changeGameDownload(item.key, action: action)
     if action != "resume" { gameGrants.removeValue(forKey: item.key) }
-    didEnqueue()
+    gameRevision += 1
+    refresh()
   }
 
   private func startIfNeeded() {
@@ -166,8 +172,8 @@ import UniformTypeIdentifiers
         session = opened
         try await opened.processDownloads(library, wifi: wifi, gameGrant: { key in
           await self.takeGameGrant(key)
-        }, observeQueue: { await self.changesWhileDownloading() }) {
-          await self.downloadChanged()
+        }, observeQueue: { await self.changesWhileDownloading() }) { id in
+          await self.completed(id)
         }
       } catch { if !Task.isCancelled { failed = true } }
       await session?.close()
@@ -182,7 +188,13 @@ import UniformTypeIdentifiers
     }
   }
 
-  func downloadChanged() { revision += 1 }
+  private func completed(_ id: LibraryWorkID?) {
+    if let id { downloadChanged([id]) } else { gameRevision += 1 }
+  }
+
+  func downloadChanged(_ affected: Set<LibraryWorkID>? = nil) {
+    NotificationCenter.default.post(name: .parkDownloadsChanged, object: affected)
+  }
   private func takeGameGrant(_ key: [String]) -> GameLinks? { gameGrants.removeValue(forKey: key) }
 
   #if os(iOS)
@@ -474,6 +486,7 @@ import UniformTypeIdentifiers
   @State private var working = false
   @State private var failed = false
   @State private var choosingLine = false
+  @State private var videoRevision = 0
   @State private var videoInfo: DownloadRowInfo?
   @State private var shareEpisode: OfflineChapter?
 
@@ -495,7 +508,12 @@ import UniformTypeIdentifiers
       }
       .accessibilityLabel(Text(tr("更多") + " · " + work.title))
       .disabled(working)
-      .task(id: queue.revision) {
+      .onReceive(NotificationCenter.default.publisher(for: .parkDownloadsChanged)) { note in
+        guard work.media == "video" else { return }
+        if let ids = note.object as? Set<LibraryWorkID>, !ids.contains(work.libraryID) { return }
+        videoRevision += 1
+      }
+      .task(id: videoRevision) {
         if work.media == "video" { videoInfo = try? await session.videoDownloadInfo(work) }
       }
       .sheet(isPresented: $choosingLine) {
@@ -528,7 +546,7 @@ import UniformTypeIdentifiers
       do {
         if chapters.isEmpty { try await queue.remove(work, fallback: session) }
         else {
-          defer { queue.downloadChanged() }
+          defer { queue.downloadChanged([work.libraryID]) }
           try await session.removeDownloadedChapters(Set(chapters), from: work)
         }
       } catch { failed = true }
@@ -606,7 +624,7 @@ import UniformTypeIdentifiers
               let key = ChapterKey(source: work.source, workId: work.workId, chapterId: episode.id)
               do {
                 try await session.chooseVideoDownloadLine(key: key, lines: grant, index: UInt32(index))
-                queue.didEnqueue()
+                queue.didEnqueue(work.libraryID)
                 dismiss()
               } catch { self.grant = nil; failed = true }
             }
@@ -676,7 +694,7 @@ import UniformTypeIdentifiers
         working = true
         failed = false
         Task {
-          defer { working = false; queue.downloadChanged() }
+          defer { working = false; queue.downloadChanged([work.libraryID]) }
           do { try await session.removeDownloadedChapters(selected, from: work); dismiss() }
           catch { failed = true }
         }

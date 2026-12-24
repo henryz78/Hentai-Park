@@ -19,11 +19,19 @@ internal class HomeFeed(val arguments: String, private val store: ProgressStore?
 
     private fun discardPreview() {
         if (!previewing) return
-        items.clear()
-        firstBatchSize = 0
+        resetItems()
         previewing = false
     }
     val items = mutableStateListOf<JSONObject>()
+    var generation by mutableIntStateOf(0)
+        private set
+
+    private fun resetItems() {
+        generation++
+        items.clear()
+        firstBatchSize = 0
+    }
+
     var firstBatchSize by mutableIntStateOf(0)
         private set
     private val seen = mutableSetOf<String>()
@@ -52,8 +60,7 @@ internal class HomeFeed(val arguments: String, private val store: ProgressStore?
             cursor = null
             seen.clear()
             cursors.clear()
-            items.clear()
-            firstBatchSize = 0
+            resetItems()
             more = true
             restartRequired = false
         }
@@ -123,8 +130,7 @@ internal class HomeFeed(val arguments: String, private val store: ProgressStore?
             RuntimeJournal.sourceFailure(RuntimeJournal.Event.SourceFeed, e)
             if (e is SourceFailure.LoginRequired || e is SourceFailure.AccessDenied ||
                 e is SourceFailure.Configuration || e is SourceFailure.Unsupported) {
-                items.clear()
-                firstBatchSize = 0
+                resetItems()
                 previewing = false
                 restartRequired = true
                 snapshot?.let { HomeSnapshots.save(context, it, emptyList()) }

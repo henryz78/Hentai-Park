@@ -241,6 +241,15 @@ impl ProgressStore {
     }
 }
 
+pub(super) fn payload_files(dir: &Path) -> Result<Vec<BundleFile>, StorageError> {
+    manifest(dir)?
+        .entries
+        .into_iter()
+        .filter(|entry| entry.kind != "directory")
+        .map(|entry| resolve(dir, entry))
+        .collect()
+}
+
 pub(crate) fn saved_attachment(
     dir: &Path,
     value: &serde_json::Value,

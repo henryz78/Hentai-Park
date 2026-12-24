@@ -1,21 +1,40 @@
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {SourceCatalog} from './catalog.js';
+import type {SearchSuggestions} from './search-suggestions.js';
 import {contentError,contentObject,contentText} from './content-model.js';
 import type {MediaProxy} from './media.js';
 type Row=Record<string,unknown>;
 export interface ContentRouteOptions {visible?:(rows:Row[])=>Row[];sessionId:(request:FastifyRequest)=>string;signal?:(request:FastifyRequest)=>AbortSignal|undefined;media?:MediaProxy;isBlocked?:(row:Record<string,unknown>)=>boolean;allowLoopbackAi?:boolean;}
 /** Registers authenticated product operations; global instance session/CSRF hooks remain authoritative. */
-export function registerContentRoutes(app:FastifyInstance,catalog:SourceCatalog,options:ContentRouteOptions){
+export function registerContentRoutes(app:FastifyInstance,catalog:SourceCatalog,options:ContentRouteOptions & {suggestions: SearchSuggestions}){
  const p=(request:FastifyRequest)=>contentObject(request.params),q=(request:FastifyRequest)=>contentObject(request.query??{}),s=(request:FastifyRequest)=>options.signal?.(request);
  const source=(request:FastifyRequest)=>contentText(p(request).source,100),id=(request:FastifyRequest)=>contentText(p(request).workId,512);
  const page=(value:unknown)=>{const number=value===undefined?1:Number(value);if(!Number.isSafeInteger(number)||number<1||number>100000)throw contentError('BAD_REQUEST',400);return number;};
  const payload=(request:FastifyRequest)=>{const body=contentObject(request.body??{});if(Buffer.byteLength(JSON.stringify(body))>128000)throw contentError('BAD_REQUEST',400);return body;};
  const markPost=(row:Row)=>({...row,blocked:options.isBlocked?.(row)??false,media:(Array.isArray(row.media)?row.media:[]).map(value=>{const item=contentObject(value);return {...item,hiddenByPreferences:options.isBlocked?.({source:row.source,previewOnly:item.previewOnly})??false};})});
  const params=(request:FastifyRequest)=>{const query=q(request);let context:Row={};if(query.context!==undefined){try{context=contentObject(JSON.parse(contentText(query.context,16000)));}catch{throw contentError('BAD_REQUEST',400);}}return {page:page(query.page),...(query.cursor===undefined?{}:{cursor:contentText(query.cursor,16384)}),...(query.parentId===undefined?{}:{parentId:contentText(query.parentId,512)}),...(query.sort===undefined?{}:{sort:contentText(query.sort,128)}),context};};
- app.get('/api/v1/suggestions',async request=>{const query=q(request);return {...catalog.globalSuggestions(contentText(query.keyword??query.query??'',512,true)),requestId:request.id};});
- app.get('/api/v1/sources/:source/suggestions',async request=>({...await catalog.suggestions(source(request),contentText(q(request).keyword,512),s(request)),requestId:request.id}));
+ app.get('/api/v1/suggestions', async request => {
+   const query = q(request);
+   const keyword = contentText(query.keyword ?? query.query ?? '', 512, true);
+   const category = query.category === undefined ? undefined : contentText(query.category, 100);
+   const sources = query.sources === undefined ? undefined : contentText(query.sources, 16000, true);
+   return {...await options.suggestions.aggregate(keyword, sources, category, s(request)), requestId: request.id};
+ });
+ app.get('/api/v1/sources/:source/suggestions', async request => {
+   const query = q(request);
+   return {...await options.suggestions.single(source(request), contentText(query.keyword, 512),
+     query.aggregate === 'true', s(request)), requestId: request.id};
+ });
  app.post('/api/v1/sources/:source/random',async request=>({...await catalog.random(source(request),contentObject(payload(request).filters??{}),options.sessionId(request),s(request)),requestId:request.id}));
- app.post('/api/v1/search/resolve',async request=>{const body=payload(request);return {...await catalog.resolveInput(contentText(body.input,4096),body.source===undefined?undefined:contentText(body.source,100),s(request)),requestId:request.id};});
+ app.post('/api/v1/search/resolve', async request => {
+   const body = payload(request);
+   const site = body.source === undefined ? undefined : contentText(body.source, 100);
+   const scope = body.automatic === undefined ? undefined : contentObject(body.automatic);
+   const eligible = scope && options.suggestions.automaticScope(site,
+     scope.sources === undefined ? undefined : contentText(scope.sources, 16000, true),
+     scope.category === undefined ? undefined : contentText(scope.category, 100));
+   return {...await catalog.resolveInput(contentText(body.input, 4096), site, s(request), eligible), requestId: request.id};
+ });
  if(options.media)app.post('/api/v1/media/:token/renew',async request=>({...await options.media!.renew(contentText(p(request).token,128),options.sessionId(request),s(request)),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/content',async request=>({...catalog.contentDetails(source(request),id(request),options.sessionId(request)),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/navigation/:chapterId',async request=>({...catalog.readingNavigation(source(request),id(request),contentText(p(request).chapterId,512),q(request).cursor===undefined?undefined:contentText(q(request).cursor,16)),requestId:request.id}));

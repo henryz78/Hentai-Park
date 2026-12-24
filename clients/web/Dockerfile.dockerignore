@@ -17,6 +17,7 @@
 !tools/park-bindgen/Cargo.toml
 !tools/park-bindgen/src/*.rs
 !assets/public-contract.json
+!assets/block-vocabulary.json
 !assets/book-art/drawable-nodpi/*.png
 !assets/i18n/*.json
 !assets/tag_translations/*/*.json
@@ -44,6 +45,7 @@
 !clients/web/packages/*/src/**/*.ts
 !clients/web/packages/*/src/**/*.tsx
 !clients/web/packages/*/src/**/*.json
+clients/web/packages/domain-model/src/block-vocabulary.generated.json
 !clients/web/packages/*/schema/*.json
 !clients/web/scripts/*.mjs
 **/.env*

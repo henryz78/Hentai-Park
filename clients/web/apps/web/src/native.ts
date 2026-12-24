@@ -9,6 +9,7 @@ export type DownloadTelemetrySample = {
   taskId: string;
   status?: string;
   bytes?: number;
+  recordedSeconds?: number;
   completedCount?: number;
   totalCount?: number;
   speed?: number | null;
@@ -17,7 +18,6 @@ export type SharedState = {
   collections: Record<string, LibraryEntry>;
   collectionsReady: boolean;
   downloads: Record<string, DownloadState>;
-  progress: Record<string, ProgressState>;
   incognito: boolean | undefined;
   coverBlur: boolean;
   blockedWords: string[];
@@ -31,7 +31,6 @@ const initialState: SharedState = {
   collections: {},
   collectionsReady: false,
   downloads: {},
-  progress: {},
   incognito: undefined,
   coverBlur: false,
   blockedWords: [],
@@ -185,16 +184,12 @@ export function useBackDismissable(active: boolean, onDismiss: () => void) {
 function normalizeState(value: unknown): SharedState {
   const parsed = value && typeof value === 'object' ? (value as Partial<SharedState>) : {};
   const downloads = parsed.downloads && typeof parsed.downloads === 'object' ? parsed.downloads : {};
-  const progress = parsed.progress && typeof parsed.progress === 'object' ? parsed.progress : {};
   return {
     collections: parsed.collections && typeof parsed.collections === 'object' ? parsed.collections : {},
     collectionsReady: parsed.collectionsReady === true,
     downloads: Object.fromEntries(
       Object.entries(downloads).filter(([key, item]) => typeof key === 'string' && item && typeof item === 'object'),
     ) as SharedState['downloads'],
-    progress: Object.fromEntries(
-      Object.entries(progress).filter(([key, item]) => typeof key === 'string' && item && typeof item === 'object'),
-    ) as SharedState['progress'],
     incognito: typeof parsed.incognito === 'boolean' ? parsed.incognito : undefined,
     coverBlur: parsed.coverBlur === true,
     notificationsEnabled: parsed.notificationsEnabled === true,
@@ -245,7 +240,6 @@ export function createSharedStateStore() {
       // Preserve slice object identities when unchanged so selector subscribers avoid unnecessary re-renders.
       if (next.collections === state.collections) normalized.collections = state.collections;
       if (next.downloads === state.downloads) normalized.downloads = state.downloads;
-      if (next.progress === state.progress) normalized.progress = state.progress;
       if (next.blockedWords === state.blockedWords) normalized.blockedWords = state.blockedWords;
       apply(normalized, broadcast);
     },

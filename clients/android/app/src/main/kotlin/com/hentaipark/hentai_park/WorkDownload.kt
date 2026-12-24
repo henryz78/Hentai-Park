@@ -20,12 +20,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import uniffi.park_ffi.*
 
-internal object DownloadChanges {
-    var revision by mutableIntStateOf(0)
-        private set
-    fun notifyQueued() { revision++ }
-}
-
 @Composable
 internal fun WorkDownload(
     store: ProgressStore, book: DownloadBook, episodes: List<OfflineChapter>, prefs: ReaderPreferences,

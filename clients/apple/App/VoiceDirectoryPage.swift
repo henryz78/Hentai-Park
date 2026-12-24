@@ -286,7 +286,7 @@ struct VoiceWorkInformation {
                             defer { savingNodes.remove(node.id) }
                             do {
                               try await session.enqueueVoiceNode(site: site, work: work, node: node, folder: listing)
-                              savedNodes.insert(node.id); queue.didEnqueue()
+                              savedNodes.insert(node.id); queue.didEnqueue(LibraryWorkID(source: site, work: work.id))
                             } catch { failedNodes.insert(node.id); savedNodes.remove(node.id) }
                           }
                         } label: {

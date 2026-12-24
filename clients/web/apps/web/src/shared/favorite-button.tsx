@@ -55,7 +55,6 @@ export function FavoriteButton({ work, navigate, className, disabled }: {
         onAction: async () => {
           try {
             await api.setLibrary({ source, workId, favorite: previousFavorite });
-            window.dispatchEvent(new Event('hp:invalidate'));
           } catch (reason) {
             showToast(errorMessage(reason), 'danger');
           }

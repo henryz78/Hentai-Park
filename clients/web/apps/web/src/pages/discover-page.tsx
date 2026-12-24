@@ -499,7 +499,8 @@ export function DiscoverPage({
 
       {!sitesOnly && searchable.length ? (
         <div className="discovery-search" data-expanded={mobilePanel === 'search'}>
-          <SearchBox navigate={navigate} historyCategory={category} onSearch={search} />
+          <SearchBox navigate={navigate} historyCategory={category} onSearch={search}
+            suggestionSources={searchable.map(item => item.source)} />
           <p className="muted">
             {category
               ? t(categoryLabels[category] ?? category)

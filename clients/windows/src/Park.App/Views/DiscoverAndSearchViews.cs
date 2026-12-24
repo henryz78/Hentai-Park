@@ -16,8 +16,6 @@ using Park.Library;
 
 namespace Park.App.Views;
 
-internal sealed record SearchSuggestionItem(string Keyword, string Label, string Subtitle);
-
 public static class DiscoverAndSearchViews
 {
     public static FrameworkElement CreateDiscoverView(
@@ -159,8 +157,10 @@ public static class DiscoverAndSearchViews
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 MaxWidth = 640,
             };
+            SearchSuggestions.Attach(search, category: activeDomain);
             search.QuerySubmitted += (_, query) =>
             {
+                if (SearchSuggestions.OpenSelection(search, query)) return;
                 onDomainSearch(query.QueryText?.Trim()??"", activeDomain);
             };
             contentStack.Children.Add(search);
@@ -354,7 +354,6 @@ public static class DiscoverAndSearchViews
 
         var pageGrid = new Grid { Padding = new Thickness(24, 18, 24, 18), RowSpacing = 14 };
         pageGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        pageGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         pageGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         // Top source header + in-source search + layout toggle
@@ -413,6 +412,8 @@ public static class DiscoverAndSearchViews
         string? currentCursor = null;
 
         string FilterScope() => new JsonArray(sourceKey, searching ? null : currentFeed).ToJsonString();
+        IReadOnlyList<CommonDimension> Dimensions() =>
+            CommonDimension.Read(rec.Manifest.RawManifest, searching, currentFeed);
         IReadOnlyList<FilterOptionDef>? FilterDefinitions() => searching ? rec.Manifest.SearchFilters
             : rec.Manifest.Feeds.FirstOrDefault(f => f.Key == currentFeed)?.Options;
         var settings = AppSettings.Instance;
@@ -421,6 +422,7 @@ public static class DiscoverAndSearchViews
             var saved = settings.RememberedFilters(FilterScope())?.DeepClone() as JsonObject ?? new JsonObject();
             if (saved["filters"] is JsonObject values)
                 foreach (var option in FilterDefinitions() ?? []) option.RestoreSelection(values);
+            saved["common"] = CommonDimension.Restore(Dimensions(), saved["common"] as JsonObject);
             return saved;
         }
         var preset = initialPage == null ? LoadPreset() : new JsonObject();
@@ -447,36 +449,7 @@ public static class DiscoverAndSearchViews
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = link is null && (rec.Manifest.Capabilities.Search || reference && rec.Manifest.Capabilities.MetadataSearch) ? Visibility.Visible : Visibility.Collapsed,
         };
-        CancellationTokenSource? suggestionRequest = null;
-        searchBox.TextChanged += async (_, args) =>
-        {
-            suggestionRequest?.Cancel();
-            suggestionRequest?.Dispose();
-            suggestionRequest = null;
-            searchBox.ItemsSource = null;
-            if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput ||
-                !settings.OnlineSearchSuggestions || settings.Incognito ||
-                !rec.Manifest.Capabilities.SearchSuggestions || string.IsNullOrWhiteSpace(searchBox.Text)) return;
-            var term = searchBox.Text.Trim();
-            if (term.Length == 0 || term[^1].Equals(' ')) return;
-            var request = suggestionRequest = new CancellationTokenSource();
-            try
-            {
-                await Task.Delay(300, request.Token);
-                var rows = await AppHost.Instance.Sources.SearchSuggestionsAsync(sourceKey, term, request.Token, Review);
-                if (!request.IsCancellationRequested && searchBox.Text.Trim() == term)
-                    searchBox.ItemsSource = rows.Select(row => new SearchSuggestionItem(
-                        row["keyword"]!.ToString(), row["label"]!.ToString(), row["subtitle"]?.ToString() ?? string.Empty)).ToList();
-            }
-            catch (OperationCanceledException) { }
-            catch (SourceError) { searchBox.ItemsSource = null; }
-            catch (Exception) { searchBox.ItemsSource = null; }
-        };
-        searchBox.SuggestionChosen += (_, args) =>
-        {
-            if (args.SelectedItem is SearchSuggestionItem row && !string.IsNullOrWhiteSpace(row.Keyword))
-                searchBox.Text = row.Keyword;
-        };
+        SearchSuggestions.Attach(searchBox, site: rec, review: Review);
         var searchTools=new Grid{ColumnSpacing=4,Visibility=searchBox.Visibility};
         searchTools.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
         searchTools.ColumnDefinitions.Add(new(){Width=GridLength.Auto});searchTools.Children.Add(searchBox);
@@ -521,7 +494,6 @@ public static class DiscoverAndSearchViews
             Grid.SetColumn(searchTools, stackSearch ? 0 : 1);
             Grid.SetColumnSpan(searchTools, stackSearch ? 3 : 1);
         };
-        pageGrid.Children.Add(topGrid);
 
         // Feed tabs strip
         var feedStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -531,12 +503,11 @@ public static class DiscoverAndSearchViews
             BorderBrush = c.OutlineVariant, BorderThickness = new Thickness(0, 0, 0, 1),
             Padding = new Thickness(0, 0, 0, 10), Child = feeds,
         };
-        Grid.SetRow(feedLine, 1);
-        pageGrid.Children.Add(feedLine);
+        var header = new SourceHeader(pageGrid, rec.Manifest.Name, brandStack, topGrid, feedLine, searchBox, focusSearch);
 
         // Content stage
         var resultsScroll = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
-        Grid.SetRow(resultsScroll, 2);
+        Grid.SetRow(resultsScroll, 1);
         pageGrid.Children.Add(resultsScroll);
 
         var cachedItems = new List<WorkItem>();
@@ -812,8 +783,8 @@ public static class DiscoverAndSearchViews
                 while (true)
                 {
                     page = link is not null ? await AppHost.Instance.Sources.SearchLinkAsync(sourceKey, link, requestedPage, requestedCursor, request.Token, resume: resume) : searching
-                        ? await AppHost.Instance.Sources.SearchSourceAsync(sourceKey, currentKeyword, requestedPage, requestedCursor, preset["filters"] as JsonObject, request.Token, Review, category, resume, manualVerification: true)
-                        : await AppHost.Instance.Sources.FetchFeedAsync(sourceKey, currentFeed, requestedPage, requestedCursor, preset["filters"] as JsonObject, request.Token, resume);
+                        ? await AppHost.Instance.Sources.SearchSourceAsync(sourceKey, currentKeyword, requestedPage, requestedCursor, preset["filters"] as JsonObject, request.Token, Review, category, resume, manualVerification: true, common: preset["common"] as JsonObject)
+                        : await AppHost.Instance.Sources.FetchFeedAsync(sourceKey, currentFeed, requestedPage, requestedCursor, preset["filters"] as JsonObject, request.Token, resume, preset["common"] as JsonObject);
                     if (generation != requestGeneration || request.IsCancellationRequested) return;
                     if (!target.HasValue || !page.HasNext) break;
                     if (!string.IsNullOrEmpty(page.Cursor) && crossed.Contains(page.Cursor))
@@ -1123,6 +1094,7 @@ public static class DiscoverAndSearchViews
                     fields.Children.Add(input);
                 }
             }
+            var common = new CommonFilterEditor(fields, Dimensions(), preset["common"] as JsonObject);
             CalendarDatePicker DateField(string key, string label)
             {
                 var picker = new CalendarDatePicker { Header = L.Tr(label) };
@@ -1136,11 +1108,14 @@ public static class DiscoverAndSearchViews
             var remember = new CheckBox { Content = L.Tr("记住筛选项"), IsChecked = settings.RememberedFilters(scope) is not null };
             fields.Children.Add(remember);
             var dialog = filterDialog = new ContentDialog {
-                Title = L.Tr("筛选"), XamlRoot = pageGrid.XamlRoot,
+                Title = L.Tr("筛选"), XamlRoot = pageGrid.XamlRoot, RequestedTheme = pageGrid.ActualTheme,
                 Content = new ScrollViewer { Content = fields },
                 PrimaryButtonText = L.Tr("应用筛选"), CloseButtonText = L.Tr("取消")
             };
-            void Validate() => dialog.IsPrimaryButtonEnabled = from.Date is null || to.Date is null || from.Date <= to.Date;
+            void Validate() => dialog.IsPrimaryButtonEnabled = common.Valid &&
+                (from.Date is null || to.Date is null || from.Date <= to.Date);
+            common.Changed += Validate;
+            Validate();
             from.DateChanged += (_, _) => Validate();
             to.DateChanged += (_, _) => Validate();
             foreach (var refresh in controls.Values) refresh();
@@ -1158,10 +1133,11 @@ public static class DiscoverAndSearchViews
             }
             finally { lifetime.Cancel(); }
             if (response != ContentDialogResult.Primary || scope != FilterScope()) return;
-            preset = new JsonObject { ["filters"] = filters, ["common"] = new JsonObject() };
+            preset = new JsonObject { ["filters"] = filters, ["common"] = common.Value };
             if (from.Date is { } start) preset["start"] = start.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
             if (to.Date is { } end) preset["end"] = end.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
             settings.RememberFilters(scope, remember.IsChecked == true ? preset : null);
+            header.Collapse();
             await LoadPageAsync(false);
         }
 
@@ -1169,13 +1145,16 @@ public static class DiscoverAndSearchViews
         {
             if (activeJump.HasValue) { pageRequest?.Cancel(); return; }
             var number = new NumberBox { Minimum = 1, Maximum = int.MaxValue, Value = Math.Max(1, currentPage), Header = L.Tr("页码") };
-            var dialog = new ContentDialog { Title = L.Tr("跳转指定页"), XamlRoot = pageGrid.XamlRoot, Content = number,
+            var dialog = new ContentDialog { Title = L.Tr("跳转指定页"), XamlRoot = pageGrid.XamlRoot, Content = number, RequestedTheme = pageGrid.ActualTheme,
                 PrimaryButtonText = L.Tr("跳转"), CloseButtonText = L.Tr("取消") };
             number.ValueChanged += (_, _) => dialog.IsPrimaryButtonEnabled = double.IsFinite(number.Value) && number.Value == Math.Truncate(number.Value);
             var before = Identity();
             if (await dialog.ShowAsync() == ContentDialogResult.Primary && pageGrid.IsLoaded && before == Identity() &&
                 number.Value >= 1 && number.Value <= int.MaxValue && number.Value == Math.Truncate(number.Value))
+            {
+                header.Collapse();
                 await LoadPageAsync(false, target: (int)number.Value);
+            }
         };
 
         void RebuildFeedTabs()
@@ -1184,6 +1163,7 @@ public static class DiscoverAndSearchViews
             var hasList = searching || rec.Manifest.Capabilities.Feed || initialPage != null;
             layoutTools.Visibility = hasList ? Visibility.Visible : Visibility.Collapsed;
             feedLine.Visibility = hasList && link is null ? Visibility.Visible : Visibility.Collapsed;
+            header.SetActions(hasList && !reference, feedLine.Visibility == Visibility.Visible);
             if (!hasList || link is not null) return;
             feedStrip.Children.Add(ParkKit.TonalButton(L.Tr("筛选"), "\uE71C", onClick: () => _ = EditFiltersAsync()));
             feedStrip.Children.Add(jump);
@@ -1251,6 +1231,7 @@ public static class DiscoverAndSearchViews
                     selected: !searching && currentFeed == fKey,
                     onClick: () =>
                     {
+                        header.Collapse();
                         bool switching = fKey != currentFeed;
                         if (switching) SaveTab();
                         currentFeed = fKey;
@@ -1287,6 +1268,7 @@ public static class DiscoverAndSearchViews
             else view.Loaded += Once;
         }
 
+        header.Filter.Click += (_, _) => _ = EditFiltersAsync();
         columnsMenu.Opening += (_, _) =>
         {
             columnsMenu.Items.Clear();
@@ -1304,6 +1286,7 @@ public static class DiscoverAndSearchViews
                 }
                 option.Click += (_, _) =>
                 {
+                    header.Collapse();
                     if (settings.GridColumns == count) return;
                     var anchor = Anchor();
                     settings.GridColumns = count;
@@ -1317,6 +1300,7 @@ public static class DiscoverAndSearchViews
 
         void SwitchLayout(bool list)
         {
+            header.Collapse();
             if (list == isListLayout) return;
             var anchor = Anchor();
             isListLayout = list;
@@ -1332,9 +1316,10 @@ public static class DiscoverAndSearchViews
 
         searchBox.QuerySubmitted += (sender, e) =>
         {
+            header.Collapse();
             var previousScope = FilterScope();
             var oldKeyword = currentKeyword;
-            currentKeyword = e.QueryText?.Trim() ?? string.Empty;
+            currentKeyword = (e.ChosenSuggestion as SearchSuggestionItem)?.Keyword ?? e.QueryText?.Trim() ?? string.Empty;
             searching = !string.IsNullOrWhiteSpace(currentKeyword);
             if(searching && !settings.Incognito) _=RememberQuery(currentKeyword,settings.BeginPlaybackHistory());
             if (FilterScope() != previousScope) preset = LoadPreset();
@@ -1364,7 +1349,7 @@ public static class DiscoverAndSearchViews
             {
                 focusSearch = false;
                 completedFirstPage = true;
-                searchBox.Focus(FocusState.Programmatic);
+                header.FocusSearch();
                 resultsScroll.Content = ParkKit.EmptyState("\uE721", L.Tr("在此站点搜索"), L.Tr("请先输入搜索关键词"));
                 return;
             }
@@ -1372,8 +1357,6 @@ public static class DiscoverAndSearchViews
         };
         pageGrid.Unloaded += (_, _) =>
         {
-            suggestionRequest?.Cancel();
-            suggestionRequest?.Dispose();
             window.Activated -= Reactivate;
             requestGeneration++;
             pageRequest?.Cancel();
@@ -1397,11 +1380,7 @@ public static class DiscoverAndSearchViews
         scroll.Content = stack;
         if(string.IsNullOrWhiteSpace(initialKeyword))return scroll;
 
-        var searchable = AppHost.Instance.Sources.AllSources
-            .Where(s => s.Enabled && s.Manifest.Capabilities.MetadataOnly == metadataOnly && !s.Manifest.Capabilities.RankingOnly
-                && (s.Manifest.Capabilities.Search || metadataOnly && s.Manifest.Capabilities.MetadataSearch))
-            .Where(s => category is null || s.Manifest.Category == category)
-            .ToList();
+        var searchable = SearchSuggestions.Targets(category, metadataOnly);
 
         var slots = new SemaphoreSlim(4);
         if (searchable.Count == 0) resultsHost.Children.Add(ParkKit.SerifHeader(L.Tr("没有结果"), 16));
@@ -1438,6 +1417,11 @@ public static class DiscoverAndSearchViews
                     WorkPage page;
                     try
                     {
+                        if (AppSettings.Instance.AggregateExcluded.Contains(src.Key))
+                        {
+                            groupBox.Visibility = Visibility.Collapsed;
+                            return;
+                        }
                         page = await AppHost.Instance.Sources.SearchSourceAsync(src.Key, initialKeyword, ct: request.Token, category: category,
                             review: (uri, token) => SiteReview.ShowAsync(reviewHost, window, uri, token),
                             resume: resume, manualVerification: true);
@@ -1484,34 +1468,7 @@ public static class DiscoverAndSearchViews
     public static FrameworkElement CreateReverseSearchView(MainWindow host) => new ReverseImageSearchView(host);
 
     public static FrameworkElement CreateRankingsView(WorkNavigationCallbacks callbacks, MainWindow window, string? domain)
-    {
-        var stack = new StackPanel { Spacing = 16, Padding = new Thickness(24, 18, 24, 36) };
-        stack.Children.Add(ParkKit.SerifHeader(L.Tr("排行榜"), 26));
-
-        var boards = AppHost.Instance.Sources.RankingBoards(domain).ToList();
-        if (boards.Count == 0)
-            stack.Children.Add(ParkKit.EmptyState("\uE8CB", L.Tr("暂无可用排行榜")));
-
-        foreach (var section in new[] { "market", "site" })
-        {
-            var groups = boards.Where(b => b.Section == section).GroupBy(b => b.Category)
-                .OrderBy(g => Array.IndexOf(AppSettings.Instance.DomainOrder.ToArray(), g.Key)).ToList();
-            if (groups.Count == 0) continue;
-            stack.Children.Add(ParkKit.SerifHeader(L.Tr(section == "market" ? "市场排行榜" : "站点排行榜"), 20));
-            foreach (var group in groups)
-            {
-                var rows = group.Select(board =>
-                {
-                    var label = board.Source.Name + " · " + L.TranslatePlugin(board.Source.I18n, board.Label);
-                    if (board.Metric.Length > 0) label += " · " + L.TranslatePlugin(board.Source.I18n, board.Metric);
-                    return (UIElement)ParkKit.TonalButton(label,
-                        onClick: () => window.NavigatePrimary(() => new RankingsView(window, board)));
-                });
-                stack.Children.Add(ParkKit.RowGroupCard(L.DomainDisplayName(group.Key), rows));
-            }
-        }
-        return new ScrollViewer { Content = stack };
-    }
+        => new RankingsView(window, domain);
 
     private static async Task PopulateContinueShelfAsync(StackPanel host, WorkNavigationCallbacks callbacks, HistoryDomainScope? scope, Action openHistory, DiscoveryTitles titles, int? restoreFocus = null)
     {

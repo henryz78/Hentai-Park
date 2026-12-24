@@ -448,7 +448,7 @@ public sealed record ChapterInfo(string Id, string Title)
 }
 public sealed record PageThumbnail(int? Index, string Url, int X, int Y, int Width, int Height);
 
-public sealed record ArticleBlock(string Type, string? Text = null, string? Url = null, string? VideoId = null, string? Preview = null);
+public sealed record ArticleBlock(string Type, string? Text = null, string? Url = null, string? VideoId = null, string? Preview = null, bool Blurred = false);
 
 public sealed record WorkDetail(
     WorkItem Item,
@@ -471,8 +471,11 @@ public sealed record WorkDetail(
     public IReadOnlyList<WorkItem> Series { get; init; } = [];
     public IReadOnlyList<WorkSection> RelatedSections { get; init; } = [];
 
-    public IReadOnlyList<ChapterInfo> EffectiveChapters =>
-        Chapters ?? [new ChapterInfo(string.IsNullOrEmpty(SingleChapterId) ? "_" : SingleChapterId, Item.Title)];
+    public bool HasChapterConsumption => Item.MediaKind is "comic" or "novel" or "video" or "voice";
+
+    public IReadOnlyList<ChapterInfo> EffectiveChapters => HasChapterConsumption
+        ? Chapters ?? [new ChapterInfo(string.IsNullOrEmpty(SingleChapterId) ? "_" : SingleChapterId, Item.Title)]
+        : [];
 }
 
 public sealed record PageTransform(string Type, int Segments);

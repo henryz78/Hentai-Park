@@ -119,6 +119,22 @@ public static class ParkTheme
         return palette;
     }
 
+    internal static (Brush Background, Brush Ink) NovelPaper()
+    {
+        if (HighContrast) return (Current.Surface, Current.OnSurface);
+        static Brush ColorBrush(byte r, byte g, byte b) => new SolidColorBrush(Color.FromArgb(255, r, g, b));
+        return AppSettings.Instance.NovelTheme switch
+        {
+            "system" => (Current.Surface, Current.OnSurface),
+            "white" => (ColorBrush(255, 255, 255), ColorBrush(37, 37, 37)),
+            "green" => (ColorBrush(204, 226, 203), ColorBrush(36, 52, 41)),
+            "dark" => (ColorBrush(25, 25, 25), ColorBrush(188, 183, 173)),
+            _ => (ColorBrush(242, 232, 211), ColorBrush(62, 53, 43)),
+        };
+    }
+
+    internal static ElementTheme DialogTheme => Current.IsDark ? ElementTheme.Dark : ElementTheme.Light;
+
     public static bool IsEffectiveDark()
     {
         var mode = AppSettings.Instance.ThemeMode;
@@ -358,13 +374,12 @@ public static class ParkKit
         var c = ParkTheme.Current;
         var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         if (!string.IsNullOrEmpty(glyph))
-            sp.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14, Foreground = c.OnPrimary });
+            sp.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14 });
         sp.Children.Add(new TextBlock
         {
             Text = label,
             FontFamily = ParkTheme.SansFont,
             FontWeight = FontWeights.SemiBold,
-            Foreground = c.OnPrimary,
         });
 
         var btn = new Button

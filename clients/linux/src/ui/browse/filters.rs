@@ -230,14 +230,6 @@ impl Editor {
         self.scope.cancel();
         clear(&self.area);
         for opt in &self.options {
-            self.area
-                .append(&label(&self.catalog.shell.tr(&string(opt, "label"))));
-            let field = column(4);
-            self.area.append(&field);
-            if opt["dynamic"] != true {
-                self.choices(&field, opt, rows(&opt["values"]));
-                continue;
-            }
             let c = &self.catalog;
             let mut parents = json!({});
             let mut missing = false;
@@ -254,6 +246,14 @@ impl Editor {
                 parents[parent] = val;
             }
             if missing {
+                continue;
+            }
+            self.area
+                .append(&label(&self.catalog.shell.tr(&string(opt, "label"))));
+            let field = column(4);
+            self.area.append(&field);
+            if opt["dynamic"] != true {
+                self.choices(&field, opt, rows(&opt["values"]));
                 continue;
             }
             let search = !c.query.borrow().is_empty();

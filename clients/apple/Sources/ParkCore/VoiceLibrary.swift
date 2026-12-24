@@ -24,19 +24,44 @@ public struct VoiceNode: Decodable, Identifiable, Sendable {
 public struct VoiceFolder: Sendable {
   public let entries: [VoiceNode]
   public let nextPage: Int?
+  private static let mediaTypes: Set<String> = [
+    "mp3","flac","wav","m4a","aac","ogg","opus","mp4","m4v","mkv","webm","m3u8"
+  ]
+  private let captions: [String: VoiceNode]
+  private let named: [String: [VoiceNode]]
+  private let chineseIDs: Set<String>
+  private let chineseNames: Set<String>
+
+  init(entries: [VoiceNode], nextPage: Int?) {
+    self.entries = entries
+    self.nextPage = nextPage
+    var captions = [String: VoiceNode]()
+    var names = [String: [VoiceNode]]()
+    var ids = Set<String>(), stems = Set<String>()
+    let extensions: Set<String> = ["vtt", "srt", "lrc"]
+    for node in entries where node.type == "subtitle" && captions[node.id] == nil {
+      captions[node.id] = node
+      if node.subtitleLanguage == "zh" { ids.insert(node.id) }
+      if let stem = Self.stem(node.name, extensions: extensions) {
+        names[stem, default: []].append(node)
+        if node.subtitleLanguage == "zh" { stems.insert(stem) }
+      }
+    }
+    self.captions = captions
+    named = names
+    chineseIDs = ids
+    chineseNames = stems
+  }
 
   public func filtered(media:String,language:String,fallback:String?) -> [VoiceNode] {
-    let captions=entries.filter { $0.type=="subtitle" && $0.subtitleLanguage=="zh" }
-    let ids=Set(captions.map(\.id))
-    let stems=Set(captions.compactMap{Self.stem($0.name,extensions:["vtt","srt","lrc"])})
     let mixed=entries.contains{$0.type=="audio"} && entries.contains{$0.type=="video"}
     return entries.filter { row in
       if row.type=="directory" {return true}
       guard media=="all" || media==row.type || (media=="mixed" && mixed && row.playable) else{return false}
       if language=="all" {return true}
       guard row.playable else{return false}
-      let stem=Self.stem(row.name,extensions:["mp3","flac","wav","m4a","aac","ogg","opus","mp4","m4v","mkv","webm","m3u8"])
-      let zh=row.subtitleIds?.contains(where:ids.contains)==true || stem.map(stems.contains)==true
+      let stem = Self.stem(row.name, extensions: Self.mediaTypes)
+      let zh = row.subtitleIds?.contains(where: chineseIDs.contains) == true || stem.map(chineseNames.contains) == true
       let status=row.voiceLanguageStatus.flatMap{$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || $0=="unknown" ? nil : $0} ?? fallback
       return language == (zh ? "chineseSubtitled" : status)
     }
@@ -48,13 +73,11 @@ public struct VoiceFolder: Sendable {
   }
 
   public func subtitles(for track: VoiceNode) -> [VoiceNode] {
-    let media = Self.stem(track.name, extensions: ["mp3","flac","wav","m4a","aac","ogg","opus","mp4","m4v","mkv","webm","m3u8"])
-    let captions = entries.filter { $0.type == "subtitle" }
+    let stem = Self.stem(track.name, extensions: Self.mediaTypes)
+    let matched = stem.flatMap { named[$0] } ?? []
+    let explicit = (track.subtitleIds ?? []).compactMap { captions[$0] }
     var seen = Set<String>()
-    let byId = Dictionary(uniqueKeysWithValues: captions.map { ($0.id, $0) })
-    let explicit = (track.subtitleIds ?? []).compactMap { byId[$0] }
-    return (explicit + captions.filter { media != nil && Self.stem($0.name, extensions: ["vtt","srt","lrc"]) == media })
-      .filter { seen.insert($0.id).inserted }
+    return (explicit + matched).filter { seen.insert($0.id).inserted }
   }
 }
 

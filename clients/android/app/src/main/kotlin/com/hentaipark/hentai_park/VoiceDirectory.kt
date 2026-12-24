@@ -625,17 +625,7 @@ private fun VoiceAttachment(
                     verticalArrangement = Arrangement.spacedBy(ParkGap.m),
                 ) {
                     items(loadedCues) { cue ->
-                        Column {
-                            Text(
-                                text = videoTime(cue.startMs),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFeatureSettings = "tnum",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            RemoteText(cue.text, translating, prefs, bodyStyle, selectable = true)
-                        }
+                        SubtitleCueRow(cue, translating, prefs, bodyStyle)
                     }
                 }
                 loadedText != null -> {
@@ -657,5 +647,25 @@ private fun VoiceAttachment(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun SubtitleCueRow(
+    cue: VoiceCue,
+    translating: Boolean,
+    prefs: ReaderPreferences,
+    bodyStyle: androidx.compose.ui.text.TextStyle,
+) {
+    Column {
+        Text(
+            text = videoTime(cue.startMs),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFeatureSettings = "tnum",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+        )
+        Spacer(Modifier.height(2.dp))
+        RemoteText(cue.text, translating, prefs, bodyStyle, selectable = true)
     }
 }

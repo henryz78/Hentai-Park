@@ -1,6 +1,7 @@
 import { memo, useContext, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AdaptiveSheet } from '@hentai-park/design-system';
 import { workIdentityKey } from '@hentai-park/domain-model';
+import { useProgress } from '../progress-index.js';
 import type { ApiWork } from '../api.js';
 import { CategoryCatalog, SourceNames, hrefFor, navigateClick } from '../app/app-context.js';
 import { MediaPlaceholderIcon, computeBatchAspect, mediaLabels, workCoverAspect } from '../browse-ui.js';
@@ -59,7 +60,7 @@ export const WorkCard = memo(function WorkCard({
   const isLive = work.category === 'live';
   const collection = useSharedSelector((s) => s.collections[identity]);
   const incognito = useSharedSelector((s) => s.incognito);
-  const progressState = useSharedSelector((s) => (!isLive && s.incognito !== true ? s.progress[identity] : undefined));
+  const progressState = useProgress(!isLive && incognito !== true ? identity : undefined);
   const categories = collection?.categoryIds ?? [];
   const [sheetOpen, setSheetOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);

@@ -16,3 +16,37 @@ export function buildSpreads(count:number,aspects:Record<number,number>,dual:boo
  else if(split&&wide(i)){out.push({pages:[i],half:rtl?'right':'left'},{pages:[i++],half:rtl?'left':'right'});}else out.push({pages:[i++]});}
  return out;
 }
+
+/** Scroll pages form one ordered column. A large jump can outrun IntersectionObserver. */
+export function pageAtReadingLine(
+  figures: readonly (HTMLElement | null)[], count: number, near: ReadonlySet<number>, height: number,
+): number {
+  const line = height * 0.35;
+  let best = -1;
+  let distance = Infinity;
+  const measure = (index: number) => {
+    const bounds = figures[index]?.getBoundingClientRect();
+    if (bounds && bounds.bottom > 0 && bounds.top < height) {
+      const gap = Math.max(0, bounds.top - line, line - bounds.bottom);
+      if (gap < distance || (gap === distance && index < best)) {
+        distance = gap;
+        best = index;
+      }
+    }
+    return bounds;
+  };
+  for (const index of near) {
+    measure(index);
+    if (distance === 0) return best;
+  }
+  // Gaps between pages and jumps beyond the observed range need only the two neighbours.
+  let lower = 0, upper = count;
+  while (lower < upper) {
+    const middle = Math.floor((lower + upper) / 2);
+    const bounds = measure(middle);
+    if (!bounds || distance === 0) return best;
+    if (bounds.bottom < line) lower = middle + 1;
+    else upper = middle;
+  }
+  return best;
+}

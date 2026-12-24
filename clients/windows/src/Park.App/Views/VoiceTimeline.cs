@@ -127,8 +127,12 @@ public sealed class VoiceTimeline
             syncing = false;
             stamp.Text = TimeSpan.FromSeconds(prefix + seconds).ToString(@"hh\:mm\:ss") + " / " + TimeSpan.FromSeconds(slider.Maximum).ToString(@"hh\:mm\:ss");
         };
-        player.MediaEnded += (_, _) => bar.DispatcherQueue.TryEnqueue(() => { if (joined && index + 1 < tracks.Count && !ct.IsCancellationRequested) jump(tracks[index + 1], 0); });
-        ct.Register(() => timer.Stop());
+        void Ended(MediaPlayer sender, object args) => bar.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (joined && index + 1 < tracks.Count && !ct.IsCancellationRequested) jump(tracks[index + 1], 0);
+        });
+        player.MediaEnded += Ended;
+        ct.Register(() => { timer.Stop(); player.MediaEnded -= Ended; });
         timer.Start();
     }
 

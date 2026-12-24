@@ -17,18 +17,17 @@ import {
 import { open, realpath } from 'node:fs/promises';
 import { checkRawZipBudget, streamRawZip } from './raw-zip.js';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { comicExporter, pdfPreference, type ExportPage } from './comic-export.js';
 import { sourceContract } from '@hentai-park/source-contract';
 import type { WebDaemon } from './daemon.js';
 import {
-  buildComicInfoXml,
   createArchive,
   createCbz,
   createComicPdf,
   imageExtension,
   readCbzWithMetadata,
   type ComicInfoMetadata,
-  type ImageFile,
 } from './comic-transfer.js';
 
 type Row = Record<string, unknown>;
@@ -92,10 +91,12 @@ function dataMutation(
       db.exec('RELEASE data_mutation');
       return JSON.parse(String(prior.response_json));
     }
-    const result = action();
+    const value = action();
     const now = new Date().toISOString();
     const sequence = Number(db.prepare('SELECT COALESCE(MAX(sequence),0)+1 AS n FROM domain_events').get()!.n);
     const eventId = randomUUID();
+    const result = operation === '/api/v1/history' && value && typeof value === 'object'
+      ? { ...value, eventId } : value;
     const eventVersion = Number(
       db
         .prepare(
@@ -159,35 +160,33 @@ function attachmentName(name: string): string {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
-function sendComicPdf(reply: FastifyReply, db: DatabaseSync, baseName: string, imageBuffers: Buffer[], pagesPerFile?: number) {
-  try {
-    const row = db.prepare('SELECT value_json FROM app_settings WHERE key=?').get('pdfPagesPerFile');
-    const limit = pagesPerFile ?? (row ? Number(JSON.parse(String(row.value_json))) : 300);
-    if (limit > 0 && imageBuffers.length > limit) {
-      const volumes: ImageFile[] = [];
-      for (let i = 0; i < imageBuffers.length; i += limit) {
-        volumes.push({
-          name: `${baseName}-${String(volumes.length + 1).padStart(3, '0')}.pdf`,
-          bytes: createComicPdf(imageBuffers.slice(i, i + limit)),
-        });
-      }
-      return reply
-        .type('application/zip')
-        .header('content-disposition', attachmentName(baseName + '-pdf.zip'))
-        .send(createArchive(volumes));
-    }
-    const pdf = createComicPdf(imageBuffers);
-    return reply
-      .type('application/pdf')
-      .header('content-disposition', attachmentName(baseName + '.pdf'))
-      .send(pdf);
-  } catch {
-    throw fail('PDF_REQUIRES_CLIENT_TRANSCODE', 422);
+function exportPages(files: Row[], prefix = ''): ExportPage[] {
+  const pages: ExportPage[] = [];
+  for (const file of files) {
+    if (JSON.parse(String(file.metadata_json ?? '{}')).kind !== 'image') continue;
+    if (!file.path) throw fail('NOT_FOUND', 404);
+    const size = Number(file.bytes);
+    if (!Number.isSafeInteger(size) || size < 0) throw fail('OFFLINE_FILE_CHANGED', 409);
+    pages.push({
+      path: String(file.path), size, sha256: file.sha256 ? String(file.sha256) : undefined,
+      name: prefix + String(pages.length + 1).padStart(6, '0'),
+    });
   }
+  return pages;
 }
 
-export function registerDataRoutes(router: FastifyInstance, options: { db: DatabaseSync; downloadDir: string; daemon: WebDaemon }) {
+function volumeSize(query: Row, db: DatabaseSync) {
+  if (query.pagesPerFile === undefined) return pdfPreference(db);
+  if (typeof query.pagesPerFile !== 'string' || !/^\d{1,4}$/.test(query.pagesPerFile) || Number(query.pagesPerFile) > 5000)
+    throw fail();
+  return Number(query.pagesPerFile);
+}
+
+export function registerDataRoutes(router: FastifyInstance, options: {
+  db: DatabaseSync; downloadDir: string; daemon: WebDaemon; signal?: (request: FastifyRequest) => AbortSignal | undefined;
+}) {
   const db = options.db;
+  const sendComic = comicExporter(options.downloadDir, attachmentName);
   const mutate = (action: (request: any) => unknown) => (request: any) =>
     dataMutation(db, request, () => action(request));
 
@@ -213,8 +212,7 @@ export function registerDataRoutes(router: FastifyInstance, options: { db: Datab
     if (!['cbz', 'pdf'].includes(String(body.format))) throw fail();
     const meta: ComicInfoMetadata | undefined =
       typeof body.title === 'string' ? { title: body.title.slice(0, 512) } : undefined;
-    const row = db.prepare('SELECT value_json FROM app_settings WHERE key=?').get('pdfPagesPerFile');
-    const limit = row ? Number(JSON.parse(String(row.value_json))) : 300;
+    const limit = pdfPreference(db);
     if (body.format === 'pdf' && limit > 0 && images.length > limit) {
       const files = [];
       for (let i = 0; i < images.length; i += limit) {
@@ -235,8 +233,36 @@ export function registerDataRoutes(router: FastifyInstance, options: { db: Datab
       .send(bytes);
   });
 
+  const exportRecovery = {
+    errorHandler(error: unknown, request: FastifyRequest, reply: FastifyReply) {
+      if (request.method !== 'GET' || !request.headers.accept?.includes('text/html')) throw error;
+      let { source, workId, taskId } = request.params as Record<string, string>;
+      if (taskId) {
+        const task = db.prepare('SELECT source,work_id FROM download_tasks WHERE task_id=?').get(taskId);
+        if (!task) throw error;
+        source = String(task.source);
+        workId = String(task.work_id);
+      }
+      const format = (request.query as Row).format ?? 'cbz';
+      if (!source || !workId || (format !== 'cbz' && format !== 'pdf')) throw error;
+      const recovery = new URLSearchParams({ exportSource: source, exportWork: workId, exportFormat: format });
+      if (taskId) recovery.set('exportTask', taskId);
+      const reason = (error as { code?: string }).code;
+      if (reason === 'PDF_VOLUME_LIMIT' || reason === 'PDF_REQUIRES_CLIENT_TRANSCODE')
+        recovery.set('exportError', reason);
+      const split = (request.query as Row).pagesPerFile;
+      if (format === 'pdf' && typeof split === 'string' && /^\d{1,4}$/.test(split) && Number(split) <= 5000)
+        recovery.set('pagesPerFile', split);
+      for (const key of ['status', 'kind', 'q', 'source']) {
+        const value = (request.query as Row)[key];
+        if (typeof value === 'string' && value.length <= 512) recovery.set(key, value);
+      }
+      return reply.header('cache-control', 'private, no-store').redirect('/downloads?' + recovery, 303);
+    },
+  };
+
   // Server-side zero-reencode lossless export directly from downloaded task files!
-  router.get('/downloads/:taskId/export', async (request, reply) => {
+  router.get('/downloads/:taskId/export', exportRecovery, async (request, reply) => {
     const p = request.params as Row;
     const q = (request.query ?? {}) as Row;
     const taskId = text(p.taskId, 4096);
@@ -249,6 +275,19 @@ export function registerDataRoutes(router: FastifyInstance, options: { db: Datab
     files.sort((a, b) => Number(String(a.resource_key).split(':').at(-1)) - Number(String(b.resource_key).split(':').at(-1)));
     if (!files.length) throw fail('NOT_FOUND', 404);
 
+    const comicMeta = workComicMetadata(db, String(task.source), String(task.work_id), String(task.chapter_id));
+    const baseName = sanitizeFilename(
+      comicMeta.series && comicMeta.title && comicMeta.series !== comicMeta.title
+        ? `${comicMeta.series} - ${comicMeta.title}`
+        : (comicMeta.title ?? String(task.work_id)),
+    );
+    if (format === 'pdf' || format === 'cbz') {
+      const pages = exportPages(files);
+      if (format === 'cbz' && (pages.length > 20000 || pages.reduce((n, file) => n + file.size, 0) > 256 * 1024 * 1024))
+        throw fail('RESOURCE_LIMIT', 413);
+      return sendComic(reply, options.signal?.(request), { format, meta: comicMeta, pages, baseName },
+        format === 'pdf' ? volumeSize(q, db) : 0, format === 'pdf' && q.preview === '1');
+    }
     const root = await realpath(options.downloadDir);
     const verifiedPaths: Array<{ path: string; meta: Row; bytesCount: number; dev:number; ino:number }> = [];
     for (const file of files) {
@@ -261,175 +300,102 @@ export function registerDataRoutes(router: FastifyInstance, options: { db: Datab
       verifiedPaths.push({ path: actual, meta: JSON.parse(String(file.metadata_json ?? '{}')), bytesCount: stat.size, dev:stat.dev, ino:stat.ino });
     }
 
-    const comicMeta = workComicMetadata(db, String(task.source), String(task.work_id), String(task.chapter_id));
-    const baseName = sanitizeFilename(
-      comicMeta.series && comicMeta.title && comicMeta.series !== comicMeta.title
-        ? `${comicMeta.series} - ${comicMeta.title}`
-        : (comicMeta.title ?? String(task.work_id)),
-    );
-
-    if (format === 'raw') {
-      const single = verifiedPaths.find((f) => ['video', 'audio', 'novel', 'script', 'attachment'].includes(String(f.meta.kind))) ?? verifiedPaths[0]!;
-      if (verifiedPaths.length === 1) {
-        const ext =
-          single.meta.kind === 'video'
-            ? 'mp4'
-            : single.meta.kind === 'audio'
-              ? String(single.meta.format ?? 'mp3')
-              : single.meta.kind === 'novel'
-                ? 'txt'
-                : 'bin';
-        if (single.meta.kind === 'novel') {
-          const parsed = JSON.parse(readFileSync(single.path, 'utf8')) as { title?: string; paragraphs?: string[] };
-          const plain = [parsed.title ?? '', ...(parsed.paragraphs ?? [])].filter(Boolean).join('\n\n');
-          return reply
-            .type('text/plain; charset=utf-8')
-            .header('content-disposition', attachmentName(baseName + '.txt'))
-            .send(plain);
-        }
+    const single = verifiedPaths.find((f) => ['video', 'audio', 'novel', 'script', 'attachment'].includes(String(f.meta.kind))) ?? verifiedPaths[0]!;
+    if (verifiedPaths.length === 1) {
+      const ext =
+        single.meta.kind === 'video'
+          ? 'mp4'
+          : single.meta.kind === 'audio'
+            ? String(single.meta.format ?? 'mp3')
+            : single.meta.kind === 'novel'
+              ? 'txt'
+              : 'bin';
+      if (single.meta.kind === 'novel') {
+        const parsed = JSON.parse(readFileSync(single.path, 'utf8')) as { title?: string; paragraphs?: string[] };
+        const plain = [parsed.title ?? '', ...(parsed.paragraphs ?? [])].filter(Boolean).join('\n\n');
         return reply
-          .type('application/octet-stream')
-          .header('content-length', single.bytesCount)
-          .header('content-disposition', attachmentName(baseName + '.' + ext))
-          .send(createReadStream(single.path));
+          .type('text/plain; charset=utf-8')
+          .header('content-disposition', attachmentName(baseName + '.txt'))
+          .send(plain);
       }
-      // Multiple raw files (e.g. HLS or image folder) -> archive as .zip
-      const manifest = verifiedPaths.find(file => file.meta.kind === 'manifest');
-      const names = new Set<string>();
-      checkRawZipBudget(verifiedPaths.map(f => f.bytesCount));
-      async function openVerified(f: typeof verifiedPaths[number]) {
-        const fd = await open(f.path, 'r');
-        try {
-          const stat = await fd.stat();
-          if (!stat.isFile() || stat.dev !== f.dev || stat.ino !== f.ino || stat.size !== f.bytesCount)
-            throw fail('OFFLINE_FILE_CHANGED', 409);
-          return fd;
-        } catch (error) { await fd.close(); throw error; }
-      }
-      const entries = [];
-      for (const [idx, f] of verifiedPaths.entries()) {
-        let name: string;
-        if (manifest) name = relative(dirname(manifest.path), f.path).split(sep).join('/');
-        else {
-          let ext = 'bin';
-          if (f.meta.kind === 'image') {
-            const fd = await openVerified(f);
-            try {
-              const head = Buffer.alloc(12);
-              const { bytesRead } = await fd.read(head, 0, head.length, 0);
-              ext = imageExtension(head.subarray(0, bytesRead));
-            } finally { await fd.close(); }
-          }
-          name = String(idx + 1).padStart(6, '0') + '.' + ext;
-        }
-        if (!name.split('/').every(part => /^[a-z0-9][a-z0-9._-]*$/i.test(part)) || names.has(name.toLowerCase()))
-          throw fail('OFFLINE_FILE_CHANGED', 409);
-        names.add(name.toLowerCase());
-        entries.push({ name, size:f.bytesCount, chunks:async function* () {
-          const fd = await openVerified(f);
-          try { yield* fd.createReadStream({ autoClose:false }); } finally { await fd.close(); }
-        } });
-      }
-      const archive = streamRawZip(entries);
-      return reply.type('application/zip').header('content-length', archive.length)
-        .header('content-disposition', attachmentName(baseName + '.zip')).send(archive.stream);
-    }
-
-    const imageBuffers = verifiedPaths
-      .filter((f) => f.meta.kind === 'image')
-      .map((f) => readFileSync(f.path));
-    if (!imageBuffers.length) throw fail('UNSUPPORTED', 422);
-
-    if (format === 'cbz') {
-      const cbz = createCbz(imageBuffers, comicMeta);
       return reply
-        .type('application/vnd.comicbook+zip')
-        .header('content-disposition', attachmentName(baseName + '.cbz'))
-        .send(cbz);
+        .type('application/octet-stream')
+        .header('content-length', single.bytesCount)
+        .header('content-disposition', attachmentName(baseName + '.' + ext))
+        .send(createReadStream(single.path));
     }
-
-    return sendComicPdf(reply, db, baseName, imageBuffers);
+    // Multiple raw files (e.g. HLS or image folder) -> archive as .zip
+    const manifest = verifiedPaths.find(file => file.meta.kind === 'manifest');
+    const names = new Set<string>();
+    checkRawZipBudget(verifiedPaths.map(f => f.bytesCount));
+    async function openVerified(f: typeof verifiedPaths[number]) {
+      const fd = await open(f.path, 'r');
+      try {
+        const stat = await fd.stat();
+        if (!stat.isFile() || stat.dev !== f.dev || stat.ino !== f.ino || stat.size !== f.bytesCount)
+          throw fail('OFFLINE_FILE_CHANGED', 409);
+        return fd;
+      } catch (error) { await fd.close(); throw error; }
+    }
+    const entries = [];
+    for (const [idx, f] of verifiedPaths.entries()) {
+      let name: string;
+      if (manifest) name = relative(dirname(manifest.path), f.path).split(sep).join('/');
+      else {
+        let ext = 'bin';
+        if (f.meta.kind === 'image') {
+          const fd = await openVerified(f);
+          try {
+            const head = Buffer.alloc(12);
+            const { bytesRead } = await fd.read(head, 0, head.length, 0);
+            ext = imageExtension(head.subarray(0, bytesRead));
+          } finally { await fd.close(); }
+        }
+        name = String(idx + 1).padStart(6, '0') + '.' + ext;
+      }
+      if (!name.split('/').every(part => /^[a-z0-9][a-z0-9._-]*$/i.test(part)) || names.has(name.toLowerCase()))
+        throw fail('OFFLINE_FILE_CHANGED', 409);
+      names.add(name.toLowerCase());
+      entries.push({ name, size:f.bytesCount, chunks:async function* () {
+        const fd = await openVerified(f);
+        try { yield* fd.createReadStream({ autoClose:false }); } finally { await fd.close(); }
+      } });
+    }
+    const archive = streamRawZip(entries);
+    return reply.type('application/zip').header('content-length', archive.length)
+      .header('content-disposition', attachmentName(baseName + '.zip')).send(archive.stream);
   });
 
   // 成品按章节顺序读取；遇到缺页时保留原任务，允许修复后重新导出。
-  router.get('/works/:source/:workId/export', {
-    errorHandler(error, request, reply) {
-      if (request.method !== 'GET' || !request.headers.accept?.includes('text/html')) throw error;
-      const { source, workId } = request.params as Record<string, string>;
-      const format = (request.query as Row).format ?? 'cbz';
-      if (!source || !workId || (format !== 'cbz' && format !== 'pdf')) throw error;
-      const recovery = new URLSearchParams({ exportSource: source, exportWork: workId, exportFormat: format });
-      const split = (request.query as Row).pagesPerFile;
-      if (format === 'pdf' && typeof split === 'string' && /^\d{1,4}$/.test(split) && Number(split) <= 5000)
-        recovery.set('pagesPerFile', split);
-      for (const key of ['status', 'kind', 'q', 'source']) {
-        const value = (request.query as Row)[key];
-        if (typeof value === 'string' && value.length <= 512) recovery.set(key, value);
-      }
-      return reply.header('cache-control', 'private, no-store').redirect('/downloads?' + recovery, 303);
-    },
-  }, async (request, reply) => {
+  router.get('/works/:source/:workId/export', exportRecovery, async (request, reply) => {
     const p = request.params as Row;
     const source = text(p.source, 100);
     const workId = text(p.workId, 512);
     const query = request.query as Row;
     const format = String(query.format ?? 'cbz').toLowerCase();
     if (format !== 'pdf' && format !== 'cbz') throw fail('BAD_REQUEST', 400);
-    let pagesPerFile: number | undefined;
-    if (query.pagesPerFile !== undefined) {
-      if (format !== 'pdf' || typeof query.pagesPerFile !== 'string' || !/^\d{1,4}$/.test(query.pagesPerFile) || Number(query.pagesPerFile) > 5000)
-        throw fail('BAD_REQUEST', 400);
-      pagesPerFile = Number(query.pagesPerFile);
-    }
+    if (format !== 'pdf' && query.pagesPerFile !== undefined) throw fail();
+    const pagesPerFile = format === 'pdf' ? volumeSize(query, db) : 0;
     const tasks = db
       .prepare(
         "SELECT t.*, COALESCE(c.sort, 0) AS chapter_sort, COALESCE(c.title, t.chapter_id) AS chapter_title FROM download_tasks t LEFT JOIN chapters c ON c.source=t.source AND c.work_id=t.work_id AND c.chapter_id=t.chapter_id WHERE t.source=? AND t.work_id=? AND t.status='completed' ORDER BY chapter_sort, t.created_at",
       )
       .all(source, workId) as Row[];
     if (!tasks.length) throw fail('NOT_FOUND', 404);
-    const root = await realpath(options.downloadDir);
-    const archiveEntries: ImageFile[] = [];
-    let totalBytes = 0;
+    const pages: ExportPage[] = [];
+    const completed = db.prepare("SELECT * FROM download_files WHERE task_id=? AND status='completed' ORDER BY id");
     for (const [cIdx, task] of tasks.entries()) {
-      const files = db
-        .prepare("SELECT * FROM download_files WHERE task_id=? AND status='completed' ORDER BY id")
-        .all(String(task.task_id)) as Row[];
+      const files = completed.all(String(task.task_id)) as Row[];
       files.sort((a, b) => Number(String(a.resource_key).split(':').at(-1)) - Number(String(b.resource_key).split(':').at(-1)));
       const prefix = tasks.length > 1 ? `${String(cIdx + 1).padStart(3, '0')}-${sanitizeFilename(String(task.chapter_title), 'ch')}/` : '';
-      let pIdx = 0;
-      for (const file of files) {
-        const meta = JSON.parse(String(file.metadata_json ?? '{}'));
-        if (meta.kind !== 'image') continue;
-        if (!file.path || !existsSync(String(file.path))) throw fail('NOT_FOUND', 404);
-        const actual = await realpath(String(file.path));
-        const rel = relative(root, actual);
-        if (rel.startsWith('..') || isAbsolute(rel)) throw fail('BLOCKED', 403);
-        const size = statSync(actual).size;
-        if (size !== Number(file.bytes)) throw fail('OFFLINE_FILE_CHANGED', 409);
-        totalBytes += size;
-        if (totalBytes > 512 * 1024 * 1024) throw fail('RESOURCE_LIMIT', 413);
-        const bytes = readFileSync(actual);
-        if (bytes.length !== size || (file.sha256 && createHash('sha256').update(bytes).digest('hex') !== file.sha256)) {
-          throw fail('OFFLINE_FILE_CHANGED', 409);
-        }
-        archiveEntries.push({
-          name: `${prefix}${String(++pIdx).padStart(6, '0')}.${imageExtension(bytes)}`,
-          bytes,
-        });
-      }
-      if (!pIdx) throw fail('NOT_FOUND', 404);
+      const chapter = exportPages(files, prefix);
+      if (!chapter.length) throw fail('NOT_FOUND', 404);
+      for (const page of chapter) pages.push(page);
     }
     const meta = workComicMetadata(db, source, workId);
     const baseName = sanitizeFilename(meta.series ?? meta.title ?? workId);
-    if (format === 'pdf') return sendComicPdf(reply, db, baseName, archiveEntries.map((entry) => entry.bytes), pagesPerFile);
-    archiveEntries.unshift({
-      name: 'ComicInfo.xml',
-      bytes: buildComicInfoXml({ ...meta, pageCount: archiveEntries.length }),
-    });
-    return reply
-      .type('application/vnd.comicbook+zip')
-      .header('content-disposition', attachmentName(baseName + '.cbz'))
-      .send(createArchive(archiveEntries));
+    return sendComic(reply, options.signal?.(request), { format, meta, pages, baseName }, pagesPerFile,
+      format === 'pdf' && query.preview === '1');
   });
 
   // CBZ import supporting both binary Buffer upload and JSON contentBase64, parsing ComicInfo.xml & cover!
@@ -461,6 +427,8 @@ export function registerDataRoutes(router: FastifyInstance, options: { db: Datab
       }
 
       const { files, metadata: comicInfo } = readCbzWithMetadata(archive);
+      const comicInfoUsed = Boolean((!explicitTitle && (comicInfo?.title || comicInfo?.series)) ||
+        comicInfo?.summary || comicInfo?.writer || comicInfo?.genre || comicInfo?.tags);
       const id = createHash('sha256').update(archive).digest('hex');
       const source = '_local';
       const resourceKey = 'download:' + JSON.stringify([source, id, '_', 'original']);
@@ -488,7 +456,7 @@ export function registerDataRoutes(router: FastifyInstance, options: { db: Datab
             const path = join(folder, String(index).padStart(6, '0') + '.bin');
             return row?.status === 'completed' && row.path === path && row.bytes === file.bytes.length &&
               existsSync(path) && lstatSync(path).isFile() && readFileSync(path).equals(file.bytes);
-          })) return { taskId, workId:id, source };
+          })) return { taskId, workId:id, source, comicInfoUsed };
         }
       }
 
@@ -573,7 +541,7 @@ export function registerDataRoutes(router: FastifyInstance, options: { db: Datab
           JSON.stringify({ hashes }),
           now,
         );
-        return { taskId, workId: id, source, title, pageCount: files.length };
+        return { taskId, workId: id, source, comicInfoUsed, title, pageCount: files.length };
       } catch (error) {
         for (const path of createdFiles) rmSync(path, { force: true });
         if (newFolder && readdirSync(folder).length === 0) rmdirSync(folder);

@@ -298,21 +298,24 @@ fn load_chapter(
                 let next = gtk::Button::with_label(&app.tr("下一页"));
                 tools.append(&prev);
                 tools.append(&spin);
-                tools.append(&label(&format!("/ {count}")));
+                tools.append(&gtk::Label::new(Some(&format!("/ {count}"))));
                 tools.append(&next);
                 {
                     let (w, c, s, a, k, t) = (
-                        window.clone(),
-                        content.clone(),
+                        window.downgrade(),
+                        content.downgrade(),
                         scope.clone(),
                         app.clone(),
                         key.clone(),
                         title.clone(),
                     );
                     tools.append(&button(&a.tr("上下滚动（条漫）"), move || {
+                        let (Some(window), Some(content)) = (w.upgrade(), c.upgrade()) else {
+                            return;
+                        };
                         switch_mode(
-                            w.clone(),
-                            c.clone(),
+                            window,
+                            content,
                             s.clone(),
                             a.clone(),
                             k.clone(),
@@ -380,17 +383,21 @@ fn load_chapter(
                     });
                 }
                 {
-                    let r = reader.clone();
-                    let s = spin.clone();
+                    let r = Rc::downgrade(&reader);
+                    let s = spin.downgrade();
                     prev.connect_clicked(move |_| {
-                        r.turn(&s, -1);
+                        if let (Some(r), Some(s)) = (r.upgrade(), s.upgrade()) {
+                            r.turn(&s, -1);
+                        }
                     });
                 }
                 {
-                    let r = reader.clone();
-                    let s = spin.clone();
+                    let r = Rc::downgrade(&reader);
+                    let s = spin.downgrade();
                     next.connect_clicked(move |_| {
-                        r.turn(&s, 1);
+                        if let (Some(r), Some(s)) = (r.upgrade(), s.upgrade()) {
+                            r.turn(&s, 1);
+                        }
                     });
                 }
                 let r = reader.clone();
@@ -404,10 +411,13 @@ fn load_chapter(
                 });
                 let keys = gtk::EventControllerKey::new();
                 let weak = window.downgrade();
-                let s = spin.clone();
+                let s = spin.downgrade();
                 let weak_reader = Rc::downgrade(&reader);
                 keys.connect_key_pressed(move |_, key, _, flags| {
                     let Some(w) = weak.upgrade() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    let Some(s) = s.upgrade() else {
                         return glib::Propagation::Proceed;
                     };
                     if !w.is_active()
@@ -469,7 +479,8 @@ fn load_chapter(
                 });
                 window.add_controller(keys.clone());
                 let weak = window.downgrade();
-                spin.connect_unmap(move |_| {
+                // Toggling chrome unmaps the spin button, not the chapter.
+                viewport.connect_unrealize(move |_| {
                     if let Some(w) = weak.upgrade() {
                         w.remove_controller(&keys);
                     }
@@ -664,6 +675,44 @@ fn attach_taps(
     scroll.add_controller(tap);
 }
 
+fn preload_pages(app: &App) -> i32 {
+    app.pref_u64("preloadPages").unwrap_or(2).min(10) as i32
+}
+
+// Warm the shared file cache in reading order. Only visible pages need decoded GTK textures.
+fn prefetch(
+    scope: &Scope,
+    images: &Arc<ChapterImages>,
+    edge: i32,
+    backward: bool,
+    pages: i32,
+    crop: bool,
+) {
+    if pages == 0 {
+        return;
+    }
+    let images = images.clone();
+    let count = images.count();
+    scope.run(
+        move |request| {
+            for n in 1..=pages {
+                let next = if backward {
+                    edge - n
+                } else {
+                    edge.saturating_add(n)
+                };
+                if !(0..count).contains(&next)
+                    || images.image(next, crop, true, request.clone()).is_err()
+                {
+                    break;
+                }
+            }
+            Ok(())
+        },
+        |_| {},
+    );
+}
+
 struct Reader {
     app: Rc<App>,
     key: ChapterKey,
@@ -687,6 +736,7 @@ struct Reader {
 impl Reader {
     fn turn(self: &Rc<Self>, spin: &gtk::SpinButton, step: i32) {
         if self.split.get() && !self.dual.get() && self.second_half.get() == (step < 0) {
+            self.backward.set(step < 0);
             self.second_half.set(step > 0);
             show_image(self.clone(), self.index.get());
             return;
@@ -695,9 +745,7 @@ impl Reader {
         if spin.value() <= 1. && step < 0 || spin.value() >= spin.adjustment().upper() && step > 0 {
             return;
         }
-        self.backward.set(step < 0);
         spin.set_value(next);
-        self.backward.set(false);
     }
     fn set_zoom(&self, value: f64) {
         self.zoom.set(value.clamp(0.5, 3.0));
@@ -706,6 +754,10 @@ impl Reader {
 
 fn show_image(reader: Rc<Reader>, index: i32) {
     let count = reader.images.count();
+    // Keep the direction through the asynchronous decode, including spin-button jumps.
+    if reader.index.get() != index {
+        reader.backward.set(index < reader.index.get());
+    }
     if reader.index.get() != index || reader.dual.get() {
         reader
             .second_half
@@ -797,6 +849,16 @@ fn show_image(reader: Rc<Reader>, index: i32) {
                     index.into(),
                     count.into(),
                     &reader.message,
+                );
+                let backward = reader.backward.get();
+                let edge = index + i32::from(dual && !backward);
+                prefetch(
+                    &reader.scope,
+                    &reader.images,
+                    edge,
+                    backward,
+                    preload_pages(&reader.app),
+                    crop,
                 );
             }
             Err(e) => {

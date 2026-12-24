@@ -102,6 +102,16 @@ pub trait SystemProxyResolver: Send + Sync {
     fn resolve(&self, origin: String) -> Option<String>;
 }
 
+#[uniffi::export]
+pub fn set_source_app_foreground(visible: bool) {
+    park_runtime::set_app_foreground(visible);
+}
+
+#[uniffi::export]
+pub fn source_hidden_millis() -> u64 {
+    park_runtime::hidden_time().as_millis() as u64
+}
+
 #[uniffi::export(callback_interface)]
 pub trait SourceBrowser: Send + Sync {
     /// 返回 JSON 编码的浏览器响应，错误通过 `{"error":"CODE"}` 返回。
@@ -128,6 +138,8 @@ impl park_runtime::BrowserTransport for BrowserTransportBridge {
             .to_string();
         let mut request = request;
         request["requestId"] = serde_json::Value::String(id.clone());
+        request["foregroundBudget"] = call.uses_foreground_time().into();
+        request["remainingMs"] = (call.remaining().as_millis() as u64).into();
         let browser = self.0.clone();
         let source_owned = source.to_owned();
         let payload = request.to_string();
@@ -646,7 +658,7 @@ impl SourceService {
         chapter: String,
         request: Arc<Request>,
     ) -> Result<Arc<VideoLines>> {
-        let budget = Invocation::child(Duration::from_secs(45), &request.cancelled);
+        let budget = request.invocation(45);
         let args = [work.as_str().into(), chapter.as_str().into()];
         let trace = Arc::new(park_net::ReadScope::observe_single_get());
         let (manifest, result, digest) = self.catalog.invoke_identified(

@@ -25,6 +25,12 @@ internal static class TavernCharacterView
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(portrait,title+" · "+L.Tr("头像"));
             pane.Children.Add(portrait);
         }
+        AddFields(pane, data);
+        ct.ThrowIfCancellationRequested();await new ContentDialog{XamlRoot=root,Title=title,Content=new ScrollViewer{Content=pane,MaxHeight=420},CloseButtonText=L.Tr("完成")}.ShowAsync();
+    }
+
+    internal static void AddFields(StackPanel pane, JsonElement data)
+    {
         void Add(string heading,string text,bool fold=false){
             if(string.IsNullOrWhiteSpace(text))return;
             var body=new TextBlock{Text=text,TextWrapping=TextWrapping.Wrap,IsTextSelectionEnabled=true};
@@ -51,6 +57,5 @@ internal static class TavernCharacterView
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(related,L.Tr("查看关联资源"));pane.Children.Add(related);
             }
         }
-        ct.ThrowIfCancellationRequested();await new ContentDialog{XamlRoot=root,Title=title,Content=new ScrollViewer{Content=pane,MaxHeight=420},CloseButtonText=L.Tr("完成")}.ShowAsync();
     }
 }

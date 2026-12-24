@@ -72,14 +72,24 @@ private class PreparedVideo {
 @Composable
 internal fun rememberDownloadInfo(store: ProgressStore, row: LibraryWork, online: Boolean): DownloadRowInfo? {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val info by produceState<DownloadRowInfo?>(null, store, row, lifecycle, online) {
+    val info by produceState<DownloadRowInfo?>(null, store, row, lifecycle, online, DownloadChanges.revision) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            do {
-                value = try { withContext(Dispatchers.IO) { store.downloadRowInfo(row.source, row.workId) } }
-                catch (_: StorageException) { null }
-                if (!online || value?.status !in listOf(0, 1)) break
-                delay(1500)
-            } while (isActive)
+            suspend fun load() = try {
+                withContext(Dispatchers.IO) { store.downloadRowInfo(row.source, row.workId) }
+            } catch (_: StorageException) { null }
+            value = load()
+            if (!online || value?.status !in listOf(0, 1)) return@repeatOnLifecycle
+            val key = DownloadKey(row.source, row.workId)
+            var shape: ULong? = null
+            DownloadChanges.updates.collect { batch ->
+                if (batch == null || batch.revision != DownloadChanges.revision) return@collect
+                val current = batch.jobs[key] ?: return@collect
+                val status = current.status ?: return@collect
+                if (shape != null && shape != current.revision || value?.status != status) value = load()
+                shape = current.revision
+                value = value?.copy(transferActive = current.transferActive, status = status,
+                    bytes = current.bytes, done = current.done, total = current.total)
+            }
         }
     }
     return info

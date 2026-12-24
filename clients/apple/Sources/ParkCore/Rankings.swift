@@ -19,8 +19,10 @@ public struct SiteChart: Sendable, Identifiable {
     }
   }
 
+  public var opensWork: Bool { kind == "work" && !(feed ?? "").isEmpty }
+
   public func workID(for row: SiteWork) -> String? {
-    guard kind == "work", let feed, !feed.isEmpty, site.detail else { return nil }
+    guard opensWork, site.detail else { return nil }
     return (row.listingField("workId") as? String).flatMap { $0.isEmpty ? nil : $0 } ?? row.id
   }
 }
@@ -31,6 +33,7 @@ extension SiteWork {
     return keyword.flatMap { $0.isEmpty ? nil : $0 } ?? title
   }
   public var rankingPosition: Int? { listingField("rank") as? Int }
+  public var rankingKind: String? { listingField("kind") as? String }
   public var rankingWorkCount: Int? {
     guard let count = listingField("workCount") as? Int, count >= 0 else { return nil }
     return count
@@ -79,12 +82,36 @@ public struct ChartSettings: Codable, Sendable {
   }
 }
 
-private struct ChartPreferences: Decodable, Sendable { let rankingSelection: ChartSettings? }
+private struct ChartPreferences: Decodable, Sendable {
+  let rankingSelection: ChartSettings?
+  let domainOrder: [String]?
+}
 private let chartWriteLock = NSLock()
 
 extension ProgressSession {
   public func chartSettings() async throws -> ChartSettings {
     try await preferences(ChartPreferences.self).rankingSelection ?? ChartSettings()
+  }
+
+  public func chartDomainOrder() async throws -> [String] {
+    let order = try await preferences(ChartPreferences.self).domainOrder ?? []
+    return discoveryDomains(order: order, dimension: "all", media: "all")
+  }
+
+  public func rememberChartConfig(category: String, searchSite: String? = nil, detailSite: String? = nil) async throws -> ChartSettings {
+    let file = directory.appendingPathComponent("park/settings.json")
+    return try await run { store, _ in
+      chartWriteLock.lock()
+      defer { chartWriteLock.unlock() }
+      var settings: ChartSettings
+      do { settings = try JSONDecoder().decode(ChartPreferences.self, from: Data(contentsOf: file)).rankingSelection ?? ChartSettings() }
+      catch let error as CocoaError where error.code == .fileReadNoSuchFile { settings = ChartSettings() }
+      if let searchSite { var map = settings.searchSources ?? [:]; map[category] = searchSite; settings.searchSources = map }
+      if let detailSite { var map = settings.detailSources ?? [:]; map[category] = detailSite.isEmpty ? nil : detailSite; settings.detailSources = map }
+      let json = String(decoding: try JSONEncoder().encode(settings), as: UTF8.self)
+      try store.savePreference(name: "rankingSelection", json: json)
+      return settings
+    }
   }
 
   public func rememberChart(_ board: SiteChart, values: [String: PluginOptionValue]? = nil,
@@ -132,7 +159,9 @@ extension ProgressSession {
                                   kind: kind, metric: metric, feed: row["feed"] as? String, domains: manifest["domains"] as? [String] ?? [], declared: options, copy: copy))
         }
       }
-      return charts
+      let commercial = charts.filter { $0.section == "market" }
+      let community = charts.filter { $0.section != "market" }
+      return commercial + community
     }
   }
 
@@ -211,9 +240,13 @@ public struct ChartReference: Decodable, Sendable, Identifiable {
 
 extension ProgressSession {
   public func chartDetailSites(_ library: SourceLibrary, chart: SiteChart, charts: [SiteChart]) async throws -> [InstalledSite] {
+    try await chartDetailSites(library, category: chart.category, origin: chart.site.key, charts: charts)
+  }
+
+  public func chartDetailSites(_ library: SourceLibrary, category: String, origin: String?, charts: [SiteChart]) async throws -> [InstalledSite] {
     try await installedSites(library).filter { site in
-      (site.category == chart.category || charts.contains { $0.site.key == site.key && $0.category == chart.category }) &&
-        ((site.metadataDetail && (site.key == chart.site.key || site.metadataSearch)) ||
+      (site.category == category || charts.contains { $0.site.key == site.key && $0.category == category }) &&
+        ((site.metadataDetail && (site.key == origin || site.metadataSearch)) ||
           (site.rankingOnly != true && site.search == true && site.detail))
     }
   }

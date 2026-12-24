@@ -57,6 +57,14 @@ internal sealed class ReverseImageSearchView : UserControl
         var colors = ParkTheme.Current;
         body.Children.Add(ParkKit.SerifHeader(L.Tr("寻找图片出处"), 26));
         body.Children.Add(Label(L.Tr("从截图或插画查找出处，再用作品名或番号搜索资源")));
+        var missing = Label(L.Tr("没有启用的反搜服务"));
+        body.Children.Add(missing);
+        bool managing = false;
+        body.Children.Add(ParkKit.TonalButton(L.Tr("站点管理"), onClick: () =>
+        {
+            managing = true;
+            host.OpenSourceManagement();
+        }));
         _placeholder.Children.Add(new FontIcon { Glyph = "\uEB9F", FontSize = 38, Foreground = colors.OnSurfaceVariant });
         _placeholder.Children.Add(new TextBlock { Text = L.Tr("选择图片"), FontSize = 17, HorizontalAlignment = HorizontalAlignment.Center });
         _placeholder.Children.Add(Label(L.Tr("拖入图片或使用粘贴快捷键，也可点击选择")));
@@ -95,71 +103,102 @@ internal sealed class ReverseImageSearchView : UserControl
         _remove = ParkKit.TonalButton(L.Tr("移除图片"), "\uE74D", onClick: ClearImage);
         tools.Children.Add(_remove);
         body.Children.Add(tools);
-        var sources = AppHost.Instance.Sources.AllSources.Where(s => s.Enabled && s.Manifest.Capabilities.ReverseSearch).ToArray();
-        void Heading(string label, InstalledSourceRecord[] members, bool primary = false)
+        var groups = new StackPanel { Spacing = 12 };
+        body.Children.Add(groups);
+        var notice = Label(L.Tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"));
+        body.Children.Add(notice);
+        void RefreshServices()
         {
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var title = Label(label);
-            title.FontSize = primary ? 18 : 14;
-            title.VerticalAlignment = VerticalAlignment.Center;
-            row.Children.Add(title);
-            var all = new Button { BorderThickness = new Thickness(0), Background = colors.Surface };
-            var keys = members.Select(site => site.Key).ToHashSet();
-            var choices = _services.Where(pair => keys.Contains(pair.Source.Key)).Select(pair => pair.Choice);
-            bool Complete() => choices.All(choice => choice.IsChecked == true);
-            _updateGroups.Add(() => all.Content = L.Tr(Complete() ? "取消全选" : "全选"));
-            all.Click += (_, _) =>
+            InvalidateQuery();
+            var selected = _services.Where(s => s.Choice.IsChecked == true).Select(s => s.Source.Key).ToHashSet();
+            _services.Clear();
+            _updateGroups.Clear();
+            groups.Children.Clear();
+            var sources = AppHost.Instance.Sources.AllSources.Where(s => s.Enabled && s.Manifest.Capabilities.ReverseSearch).ToArray();
+            void Heading(string label, InstalledSourceRecord[] members, bool primary = false)
             {
-                var next = !Complete();
-                foreach (var choice in choices) choice.IsChecked = next;
-            };
-            Grid.SetColumn(all, 1);
-            row.Children.Add(all);
-            body.Children.Add(row);
-        }
-        if (sources.Length != 0) Heading(L.Tr("选择服务（可多选）"), sources, true);
-        foreach (var group in PublicContract.ReverseSearchCategories)
-        {
-            var members = sources.Where(s => s.ReverseSearchCategory == group).ToArray();
-            if (members.Length == 0) continue;
-            Heading(L.Tr(group switch { "anime" => "里番", "gallery" => "本子", "jav" => "JAV", _ => "通用" }), members);
-            var options = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
-            foreach (var source in members)
-            {
-                var manifest = source.Manifest;
-                var choice = new ToggleButton { Content = manifest.Name, MinHeight = 34, CornerRadius = new CornerRadius(10),
-                    Padding = new Thickness(12, 6, 12, 6), BorderThickness = new Thickness(0) };
-                var note = L.TranslatePlugin(manifest.I18n, manifest.Description);
-                if (manifest.VpnHint) note = (note + "\n" + L.Tr("在中国大陆访问可能需要 VPN 或代理")).Trim();
-                if (note.Length > 0)
+                var row = new Grid();
+                row.ColumnDefinitions.Add(new ColumnDefinition());
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var title = Label(label);
+                title.FontSize = primary ? 18 : 14;
+                title.VerticalAlignment = VerticalAlignment.Center;
+                row.Children.Add(title);
+                var all = new Button { BorderThickness = new Thickness(0), Background = colors.Surface };
+                var keys = members.Select(site => site.Key).ToHashSet();
+                var choices = _services.Where(pair => keys.Contains(pair.Source.Key)).Select(pair => pair.Choice);
+                bool Complete() => choices.All(choice => choice.IsChecked == true);
+                _updateGroups.Add(() => all.Content = L.Tr(Complete() ? "取消全选" : "全选"));
+                all.Click += (_, _) =>
                 {
-                    ToolTipService.SetToolTip(choice, note);
-                    choice.ContextFlyout = new Flyout { Content = Label(note) };
-                }
-                _services.Add((source, choice));
-                choice.Checked += (_, _) => InvalidateQuery();
-                choice.Unchecked += (_, _) => InvalidateQuery();
-                options.Children.Add(choice);
+                    var next = !Complete();
+                    foreach (var choice in choices) choice.IsChecked = next;
+                };
+                Grid.SetColumn(all, 1);
+                row.Children.Add(all);
+                groups.Children.Add(row);
             }
-            body.Children.Add(options);
+            if (sources.Length != 0) Heading(L.Tr("选择服务（可多选）"), sources, true);
+            foreach (var group in PublicContract.ReverseSearchCategories)
+            {
+                var members = sources.Where(s => s.ReverseSearchCategory == group).ToArray();
+                if (members.Length == 0) continue;
+                Heading(L.Tr(group switch { "anime" => "里番", "gallery" => "本子", "jav" => "JAV", _ => "通用" }), members);
+                var options = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
+                foreach (var source in members)
+                {
+                    var manifest = source.Manifest;
+                    var choice = new ToggleButton { IsChecked = selected.Contains(source.Key), Content = manifest.Name, MinHeight = 34, CornerRadius = new CornerRadius(10),
+                        Padding = new Thickness(12, 6, 12, 6), BorderThickness = new Thickness(0) };
+                    var note = L.TranslatePlugin(manifest.I18n, manifest.Description);
+                    if (manifest.VpnHint) note = (note + "\n" + L.Tr("在中国大陆访问可能需要 VPN 或代理")).Trim();
+                    if (note.Length > 0)
+                    {
+                        ToolTipService.SetToolTip(choice, note);
+                        choice.ContextFlyout = new Flyout { Content = Label(note) };
+                    }
+                    _services.Add((source, choice));
+                    choice.Checked += (_, _) => InvalidateQuery();
+                    choice.Unchecked += (_, _) => InvalidateQuery();
+                    options.Children.Add(choice);
+                }
+                groups.Children.Add(options);
+            }
+            var available = _services.Count > 0;
+            missing.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
+            groups.Visibility = input.Visibility = tools.Visibility = notice.Visibility =
+                available ? Visibility.Visible : Visibility.Collapsed;
+            paste.IsEnabled = available;
+            UpdateActions();
         }
-        if (_services.Count == 0) body.Children.Add(Label(L.Tr("没有启用的反搜服务")));
-        body.Children.Add(Label(L.Tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片")));
         _search = ParkKit.PrimaryButton(L.Tr("开始反搜"), onClick: async () => await SearchAsync());
         _cancel = ParkKit.TonalButton(L.Tr("取消"), onClick: InvalidateQuery);
         var history = ParkKit.TonalButton(L.Tr("反搜历史"), onClick: async () => await HistoryAsync());
         history.Visibility = AppSettings.Instance.Incognito ? Visibility.Collapsed : Visibility.Visible;
-        tools.Children.Add(history);
+        body.Children.Add(history);
         _search.HorizontalAlignment = _cancel.HorizontalAlignment = HorizontalAlignment.Stretch;
         body.Children.Add(_search);
         body.Children.Add(_cancel);
         body.Children.Add(_status);
         body.Children.Add(_results);
         Content = new ScrollViewer { Content = body };
-        Unloaded += (_, _) => ClearImage();
-        UpdateActions();
+        void SourcesChanged() => DispatcherQueue.TryEnqueue(() => { if (IsLoaded) RefreshServices(); });
+        Loaded += (_, _) =>
+        {
+            AppHost.Instance.Sources.SourcesChanged += SourcesChanged;
+            RefreshServices();
+        };
+        Unloaded += (_, _) =>
+        {
+            AppHost.Instance.Sources.SourcesChanged -= SourcesChanged;
+            if (managing && !AppSettings.Instance.Incognito)
+            {
+                _imageRevision++;
+                InvalidateQuery();
+            }
+            else ClearImage();
+            managing = false;
+        };
     }
 
     private static TextBlock Label(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
@@ -169,7 +208,7 @@ internal sealed class ReverseImageSearchView : UserControl
         foreach (var update in _updateGroups) update();
         _placeholder.Visibility = _png is null ? Visibility.Visible : Visibility.Collapsed;
         _preview.Visibility = _png is null ? Visibility.Collapsed : Visibility.Visible;
-        _search.Visibility = _busy ? Visibility.Collapsed : Visibility.Visible;
+        _search.Visibility = _busy || _services.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         _search.IsEnabled = !_busy && _png is not null && _services.Any(s => s.Choice.IsChecked == true);
         _remove.Visibility = _png is null ? Visibility.Collapsed : Visibility.Visible;
         _crop.Visibility = _remove.Visibility;

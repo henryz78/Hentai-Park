@@ -88,7 +88,7 @@ import SwiftUI
       defer { saving = false }
       do {
         try await session.enqueueDownload(work: work, detail: detail, chapters: chapters, lines: grant, index: index)
-        queue.didEnqueue()
+        queue.didEnqueue(work.libraryID)
         dismiss()
       } catch { message = "保存失败，请重试" }
     }

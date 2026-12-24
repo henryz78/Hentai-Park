@@ -125,6 +125,13 @@ function firstVisibleOffset(paragraph: HTMLElement, before: (box: DOMRect) => bo
   return low;
 }
 
+function chapterEdges() {
+  return {
+    start: window.scrollY <= 1,
+    end: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1,
+  };
+}
+
 export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, navigate }: NovelReaderProps) {
   const chrome = useReadingChrome();
   const panel = useRef<HTMLDivElement>(null);
@@ -136,8 +143,8 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
   const viewport = useRef<HTMLDivElement>(null);
   const paginationNav = useRef<HTMLDivElement>(null);
   const [pageHeight, setPageHeight] = useState(320);
+  const [edges, setEdges] = useState({ start: false, end: false });
   const [auto, setAuto] = useState(false);
-  const [position, setPosition] = useState({ page: 0, pages: 1, offset: initialOffset });
   const [bilingualAll, setBilingualAll] = useState(false);
   const [activeSelection, setActiveSelection] = useState<{ offset: number; endOffset: number; quote: string }>();
 
@@ -158,6 +165,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
   const isRtlContent = useMemo(() => /[\u0600-\u06ff\u0590-\u05ff]/.test(body.slice(0, 600)), [body]);
   const [entryEdge] = useState(() => navigate ? history.state?.novelEdge : undefined);
   const entryOffset = entryEdge === 'end' ? body.length : entryEdge === 'start' ? 0 : initialOffset;
+  const [position, setPosition] = useState({ page: 0, pages: 1, offset: entryOffset });
   const offsets = useMemo(() => {
     let n = 0;
     return paragraphs.map((para) => {
@@ -275,8 +283,10 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
     let timer: ReturnType<typeof setTimeout> | undefined;
     let dirty = false;
     const sample = () => {
-      const candidates = Array.from(root.current?.querySelectorAll<HTMLElement>('[data-paragraph]') ?? []);
-      if (paged || !manualScroll.current || speechActive.current || restoring.current || document.hidden || !candidates.length) return;
+      if (paged || !manualScroll.current || speechActive.current || restoring.current || document.hidden ||
+        !root.current || root.current.closest('[inert],[hidden]') || document.querySelector('dialog[open]')) return;
+      const candidates = root.current.querySelectorAll<HTMLElement>('[data-paragraph]');
+      if (!candidates.length) return;
       let left = 0;
       let right = candidates.length;
       while (left < right) {
@@ -299,27 +309,38 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
         save.current(current.current);
       }
     };
+    // A focused link keeps its native PageDown handling. Only actual document motion counts.
+    let lastY = window.scrollY;
     const mark = (event: Event) => {
       const target = event.target instanceof Element ? event.target : undefined;
-      if (target?.closest('input,select,textarea,button,a,[role="toolbar"]')) {
+      if (document.hidden || !root.current || root.current.closest('[inert],[hidden]') ||
+          document.querySelector('dialog[open],[aria-modal="true"]:not([hidden])') ||
+          target?.closest('input,select,textarea,[contenteditable],dialog,[role="slider"],.mobile-reading-panel,.reader-tools-body')) {
         manualScroll.current = false;
         return;
       }
-      manualScroll.current =
-        event.type === 'wheel' ||
-        event.type === 'touchmove' ||
-        (event.type === 'keydown' &&
-          ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes((event as KeyboardEvent).key)) ||
-        (event.type === 'pointerdown' && (event as PointerEvent).clientX >= document.documentElement.clientWidth);
+      if (event instanceof KeyboardEvent) {
+        manualScroll.current = !event.defaultPrevented && !event.isComposing && !event.ctrlKey &&
+          !event.metaKey && !event.altKey && !(event.key === ' ' && target?.closest('button,summary')) &&
+          ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key);
+        return;
+      }
+      manualScroll.current = event.type === 'wheel' || event.type === 'touchmove' ||
+        (event instanceof PointerEvent && (event.button === 1 || event.clientX >= document.documentElement.clientWidth));
     };
     const schedule = () => {
+      if (paged || window.scrollY === lastY) return;
+      lastY = window.scrollY;
       sample();
       if (timer) clearTimeout(timer);
-      timer = setTimeout(persist, 200);
+      timer = setTimeout(() => {
+        manualScroll.current = false;
+        persist();
+      }, 200);
     };
     const flush = () => {
       if (timer) clearTimeout(timer);
-      sample();
+      if (window.scrollY !== lastY) sample();
       persist();
     };
     window.addEventListener('wheel', mark, { passive: true });
@@ -361,25 +382,49 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
     };
   }, [paged, chrome.mobile]);
 
+  useLayoutEffect(() => {
+    if (paged) return;
+    const measure = () => {
+      const next = chapterEdges();
+      setEdges(old => old.start === next.start && old.end === next.end ? old : next);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(document.body);
+    window.addEventListener('scroll', measure, { passive: true });
+    window.addEventListener('resize', measure);
+    measure();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', measure);
+      window.removeEventListener('resize', measure);
+    };
+  }, [paged]);
+
   const turn = (direction: number) => {
-    manualScroll.current = true;
-    const behavior = p.novelAnimate && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant';
-    if (paged && viewport.current) {
-      const view = viewport.current;
-      const atEdge = direction < 0 ? Math.abs(view.scrollLeft) < 1 :
-        Math.abs(view.scrollLeft) + view.clientWidth >= view.scrollWidth - 1;
-      const target = direction < 0 ? adjacent?.previous : adjacent?.next;
-      if (atEdge && target && navigate) {
+    const view = viewport.current;
+    if (!view) return;
+    const previous = direction < 0;
+    const atEdge = paged
+      ? previous ? Math.abs(view.scrollLeft) < 1 : Math.abs(view.scrollLeft) + view.clientWidth >= view.scrollWidth - 1
+      : chapterEdges()[previous ? 'start' : 'end'];
+    if (atEdge) {
+      const target = previous ? adjacent?.previous : adjacent?.next;
+      if (target && navigate) {
         navigate(target);
         if (location.pathname === target) {
-          history.replaceState({ ...history.state, novelEdge: direction < 0 ? 'end' : 'start' }, '');
+          history.replaceState({ ...history.state, novelEdge: previous ? 'end' : 'start' }, '');
         }
-        return;
       }
+      return;
+    }
+    manualScroll.current = true;
+    const behavior = p.novelAnimate && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant';
+    if (paged) {
       const sign = getComputedStyle(view).direction === 'rtl' ? -1 : 1;
       view.scrollBy({ left: sign * direction * (view.clientWidth + 32), behavior });
+    } else {
+      window.scrollBy({ top: direction * innerHeight * 0.85, behavior });
     }
-    else window.scrollBy({ top: direction * innerHeight * 0.85, behavior });
   };
 
   useEffect(() => {
@@ -805,11 +850,14 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
   );
 
   const percent = Math.round((position.offset / Math.max(1, body.length)) * 100);
+  const first = paged ? position.page === 0 : edges.start;
+  const last = paged ? position.page >= position.pages - 1 : edges.end;
+  const workHref = '/work/' + [reader.source, reader.workId].map(encodeURIComponent).join('/');
   const pageTools = (
     <div ref={paginationNav} className="reader-floating-bar">
       <div className="reader-seek-row">
-        <button className="chip" disabled={paged && position.page === 0 && !adjacent?.previous} onClick={() => turn(-1)}>
-          {t('上一页')}
+        <button className="chip" disabled={first && !adjacent?.previous} onClick={() => turn(-1)}>
+          {first && adjacent?.previous ? t('上一章') : t('上一页')}
         </button>
         <input
           type="range"
@@ -832,11 +880,14 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
             }
           }}
         />
-        <span>{paged ? `${position.page + 1} / ${position.pages}` : `${percent}%`}</span>
-        <button className="chip" disabled={paged && position.page >= position.pages - 1 && !adjacent?.next} onClick={() => turn(1)}>
-          {t('下一页')}
-        </button>
+        <span dir="ltr">{paged ? `${position.page + 1} / ${position.pages}` : `${percent}%`}</span>
+        {last && !adjacent?.next ? (
+          <a className="chip navigation-link" href={workHref}>{t('作品详情')}</a>
+        ) : (
+          <button className="chip" onClick={() => turn(1)}>{last ? t('下一章') : t('下一页')}</button>
+        )}
       </div>
+      {!chrome.mobile && <SelectedTextTranslation />}
     </div>
   );
 
@@ -987,7 +1038,6 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
               ) : null}
             </div>
           ))}
-          {!chrome.mobile ? <SelectedTextTranslation /> : null}
         </article>
       </div>
 

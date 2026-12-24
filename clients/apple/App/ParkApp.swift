@@ -12,6 +12,7 @@ import AppKit
 private struct PrivacyObscuredKey: EnvironmentKey { static let defaultValue = false }
 private struct CoverBlurKey: EnvironmentKey { static let defaultValue = false }
 private struct DataSavingModeKey: EnvironmentKey { static let defaultValue = DataSavingMode.off }
+private struct SearchSuggestionsKey: EnvironmentKey { static let defaultValue = false }
 #if os(iOS)
 private struct WindowSceneIdentifierKey: EnvironmentKey { static let defaultValue: String? = nil }
 private extension EnvironmentValues {
@@ -22,6 +23,10 @@ private extension EnvironmentValues {
 }
 #endif
 extension EnvironmentValues {
+    var onlineSearchSuggestions: Bool {
+        get { self[SearchSuggestionsKey.self] }
+        set { self[SearchSuggestionsKey.self] = newValue }
+    }
     var dataSavingMode: DataSavingMode {
         get { self[DataSavingModeKey.self] }
         set { self[DataSavingModeKey.self] = newValue }
@@ -317,6 +322,7 @@ struct ParkApp: App {
                         .environment(\.blurCovers, settings.blurCovers == true)
                         .environment(\.autoTranslateContent, settings.autoTranslateContent == true)
                         .environment(\.dataSavingMode, settings.savingMode)
+                        .environment(\.onlineSearchSuggestions, settings.onlineSearchSuggestions == true && settings.incognito != true)
                         .environment(\.privacyObscured,hide)
                         .opacity(hide ? 0 : 1).accessibilityHidden(hide).allowsHitTesting(!hide)
                 }
@@ -409,42 +415,6 @@ private struct ScreenCapture: UIViewRepresentable {
 #endif
 
 private let librarySections = ["发现", "收藏", "下载", "我的"]
-
-@MainActor
-private final class LibraryModel: ObservableObject {
-    @Published private(set) var works: [LibraryWork]?
-    @Published private(set) var hiddenHistory = Set<LibraryWorkID>()
-    @Published private(set) var failed = false
-    private(set) var session: ProgressSession?
-    private var generation = UUID()
-
-    func refresh() async {
-        let current = generation
-        failed = false
-        do {
-            let opened: ProgressSession
-            if let session { opened = session }
-            else {
-                opened = try await ProgressSession.openApplicationLibrary()
-                guard generation == current, !Task.isCancelled else { await opened.close(); return }
-                session = opened
-            }
-            let rows = try await opened.libraryWorks()
-            let hidden = try await opened.hiddenHistoryIDs(rows)
-            if generation == current && !Task.isCancelled { hiddenHistory = hidden; works = rows }
-        } catch {
-            if generation == current && !Task.isCancelled { failed = true }
-        }
-    }
-
-    func close() {
-        generation = UUID()
-        let opened = session
-        session = nil
-        works = nil
-        Task { await opened?.close() }
-    }
-}
 
 private enum AppleSettingsSection: String, Hashable {
     case appearance, reading, playback, shortVideo, shelf, searchTranslation, network, privacySecurity, subscriptions, filter, storage, backup, about
@@ -553,7 +523,7 @@ private enum LibraryDestination {
         .environmentObject(siteDisplayOrder)
         .sheet(item: $presentedHistory) { scope in
             if let session = model.session {
-                HistoryShelf(session: session, locale: access.locale, incognito: access.privacy?.incognito == true, tr: access.tr, scope: scope, resume: { work,chapter in
+                HistoryShelf(session: session, model: model, locale: access.locale, incognito: access.privacy?.incognito == true, tr: access.tr, scope: scope, resume: { work,chapter in
                     historyNovelAnchor=nil
                     historyReader = work.source=="tavern-session" ? .tavernHistory(work.workId) : .chapter(ChapterKey(source:work.source,workId:work.workId,chapterId:chapter))
                 })
@@ -574,14 +544,7 @@ private enum LibraryDestination {
                 ComicExportShelf(jobs: downloads.exports, session: session, tr: access.tr)
             }
         }
-        .task(id: retry) {
-            await model.refresh()
-            if let session = model.session { await shelf.refresh(session) }
-        }
-        .onChange(of: downloads.revision) { _ in retry += 1 }
-        .onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { _ in retry += 1 }
-        .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in retry += 1 }
-        .onDisappear { model.close() }
+        .modifier(WindowLibraryRefresh(model: model, shelf: shelf, retry: retry))
         #if os(iOS)
         .onAppear { openNotification() }
         .onChange(of: notices.pending) { _ in openNotification() }
@@ -685,8 +648,7 @@ private enum LibraryDestination {
             } label: {
                 HStack(spacing: 10) {
                     if let session = model.session {
-                        DownloadArtwork(session: session, work: work,
-                                        allowRemote: access.privacy?.savingMode.showsHomeFeeds == true)
+                        DownloadArtwork(session: session, work: work)
                             .frame(width: 48, height: 68)
                     }
                     VStack(alignment: .leading, spacing: 5) {
@@ -1046,7 +1008,7 @@ private enum LibraryDestination {
                     let cover = Button {
                         followDownloadAction(coverAction, work: work)
                     } label: {
-                        DownloadArtwork(session: session, work: work, allowRemote: access.privacy?.savingMode.showsHomeFeeds == true)
+                        DownloadArtwork(session: session, work: work)
                             .frame(width: grid ? nil : 52, height: grid ? 114 : 62)
                             .frame(maxWidth: grid ? .infinity : nil).contentShape(Rectangle())
                     }.buttonStyle(.borderless).disabled(coverAction == .unavailable)
@@ -1120,7 +1082,11 @@ private enum LibraryDestination {
     }
     @ViewBuilder private func detail(showBack: Bool, history: Bool = false) -> some View {
         let route = history ? $historyReader : $destination
-        let back: () -> Void = history ? { historyReader = nil; historyNovelAnchor = nil; retry += 1 } : leaveChapter
+        let back: () -> Void = history ? {
+            refreshAfterReading(historyReader)
+            historyReader = nil
+            historyNovelAnchor = nil
+        } : leaveChapter
         let anchor = history ? $historyNovelAnchor : $novelAnchor
         if case .categories? = route.wrappedValue, let session = model.session {
             ShelfCategoryManager(session: session, tr: access.tr, back: back)
@@ -1208,8 +1174,22 @@ private enum LibraryDestination {
     private var historyReaderPresented:Binding<Bool> {
         Binding(get:{historyReader != nil},set:{shown in if !shown{historyReader=nil;historyNovelAnchor=nil}})
     }
+    private func refreshAfterReading(_ previous: LibraryDestination?) {
+        switch previous {
+        case .chapter(let key)?:
+            model.invalidate([LibraryWorkID(source: key.source, work: key.workId)], history: true)
+        case .work(let work)?:
+            model.invalidate([work.libraryID], history: true)
+        case .tavernHistory(let id)?:
+            model.invalidate([LibraryWorkID(source: "tavern-session", work: id)], history: true)
+        case nil: break
+        default: retry += 1
+        }
+    }
+
     private func leaveChapter() {
-        if destination != nil { destination = nil; retry += 1 }
+        refreshAfterReading(destination)
+        destination = nil
     }
 
     private func showDetails(_ work:LibraryWork){
@@ -1351,6 +1331,7 @@ private extension UIWindow {
     @State private var readingSettings: ComicReadingSettings?
     @State private var savingMode = false
     @State private var modeError = false
+    @State private var cleanupPending = false
     @State private var settingsRevision = 0
     @State private var scrollTarget: Int32?
     @State private var pageAspects = [Double]()
@@ -1633,6 +1614,9 @@ private extension UIWindow {
          .onChange(of: holdingDisplay) { display.set($0) }
          .onDisappear { display.set(false); stopPrefetch() }
          .onChange(of:phase){state in if state != .active {stopPrefetch()} else {recheckVisiblePage()}}
+         .alert(tr("进度已保存，清理失败，请在下载中重试"), isPresented: $cleanupPending) {
+             Button(tr("确定"), role: .cancel) {}
+         }
          .onChange(of:obscured){hidden in if hidden {stopPrefetch()} else {recheckVisiblePage()}}
          .onChange(of:incognito){_ in visibleRead=nil;stopPrefetch()}
          .onReceive(NotificationCenter.default.publisher(for:.parkComicImageOptions)){_ in
@@ -1646,7 +1630,8 @@ private extension UIWindow {
               Int64(current)==ticket.turn.pageIndex,ticket.turn.key==key else{return}
         do{
             try Task.checkCancellation()
-            _ = try await session.turnReaderPage(ticket.turn)
+            let result = try await session.turnReaderPage(ticket.turn)
+            if result.cleanupPending { cleanupPending = true }
             if visibleRead?.token==ticket.token {visibleRead=nil}
         }catch{if !Task.isCancelled && visibleRead?.token==ticket.token {requested=current;failed=true}}
     }
@@ -2022,11 +2007,16 @@ private struct ComicContentTop: PreferenceKey {
 }
 
 func decodedPage(_ asset:PageImage,maxSize:Int) async throws -> CGImage {
-    try await Task.detached {
-        try withExtendedLifetime(asset) {
+    try Task.checkCancellation()
+    let decoding = Task.detached {
+        try Task.checkCancellation()
+        return try withExtendedLifetime(asset) {
             try thumbnail(at: URL(fileURLWithPath: try asset.path()), maxSize: maxSize)
         }
-    }.value
+    }
+    return try await withTaskCancellationHandler {
+        try await decoding.value
+    } onCancel: { decoding.cancel() }
 }
 
 /// Decodes a vertical-strip page at the given pixel width, never upscaling and capping the total pixels.
@@ -2557,7 +2547,10 @@ private struct HomeShelfViewport: ViewModifier {
             let identity = "\(site.key)|\(site.entryFeed?.key ?? "")|\(locale)"
             let scope = "\(identity)|\(incognito)|\(revision)"
             let append = appendRevision > 0 && loadedScope == scope
-            if incognito { HomePreviewCache.clear(site: site.key) }
+            if incognito {
+                await HomePreviewCache.shared.clear(site: site.key)
+                guard !Task.isCancelled else { return }
+            }
             if append {
                 guard hasNext, !loadingMore else { return }
                 loadingMore = true
@@ -2566,7 +2559,13 @@ private struct HomeShelfViewport: ViewModifier {
                 loading = true
                 loadingMore = false
                 // Cached rows are placeholders, not a previous page of the new response.
-                works = incognito ? [] : (HomePreviewCache.load(site: site.key, identity: identity) ?? [])
+                if incognito {
+                    works = []
+                } else {
+                    let preview = await HomePreviewCache.shared.load(site: site.key, identity: identity)
+                    guard !Task.isCancelled else { return }
+                    works = preview
+                }
                 showingSnapshot = !works.isEmpty
                 seenIDs.removeAll()
                 loadedScope = scope
@@ -2604,7 +2603,10 @@ private struct HomeShelfViewport: ViewModifier {
                 } else {
                     works = incoming
                     showingSnapshot = false
-                    if works.isEmpty && !incognito { HomePreviewCache.clear(site: site.key) }
+                    if works.isEmpty && !incognito {
+                        await HomePreviewCache.shared.clear(site: site.key)
+                        try Task.checkCancellation()
+                    }
                     pageNumber = 1
                 }
                 if let nextCursor = page.cursor, cursorHistory.contains(nextCursor) {
@@ -2617,7 +2619,7 @@ private struct HomeShelfViewport: ViewModifier {
                     cursor = page.cursor
                     hasNext = page.hasNext && !paused
                     if !incognito, !works.isEmpty {
-                        HomePreviewCache.save(works: Array(works.prefix(40)), site: site.key, identity: identity)
+                        await HomePreviewCache.shared.save(works: Array(works.prefix(40)), site: site.key, identity: identity)
                     }
                 }
             } catch {
@@ -2634,68 +2636,6 @@ private struct HomeShelfViewport: ViewModifier {
             .frame(minWidth: 440, minHeight: 360)
             #endif
         }
-    }
-}
-
-private struct HomePreviewCacheEntry: Codable {
-    let id: String
-    let title: String
-    let cover: String?
-    let coverBlurred: Bool
-    let coverAspect: Double?
-    let authors: [String]?
-    let mediaKind: String?
-    let badge: String?
-    let badgeColor: String?
-    let uploaded: String?
-}
-
-private struct HomePreviewCacheRecord: Codable {
-    let savedAt: Date
-    let identity: String
-    let items: [HomePreviewCacheEntry]
-}
-
-private enum HomePreviewCache {
-    private static let prefix = "hentai-park.home-preview."
-
-    private static func key(_ site: String) -> String {
-        prefix + site.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
-    }
-
-    static func clear(site: String) { UserDefaults.standard.removeObject(forKey: key(site)) }
-
-    static func load(site: String, identity: String) -> [SiteWork]? {
-        guard let data = UserDefaults.standard.data(forKey: key(site)),
-              let record = try? JSONDecoder().decode(HomePreviewCacheRecord.self, from: data),
-              record.identity == identity,
-              Date().timeIntervalSince(record.savedAt) <= 15 * 60 else { return nil }
-        return record.items.prefix(40).compactMap { entry in
-            var object: [String: Any] = ["id": entry.id, "title": entry.title]
-            if let cover = entry.cover { object["cover"] = cover }
-            object["coverBlurred"] = entry.coverBlurred
-            if let aspect = entry.coverAspect { object["coverAspect"] = aspect }
-            if let authors = entry.authors { object["authors"] = authors }
-            if let media = entry.mediaKind { object["mediaKind"] = media }
-            if let badge = entry.badge { object["badge"] = badge }
-            if let color = entry.badgeColor { object["badgeColor"] = color }
-            if let uploaded = entry.uploaded { object["uploaded"] = uploaded }
-            guard JSONSerialization.isValidJSONObject(object),
-                  let data = try? JSONSerialization.data(withJSONObject: object),
-                  let work = try? JSONDecoder().decode(SiteWork.self, from: data) else { return nil }
-            return work
-        }
-    }
-
-    static func save(works: [SiteWork], site: String, identity: String) {
-        let items = works.prefix(40).map {
-            HomePreviewCacheEntry(id: $0.id, title: $0.title, cover: $0.cover,
-                coverBlurred: $0.coverBlurred == true, coverAspect: $0.coverAspect, authors: $0.authors,
-                mediaKind: $0.mediaKind, badge: $0.badge,
-                badgeColor: $0.badgeColor, uploaded: $0.uploaded)
-        }
-        guard let data = try? JSONEncoder().encode(HomePreviewCacheRecord(savedAt: Date(), identity: identity, items: items)) else { return }
-        UserDefaults.standard.set(data, forKey: key(site))
     }
 }
 
@@ -3370,6 +3310,16 @@ private struct AppleSettingsForm<Content: View>: View {
             if section == .searchTranslation, session != nil, InstalledSources.library != nil {
                 if let session, let library = InstalledSources.library {
                     AppleSearchSites(session: session, library: library, tr: access.tr)
+                    Section {
+                        Toggle(access.tr("在线搜索联想"), isOn: Binding(
+                            get: { access.privacy?.onlineSearchSuggestions == true },
+                            set: { enabled in
+                                Task { await access.updatePreference("onlineSearchSuggestions", json: String(enabled)) }
+                            }
+                        )).disabled(access.busy)
+                        Text(access.tr("开启后，输入中的关键词可能发送给多个站点。无痕模式下暂停。"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 Section(header: Text(access.tr("内容翻译"))) {
                     Button(access.tr("目标语言")) { searchTranslationSettings = true }

@@ -36,9 +36,8 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import uniffi.park_ffi.DownloadTarget
 import uniffi.park_ffi.LibraryWork
-import uniffi.park_ffi.ProgressStore
-import uniffi.park_ffi.StorageException
 import androidx.core.app.NotificationCompat
 import android.text.format.Formatter
 import org.json.JSONArray
@@ -150,13 +149,34 @@ class DownloadService : Service() {
                     try {
                         withContext(Dispatchers.IO) {
                             openLibrary(this@DownloadService).use { store ->
+                                var previousGames: String? = null
+                                var games: List<org.json.JSONObject>? = null
                                 while (isActive) {
                                     delay(1000)
-                                    val keys = withContext(Dispatchers.Main) { jobs.keys.toList() }
+                                    val (keys, revision) = withContext(Dispatchers.Main) {
+                                        jobs.keys.toList() to DownloadChanges.revision
+                                    }
                                     if (keys.isEmpty()) continue
-                                    val stats = transferStats(store, keys)
+                                    val tasks = store.transferSummaries(keys.filter { it.edition == null }
+                                        .map { DownloadTarget(it.source, it.work) }).associateBy { it.taskKey() }
+                                    val hasGames = keys.any { it.edition != null }
+                                    if (hasGames) {
+                                        val raw = store.gameDownloads()
+                                        if (raw != previousGames) {
+                                            games = JSONArray(raw).objects()
+                                            previousGames = raw
+                                        }
+                                    } else {
+                                        games = null
+                                        previousGames = null
+                                    }
+                                    val batch = QueueBatch(revision, tasks, games)
+                                    val stats = transferStats(batch, keys)
                                     withContext(Dispatchers.Main) {
-                                        if (keys == jobs.keys.toList()) refreshNotification(stats)
+                                        if (keys == jobs.keys.toList() && revision == DownloadChanges.revision) {
+                                            DownloadChanges.updates.value = batch
+                                            refreshNotification(stats)
+                                        }
                                     }
                                 }
                             }
@@ -183,18 +203,18 @@ class DownloadService : Service() {
     // 计量单位可能是页、章、分片或字节，多个并发任务按各自完成比例等权汇总。
     private data class Transfer(val fraction: Double?, val bytes: Long)
 
-    private fun transferStats(store: ProgressStore, keys: List<DownloadKey>): List<Transfer> {
-        val games = if (keys.any { it.edition != null }) JSONArray(store.gameDownloads()).objects().associateBy { it.gameKey() }
-            else emptyMap()
+    private fun transferStats(batch: QueueBatch, keys: List<DownloadKey>): List<Transfer> {
+        val games = batch.games.orEmpty().associateBy { it.gameKey() }
         return keys.mapNotNull { key ->
             if (key.edition != null) {
                 val game = games[key] ?: return@mapNotNull null
                 val bytes = game.optLong("bytes")
                 Transfer(game.optLong("total").takeIf { it > 0 }?.let { bytes.toDouble() / it }, bytes)
-            } else try {
-                val row = store.downloadRowInfo(key.source, key.work)
-                Transfer(row.fraction(), row.bytes.toLong())
-            } catch (_: StorageException) { null }
+            } else {
+                val row = batch.jobs[key] ?: return@mapNotNull null
+                val ratio = if (row.total > 0uL) (row.done.toDouble() / row.total.toDouble()).coerceIn(0.0, 1.0) else null
+                Transfer(ratio, row.bytes.toLong())
+            }
         }
     }
 
@@ -233,12 +253,15 @@ class DownloadService : Service() {
                             }
                         }
                     }
-                    finished.add(key)
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) {
-                    // 失败任务仍由持久化队列标记为失败，用户点击继续后必须能够重新领取。
-                    // 只有成功完成或明确返回 false 的协作窗口才进入 finished。
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The store owns the failure and its retry state. Never replay a stale
+                    // Activity plan here, even if there is no longer a UI to refresh it.
                 }
+                // Both terminal outcomes leave this generation. A later queue snapshot
+                // removes the key before an explicit resume can enqueue it again.
+                finished.add(key)
             }
             jobs[key] = worker
             active[key.source] = count + 1

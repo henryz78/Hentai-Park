@@ -104,6 +104,7 @@ internal fun TavernLibrary(store:ProgressStore,prefs:ReaderPreferences,initialSe
     var uid by rememberSaveable { mutableStateOf<String?>(null) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
+    var previous by remember { mutableStateOf<Pair<String, List<TavernEntry>>?>(null) }
     var catalog by remember { mutableStateOf<List<TavernEntry>?>(null) }
     var failed by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -135,7 +136,26 @@ internal fun TavernLibrary(store:ProgressStore,prefs:ReaderPreferences,initialSe
     val sid=session
     val type=kind
     if(settings) {TavernSettings(prefs){settings=false};return}
-    if(sid!=null) { key(sid) { TavernConversation(store,prefs,sid,currentChat,::closePage) }; return }
+    fun openSession(id: String) { currentChat = null; session = id }
+    fun startConversation(resource: String, offerHistory: Boolean) {
+        scope.launch {
+            try {
+                val privateMode = prefs.incognito
+                val rows = if (offerHistory && !privateMode) withContext(Dispatchers.IO) {
+                    store.tavernSessionsFor(resource)
+                } else emptyList()
+                if (privateMode != prefs.incognito) return@launch
+                if (rows.isEmpty()) enter(withContext(Dispatchers.IO) {
+                    store.createTavernChat(resource, privateMode)
+                }) else previous = resource to rows
+            } catch (_: StorageException) { actionError = "创建会话失败" }
+        }
+    }
+    if(sid!=null) { key(sid) { TavernConversation(store, prefs, sid, currentChat, ::openSession, ::closePage) }; return }
+    previous?.let { (resource, rows) ->
+        ConversationPicker(prefs, rows, dismiss = { previous = null },
+            open = ::openSession, create = { startConversation(resource, false) })
+    }
     if(type!=null) { key(uid,type) { TavernCard(store,prefs,uid,type,::closePage) }; return }
     BackHandler { leave() }
     LaunchedEffect(revision) {
@@ -233,14 +253,14 @@ internal fun TavernLibrary(store:ProgressStore,prefs:ReaderPreferences,initialSe
                 if(entries.isEmpty()) item { Text(prefs.tr(if(query.isNotBlank()) "没有找到" else if(group)"还没有会话" else "还没有保存角色卡或世界书")) }
                 items(entries,key={it.first.kind + "/" + it.first.id}) { (row,depth) ->
                     val startChat: @Composable () -> Unit = {
-                        if (row.kind == "character") TextButton(onClick = { scope.launch {
-                            try { enter(withContext(Dispatchers.IO) { store.createTavernChat(row.id, prefs.incognito) }) }
-                            catch (_: StorageException) { failed = true }
-                        } }) { Text(prefs.tr("开始对话")) }
+                        if (row.kind == "character") TextButton(onClick = { startConversation(row.id, true) }) {
+                            Text(prefs.tr("开始对话"))
+                        }
                     }
-                    ListItem(headlineContent = { Text(row.title,Modifier.padding(start=(depth.coerceAtMost(6)*12).dp)) }, supportingContent = if (row.pinned || (largeText && row.kind == "character")) {
+                    ListItem(headlineContent = { Text(row.title,Modifier.padding(start=(depth.coerceAtMost(6)*12).dp)) }, supportingContent = if (group || row.pinned || (largeText && row.kind == "character")) {
                         {
                             Column {
+                                if (group) ConversationSummary(prefs, row)
                                 if (row.pinned) Text(prefs.tr("置顶"))
                                 if (largeText) startChat()
                             }

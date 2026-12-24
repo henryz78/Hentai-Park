@@ -107,6 +107,7 @@ docs/superpowers/
 /clients/web/**/dist/
 /clients/web/**/*.tsbuildinfo
 /clients/web/assets/
+/clients/web/packages/domain-model/src/block-vocabulary.generated.json
 /clients/web/data/
 /clients/web/downloads/
 /clients/web/logs/

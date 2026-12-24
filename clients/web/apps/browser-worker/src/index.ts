@@ -8,7 +8,7 @@ export { fetchBrowserResource } from './resource-fetch.js';
 import { randomUUID } from 'node:crypto';
 import dns from 'node:dns/promises';
 import { access } from 'node:fs/promises';
-import { NetworkBroker, cookieDomainAllowed, isPrivateAddress, redirectRequest, validateNetworkUrl } from '@hentai-park/source-host';
+import { NetworkBroker, cookieDomainAllowed, redirectRequest, validateNetworkUrl } from '@hentai-park/source-host';
 import { toAbortError } from '@hentai-park/source-contract';
 import type { PluginManifest, NetworkConfirmation } from '@hentai-park/source-contract';
 import type { NetworkRequest, NetworkResponse } from '@hentai-park/source-host';

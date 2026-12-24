@@ -423,17 +423,7 @@ private fun BundleResource(
             verticalArrangement = Arrangement.spacedBy(ParkGap.m),
         ) {
             items(loadedCues) { cue ->
-                Column {
-                    Text(
-                        text = videoTime(cue.startMs),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFeatureSettings = "tnum",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ),
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    RemoteText(cue.text, translating, prefs, bodyStyle, selectable = true)
-                }
+                SubtitleCueRow(cue, translating, prefs, bodyStyle)
             }
         }
         return
@@ -679,40 +669,6 @@ internal fun ArticleBitmap(
                 },
         )
     }
-}
-
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-@Composable
-internal fun BundlePlayback(asset: BundleFile, title: String = "", prefs: ReaderPreferences? = null, back: () -> Unit = {}) {
-    if (prefs != null) {
-        OfflineVideoPlayer(asset = asset, title = title, prefs = prefs, back = back, pageHorizontally = false)
-        return
-    }
-    val context = LocalContext.current
-    val player = remember(asset) {
-        createParkPlayer(context).apply {
-            setMediaSource(offlineMediaSource(context, asset))
-            prepare()
-            playWhenReady = true
-        }
-    }
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(player, lifecycle) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) player.pause()
-        }
-        lifecycle.addObserver(observer)
-        onDispose {
-            lifecycle.removeObserver(observer)
-            player.release()
-        }
-    }
-    androidx.compose.ui.viewinterop.AndroidView(
-        factory = { android.view.LayoutInflater.from(it).inflate(R.layout.offline_player, null) as androidx.media3.ui.PlayerView },
-        update = { it.player = player },
-        onRelease = { it.player = null },
-        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-    )
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

@@ -1,7 +1,10 @@
 use regress::Regex;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::HashSet, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 #[derive(Deserialize)]
 struct Vocabulary {
@@ -18,11 +21,40 @@ struct Preset {
     strong_entries: Vec<String>,
 }
 
-pub const BLOCK_VOCABULARY: &str =
-    include_str!("../../../clients/web/packages/domain-model/src/block-vocabulary.json");
+pub const BLOCK_VOCABULARY: &str = include_str!("../../../assets/block-vocabulary.json");
 static VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
     serde_json::from_str(BLOCK_VOCABULARY).expect("invalid packaged block vocabulary")
 });
+
+static ALIASES: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
+    let mut aliases = HashMap::new();
+    for group in &VOCABULARY.aliases {
+        for name in group {
+            let key = name.to_lowercase();
+            aliases.entry(key.clone()).or_insert_with(|| {
+                group
+                    .iter()
+                    .filter(|other| other.to_lowercase() != key)
+                    .cloned()
+                    .collect()
+            });
+        }
+    }
+    aliases
+});
+
+// Match the original case-insensitive UCS-2 regex for ASCII and uncased
+// East Asian scripts. Keep other alphabets on the regex path (e.g. ı and ſ).
+fn literal_key(text: &str) -> Option<String> {
+    text.chars()
+        .all(|c| {
+            c.is_ascii()
+                || matches!(c,
+        '\u{3000}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' |
+        '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}')
+        })
+        .then(|| text.to_ascii_lowercase())
+}
 
 fn strings(value: &Value) -> Option<Vec<String>> {
     Some(
@@ -119,9 +151,19 @@ struct Pattern {
     pattern: Regex,
 }
 
+impl Pattern {
+    fn accepts(&self, namespace: &str) -> bool {
+        self.scope != "title"
+            && (self.scope.is_empty() || self.scope == "tag" || self.scope == namespace)
+    }
+}
+
 pub struct BlockFilter {
     titles: Vec<Pattern>,
     rules: Vec<Pattern>,
+    // Values are positions in rules, so a prior glob or regex still wins.
+    exact: HashMap<String, HashMap<String, usize>>,
+    complex: Vec<usize>,
     works: HashSet<String>,
     authors: HashSet<String>,
     author_works: HashSet<String>,
@@ -153,6 +195,8 @@ impl BlockFilter {
         let mut filter = Self {
             titles: vec![],
             rules: vec![],
+            exact: HashMap::new(),
+            complex: vec![],
             works: settings["blockedWorks"]
                 .as_object()
                 .into_iter()
@@ -173,19 +217,10 @@ impl BlockFilter {
             let rule = Rule::new(&raw);
             let aliases = if !rule.regex && !rule.glob && !rule.text.is_empty() {
                 strings(&settings["blockedTagAliases"][&raw]).unwrap_or_else(|| {
-                    VOCABULARY
-                        .aliases
-                        .iter()
-                        .find(|group| {
-                            group
-                                .iter()
-                                .any(|s| s.to_lowercase() == rule.text.to_lowercase())
-                        })
-                        .into_iter()
-                        .flatten()
-                        .filter(|s| s.to_lowercase() != rule.text.to_lowercase())
+                    ALIASES
+                        .get(&rule.text.to_lowercase())
                         .cloned()
-                        .collect()
+                        .unwrap_or_default()
                 })
             } else {
                 vec![]
@@ -250,6 +285,18 @@ impl BlockFilter {
                 } else {
                     entry.to_lowercase()
                 };
+                let index = self.rules.len();
+                let literal = !rule.regex && !rule.glob && rule.scope != "title";
+                if let Some(key) = literal.then(|| literal_key(rule.text)).flatten() {
+                    let scope = if rule.scope == "tag" { "" } else { &rule.scope };
+                    self.exact
+                        .entry(key)
+                        .or_default()
+                        .entry(scope.to_owned())
+                        .or_insert(index);
+                } else {
+                    self.complex.push(index);
+                }
                 self.rules.push(Pattern {
                     scope: rule.scope,
                     label,
@@ -283,31 +330,64 @@ impl BlockFilter {
     }
 
     pub fn first_match(&self, title: &str, tags: &[String]) -> Option<String> {
+        if self.rules.is_empty() && self.titles.is_empty() {
+            return None;
+        }
+        let matches =
+            |item: &Pattern, value: &[u16]| item.pattern.find_from_ucs2(value, 0).next().is_some();
         let title: Vec<_> = title.encode_utf16().collect();
-        let tags: Vec<_> = tags
-            .iter()
-            .map(|tag| {
-                let (namespace, text) = tag.trim().split_once(':').unwrap_or(("", tag));
-                (
-                    namespace.trim().to_lowercase(),
-                    text.trim().encode_utf16().collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        for item in self.titles.iter().chain(&self.rules) {
-            let matches = |value: &[u16]| item.pattern.find_from_ucs2(value, 0).next().is_some();
-            let found = if item.scope == "title" {
-                matches(&title)
-            } else {
-                tags.iter().any(|(namespace, value)| {
-                    (item.scope.is_empty() || item.scope == "tag" || item.scope == *namespace)
-                        && matches(value)
-                })
-            };
-            if found {
-                return Some(item.label.clone());
+        if let Some(hit) = self.titles.iter().find(|item| matches(item, &title)) {
+            return Some(hit.label.clone());
+        }
+        let mut first = self.rules.len();
+        let mut values = Vec::new();
+        for tag in tags {
+            let (scope, text) = tag.trim().split_once(':').unwrap_or(("", tag));
+            let scope = scope.trim().to_lowercase();
+            let text = text.trim();
+            if !self.exact.is_empty() {
+                if let Some(key) = literal_key(text) {
+                    if let Some(scoped) = self.exact.get(&key) {
+                        for ns in ["", scope.as_str()] {
+                            if let Some(&index) = scoped.get(ns) {
+                                first = first.min(index);
+                            }
+                        }
+                    }
+                } else {
+                    // Non-ASCII case folding may cross into the indexed alphabet.
+                    // Check this tag only, without penalizing the remaining tags.
+                    let units: Vec<_> = text.encode_utf16().collect();
+                    if let Some(index) = self.rules[..first]
+                        .iter()
+                        .position(|item| item.accepts(&scope) && matches(item, &units))
+                    {
+                        first = index;
+                    }
+                    continue;
+                }
+            }
+            if !self.complex.is_empty() {
+                values.push((scope, text.encode_utf16().collect::<Vec<_>>()));
             }
         }
-        None
+        for &index in &self.complex {
+            if index >= first {
+                break;
+            }
+            let item = &self.rules[index];
+            let hit = if item.scope == "title" {
+                matches(item, &title)
+            } else {
+                values
+                    .iter()
+                    .any(|(ns, value)| item.accepts(ns) && matches(item, value))
+            };
+            if hit {
+                first = index;
+                break;
+            }
+        }
+        self.rules.get(first).map(|hit| hit.label.clone())
     }
 }

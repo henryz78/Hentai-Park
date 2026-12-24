@@ -5,7 +5,10 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 mod bundle;
+mod catalog;
+mod measure;
 pub use bundle::*;
+pub use catalog::DownloadSummary;
 
 #[derive(Debug, uniffi::Record)]
 pub struct DownloadTarget {
@@ -162,9 +165,23 @@ struct Download {
     completed: Vec<String>,
     deleting_chapters: Option<Vec<String>>,
     status: i32,
+    #[serde(default)]
+    transfer: serde_json::Value,
+    #[serde(default)]
+    bytes: serde_json::Value,
+    #[serde(default)]
+    done: serde_json::Value,
+    #[serde(default)]
+    total: serde_json::Value,
 }
 
 impl Download {
+    fn active_transfer(&self) -> bool {
+        self.status != 3
+            && self.transfer["chapter"].as_str().is_some_and(|id| {
+                self.chapters.iter().any(|c| c.id == id) && !self.completed.iter().any(|c| c == id)
+            })
+    }
     fn from_record(raw: &str, source: &str, work: &str) -> Option<Self> {
         serde_json::from_str::<Self>(raw).ok().filter(|task| {
             task.item.source == source
@@ -214,6 +231,29 @@ pub(crate) fn asset(dir: &Path, relative: &str) -> Result<PathBuf, StorageError>
     Ok(actual)
 }
 
+fn media_file(root: &Path, name: &str) -> Result<BundleFile, StorageError> {
+    let path = asset(root, name)?;
+    if path != root.join(name) {
+        return Err(StorageError::InvalidDownload);
+    }
+    let resources = if path.extension().is_some_and(|s| s == "m3u8") {
+        bundle::local_playlist(
+            path.parent().ok_or(StorageError::InvalidDownload)?,
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .ok_or(StorageError::InvalidDownload)?,
+        )?
+    } else {
+        Vec::new()
+    };
+    Ok(BundleFile {
+        path: path
+            .into_os_string()
+            .into_string()
+            .map_err(|_| StorageError::InvalidDownload)?,
+        resources,
+    })
+}
 #[uniffi::export]
 impl ProgressStore {
     pub fn history_positions(&self) -> Result<Vec<HistoryPosition>, StorageError> {
@@ -478,136 +518,6 @@ impl ProgressStore {
             now.try_into().map_err(|_| StorageError::IoFailure)?,
         )?)
     }
-    pub fn library_works(&self) -> Result<Vec<LibraryWork>, StorageError> {
-        let mut db = self.lock()?;
-        let tx = db.transaction()?;
-        let mut query = tx.prepare(
-            "WITH ids(source,id) AS (SELECT source,id FROM works UNION SELECT source,substr(uid,length(source)+2) FROM download_tasks WHERE substr(uid,1,length(source)+1)=source||':')
-            SELECT d.json,ids.source,ids.id,w.title,COALESCE(w.favorite,0),h.time,h.chapter_id,h.page,w.json,w.reader_mode,
-            COALESCE(json_extract(CASE WHEN json_valid(w.json) THEN w.json END,'$.contentDomain'),
-                     json_extract(CASE WHEN json_valid(d.json) THEN d.json END,'$.item.contentDomain')),
-            CASE WHEN d.uid IS NOT NULL THEN
-                CASE WHEN json_type(CASE WHEN json_valid(d.json) THEN d.json END,'$.item.mediaKind')='text' THEN json_extract(d.json,'$.item.mediaKind') END
-            WHEN json_type(CASE WHEN json_valid(w.json) THEN w.json END,'$.mediaKind')='text' THEN json_extract(w.json,'$.mediaKind') END
-            FROM ids LEFT JOIN works w ON ids.source=w.source AND ids.id=w.id
-            LEFT JOIN download_tasks d ON d.uid=ids.source||':'||ids.id AND d.source=ids.source
-            LEFT JOIN history h ON h.source=ids.source AND h.work_id=ids.id
-            WHERE d.uid IS NOT NULL OR h.time IS NOT NULL OR w.favorite=1
-            ORDER BY h.time DESC,w.favorited_at DESC,w.title,ids.source,ids.id",
-        )?;
-        let mut categories = tx.prepare(
-            "SELECT c.name FROM work_categories wc JOIN categories c ON c.id=wc.category_id
-            WHERE wc.source=? AND wc.work_id=? ORDER BY c.sort,c.id",
-        )?;
-        let mut rows = query.query([])?;
-        let mut works = Vec::new();
-        let mut active = None;
-        while let Some(row) = rows.next()? {
-            let source: String = row.get(1)?;
-            let work_id: String = row.get(2)?;
-            let raw: Option<String> = row.get(0)?;
-            let mut title: Option<String> = row.get(3)?;
-            let mut invalid_download = false;
-            let mut pending_deletion = None;
-            let mut download_status = None;
-            let (media, downloaded, chapters) = if let Some(raw) = raw {
-                if let Some(mut d) = Download::from_record(&raw, &source, &work_id) {
-                    let chapters = std::mem::take(&mut d.chapters)
-                        .into_iter()
-                        .filter(|c| d.available(&c.id))
-                        .collect::<Vec<_>>();
-                    if title.is_none() && !d.item.title.is_empty() {
-                        title = Some(d.item.title);
-                    }
-                    pending_deletion = d.deleting_chapters;
-                    download_status = Some(if matches!(d.status, 0 | 1) {
-                        if active.is_none() {
-                            active =
-                                Some(park_storage::downloads::ActiveDownloads::read(&self.root)?);
-                        }
-                        i32::from(
-                            active
-                                .as_ref()
-                                .is_some_and(|owners| owners.contains(&source, &work_id)),
-                        )
-                    } else {
-                        d.status
-                    });
-                    (d.media, true, chapters)
-                } else {
-                    invalid_download = true;
-                    (String::new(), true, Vec::new())
-                }
-            } else {
-                let item: serde_json::Value = serde_json::from_str(&row.get::<_, String>(8)?)
-                    .map_err(|_| StorageError::CorruptDatabase)?;
-                let mut list=tx.prepare("SELECT chapter_id,title FROM chapters WHERE source=?1 AND work_id=?2 ORDER BY sort,chapter_id")?;
-                let mut chapters = list
-                    .query_map(params![source, work_id], |r| {
-                        Ok(OfflineChapter {
-                            id: r.get(0)?,
-                            title: r.get(1)?,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                if chapters.is_empty() {
-                    chapters.push(OfflineChapter {
-                        id: row
-                            .get::<_, Option<String>>(6)?
-                            .unwrap_or_else(|| "_".into()),
-                        title: row.get(3)?,
-                    });
-                }
-                (
-                    if source == "tavern-session" {
-                        "tavern"
-                    } else {
-                        item["mediaKind"].as_str().unwrap_or("unknown")
-                    }
-                    .into(),
-                    false,
-                    chapters,
-                )
-            };
-            let category_names = categories
-                .query_map(params![source, work_id], |row| row.get(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            works.push(LibraryWork {
-                downloaded,
-                invalid_download,
-                pending_deletion,
-                download_status,
-                reader_mode: row.get(9)?,
-                media,
-                source,
-                title: title.unwrap_or_else(|| work_id.clone()),
-                work_id,
-                favorite: row.get(4)?,
-                history_ms: row.get(5)?,
-                history_chapter: row.get(6)?,
-                history_page: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
-                chapters,
-                category_names,
-                content_domain: row.get(10)?,
-                item_kind: row.get::<_, Option<String>>(11)?.filter(|kind| {
-                    matches!(
-                        kind.as_str(),
-                        "comic"
-                            | "video"
-                            | "voice"
-                            | "novel"
-                            | "tavern"
-                            | "game"
-                            | "article"
-                            | "mixed"
-                            | "unknown"
-                    )
-                }),
-            });
-        }
-        Ok(works)
-    }
-
     pub fn favorite_updates(&self, category: Option<i64>) -> Result<String, StorageError> {
         let db = self.lock()?;
         Ok(park_storage::library::updates::view(&db, category)?.to_string())
@@ -708,10 +618,7 @@ impl ProgressStore {
             task.status
         };
         let transfer = &record["transfer"];
-        let active = status != 3
-            && transfer["chapter"].as_str().is_some_and(|id| {
-                task.chapters.iter().any(|c| c.id == id) && !task.completed.iter().any(|c| c == id)
-            });
+        let active = task.active_transfer();
         let counters = if active { transfer } else { &record };
         let partial = if active {
             transfer["bytes"].as_u64().unwrap_or(0)
@@ -838,10 +745,12 @@ impl ProgressStore {
         work_id: String,
         chapters: Vec<String>,
     ) -> Result<bool, StorageError> {
-        let mut db = self.lock()?;
-        Ok(park_storage::downloads::delete(
-            &mut db, &source, &work_id, &chapters,
-        )?)
+        let removed =
+            park_storage::downloads::delete(&mut *self.lock()?, &source, &work_id, &chapters)?;
+        if !removed {
+            let _ = self.recount_downloads(Some((&source, &work_id)));
+        }
+        Ok(removed)
     }
 
     pub fn video_file(&self, key: ChapterKey) -> Result<BundleFile, StorageError> {
@@ -856,28 +765,9 @@ impl ProgressStore {
         let name = task["videoFiles"][&key.chapter_id]
             .as_str()
             .ok_or(StorageError::UnavailableDownload)?;
-        let path = asset(&root, name)?;
-        if path != root.join(name) {
-            return Err(StorageError::InvalidDownload);
-        }
-        let resources = if path.extension().is_some_and(|s| s == "m3u8") {
-            bundle::local_playlist(
-                path.parent().ok_or(StorageError::InvalidDownload)?,
-                path.file_name()
-                    .and_then(|s| s.to_str())
-                    .ok_or(StorageError::InvalidDownload)?,
-            )?
-        } else {
-            Vec::new()
-        };
-        Ok(BundleFile {
-            path: path
-                .into_os_string()
-                .into_string()
-                .map_err(|_| StorageError::InvalidDownload)?,
-            resources,
-        })
+        media_file(&root, name)
     }
+
     pub fn chapter_images(
         &self,
         key: ChapterKey,

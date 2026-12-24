@@ -11,6 +11,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+mod chrome;
 
 fn message(error: &SourceFailure) -> &'static str {
     match error {
@@ -106,6 +107,8 @@ impl MediaRoute {
 }
 
 struct Player {
+    root: glib::WeakRef<gtk::Box>,
+    web: Cell<bool>,
     app: Rc<App>,
     key: ChapterKey,
     title: String,
@@ -304,6 +307,14 @@ impl Player {
                     }
                     if let Some(lines) = lines {
                         let opts = lines.options();
+                        if let Some(playback) = lines.web_playback() {
+                            if let Some(target) = p.root.upgrade() {
+                                p.release();
+                                p.web.set(true);
+                                crate::browser::play_web(&target, &p.app, playback);
+                            }
+                            return;
+                        }
                         if opts.is_empty() {
                             p.fail("该媒体暂不支持，请在原站打开");
                             return;
@@ -612,6 +623,32 @@ pub(super) fn open(
     window.present();
 }
 
+fn without_sink(target: &gtk::Box, app: &Rc<App>, key: ChapterKey, origin: Origin) {
+    let message = gtk::Label::new(Some(&app.tr("该媒体暂不支持，请在原站打开")));
+    target.append(&message);
+    if !matches!(origin, Origin::Online) {
+        return;
+    }
+    let request = Request::new();
+    let cancel = request.clone();
+    target.connect_unrealize(move |_| cancel.cancel());
+    let service = app.service.clone();
+    let app = app.clone();
+    let holder = target.downgrade();
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(move || {
+            service.video_lines(key.source, key.work_id, key.chapter_id, request)
+        })
+        .await;
+        if let Some(target) = holder.upgrade().filter(|_| message.parent().is_some()) {
+            if let Ok(Ok(lines)) = result {
+                if let Some(web) = lines.web_playback() {
+                    crate::browser::play_web(&target, &app, web);
+                }
+            }
+        }
+    });
+}
 #[allow(clippy::too_many_arguments)]
 pub(super) fn mount(
     window: &gtk::ApplicationWindow,
@@ -624,18 +661,15 @@ pub(super) fn mount(
     next: Option<Box<dyn Fn()>>,
     album: Option<Rc<Album>>,
 ) {
-    if gst::init().is_err() {
-        outer.append(&gtk::Label::new(Some(&app.tr("加载失败"))));
-        return;
+    let ready = gst::init().is_ok();
+    if !ready {
+        return without_sink(outer, &app, key, origin);
     }
     let (Ok(pipeline), Ok(sink)) = (
         gst::ElementFactory::make("playbin3").build(),
         gst::ElementFactory::make("gtk4paintablesink").build(),
     ) else {
-        outer.append(&gtk::Label::new(Some(
-            &app.tr("该媒体暂不支持，请在原站打开"),
-        )));
-        return;
+        return without_sink(outer, &app, key, origin);
     };
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let picture = gtk::Picture::for_paintable(&sink.property::<gdk::Paintable>("paintable"));
@@ -674,7 +708,9 @@ pub(super) fn mount(
     outer.append(&stage);
     let captions = (!subtitles.is_empty())
         .then(|| voice::Captions::install(window, outer, &app, &key, &origin, subtitles));
-    outer.append(&status);
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    outer.append(&panel);
+    panel.append(&status);
     let timeline = gtk::MenuButton::builder()
         .label(app.tr("字幕时间轴"))
         .build();
@@ -696,9 +732,9 @@ pub(super) fn mount(
         picker.set_selected(a.index.get() as u32);
         picker.connect_selected_notify(move |b| a.select(b.selected() as usize, None));
         line.append(&picker);
-        outer.append(&line);
+        panel.append(&line);
     }
-    outer.append(&seek);
+    panel.append(&seek);
     for button in [&toggle, &retry, &full] {
         controls.append(button);
     }
@@ -709,9 +745,11 @@ pub(super) fn mount(
         .vscrollbar_policy(gtk::PolicyType::Never)
         .child(&controls)
         .build();
-    outer.append(&control_strip);
-    outer.append(&choice);
+    panel.append(&control_strip);
+    panel.append(&choice);
     let player = Rc::new(Player {
+        root: outer.downgrade(),
+        web: Cell::new(false),
         app,
         key,
         title,
@@ -930,6 +968,9 @@ pub(super) fn mount(
     let owner = window.downgrade();
     let handler = RefCell::new(Some(handler));
     keys.connect_key_pressed(move |_, key, _, flags| {
+        if weak.upgrade().is_none_or(|p| p.web.get()) {
+            return glib::Propagation::Proceed;
+        }
         if flags.intersects(
             gdk::ModifierType::CONTROL_MASK
                 | gdk::ModifierType::ALT_MASK
@@ -972,12 +1013,17 @@ pub(super) fn mount(
         glib::Propagation::Stop
     });
     outer.add_controller(keys);
+    let overlay = chrome::Chrome::install(&stage, outer, &panel, &picture);
     let weak = Rc::downgrade(&player);
     glib::timeout_add_local(Duration::from_millis(200), move || {
         let Some(p) = weak.upgrade().filter(|p| !p.closed.get()) else {
             return glib::ControlFlow::Break;
         };
+        if p.web.get() {
+            return glib::ControlFlow::Break;
+        }
         p.tick();
+        overlay.update(p.playing.get() && !p.retry.is_visible());
         glib::ControlFlow::Continue
     });
     if matches!(player.origin, Origin::Online) {
@@ -986,7 +1032,7 @@ pub(super) fn mount(
         rate.set_visible(false);
         live::install(
             window,
-            outer,
+            &panel,
             &player.app,
             &player.key,
             &player.title,

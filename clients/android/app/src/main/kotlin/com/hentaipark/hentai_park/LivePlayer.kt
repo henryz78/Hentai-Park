@@ -17,7 +17,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -283,19 +282,7 @@ internal fun LivePlayer(
         VideoDisplay.Landscape -> Modifier.fillMaxSize().background(Color.Black)
     }
 
-    val scheme = MaterialTheme.colorScheme
-    val menuColors = remember(scheme) {
-        VideoMenuColors(
-            surface = scheme.surfaceContainerHigh.toArgb(),
-            textPrimary = scheme.onSurface.toArgb(),
-            textSecondary = scheme.onSurfaceVariant.toArgb(),
-            textHint = scheme.onSurfaceVariant.copy(alpha = 0.6f).toArgb(),
-            divider = scheme.outlineVariant.toArgb(),
-            accent = scheme.primary.toArgb(),
-            selection = scheme.secondaryContainer.toArgb(),
-            onSelection = scheme.onSecondaryContainer.toArgb(),
-        )
-    }
+    val menuColors = rememberVideoMenuColors()
     val qualityLabels = remember(lines) { lines.map { it.label } }
     val hostActivity = requireNotNull(activity)
     val keyTarget = remember { java.util.concurrent.atomic.AtomicReference<VideoControls?>() }
@@ -550,7 +537,7 @@ internal fun RecordingLibrary(
 
 /**
  * Full-featured offline video player reusing `VideoControls` + `VideoGestures` + fullscreen/rotation/speed
- * for recorded live volumes and offline bundle videos (replaces bare `offline_player.xml`).
+ * for recorded live volumes and offline bundle videos.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
@@ -660,19 +647,7 @@ internal fun OfflineVideoPlayer(
         else if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) player.playWhenReady = wanted
     }
 
-    val scheme = MaterialTheme.colorScheme
-    val menuColors = remember(scheme) {
-        VideoMenuColors(
-            surface = scheme.surfaceContainerHigh.toArgb(),
-            textPrimary = scheme.onSurface.toArgb(),
-            textSecondary = scheme.onSurfaceVariant.toArgb(),
-            textHint = scheme.onSurfaceVariant.copy(alpha = 0.6f).toArgb(),
-            divider = scheme.outlineVariant.toArgb(),
-            accent = scheme.primary.toArgb(),
-            selection = scheme.secondaryContainer.toArgb(),
-            onSelection = scheme.onSecondaryContainer.toArgb(),
-        )
-    }
+    val menuColors = rememberVideoMenuColors()
     val hostActivity = requireNotNull(activity)
 
     val containerModifier = when {

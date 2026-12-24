@@ -144,7 +144,11 @@ impl HistoryWrite {
         tx.execute("INSERT INTO history(source,work_id,chapter_id,chapter_title,page,page_count,position,updated_at,scope_key) VALUES(?,?,?,?,?,?,?,?,?)
             ON CONFLICT(scope_key) DO UPDATE SET chapter_title=excluded.chapter_title,page=excluded.page,page_count=excluded.page_count,position=excluded.position,updated_at=excluded.updated_at",
             params![self.source,self.work_id,self.chapter_id,self.chapter_title,self.page,self.page_count,self.position,now,scope])?;
-        let event = json!({"source":self.source,"workId":self.work_id,"chapterId":self.chapter_id,"page":self.page,"pageCount":self.page_count,"position":self.position});
+        let event = json!({
+            "source":self.source, "workId":self.work_id, "chapterId":self.chapter_id,
+            "page":self.page, "pageCount":self.page_count,
+            "position":self.position, "duration":self.duration
+        });
         tx.execute("WITH next_ver(v) AS (SELECT coalesce(max(event_version),0)+1 FROM domain_events WHERE aggregate_type='chapter' AND aggregate_id=?2)
             INSERT INTO domain_events(event_id,sequence,event_type,aggregate_type,aggregate_id,aggregate_version,event_version,created_at,payload_json)
             SELECT ?1,(SELECT coalesce(max(sequence),0)+1 FROM domain_events),'chapter.progressed','chapter',?2,coalesce(?3,v),v,?4,?5 FROM next_ver",

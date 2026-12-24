@@ -142,6 +142,9 @@ pub struct TavernEntry {
     pub updated_ms: i64,
     pub search_terms: String,
     pub parent_id: Option<String>,
+    pub message_count: u32,
+    pub preview: String,
+    pub has_draft: bool,
 }
 impl From<store::Entry> for TavernEntry {
     fn from(row: store::Entry) -> Self {
@@ -153,6 +156,9 @@ impl From<store::Entry> for TavernEntry {
             updated_ms: row.updated_ms,
             search_terms: row.search_terms,
             parent_id: row.parent_id,
+            message_count: row.message_count,
+            preview: row.preview,
+            has_draft: row.has_draft,
         }
     }
 }
@@ -209,6 +215,14 @@ impl ProgressStore {
         let mut db = self.lock()?;
         Ok(store::import_card(&mut db, &bytes, now()?)?)
     }
+    pub fn tavern_sessions_for(&self, resource: String) -> Result<Vec<TavernEntry>> {
+        let db = self.lock()?;
+        Ok(store::resource_sessions(&db, &resource)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
     pub fn tavern_catalog(&self) -> Result<Vec<TavernEntry>> {
         let db = self.lock()?;
         Ok(store::catalog(&db)?

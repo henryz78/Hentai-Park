@@ -1,5 +1,7 @@
 import { uuid } from './uuid.js';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AppLocked } from './app-lock.js';
+import { usePageLifecycle } from './native.js';
 import { confirmAction, showToast } from '@hentai-park/design-system';
 import { api, ApiError, request, type MediaTokenRequest } from './api.js';
 import { ContentImage } from './content-controls.js';
@@ -777,7 +779,7 @@ export function GameResources({ source, workId, title, online = false }: { sourc
       </p>
       {online ? (
         game ? (
-          <GameSurface game={game} onClose={() => setGame(undefined)} />
+          <GameSurface key={game.gameId} game={game} onClose={() => setGame(undefined)} />
         ) : (
           <button
             className="primary-link"
@@ -934,34 +936,61 @@ function GameSurface({ game, onClose }: { game: GameView; onClose: () => void })
   }, []);
   const [showPad, setShowPad] = useState(() => typeof matchMedia === 'function' && matchMedia('(any-pointer: coarse)').matches);
 
+  const audio = useRef<HTMLAudioElement>(null);
+  const [visible, setVisible] = useState(() => !document.hidden);
+  const [inView, setInView] = useState(true);
+  const locked = useContext(AppLocked);
+  usePageLifecycle(setVisible);
+  const suspended = !visible || locked;
+  const hasFrame = !!frame;
   useEffect(() => {
+    if (!hasFrame || !image.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry) setInView(entry.isIntersecting && entry.intersectionRatio > 0);
+    }, {threshold: [0, 0.001]});
+    observer.observe(image.current);
+    return () => observer.disconnect();
+  }, [hasFrame, full]);
+
+  useEffect(() => () => { if (frame) URL.revokeObjectURL(frame); }, [frame]);
+  useEffect(() => {
+    if (suspended) {
+      audio.current?.pause();
+      audio.current?.load();
+      return;
+    }
     const abort = new AbortController();
-    let url = '';
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Offscreen but foreground: renew the existing 90 s session without rendering a JPEG.
+    // Background tabs and locked screens send neither frames nor renewals.
     const load = async () => {
       try {
-        const response = await fetch(game.frameUrl, { signal: abort.signal, credentials: 'include' });
+        const response = await fetch(game.frameUrl, {
+          method: inView ? 'GET' : 'HEAD', signal: abort.signal, credentials: 'include',
+        });
         if (!response.ok) throw Error(t('游戏会话已结束，请重新开始。'));
-        const next = URL.createObjectURL(await response.blob());
-        if (abort.signal.aborted) {
-          URL.revokeObjectURL(next);
-          return;
+        if (inView) {
+          const blob = await response.blob();
+          if (abort.signal.aborted) return;
+          setFrame(URL.createObjectURL(blob));
         }
-        if (url) URL.revokeObjectURL(url);
-        url = next;
-        setFrame(next);
-        timer = setTimeout(load, 100);
+        if (!abort.signal.aborted) timer = setTimeout(load, inView ? 100 : 45000);
       } catch (err) {
         if (!abort.signal.aborted) setError(errorText(err));
       }
     };
-    void load();
-    const close = () => void request(game.closeUrl, { method: 'POST', body: '{}', keepalive: true }).catch(() => {});
-    window.addEventListener('pagehide', close);
+    if (inView) void load();
+    else timer = setTimeout(load, 45000);
     return () => {
       abort.abort();
       if (timer) clearTimeout(timer);
-      if (url) URL.revokeObjectURL(url);
+    };
+  }, [game.frameUrl, inView, suspended]);
+
+  useEffect(() => {
+    const close = () => void request(game.closeUrl, { method: 'POST', body: '{}', keepalive: true }).catch(() => {});
+    window.addEventListener('pagehide', close);
+    return () => {
       window.removeEventListener('pagehide', close);
       close();
     };
@@ -998,6 +1027,10 @@ function GameSurface({ game, onClose }: { game: GameView; onClose: () => void })
       suspend();
     };
   }, [game]);
+
+  useEffect(() => {
+    if (suspended || !inView) release();
+  }, [suspended, inView, game]);
 
   const key = (event: React.KeyboardEvent) => {
     event.preventDefault();
@@ -1190,7 +1223,7 @@ function GameSurface({ game, onClose }: { game: GameView; onClose: () => void })
 
       <details className="detail-secondary">
         <summary>{t('游戏音频')}</summary>
-        <audio controls preload="none" src={game.audioUrl} aria-label={t('游戏音频')} />
+        <audio ref={audio} controls preload="none" src={suspended ? undefined : game.audioUrl} aria-label={t('游戏音频')} />
       </details>
       {error ? (
         <p role="alert" className="action-row">

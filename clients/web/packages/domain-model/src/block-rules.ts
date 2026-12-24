@@ -1,4 +1,4 @@
-import vocabulary from './block-vocabulary.json' with { type: 'json' };
+import vocabulary from './block-vocabulary.generated.json' with { type: 'json' };
 import { blockPresets } from './block-presets.js';
 
 export type BlockableWork = {

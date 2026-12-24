@@ -26,6 +26,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -72,6 +75,40 @@ internal fun JSONObject.filterAuthors(): List<String> = buildList {
 internal fun ContentFilter.matchItem(source: String, item: JSONObject): String? =
     workMatch(source,item.optString("id"),item.optString("title"),item.filterTags(),item.filterAuthors())
 
+private data class FilteredShelf(val generation: Int, val count: Int, val visible: List<JSONObject>)
+
+@Composable
+private fun filteredShelf(session: HomeFeed, source: String, rules: String?): State<FilteredShelf> {
+    val result = remember(session, rules) { mutableStateOf(FilteredShelf(-1, 0, emptyList())) }
+    LaunchedEffect(session, rules) {
+        if (rules == null) return@LaunchedEffect
+        withContext(Dispatchers.Default) {
+            ContentFilter(rules).use { filter ->
+                var last = FilteredShelf(-1, 0, emptyList())
+                snapshotFlow { session.generation to session.items.toList() }.collect { (generation, items) ->
+                    val before = last.takeIf { it.generation == generation && it.count <= items.size }
+                    val added = items.subList(before?.count ?: 0, items.size).filter {
+                        ensureActive()
+                        filter.matchItem(source, it) == null
+                    }
+                    last = FilteredShelf(generation, items.size, before?.visible.orEmpty() + added)
+                    withContext(Dispatchers.Main.immediate) {
+                        if (session.generation == generation) result.value = last
+                    }
+                }
+            }
+        }
+    }
+    return remember(session, rules) {
+        derivedStateOf {
+            when {
+                rules == null -> FilteredShelf(session.generation, session.items.size, session.items.toList())
+                result.value.generation == session.generation -> result.value
+                else -> FilteredShelf(session.generation, 0, emptyList())
+            }
+        }
+    }
+}
 @Composable
 internal fun LoadHomeSites(home: HomeShelves, prefs: ReaderPreferences, active: Boolean) {
     val context = LocalContext.current
@@ -341,13 +378,11 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
         }
     }
     val retry = { scope.launch { load(retry = true) }; Unit }
-    val rows by remember(session,home.showBlocked,prefs.filterJson) {
-        derivedStateOf {
-            if (home.showBlocked || !prefs.hasBlockRules) session.items.toList()
-            else prefs.contentFilter().use { filter -> session.items.filter { filter.matchItem(id,it)==null } }
-        }
-    }
-    LaunchedEffect(session,active,home.showBlocked,prefs.filterJson) {
+    val rules = prefs.filterJson.takeIf { !home.showBlocked && prefs.hasBlockRules }
+    val filtered by filteredShelf(session, id, rules)
+    val rows = filtered.visible
+    val filtering = filtered.count != session.items.size
+    LaunchedEffect(session, active, rules) {
         if (!active) return@LaunchedEffect
         var fills = 0
         var first = -1
@@ -355,11 +390,12 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
         snapshotFlow {
             val layout = position.layoutInfo
             val last = layout.visibleItemsInfo.lastOrNull()
-            val nearEnd = rows.isEmpty() || (last != null && last.index >= rows.lastIndex &&
-                last.offset + last.size - layout.viewportEndOffset < layout.viewportSize.width / 2)
+            val shown = filtered.visible
+            val nearEnd = filtered.count == session.items.size && (shown.isEmpty() || (last != null &&
+                last.index >= shown.lastIndex && last.offset + last.size - layout.viewportEndOffset < layout.viewportSize.width / 2))
             // A whole page can be hidden by filters. Count raw progress so the
             // bounded fill below can still advance to the next visible page.
-            Triple(position.firstVisibleItemIndex, session.items.size, nearEnd)
+            Triple(position.firstVisibleItemIndex, filtered.count, nearEnd)
         }.collect { (index,_,nearEnd) ->
             if (index != first) { first=index; fills=0 }
             // Refresh a restored snapshot once, independently of tail pagination.
@@ -404,7 +440,7 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
                 )
                 TextButton(onClick = retry) { Text(prefs.tr("重试")) }
             }
-            session.restoring || session.loading || (session.needsRefresh && !session.automaticPaused) -> WorkShelfSkeleton(site, prefs, viewport)
+            filtering || session.restoring || session.loading || (session.needsRefresh && !session.automaticPaused) -> WorkShelfSkeleton(site, prefs, viewport)
             else -> Failure("暂时没有内容", prefs::tr, retry)
         }
     } else {

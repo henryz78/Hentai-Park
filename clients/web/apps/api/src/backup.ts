@@ -1,7 +1,7 @@
 import {nativeCookieJar} from '@hentai-park/source-host';
 // 待恢复的站点账号和配置与宿主文件共享卷外密钥，按字段及站点隔离。
 import {volumeKey} from './data-key.js';
-import {validatePreferences,workCollectionResourceKey,subscriptionResourceKey} from '@hentai-park/domain-model';
+import {validatePreferences,workCollectionResourceKey} from '@hentai-park/domain-model';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash,randomUUID } from 'node:crypto';

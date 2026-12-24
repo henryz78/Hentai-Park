@@ -357,21 +357,12 @@ fn load(
             let status = column(4);
             content.append(&status);
             let max = *offsets.last().unwrap_or(&0);
-            let mut restored = false;
-            let mut previous = -1;
-            glib::timeout_add_local(Duration::from_millis(220), move || {
-                let Some(view) = weak.upgrade().filter(|w| w.is_mapped()) else {
-                    return glib::ControlFlow::Break;
-                };
-                if !restored {
-                    let start = offsets
-                        .partition_point(|&p| p <= jump.unwrap_or(progress))
-                        .saturating_sub(1) as i32;
-                    let mut iter = view.buffer().iter_at_offset(start);
-                    view.scroll_to_iter(&mut iter, 0., true, 0., 0.);
-                    restored = true;
-                    return glib::ControlFlow::Continue;
-                }
+            let restored = Rc::new(Cell::new(false));
+            let previous = Cell::new(-1);
+            let start = offsets
+                .partition_point(|&p| p <= jump.unwrap_or(progress))
+                .saturating_sub(1) as i32;
+            let save = Rc::new(move |view: &gtk::TextView| {
                 let rect = view.visible_rect();
                 let pos = if adjust.value() > 0.
                     && adjust.value() + adjust.page_size() >= adjust.upper() - 1.
@@ -384,9 +375,27 @@ fn load(
                         .copied()
                         .unwrap_or(0)
                 };
-                if previous != pos {
-                    previous = pos;
+                if previous.replace(pos) != pos {
                     save_position(&app, &key, &title, pos, max + 1, &status);
+                }
+            });
+            // Unmap still has the visible line. Waiting for unrealize loses its layout.
+            let final_save = save.clone();
+            let ready = restored.clone();
+            view.connect_unmap(move |view| {
+                if ready.get() {
+                    final_save(view);
+                }
+            });
+            glib::timeout_add_local(Duration::from_millis(220), move || {
+                let Some(view) = weak.upgrade().filter(|w| w.is_mapped()) else {
+                    return glib::ControlFlow::Break;
+                };
+                if !restored.replace(true) {
+                    let mut iter = view.buffer().iter_at_offset(start);
+                    view.scroll_to_iter(&mut iter, 0., true, 0., 0.);
+                } else {
+                    save(&view);
                 }
                 glib::ControlFlow::Continue
             });

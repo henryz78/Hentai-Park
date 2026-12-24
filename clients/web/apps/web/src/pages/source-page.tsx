@@ -1,4 +1,7 @@
 // 按站点、分区与筛选条件加载列表，验证后的重试保留已读页及滚动位置。
+import { useSearchSuggestions } from '../shared/search-suggestions.js';
+import { SuggestionList } from '../shared/suggestion-list.js';
+import { resetDependents } from '../shared/filter-dependencies.js';
 import { useResultFilters } from '../result-filters.js';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { AdaptiveSheet, StatusMessage, confirmAction, showToast } from '@hentai-park/design-system';
@@ -484,22 +487,31 @@ function SourceFilterFields({
       const next = { ...current };
       if (value === undefined) delete next[key];
       else next[key] = value;
-      const pending = [key];
-      while (pending.length) {
-        const parent = pending.pop()!;
-        for (const child of declarations) {
-          if (child.dependsOn?.includes(parent)) {
-            delete next[child.key];
-            pending.push(child.key);
-          }
-        }
-      }
-      return next;
+      return resetDependents(next, declarations, key);
     });
+  const [composing, setComposing] = useState(false);
+  const [suggestedKeyword, setSuggestedKeyword] = useState('');
+  const eligibleKeyword = !composing && allowSuggestions && query.trim() && !/\s$/.test(query) ? query : '';
   useEffect(() => {
-    for (const item of declarations) if (item.keywordDependent) updateValue(item.key, undefined);
-  }, [query]);
+    if (!eligibleKeyword) {
+      setSuggestedKeyword('');
+      return;
+    }
+    const timer = setTimeout(() => setSuggestedKeyword(eligibleKeyword), 300);
+    return () => clearTimeout(timer);
+  }, [eligibleKeyword]);
+  const editKeyword = (value: string) => {
+    recordInput();
+    if (value === query) return;
+    setQuery(value);
+    setFilters(current => resetDependents({...current}, declarations));
+  };
+  const [keywordFocused, setKeywordFocused] = useState(false);
   const caps = (manifest.capabilities ?? {}) as Record<string, unknown>;
+  const { suggestions } = useSearchSuggestions({
+    term: keywordFocused && caps.searchSuggestions === true ? eligibleKeyword : '',
+    source, excluded: '', resolve: false,
+  });
   if (browse ? !feeds.length || caps.feed !== true : caps.search !== true && caps.metadataSearch !== true) return null;
   const dimensions: Record<string, string> = {
     pages: t('页数'),
@@ -513,80 +525,80 @@ function SourceFilterFields({
   const orders = selected?.sort === true ? ['asc', 'desc'] : selected?.sort ?? [];
   const prefix = browse ? t('目录筛选：') : t('搜索筛选：');
 
-  return (
-    <form
-      className="source-search-form"
-      aria-label={browse ? t('目录筛选与排序') : t('站内搜索与筛选')}
-      onSubmit={(event) => {
-        event.preventDefault();
-        const values = { ...filters };
-        for (const item of declarations) {
-          if (!item.dynamic && values[item.key] === undefined && item.default !== undefined) values[item.key] = item.default;
-        }
-        if (dimension && (sort || minimum || maximum)) {
-          values.common = {
-            [dimension]: {
-              ...(sort ? { order: sort } : {}),
-              ...(minimum ? { min: Number(minimum) } : {}),
-              ...(maximum ? { max: Number(maximum) } : {}),
-            },
-          };
-        }
-        const applied = new URLSearchParams();
-        if (Object.keys(values).length) applied.set('filters', JSON.stringify(values));
-        if (from) applied.set('from', from);
-        if (to) applied.set('to', to);
-        const filterQuery = applied.size ? '&' + applied.toString() : '';
-        const next = {...presets};
-        if (remember) next[scope] = applied.toString();
-        else delete next[scope];
-        if (remember || scope in presets) void prefs.save({rememberedFilters: next});
+  const submit = (term: string, keywords?: string[], album = false) => {
+    if (composing) return;
+    const values = term === query ? {...filters} : resetDependents({...filters}, declarations);
+    for (const item of declarations) {
+      if (!item.dynamic && values[item.key] === undefined && item.default !== undefined) values[item.key] = item.default;
+    }
+    if (dimension && (sort || minimum || maximum)) {
+      values.common = {
+        [dimension]: {
+          ...(sort ? { order: sort } : {}),
+          ...(minimum ? { min: Number(minimum) } : {}),
+          ...(maximum ? { max: Number(maximum) } : {}),
+        },
+      };
+    }
+    const applied = new URLSearchParams();
+    if (Object.keys(values).length) applied.set('filters', JSON.stringify(values));
+    if (from) applied.set('from', from);
+    if (to) applied.set('to', to);
+    const next = {...presets};
+    if (remember) next[scope] = applied.toString();
+    else delete next[scope];
+    if (remember || scope in presets) void prefs.save({rememberedFilters: next});
+    onApplied?.();
+    if (album) {
+      navigate(
+        '/album/' +
+          encodeURIComponent(source) +
+          '?scope=' +
+          encodeURIComponent(
+            JSON.stringify(
+              browse
+                ? {
+                    feed: feedKey,
+                    options: Object.fromEntries(Object.entries(values).filter(([key]) => key !== 'common')),
+                    ...(values.common ? { common: values.common } : {}),
+                  }
+                : {
+                    search: {
+                      keyword: term.trim(),
+                      filters: Object.fromEntries(Object.entries(values).filter(([key]) => key !== 'common')),
+                      ...(values.common ? { common: values.common } : {}),
+                    },
+                  },
+            ),
+          ),
+      );
+      return;
+    }
+    if (results) {
+      const destination = new URLSearchParams(params);
+      for (const key of ['cursor', 'filters', 'from', 'to']) destination.delete(key);
+      applied.forEach((value,key) => destination.set(key,value));
+      if (!applied.has('filters')) destination.set('filters','');
+      navigate('/search?' + destination.toString());
+      return;
+    }
+    navigate(
+      browse
+        ? '/source/' + encodeURIComponent(source) + '?' + new URLSearchParams({feed: feedKey, ...Object.fromEntries(applied)})
+        : '/search?' + new URLSearchParams({
+            q: term.trim(), scope: caps.search === true ? 'all' : 'metadata', source, view: 'grid',
+            ...Object.fromEntries(applied),
+            ...(keywords ? { keywords: JSON.stringify(keywords) } : {}),
+          }),
+    );
+  };
 
-        onApplied?.();
-        if ((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'album') {
-          navigate(
-            '/album/' +
-              encodeURIComponent(source) +
-              '?scope=' +
-              encodeURIComponent(
-                JSON.stringify(
-                  browse
-                    ? {
-                        feed: feedKey,
-                        options: Object.fromEntries(Object.entries(values).filter(([key]) => key !== 'common')),
-                        ...(values.common ? { common: values.common } : {}),
-                      }
-                    : {
-                        search: {
-                          keyword: query.trim(),
-                          filters: Object.fromEntries(Object.entries(values).filter(([key]) => key !== 'common')),
-                          ...(values.common ? { common: values.common } : {}),
-                        },
-                      },
-                ),
-              ),
-          );
-          return;
-        }
-        if (results) {
-          const destination = new URLSearchParams(params);
-          for (const key of ['cursor', 'filters', 'from', 'to']) destination.delete(key);
-          applied.forEach((value,key) => destination.set(key,value));
-          navigate('/search?' + destination.toString());
-          return;
-        }
-        navigate(
-          browse
-            ? '/source/' + encodeURIComponent(source) + '?feed=' + encodeURIComponent(feedKey) + filterQuery
-            : '/search?q=' +
-                encodeURIComponent(query.trim()) +
-                '&scope=' +
-                (caps.search === true ? 'all' : 'metadata') +
-                '&source=' +
-                encodeURIComponent(source) +
-                '&view=grid' +
-                filterQuery,
-        );
+  return (
+    <form className="source-search-form"
+      aria-label={browse ? t('目录筛选与排序') : t('站内搜索与筛选')}
+      onSubmit={event => {
+        event.preventDefault();
+        submit(query, undefined, (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'album');
       }}
     >
       {browse ? (
@@ -605,10 +617,30 @@ function SourceFilterFields({
           </select>
         </label>
       ) : results ? null : (
-        <label>
-          {t('站内关键词')}
-          <input aria-label={t('站内关键词')} required value={query} onChange={(event) => { recordInput(); setQuery(event.target.value); }} />
-        </label>
+        <div className="site-keyword"
+          onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setKeywordFocused(false);
+          }}
+          onKeyDown={event => {
+            if (!composing && event.key === 'Escape' && suggestions.length) {
+              event.preventDefault();
+              setKeywordFocused(false);
+            }
+          }}>
+          <label>
+            {t('站内关键词')}
+            <input aria-label={t('站内关键词')} required value={query}
+              onFocus={() => setKeywordFocused(true)}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
+              onChange={event => { setKeywordFocused(true); editKeyword(event.target.value); }} />
+          </label>
+          {suggestions.length > 0 && (
+            <div className="search-combobox-dropdown" role="group" aria-label={t('搜索建议')}>
+              <SuggestionList items={suggestions} choose={keyword => submit(keyword)} />
+            </div>
+          )}
+        </div>
       )}
       {!browse && !results && !allowSuggestions && query.trim() && query !== filterKeyword &&
         declarations.some((item) => item.dynamic && item.keywordDependent) ? (
@@ -629,7 +661,8 @@ function SourceFilterFields({
               item={item}
               values={effectiveValues}
               // 非关键词筛选不需要搜索框内容，关键词筛选须等提交或明确授权。
-              keyword={!browse && item.keywordDependent && (allowSuggestions || query === filterKeyword) ? query : undefined}
+              keyword={!browse && item.keywordDependent && !composing &&
+                (query === filterKeyword || eligibleKeyword && query === suggestedKeyword) ? query : undefined}
               value={value}
               onChange={(next) => updateValue(item.key, next)}
             />
@@ -786,38 +819,7 @@ function SourceFilterFields({
         ) : null}
       </div>
       {!browse && !results ? (
-        <SearchTools
-          requestSuggestions={allowSuggestions}
-          keyword={query}
-          source={source}
-          navigate={navigate}
-          search={(keyword, keywords) => {
-            onApplied?.();
-            navigate(
-              '/search?' +
-                new URLSearchParams({
-                  q: keyword,
-                  scope: caps.search === true ? 'all' : 'metadata',
-                  source,
-                  filters: JSON.stringify({
-                    ...filters,
-                    ...(dimension && (sort || minimum || maximum)
-                      ? {
-                          common: {
-                            [dimension]: {
-                              ...(sort ? { order: sort } : {}),
-                              ...(minimum ? { min: Number(minimum) } : {}),
-                              ...(maximum ? { max: Number(maximum) } : {}),
-                            },
-                          },
-                        }
-                      : {}),
-                  }),
-                  ...(keywords ? { keywords: JSON.stringify(keywords) } : {}),
-                }),
-            );
-          }}
-        />
+        <SearchTools keyword={composing ? '' : query} source={source} navigate={navigate} search={submit} />
       ) : null}
     </form>
   );

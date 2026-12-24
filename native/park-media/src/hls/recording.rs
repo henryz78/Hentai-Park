@@ -8,11 +8,58 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+// Bound atomic playlist rewrites even on streams with very short segments.
+// Every published volume remains an ordinary, complete local VOD playlist.
+const SEGMENTS_PER_VOLUME: usize = 1024;
+
+#[derive(Default)]
+struct Manifest {
+    count: usize,
+    target: u64,
+    lines: String,
+}
+
+impl Manifest {
+    fn commit(
+        &mut self,
+        dir: &Path,
+        name: &str,
+        init: bool,
+        seconds: f64,
+        ext: &str,
+    ) -> Result<()> {
+        let target = self.target.max(seconds.ceil() as u64).max(1);
+        let version = if init { 6 } else { 3 };
+        let folder = format!("{name}.part.hls");
+        let mut text = format!("#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n");
+        if init {
+            writeln!(text, "#EXT-X-MAP:URI=\"{folder}/init.mp4\"").unwrap();
+        }
+        let previous = self.lines.len();
+        writeln!(
+            self.lines,
+            "#EXTINF:{seconds},\n{folder}/{}.{ext}",
+            self.count
+        )
+        .unwrap();
+        text.reserve(self.lines.len() + 16);
+        text.push_str(&self.lines);
+        text.push_str("#EXT-X-ENDLIST\n");
+        if let Err(error) = atomic(dir, name, text.as_bytes()) {
+            self.lines.truncate(previous);
+            return Err(error);
+        }
+        self.count += 1;
+        self.target = target;
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct Capture {
     last: Option<u64>,
     volume: usize,
-    entries: Vec<(f64, &'static str)>,
+    manifest: Manifest,
     initialization: Option<Segment>,
     seconds: f64,
     bytes: u64,
@@ -56,20 +103,20 @@ impl Capture {
                             .initialization
                             .as_ref()
                             .map(|i| (&i.url, &i.encryption));
-                    if !self.entries.is_empty()
-                        && (self.entries.len() >= 20000
+                    if self.manifest.count > 0
+                        && (self.manifest.count >= SEGMENTS_PER_VOLUME
                             || self.boundary
                             || changed
                             || seg.discontinuity
                             || self.last.and_then(|i| i.checked_add(1)) != Some(seg.sequence))
                     {
                         self.volume += 1;
-                        self.entries.clear();
+                        self.manifest = Manifest::default();
                     }
                     let name = format!("{}.m3u8", self.volume);
                     let folder_name = format!("{name}.part.hls");
                     let folder = dir.join(&folder_name);
-                    if self.entries.is_empty() {
+                    if self.manifest.count == 0 {
                         match fs::create_dir(&folder) {
                             Ok(()) => (),
                             Err(e)
@@ -95,25 +142,14 @@ impl Capture {
                     } else {
                         "m4s"
                     };
-                    atomic(&folder, &format!("{}.{ext}", self.entries.len()), &data)?;
-                    self.entries.push((seg.seconds, ext));
-                    let target = self
-                        .entries
-                        .iter()
-                        .map(|(seconds, _)| seconds.ceil() as u64)
-                        .max()
-                        .unwrap_or(1)
-                        .max(1);
-                    let version = if self.initialization.is_some() { 6 } else { 3 };
-                    let mut text=format!("#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n");
-                    if self.initialization.is_some() {
-                        writeln!(text, "#EXT-X-MAP:URI=\"{folder_name}/init.mp4\"").unwrap()
-                    }
-                    for (index, (seconds, ext)) in self.entries.iter().enumerate() {
-                        writeln!(text, "#EXTINF:{seconds},\n{folder_name}/{index}.{ext}").unwrap()
-                    }
-                    text.push_str("#EXT-X-ENDLIST\n");
-                    atomic(dir, &name, text.as_bytes())?;
+                    atomic(&folder, &format!("{}.{ext}", self.manifest.count), &data)?;
+                    self.manifest.commit(
+                        dir,
+                        &name,
+                        self.initialization.is_some(),
+                        seg.seconds,
+                        ext,
+                    )?;
                     self.last = Some(seg.sequence);
                     self.bytes += data.len() as u64;
                     self.seconds += seg.seconds;

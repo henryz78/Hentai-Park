@@ -39,6 +39,25 @@ public sealed class ParkDatabase : IAsyncDisposable, IDisposable
         var raw=await Progress.ReadEditableLoreAsync(id,!scope.Enabled,ct).ConfigureAwait(false);
         return new TavernLoreDraft(id,scope,raw,Progress);
     }
+    public Task<string> SaveTavernAssetAsync(Park.Native.Bindings.SourceTavernResource asset,
+        string? bookTitle, CancellationToken ct) => Progress.SaveAssetAsync(asset, bookTitle, ct);
+
+    public async Task<TavernSessionEditor> StartChatAsync(Park.Native.Bindings.SourceTavernResource asset,
+        uint greeting, CancellationToken ct)
+    {
+        var settings = AppSettings.Instance;
+        var scope = settings.BeginPlaybackHistory();
+        var chat = await Progress.StartChatAsync(asset, greeting, !scope.Enabled,
+            commit => settings.CommitPlaybackIfAllowed(scope, commit), ct).ConfigureAwait(false);
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(chat.Document());
+            var id = doc.RootElement.GetProperty("id").GetString() ?? throw new InvalidDataException();
+            return new TavernSessionEditor(id, scope, chat, Progress);
+        }
+        catch { chat.Dispose(); throw; }
+    }
+
     public async Task<TavernSessionEditor> OpenTavernSessionEditorAsync(string id,CancellationToken ct=default)
     {
         var scope=AppSettings.Instance.BeginPlaybackHistory();

@@ -41,6 +41,7 @@ pub struct Invocation {
     pub(crate) cancelled: CancellationToken,
     pub(crate) read_scope: Option<std::sync::Arc<park_net::ReadScope>>,
     deadline: Instant,
+    hidden_at_start: Option<Duration>,
 }
 impl Invocation {
     pub fn child(timeout: Duration, parent: &CancellationToken) -> Self {
@@ -48,6 +49,7 @@ impl Invocation {
             cancelled: parent.child_token(),
             read_scope: None,
             deadline: Instant::now() + timeout,
+            hidden_at_start: None,
         }
     }
     pub fn new(timeout: Duration) -> Self {
@@ -55,6 +57,7 @@ impl Invocation {
             cancelled: CancellationToken::new(),
             read_scope: None,
             deadline: Instant::now() + timeout,
+            hidden_at_start: None,
         }
     }
     pub fn cancel(&self) {
@@ -72,14 +75,28 @@ impl Invocation {
                 .is_some_and(|scope| !scope.active())
         {
             Err(Error::Cancelled)
-        } else if Instant::now() >= self.deadline {
+        } else if self.remaining().is_zero() {
             Err(Error::Timeout)
         } else {
             Ok(())
         }
     }
-    pub(crate) fn remaining(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
+    pub fn foreground(mut self) -> Self {
+        self.hidden_at_start.get_or_insert_with(crate::hidden_time);
+        self
+    }
+
+    pub fn uses_foreground_time(&self) -> bool {
+        self.hidden_at_start.is_some()
+    }
+
+    pub fn remaining(&self) -> Duration {
+        let pause = self.hidden_at_start.map_or(Duration::ZERO, |start| {
+            crate::hidden_time()
+                .saturating_sub(start)
+                .min(crate::foreground::MAX_PAUSE)
+        });
+        (self.deadline + pause).saturating_duration_since(Instant::now())
     }
 }
 
@@ -330,14 +347,17 @@ impl SourceRuntime {
         if !self.reusable {
             return Err(Error::Cancelled);
         }
+        let encoded_args = serde_json::to_string(args).map_err(|_| Error::Script)?;
         *self.active.borrow_mut() = call.clone();
         let result = self.context.with(|ctx| -> rquickjs::Result<String> {
-            let invoke: Function =
-                ctx.eval("(k,m,args) => Park.invoke(k,m,JSON.parse(args)).then(JSON.stringify)")?;
+            let invoke: Function = ctx.eval(r#"(async (k,m,args) => {
+                const result = await Park.__invokeEncoded(k,m,JSON.parse(args));
+                return result.ok ? '{"ok":true,"value":' + result.json + '}' : JSON.stringify(result);
+            })"#)?;
             let promise: Promise = invoke.call((
                 self.key.as_str(),
                 method,
-                Value::Array(args.to_vec()).to_string(),
+                encoded_args,
             ))?;
             settle(
                 &ctx,

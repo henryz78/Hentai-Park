@@ -296,6 +296,19 @@ public sealed class AppSettings
         set => Set("libraryDisplay", value ? "grid" : "list");
     }
 
+    public bool VoiceBackgroundPlayback
+    {
+        get => GetBool("voiceBackgroundPlayback", false);
+        set => Set("voiceBackgroundPlayback", value);
+    }
+
+    public int LibraryUpdateHours
+    {
+        get => Math.Max(0, GetInt32("libraryUpdateHours", 0));
+        set => Set("libraryUpdateHours", Math.Max(0, value));
+    }
+    public long LastLibraryUpdate => GetInt64("lastLibraryUpdate", 0);
+
     public void MarkLibraryChecked() => Set("lastLibraryUpdate", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
     public bool HistoryGrid
@@ -516,6 +529,13 @@ public sealed class AppSettings
     {
         get => GetBool("incognito", false);
         set => Set("incognito", value);
+    }
+
+    public IReadOnlyList<string> AggregateExcluded
+    {
+        get => GetStringList("aggregateExcluded");
+        set => SetNode("aggregateExcluded", new JsonArray(value.Distinct(StringComparer.Ordinal)
+            .Select(key => JsonValue.Create(key)).ToArray()));
     }
 
     public bool OnlineSearchSuggestions
@@ -783,6 +803,34 @@ public sealed class AppSettings
         {
             return _values[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : fallback;
         }
+    }
+
+    public JsonObject GetRankingSelection()
+    {
+        lock (_lock)
+            return _values["rankingSelection"] is JsonObject selection
+                ? (JsonObject)selection.DeepClone()
+                : new JsonObject();
+    }
+
+    public void UpdateRankingSelection(Action<JsonObject> mutate)
+    {
+        JsonObject next;
+        lock (_lock)
+        {
+            next = _values["rankingSelection"] is JsonObject selection
+                ? (JsonObject)selection.DeepClone()
+                : new JsonObject();
+        }
+        mutate(next);
+        SetNode("rankingSelection", next);
+    }
+
+    public string RankingDetailDestination(string category)
+    {
+        lock (_lock)
+            return _values["rankingSelection"] is JsonObject selection && selection["detailSources"] is JsonObject byCategory &&
+                byCategory[category] is JsonValue value && value.TryGetValue<string>(out var source) ? source : "";
     }
 
     public string MetadataSearchDestination(string category)

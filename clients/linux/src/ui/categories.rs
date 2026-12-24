@@ -105,7 +105,10 @@ fn render(shell: Rc<Shell>, page: Page, list: gtk::Box, work: Option<Identity>) 
                             move |result| {
                                 b.set_sensitive(true);
                                 match result {
-                                    Ok(()) => s.toast(&s.tr("已保存")),
+                                    Ok(()) => {
+                    if let Some(library) = s.library.borrow().upgrade() {library.reload();}
+                    s.toast(&s.tr("已保存"));
+                },
                                     Err(k) => s.toast(&s.tr(k)),
                                 }
                             },

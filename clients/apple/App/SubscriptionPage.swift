@@ -409,9 +409,9 @@ import SwiftUI
   @State private var opening:String?
   @State private var failedOpen:String?
   private let modes=[("all","全部"),("image","图片"),("video","视频"),("text","纯文本"),("media","仅有媒体")]
-  private var visible:[SubscriptionPostSummary]{rows.filter{$0.matches(filter) && (!hidePreview || !$0.onlyPreview)}}
+  private var visible:[SubscriptionPostSummary]{rows.filter{$0.matches(filter) && (!site.previewContent || !hidePreview || !$0.onlyPreview)}}
   private struct Clip{let owner,title,id:String}
-  private var clips:[Clip]{rows.filter{!hidePreview || !$0.onlyPreview}.flatMap{r in r.videoIDs.map{Clip(owner:r.id,title:r.title,id:$0)}}}
+  private var clips:[Clip]{rows.filter{!site.previewContent || !hidePreview || !$0.onlyPreview}.flatMap{r in r.videoIDs.map{Clip(owner:r.id,title:r.title,id:$0)}}}
   var body:some View{
     Group{
       if let post{
@@ -446,7 +446,9 @@ import SwiftUI
           }.buttonStyle(.borderless)
           Picker(tr("筛选"),selection:$filter){ForEach(modes.indices,id:\.self){i in Text(tr(modes[i].1)).tag(modes[i].0)}}
           Button(tr(reveal ? "隐藏被过滤内容":"显示被过滤内容")){if reveal{toggle(false)}else{confirm=true}}
-          Button(tr(hidePreview ? "显示预览内容":"隐藏预览内容")){hidePreview.toggle()}
+          if site.previewContent {
+            Button(tr(hidePreview ? "显示预览内容":"隐藏预览内容")){hidePreview.toggle()}
+          }
           ForEach(visible) { item in
             ParkResultLink(title: item.title, icon: !item.videoIDs.isEmpty ? "play.rectangle" : item.hasMedia ? "photo" : "doc.text") {
               error=nil;failedOpen=nil;opening=item.id

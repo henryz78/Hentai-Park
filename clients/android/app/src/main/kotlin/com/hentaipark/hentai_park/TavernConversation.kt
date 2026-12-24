@@ -35,7 +35,7 @@ private fun op(action:String,vararg fields:Pair<String,Any>)=JSONObject().put("a
 }.toString()
 
 @Composable
-internal fun TavernConversation(store:ProgressStore,prefs:ReaderPreferences,id:String,initial:TavernChat?,leave:()->Unit) {
+internal fun TavernConversation(store:ProgressStore,prefs:ReaderPreferences,id:String,initial:TavernChat?,open:(String)->Unit,leave:()->Unit) {
     var chat by remember {mutableStateOf(initial)}
     var retry by remember {mutableIntStateOf(0)}
     var failed by remember {mutableStateOf(false)}
@@ -48,7 +48,7 @@ internal fun TavernConversation(store:ProgressStore,prefs:ReaderPreferences,id:S
     BackHandler {leave()}
     val handle=chat
     if(handle==null){if(failed)Failure("加载失败",prefs::tr){retry++} else PageLoading();return}
-    ChatPane(store,prefs,handle,leave)
+    ChatPane(store,prefs,handle,open,leave)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -77,7 +77,7 @@ private fun ChatMessage(name: String, text: String, user: Boolean, portrait: Ima
 }
 
 @Composable
-private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat,leave:()->Unit) {
+private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat,open:(String)->Unit,leave:()->Unit) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var doc by remember {mutableStateOf(JSONObject(chat.document()))}
@@ -135,7 +135,7 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
     }}
     val child=branch
     if (child!=null) {
-        key(child) { ChatPane(store,prefs,child) { branch=null } }
+        key(child) { ChatPane(store,prefs,child,open) { branch=null } }
         return
     }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -256,16 +256,71 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
         return
     }
     BackHandler {back()}
-    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal=16.dp)) {
+    var history by remember { mutableStateOf<List<TavernEntry>?>(null) }
+    fun showHistory() {
+        scope.launch {
+            if (!writer.flush()) return@launch
+            try {
+                val resource = doc.getString("resourceUid")
+                history = withContext(Dispatchers.IO) { store.tavernSessionsFor(resource) }
+            } catch (_: StorageException) { fault = "加载失败" }
+        }
+    }
+    history?.let { rows ->
+        ConversationPicker(prefs, rows, dismiss = { history = null }, open = { selected ->
+            if (selected != doc.getString("id")) open(selected)
+        })
+    }
+    val saveStatus = prefs.tr(if (prefs.incognito) "无痕模式下此会话不会保存。" else "自动保存到会话历史")
+    if (dialog == "info") AlertDialog(onDismissRequest = { dialog = "" },
+        title = { Text(saveStatus) }, text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            TavernRecipientNotice(prefs, conversation = true)
+            if (fault.isNotBlank()) Text(prefs.tr(fault))
+        } }, confirmButton = { TextButton(onClick = { dialog = "" }) { Text(prefs.tr("返回")) } })
+    val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 16.dp)) {
+        val compact = maxHeight < (345 * scale).dp
+        val lines = when {
+            maxHeight < (172 * scale).dp -> 1
+            compact -> 2
+            else -> 3
+        }
+        val assistantLast = messages.optJSONObject(messages.length() - 1)?.optString("role") == "assistant"
+        val detachedActions = compact || maxWidth < (350 * scale).dp
+        // An open menu may dismiss the IME. Keep its actions stable during that resize.
+        var menuWithActions by remember { mutableStateOf(false) }
+        var menuWithDelete by remember { mutableStateOf(false) }
+        val returnToEnd = !followReply && list.canScrollForward && endIndex > 0
+        Column(Modifier.fillMaxSize()) {
         TavernBar(prefs, doc.getString("title"), ::back) {
-            if (!prefs.incognito) IconButton(onClick = { dialog="delete" }, enabled = !busy) {
+            if (compact && returnToEnd) IconButton(onClick = { followReply = true }) {
+                Icon(painterResource(R.drawable.arrow_down), prefs.tr("回到底部"))
+            }
+            if (compact) IconButton(onClick = { dialog = "info" }) {
+                Icon(painterResource(R.drawable.settings_info), saveStatus)
+            }
+            if (!prefs.incognito && !compact) IconButton(onClick = { dialog="delete" }, enabled = !busy) {
                 Icon(painterResource(R.drawable.delete_action), prefs.tr("删除"))
             }
             Box {
-                IconButton(onClick = { menu=true }, enabled = !busy) {
+                IconButton(onClick = {
+                    menuWithActions = detachedActions
+                    menuWithDelete = compact
+                    menu = true
+                }, enabled = !busy) {
                     Icon(painterResource(R.drawable.more_action), prefs.tr("更多"))
                 }
                 DropdownMenu(menu,{menu=false}){
+                    if (!prefs.incognito) DropdownMenuItem(text = { Text(prefs.tr("会话历史")) },
+                        enabled = !busy, onClick = { menu = false; showHistory() })
+                    if (menuWithActions && assistantLast) {
+                        for ((action, title) in listOf("regenerate" to "重新生成", "continuation" to "续写")) {
+                            DropdownMenuItem(text = { Text(prefs.tr(title)) }, enabled = !busy,
+                                onClick = { menu = false; generate(action) })
+                        }
+                    }
+                    if (menuWithDelete && !prefs.incognito) DropdownMenuItem(text = { Text(prefs.tr("删除")) },
+                        enabled = !busy, onClick = { menu = false; dialog = "delete" })
                     DropdownMenuItem(text={Text(prefs.tr("导出会话"))},onClick={menu=false;export.launch("conversation.json")})
                     for((id,label) in listOf("summary" to "生成会话摘要","rename" to "重命名","tags" to "标签","persona" to "用户人格","details" to "会话笔记","books" to "关联世界书","cast" to "选择发言角色","prompt" to "本轮提示词")){
                         DropdownMenuItem(text={Text(prefs.tr(label))},onClick={menu=false;dialog=id},enabled=id!="prompt"||plan!=null)
@@ -273,10 +328,12 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
                 }
             }
         }
-        if(doc.has("parentId")) Text(prefs.tr("分支会话"), style = MaterialTheme.typography.labelLarge)
-        TavernRecipientNotice(prefs, conversation=true)
-        if (prefs.incognito) Text(prefs.tr("无痕模式下此会话不会保存。"))
-        HorizontalDivider(Modifier.padding(top = ParkGap.s), color = MaterialTheme.colorScheme.outlineVariant)
+        if (!compact) {
+            Text(listOfNotNull(prefs.tr("分支会话").takeIf { doc.has("parentId") }, saveStatus).joinToString(" · "),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            TavernRecipientNotice(prefs, conversation = true)
+            HorizontalDivider(Modifier.padding(top = ParkGap.s), color = MaterialTheme.colorScheme.outlineVariant)
+        }
         LazyColumn(Modifier.weight(1f),state=list){
             items(messages.length()){i->
                 val m=messages.getJSONObject(i)
@@ -311,7 +368,7 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
             // 最后一条回复可能高于视口，定位到它之后才能看到末行。
             item { Spacer(Modifier.height(1.dp)) }
         }
-        if (!followReply && list.canScrollForward && endIndex > 0) {
+        if (!compact && returnToEnd) {
             TextButton(onClick = { followReply = true }) { Text(prefs.tr("回到底部")) }
         }
         if(pendingFinish!=null) TextButton(enabled=!committing,onClick={scope.launch {
@@ -319,17 +376,22 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
             try { saveReply() } finally { committing=false }
         }}) {Text(prefs.tr("重试"))}
         if(writer.failed) TextButton(onClick={scope.launch{writer.flush()}}){Text(prefs.tr("保存失败，请重试"))}
-        if(fault.isNotEmpty()) Text(prefs.tr(fault))
-        OutlinedTextField(input,{input=it;writer.change(it)},Modifier.fillMaxWidth(),maxLines=3,enabled=!busy,label={Text(prefs.tr("输入消息"))})
-        Row {
-            if(job!=null) TextButton(onClick={job?.cancel()}){Text(prefs.tr("取消"))}
+        if (fault.isNotEmpty()) Text(prefs.tr(fault), maxLines = if (compact) 1 else Int.MAX_VALUE,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.error)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+            OutlinedTextField(input, { input = it; writer.change(it) }, Modifier.weight(1f),
+                maxLines = lines, enabled = !busy, label = { Text(prefs.tr("输入消息")) })
+            if (job != null) TextButton(onClick = { job?.cancel() }) { Text(prefs.tr("取消")) }
             else if (!busy) {
-                TextButton(enabled=input.isNotBlank(),onClick={generate("reply")}){Text(prefs.tr("发送"))}
-                if(messages.optJSONObject(messages.length()-1)?.optString("role")=="assistant"){
-                    TextButton(onClick={generate("regenerate")}){Text(prefs.tr("重新生成"))}
-                    TextButton(onClick={generate("continuation")}){Text(prefs.tr("续写"))}
-                }
+                Button(enabled = input.isNotBlank(), onClick = { generate("reply") }) { Text(prefs.tr("发送")) }
             }
+        }
+        if (!busy && !detachedActions && assistantLast) {
+            Row {
+                TextButton(onClick = { generate("regenerate") }) { Text(prefs.tr("重新生成")) }
+                TextButton(onClick = { generate("continuation") }) { Text(prefs.tr("续写")) }
+            }
+        }
         }
     }
     if(dialog=="delete") AlertDialog(onDismissRequest={dialog=""},title={Text(prefs.tr("删除会话？"))},text={Text(prefs.tr("会话中的消息将被删除。"))},

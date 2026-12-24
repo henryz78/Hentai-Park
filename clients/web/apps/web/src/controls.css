@@ -186,7 +186,8 @@ input, textarea { caret-color: var(--control-accent); }
 .comic-pages:is(.single-page,.double-page) :is(img,canvas) { max-height: 75dvh; object-fit: contain; }
 .image-reader-viewport:not([data-layout='scroll']) { max-height: 80dvh; overflow: auto; }
 .image-reader-viewport .comic-pages:is(.single-page,.double-page) :is(img,canvas) { max-height: calc(75dvh * var(--reader-zoom,1)); }
-.comic-reader > .reader-tools { position: relative; z-index: 3; background: var(--browse-surface); color: var(--browse-text); }
+.comic-reader .reader-tools { background: var(--browse-surface); color: var(--browse-text); border-radius: var(--control-radius); }
+.comic-reader .reader-tools :focus-visible { outline-color: var(--focus); }
 .work-grid + .action-row, .chapter-list + .action-row { margin-block-start: 16px; }
 .reader-tools { width: 100%; min-width: 0; }
 .reader-canvas:has(> .novel-reader) { padding: 0; min-height: 0; background: transparent; }
@@ -264,7 +265,15 @@ input, textarea { caret-color: var(--control-accent); }
 .game-surface:fullscreen .game-canvas { max-width: none; }
 .game-surface:fullscreen img { max-width: 100%; max-height: calc(100dvh - 100px); }
 .game-canvas .game-virtual-pad {
-  position: absolute; inset: auto 0 0; background: transparent; pointer-events: none;
+  pointer-events: none;
+}
+@media (orientation: landscape) and (min-width: 640px) {
+  .game-canvas .game-virtual-pad { position: absolute; inset: auto 0 0; }
+}
+@media (orientation: portrait), (width < 640px) {
+  .game-surface:fullscreen .game-canvas:has(.game-virtual-pad) > img {
+    max-height: max(120px, calc(100dvh - 264px - env(safe-area-inset-bottom)));
+  }
 }
 .game-canvas .game-virtual-pad button {
   pointer-events: auto; touch-action: none;

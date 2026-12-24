@@ -2,7 +2,7 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CoverCardSkeleton, EmptyState, StatusMessage } from '@hentai-park/design-system';
 import { ApiError } from './api.js';
-import { AppNavigate, PageActive, navigateClick } from './app/app-context.js';
+import { ActiveRoot, AppNavigate, navigateClick } from './app/app-context.js';
 import {
   // 仅向获得授权的页面提供局部人工验证入口。
   ReadVerification,
@@ -91,4 +91,44 @@ export function StateView({ loading, error, empty, emptyDetail, emptyAction, ske
   return <>{children}</>;
 }
 
-export function useServerVersion(events?: readonly string[]) { const [version, setVersion] = useState(0); const active = useContext(PageActive); const visible = useRef(active); const stale = useRef(false); useEffect(() => { visible.current = active; if (active && stale.current) { stale.current = false; setVersion((value) => value + 1); } }, [active]); useEffect(() => { let timer: ReturnType<typeof setTimeout> | undefined; const invalidate = (event: Event) => { const detail = (event as CustomEvent<{eventTypes?: unknown;path?:string;keys?:unknown}>).detail; const visualSettings=['theme','seedColor','language','desktopScale']; if (event.type === 'hp:committed' && detail?.path === '/api/v1/settings' && Array.isArray(detail.keys) && detail.keys.length>0 && detail.keys.every((key)=>typeof key==='string' && visualSettings.includes(key))) return; const types = detail?.eventTypes; if (events && event.type === 'hp:server-update' && Array.isArray(types) && types.every(value=>typeof value==='string') && !types.includes('sync.required') && !types.some(type=>events.includes(type))) return; if (timer) clearTimeout(timer); timer = setTimeout(() => { if (visible.current) setVersion((value) => value + 1); else stale.current = true; }, 100); }; for (const name of ['hp:server-update', 'hp:committed', 'hp:invalidate']) window.addEventListener(name, invalidate); return () => { if (timer) clearTimeout(timer); for (const name of ['hp:server-update', 'hp:committed', 'hp:invalidate']) window.removeEventListener(name, invalidate); }; }, [JSON.stringify(events)]); return version; }
+export function useServerVersion(events?: readonly string[], includeProgress = events?.includes('chapter.progressed')) {
+  const [version, setVersion] = useState(0);
+  const active = useContext(ActiveRoot);
+  const dirty = useRef(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      dirty.current = true;
+      if (!active) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        dirty.current = false;
+        setVersion(value => value + 1);
+      }, 100);
+    };
+    // A hidden shelf can become visible while its reader commits a final position.
+    // Reuse the normal debounce window and keep the previous rows in the meantime.
+    if (active && dirty.current) schedule();
+    const invalidate = (event: Event) => {
+      const detail = (event as CustomEvent<{eventTypes?: string[]; path?: string; keys?: unknown; event?: unknown}>).detail;
+      if (event.type === 'hp:committed') {
+        if (detail?.event) return; // App merges it with its matching server event.
+        const visualSettings = ['theme', 'seedColor', 'language', 'desktopScale'];
+        if (detail?.path === '/api/v1/settings' && Array.isArray(detail.keys) && detail.keys.length &&
+            detail.keys.every(key => typeof key === 'string' && visualSettings.includes(key))) return;
+      }
+      const types = detail?.eventTypes;
+      if (events && event.type === 'hp:server-update' && Array.isArray(types) &&
+          !types.includes('sync.required') && !types.some(type => events.includes(type))) return;
+      schedule();
+    };
+    const names = ['hp:server-update', 'hp:committed', 'hp:invalidate'];
+    if (includeProgress) names.push('hp:progress');
+    for (const name of names) window.addEventListener(name, invalidate);
+    return () => {
+      if (timer) clearTimeout(timer);
+      for (const name of names) window.removeEventListener(name, invalidate);
+    };
+  }, [JSON.stringify(events), includeProgress, active]);
+  return version;
+}

@@ -2,6 +2,8 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Park.App.Theme;
+using Park.Core.Lifecycle;
 using Park.App.Interop;
 using Park.App.Services;
 using Park.App.Shell;
@@ -16,13 +18,25 @@ namespace Park.App.Views;
 
 internal static class TavernSessionView
 {
-    private sealed record Message(string Sender, string Content, string Role);
+    private sealed record Message(string Sender, string Content, string Role, string Status);
 
     public static async Task ShowAsync(ParkDatabase db, string id, string title, MainWindow window, XamlRoot root, CancellationToken ct)
     {
         using var editor = await db.OpenTavernSessionEditorAsync(id, ct);
+        await ShowAsync(db, editor, title, window, root, ct);
+    }
+
+    public static async Task ShowAsync(ParkDatabase db, TavernSessionEditor editor, string title, MainWindow window, XamlRoot root, CancellationToken ct)
+    {
+        var session = RunSessionAsync(db, editor, title, window, root, ct);
+        using var drain = ct.Register(() => PendingDisposals.Instance.Add(session.ContinueWith(_ => { }, TaskScheduler.Default)));
+        await session;
+    }
+
+    private static async Task RunSessionAsync(ParkDatabase db, TavernSessionEditor editor, string title, MainWindow window, XamlRoot root, CancellationToken ct)
+    {
+        var id = editor.Id;
         var lastIndex = int.MaxValue;
-        string? pendingDraft=null;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -35,7 +49,8 @@ internal static class TavernSessionView
                 var label = Str(x, "name");
                 var role = Str(x, "role");
                 var name = role switch { "user" => L.Tr("你"), "assistant" => L.Tr("角色"), _ => role };
-                return new Message(string.IsNullOrWhiteSpace(label) ? name : label, Str(x, "content"), role);
+                return new Message(string.IsNullOrWhiteSpace(label) ? name : label,
+                    Str(x, "content"), role, Str(x, "status"));
             }).ToArray();
             var pane = new StackPanel { Spacing = 8 };
             var list = new ListView { ItemsSource = messages, MaxHeight = Math.Clamp(root.Size.Height * .42, 140, 420) };
@@ -54,6 +69,12 @@ internal static class TavernSessionView
                 identity.Children.Add(name);
                 row.Children.Add(identity);
                 row.Children.Add(new TextBlock { Text = message.Content, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+                if (message.Status is "cancelled" or "error")
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = message.Status == "error" ? L.Tr("生成失败，请检查模型连接后重试") : L.Tr("已取消"),
+                        TextWrapping = TextWrapping.Wrap, Foreground = ParkTheme.Current.OnSurfaceVariant,
+                    });
                 args.ItemContainer.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 // The generated text template would otherwise swallow the custom message row.
                 args.ItemContainer.ContentTemplate = null;
@@ -64,55 +85,62 @@ internal static class TavernSessionView
             if (messages.Length > 0)
             {
                 list.SelectedIndex = Math.Clamp(lastIndex, 0, messages.Length - 1);
-                list.Loaded += (_, _) => list.ScrollIntoView(list.SelectedItem);
+                list.Loaded += (_, _) => list.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (list.IsLoaded && list.SelectedItem != null) list.ScrollIntoView(list.SelectedItem);
+                });
             }
 
-            var draft = pendingDraft ?? Str(data, "inputDraft");
-            var input = new TextBox { Header = L.Tr("发送"), Text = draft, AcceptsReturn = true, MaxHeight = 120, TextWrapping = TextWrapping.Wrap };
+            var draft = Str(data, "inputDraft");
+            var input = new TextBox
+            {
+                PlaceholderText = L.Tr("输入消息"), AcceptsReturn = true,
+                MaxHeight = 120, TextWrapping = TextWrapping.Wrap, Text = draft,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(input, L.Tr("输入消息"));
             pane.Children.Add(input);
-            if (draft.Length > 0) pane.Children.Add(new TextBlock { Text = L.Tr("草稿"), TextWrapping = TextWrapping.Wrap });
+            var status = new TextBlock { TextWrapping = TextWrapping.Wrap,
+                Text = draft.Length == 0 ? "" : L.Tr("草稿") };
+            pane.Children.Add(status);
 
             var dialog = new ContentDialog
             {
-                XamlRoot = root,
+                XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme,
                 Title = title,
                 Content = new ScrollViewer { Content=pane, MaxHeight=Math.Max(200,root.Size.Height*.72) },
                 CloseButtonText = L.Tr("完成"),
-                SecondaryButtonText = L.Tr("导出会话"),
             };
             string? command = null;
             var actions = new Park.App.Controls.FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
             pane.Children.Add(actions);
             void Command(string value) { command = value; dialog.Hide(); }
-            var send = new Button { Content = L.Tr("发送") };
-            send.Click += (_, _) => Command("发送");
+            var send = ParkKit.PrimaryButton(L.Tr("发送"), "\uE724", () => Command("发送"));
             actions.Children.Add(send);
+            var messageMenu = new MenuFlyout();
+            var sessionMenu = new MenuFlyout();
+            var messageButton = new DropDownButton { Content = L.Tr("消息操作"), Flyout = messageMenu };
+            messageButton.IsEnabled = list.SelectedIndex >= 0;
+            list.SelectionChanged += (_, _) => messageButton.IsEnabled = list.SelectedIndex >= 0;
+            actions.Children.Add(messageButton);
+            actions.Children.Add(new DropDownButton { Content = L.Tr("会话"), Flyout = sessionMenu });
+            void Menu(MenuFlyout target, string text, string? action = null)
+            {
+                var item = new MenuFlyoutItem { Text = L.Tr(text) };
+                item.Click += (_, _) => Command(action ?? text);
+                target.Items.Add(item);
+            }
             if (messages.LastOrDefault()?.Role == "assistant")
             {
-                var regenerate = new Button { Content = L.Tr("重新生成") };
-                regenerate.Click += (_, _) => Command("重新生成");
-                actions.Children.Add(regenerate);
-                var continueReply = new Button { Content = L.Tr("续写") };
-                continueReply.Click += (_, _) => Command("续写");
-                actions.Children.Add(continueReply);
+                Menu(sessionMenu, "重新生成");
+                Menu(sessionMenu, "续写");
             }
-            var configure = new Button { Content = L.Tr("模型名称") };
-            configure.Click += (_, _) => Command("配置");
-            actions.Children.Add(configure);
-            foreach (var label in new[] { "用户人格", "关联世界书", "生成会话摘要" })
-            {
-                var button = new Button { Content = L.Tr(label) };
-                button.Click += (_, _) => Command(label);
-                actions.Children.Add(button);
-            }
-            var branch = new Button { Content = L.Tr("从此处创建分支"), IsEnabled = messages.Length > 0 };
-            branch.Click += (_, _) => Command("分支");
-            actions.Children.Add(branch);
-
-            var expected = editor.Document;
+            Menu(sessionMenu, "模型名称", "配置");
+            foreach (var label in new[] { "用户人格", "关联世界书", "生成会话摘要", "导出会话" })
+                Menu(sessionMenu, label);
+            Menu(messageMenu, "从此处创建分支", "分支");
             foreach (var (label, operation) in new[] { ("编辑消息", "editMessage"), ("切换候选回复", "alternative"), ("回滚到此处", "rollback"), ("删除", "delete") })
             {
-                var button = new Button { Content = L.Tr(label) };
+                var button = new MenuFlyoutItem { Text = L.Tr(label) };
                 void RefreshAction()
                 {
                     int index = list.SelectedIndex;
@@ -129,12 +157,67 @@ internal static class TavernSessionView
                 RefreshAction();
                 list.SelectionChanged += (_, _) => RefreshAction();
                 button.Click += (_, _) => Command(operation);
-                actions.Children.Add(button);
+                messageMenu.Items.Add(button);
             }
-            var result = await dialog.ShowAsync();
+
+            var writes = new SerialExecutor();
+            var discard = ParkKit.TonalButton(L.Tr("丢弃编辑草稿？"), onClick: () => Command("discard"));
+            discard.Visibility = Visibility.Collapsed;
+            actions.Children.Add(discard);
+            var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+            var version = 0;
+            async Task<bool> FlushInput()
+            {
+                delay.Stop();
+                var value = input.Text;
+                var revision = version;
+                try
+                {
+                    await writes.RunAsync(() => editor.SaveDraftAsync(value));
+                    if (revision == version) status.Text = value.Length > 0 ? L.Tr("草稿") : "";
+                    discard.Visibility = Visibility.Collapsed;
+                    return true;
+                }
+                catch
+                {
+                    if (revision == version) status.Text = L.Tr("保存失败，请重试");
+                    discard.Visibility = Visibility.Visible;
+                    return false;
+                }
+            }
+            delay.Tick += async (_, _) => await FlushInput();
+            input.TextChanged += (_, _) =>
+            {
+                version++;
+                send.IsEnabled = !string.IsNullOrWhiteSpace(input.Text);
+                delay.Stop();
+                delay.Start();
+            };
+            send.IsEnabled = !string.IsNullOrWhiteSpace(input.Text);
+            dialog.Closing += async (_, args) =>
+            {
+                var deferral = args.GetDeferral();
+                input.IsReadOnly = true;
+                try
+                {
+                    if (command != "discard" && !await FlushInput() && !ct.IsCancellationRequested)
+                    {
+                        args.Cancel = true;
+                        command = null;
+                        input.IsReadOnly = false;
+                    }
+                }
+                finally { deferral.Complete(); }
+            };
+            var dialogQueue = dialog.DispatcherQueue;
+            using (ct.Register(() => dialogQueue.TryEnqueue(() => dialog.Hide())))
+            {
+                try { await dialog.ShowAsync(); }
+                finally { delay.Stop(); await writes.Settled; }
+            }
             ct.ThrowIfCancellationRequested();
             lastIndex = list.SelectedIndex;
-            pendingDraft=input.Text;
+            var expected = editor.Document;
             if (command is "editMessage" or "alternative" or "rollback" or "delete")
             {
                 if (lastIndex < 0 || lastIndex >= messages.Length) continue;
@@ -146,7 +229,7 @@ internal static class TavernSessionView
                     var field = new TextBox { Text = messages[lastIndex].Content, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 320 };
                     var confirm = new ContentDialog
                     {
-                        XamlRoot = root,
+                        XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme,
                         Title = L.Tr(edit ? "编辑消息" : keep ? "回滚到此处？" : "删除消息？"),
                         Content = edit ? field : new TextBlock { TextWrapping = TextWrapping.Wrap, Text = L.Tr(keep ?
                             "保留此条消息，删除后续消息。若要保留原对话，请选择从此处分支。" : "将删除此条及后续消息。") },
@@ -161,7 +244,7 @@ internal static class TavernSessionView
                 try { await editor.ChangeMessageAsync(expected, lastIndex, command, text, ct); }
                 catch (Exception) when (!ct.IsCancellationRequested)
                 {
-                    await new ContentDialog { XamlRoot = root, Title = L.Tr("操作失败，请重试"), CloseButtonText = L.Tr("确定") }.ShowAsync();
+                    await new ContentDialog { XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme, Title = L.Tr("操作失败，请重试"), CloseButtonText = L.Tr("确定") }.ShowAsync();
                 }
                 continue;
             }
@@ -170,7 +253,7 @@ internal static class TavernSessionView
                 var visible=Str(data,"memory")+"\n"+string.Join("\n",messages.Select(m=>m.Sender+": "+m.Content));
                 if(!string.IsNullOrWhiteSpace(visible) && Encoding.UTF8.GetByteCount(visible)<=256*1024)
                     await GenerateAsync(editor,visible,"summary",root,ct);
-                else await new ContentDialog{XamlRoot=root,Title=L.Tr("操作失败，请重试"),CloseButtonText=L.Tr("确定")}.ShowAsync();
+                else await new ContentDialog{XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme,Title=L.Tr("操作失败，请重试"),CloseButtonText=L.Tr("确定")}.ShowAsync();
                 continue;
             }
             if (command == "配置") { await ConfigureModelAsync(root, ct); continue; }
@@ -182,7 +265,6 @@ internal static class TavernSessionView
                 if (value.Length > 0)
                 {
                     await GenerateAsync(editor, value, "reply", root, ct);
-                    pendingDraft=null;
                     lastIndex = int.MaxValue;
                 }
                 continue;
@@ -197,7 +279,7 @@ internal static class TavernSessionView
                 _ = branchDoc.RootElement.TryGetProperty("id", out _);
                 var notice = new ContentDialog
                 {
-                    XamlRoot = root,
+                    XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme,
                     Title = L.Tr("已创建分支"),
                     Content = new TextBlock { Text = L.Tr("分支已保存到酒馆") },
                     CloseButtonText = L.Tr("完成")
@@ -205,7 +287,7 @@ internal static class TavernSessionView
                 await notice.ShowAsync();
                 continue;
             }
-            if (result != ContentDialogResult.Secondary) return;
+            if (command != "导出会话") return;
             ct.ThrowIfCancellationRequested();
             var bytes = await editor.ExportAsync(ct);
             ct.ThrowIfCancellationRequested();
@@ -277,7 +359,7 @@ internal static class TavernSessionView
         var modelRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { loadModels } };
         var body = new StackPanel { Spacing = 8, Children = { endpoint, model, modelRow, modelList, modelStatus, key, temperature, maxTokens, clear,
             new TextBlock { Text = L.Tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。"), TextWrapping = TextWrapping.Wrap } } };
-        var dialog = new ContentDialog { XamlRoot = root, Title = L.Tr("酒馆需要自行配置 AI 服务"), Content = body, PrimaryButtonText = L.Tr("保存"), CloseButtonText = L.Tr("取消") };
+        var dialog = new ContentDialog { XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme, Title = L.Tr("酒馆需要自行配置 AI 服务"), Content = body, PrimaryButtonText = L.Tr("保存"), CloseButtonText = L.Tr("取消") };
         dialog.PrimaryButtonClick += (_, args) =>
         {
             if (!Uri.TryCreate(endpoint.Text.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http") || string.IsNullOrWhiteSpace(model.Text))
@@ -312,14 +394,14 @@ internal static class TavernSessionView
         var settings = AppSettings.Instance;
         if (!Uri.TryCreate(settings.TavernApiBase, UriKind.Absolute, out var endpoint) || string.IsNullOrWhiteSpace(settings.TavernModel))
         {
-            await new ContentDialog { XamlRoot = root, Title = L.Tr("模型配置无效"), Content = L.Tr("接口地址无效"), CloseButtonText = L.Tr("确定") }.ShowAsync();
+            await new ContentDialog { XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme, Title = L.Tr("模型配置无效"), Content = L.Tr("接口地址无效"), CloseButtonText = L.Tr("确定") }.ShowAsync();
             await ConfigureModelAsync(root, ct);
             return;
         }
         var key = await SecretVault.ReadSecretAsync("tavern.apiKey", ct) ?? "";
         if (endpoint.Scheme == "http" && !IsLocal(endpoint) && key.Length > 0)
         {
-            await new ContentDialog { XamlRoot = root, Title = L.Tr("模型配置无效"), Content = L.Tr("使用 HTTPS；仅本机地址允许 HTTP，且不能携带密钥。"), CloseButtonText = L.Tr("确定") }.ShowAsync();
+            await new ContentDialog { XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme, Title = L.Tr("模型配置无效"), Content = L.Tr("使用 HTTPS；仅本机地址允许 HTTP，且不能携带密钥。"), CloseButtonText = L.Tr("确定") }.ShowAsync();
             return;
         }
         var summary=mode=="summary";
@@ -330,21 +412,24 @@ internal static class TavernSessionView
                 new {role="system",content="Summarize established events, characters, relationships and unresolved goals into concise story memory. Do not invent events."},
                 new {role="user",content=input}});
         else {
+            var terms = await TavernModelService.WorldbookTermsAsync(L.CurrentLocale, ct);
             await editor.BeginReplyAsync(mode,input,ct);
-            try {prompt=await editor.PromptAsync(JsonSerializer.Serialize(new {contextTokens=65536,maxTokens=settings.TavernMaxTokens}),"{}",mode,ct);}
-            catch {await editor.RecoverAsync(CancellationToken.None);throw;}
+            try {prompt=await editor.PromptAsync(JsonSerializer.Serialize(new {contextTokens=65536,maxTokens=settings.TavernMaxTokens}),terms,mode,ct);}
+            catch { await editor.FinishAsync(ct.IsCancellationRequested ? "cancelled" : "error", ""); throw; }
         }
         var output = new StringBuilder();
         var gate = new object();
         var display = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var progress = new ContentDialog { XamlRoot = root, Title = L.Tr("正在生成回复…"), Content = new ScrollViewer { Content = display, MaxHeight = 420 }, CloseButtonText = L.Tr("停止生成") };
+        var progress = new ContentDialog { XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme, Title = L.Tr("正在生成回复…"), Content = new ScrollViewer { Content = display, MaxHeight = 420 }, CloseButtonText = L.Tr("停止生成") };
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var dispatcher = progress.DispatcherQueue;
         var generation = AppHost.Instance.TavernModels.GenerateAsync(settings.TavernApiBase, settings.TavernModel, key, prompt,
             settings.TavernTemperature, (uint)settings.TavernMaxTokens, delta =>
             {
                 lock (gate) output.Append(delta);
-                progress.DispatcherQueue.TryEnqueue(() => { lock (gate) display.Text = output.ToString(); });
+                dispatcher.TryEnqueue(() => { lock (gate) display.Text = output.ToString(); });
             }, linked.Token);
+        string Snapshot() { lock (gate) return output.ToString(); }
         var checkpoint = summary ? Task.CompletedTask : Task.Run(async () =>
         {
             try
@@ -352,45 +437,75 @@ internal static class TavernSessionView
                 while (!linked.IsCancellationRequested)
                 {
                     await Task.Delay(500, linked.Token);
-                    string snapshot;
-                    lock (gate) snapshot = output.ToString();
+                    var snapshot = Snapshot();
                     if (snapshot.Length > 0) await editor.CheckpointAsync(snapshot, linked.Token);
                 }
             }
             catch (OperationCanceledException) { }
         });
-        _ = generation.ContinueWith(_ => progress.DispatcherQueue.TryEnqueue(progress.Hide), TaskScheduler.Default);
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        progress.Opened += (_, _) => opened.TrySetResult();
+        var status = "complete";
         try
         {
-            await progress.ShowAsync();
+            // Fast failures can precede Opened. Hide only a dialog the user has not dismissed.
+            var dismissed = progress.ShowAsync().AsTask();
+            if (await Task.WhenAny(dismissed, generation) == generation &&
+                await Task.WhenAny(dismissed, opened.Task) == opened.Task && !dismissed.IsCompleted)
+                progress.Hide();
+            await dismissed;
             if (!generation.IsCompleted) linked.Cancel();
             await generation;
-            linked.Cancel();
-            await checkpoint;
-            string complete;
-            lock (gate) complete = output.ToString();
-            if(summary) {
-                if(string.IsNullOrWhiteSpace(complete)||Encoding.UTF8.GetByteCount(complete)>256*1024)throw new InvalidDataException();
-                var preview=new ContentDialog {XamlRoot=root,Title=L.Tr("生成会话摘要"),
-                    Content=new ScrollViewer {MaxHeight=400,Content=new TextBlock{Text=complete,TextWrapping=TextWrapping.Wrap,IsTextSelectionEnabled=true}},
-                    PrimaryButtonText=L.Tr("保存"),CloseButtonText=L.Tr("取消")};
-                if(await preview.ShowAsync()==ContentDialogResult.Primary)await editor.SetSummaryAsync(expected,complete,ct);
-                return;
-            }
-            await editor.FinishAsync("complete", complete, ct);
-        }
-        catch (OperationCanceledException)
-        {
-            linked.Cancel();
-            try { await checkpoint; } catch { }
-            if(!summary) try { await editor.RecoverAsync(CancellationToken.None); } catch { }
         }
         catch
         {
+            status = linked.IsCancellationRequested ? "cancelled" : "error";
+        }
+        finally
+        {
             linked.Cancel();
-            try { await checkpoint; } catch { }
-            if(!summary) try { await editor.RecoverAsync(CancellationToken.None); } catch { }
-            await new ContentDialog { XamlRoot = root, Title = L.Tr("生成失败，请检查模型连接后重试"), CloseButtonText = L.Tr("确定") }.ShowAsync();
+            // A failed dialog must also stop the producer before we commit the last delta.
+            try { await generation; } catch { }
+            try { await checkpoint; } catch { /* The final snapshot supersedes this checkpoint. */ }
+        }
+        string complete = Snapshot();
+        if (status == "complete" && string.IsNullOrWhiteSpace(complete)) status = "error";
+        if (!summary)
+        {
+            while (true)
+            {
+                try
+                {
+                    using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await editor.FinishAsync(status, complete, finish.Token);
+                    break;
+                }
+                catch when (!ct.IsCancellationRequested)
+                {
+                    var retry = new ContentDialog
+                    {
+                        XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme, Title = L.Tr("回复暂存于当前页面，保存失败，请重试"),
+                        Content = new ScrollViewer { MaxHeight = 300, Content = new TextBlock {
+                            Text = complete, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap } },
+                        PrimaryButtonText = L.Tr("重试"), CloseButtonText = L.Tr("取消"),
+                    };
+                    if (await retry.ShowAsync() != ContentDialogResult.Primary) return;
+                }
+            }
+        }
+        if (ct.IsCancellationRequested || status == "cancelled") return;
+        if (status == "error" || (summary && Encoding.UTF8.GetByteCount(complete) > 256 * 1024))
+        {
+            await new ContentDialog { XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme, Title = L.Tr("生成失败，请检查模型连接后重试"), CloseButtonText = L.Tr("确定") }.ShowAsync();
+        }
+        else if (summary)
+        {
+            var preview = new ContentDialog { XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme, Title = L.Tr("生成会话摘要"),
+                Content = new ScrollViewer { MaxHeight = 400, Content = new TextBlock {
+                    Text = complete, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } },
+                PrimaryButtonText = L.Tr("保存"), CloseButtonText = L.Tr("取消") };
+            if (await preview.ShowAsync() == ContentDialogResult.Primary)
+                await editor.SetSummaryAsync(expected, complete, ct);
         }
     }
 }

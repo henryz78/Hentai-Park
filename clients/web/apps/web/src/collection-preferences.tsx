@@ -11,7 +11,7 @@ export function CollectionPreferences({settings,onChange,kind,disabled=false}:{s
  const selected=Array.isArray(settings[key])?settings[key] as string[]:[];
  const order=Array.isArray(settings.domainOrder)?settings.domainOrder as string[]:[];
  const domains=[...order.filter(value=>domainOrder.includes(value)),...domainOrder.filter(value=>!order.includes(value))];
- const choices=kind==='home'?domains.map(id=>[id,t(categoryLabels[id]??id)]):kind==='sources'?sources.map(source=>[source.source,String(source.manifest?.name??source.source)]):Object.entries(languages).map(([id,info])=>[info.translationId,t(info.name)]);
+ const choices=kind==='home'?domains.map(id=>[id,t(categoryLabels[id]??id)]):kind==='sources'?sources.map(source=>[source.source,String(source.manifest?.name??source.source)]):Object.values(languages).map(info=>[info.translationId,t(info.name)]);
  const move=(index:number,direction:number)=>{const next=[...domains];[next[index],next[index+direction]]=[next[index+direction]!,next[index]!];onChange({domainOrder:next});};
  const chosen=kind==='home'&&!selected.length?domains:selected;
  const toggle=(id:string,checked:boolean)=>{

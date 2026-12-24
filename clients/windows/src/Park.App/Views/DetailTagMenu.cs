@@ -16,19 +16,26 @@ namespace Park.App.Views;
 
 internal static class DetailTagMenu
 {
-    public static async Task<Dictionary<(string, string), string>> ReadLabelsAsync(WorkDetail work)
+    public static async Task<Dictionary<(string, string), string>> ReadLabelsAsync(WorkDetail work, CancellationToken ct = default)
     {
         var result = new Dictionary<(string, string), string>();
         var source = work.Item.Source;
         var locale = L.CurrentLocale;
         try
         {
-            var bytes = await AppHost.Instance.Database.DictionaryAsync(source, locale, CancellationToken.None);
+            var bytes = await AppHost.Instance.Database.DictionaryAsync(source, locale, ct).ConfigureAwait(false);
             if (bytes == null) return result;
-            using var pack = new SearchDictionary(bytes, source, locale);
-            foreach (var group in work.TagGroups)
-                foreach (var tag in group.Tags)
-                    if (pack.Translation(tag.Name,group.Namespace) is { } text) result[(group.Namespace,tag.Name)] = text;
+            await Task.Run(() =>
+            {
+                var terms = work.TagGroups.SelectMany(group => group.Tags
+                    .Select(tag => new DictionaryTerm(tag.Name, group.Namespace))).Distinct().ToArray();
+                if (terms.Length == 0) return;
+                using var pack = new SearchDictionary(bytes, source, locale);
+                ct.ThrowIfCancellationRequested();
+                var translated = pack.Translations(terms);
+                for (int i = 0; i < terms.Length; i++)
+                    if (translated[i] is { } text) result[(terms[i].Namespace, terms[i].Name)] = text;
+            }, ct).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or PreferenceException) { }
         return result;

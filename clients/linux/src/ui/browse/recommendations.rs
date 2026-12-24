@@ -11,7 +11,7 @@ pub(super) fn show(shell: Rc<Shell>, page: Page, manifest: Rc<Value>, item: &Val
             scope: page.scope.clone(),
             manifest: manifest.clone(),
             id: string(item, "id"),
-            grid: card_grid(false),
+            grid: card_grid(&shell.app, false),
             actions: actions.downgrade(),
             seen: RefCell::new(HashSet::new()),
             size: Cell::new(None),

@@ -38,6 +38,7 @@ pub struct Windows {
     epochs: Vec<usize>,
     stop: CancellationToken,
     slots: Semaphore,
+    readers: Semaphore,
     state: Mutex<State>,
 }
 impl Windows {
@@ -67,6 +68,7 @@ impl Windows {
             epochs: flags,
             stop,
             slots: Semaphore::new(2),
+            readers: Semaphore::new(MAX_EPOCHS),
             state: Mutex::default(),
         })
     }
@@ -123,7 +125,18 @@ impl Windows {
         s.order.push_back(epoch);
         s.epochs.entry(epoch).or_default();
         while s.order.len() > MAX_EPOCHS {
-            let Some(evicted) = s.order.pop_front() else {
+            // A seek can overlap a request from an earlier discontinuity.
+            // The reader semaphore guarantees space for the current epoch.
+            let Some(pos) = s.order.iter().position(|e| {
+                *e != epoch
+                    && s.epochs[e]
+                        .jobs
+                        .values()
+                        .all(|job| job.done.receiver_count() == 0)
+            }) else {
+                break;
+            };
+            let Some(evicted) = s.order.remove(pos) else {
                 break;
             };
             if let Some(state) = s.epochs.remove(&evicted) {
@@ -202,7 +215,14 @@ impl Windows {
         job
     }
     pub async fn resource(self: &Arc<Self>, current: usize, init: bool) -> Result<Bytes> {
-        let job = {
+        let _reader = tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => return Err(Error::Cancelled),
+            permit = self.readers.acquire() => permit.map_err(|_| Error::Cancelled)?,
+        };
+        // Subscribe under the state lock, before another request can prune
+        // the job. Dropping the HTTP future also drops its subscription.
+        let mut watch = {
             let mut s = self.state.lock().map_err(|_| Error::Storage)?;
             if self.stop.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -225,7 +245,7 @@ impl Windows {
             }
             if let Some(state) = s.epochs.get_mut(&epoch) {
                 state.jobs.retain(|i, job| {
-                    if *i < current || *i > end {
+                    if (*i < current || *i > end) && job.done.receiver_count() == 0 {
                         job.token.cancel();
                         false
                     } else {
@@ -256,9 +276,8 @@ impl Windows {
                 s.cache.push_back(entry);
                 return Ok(bytes);
             }
-            job.ok_or(Error::Unavailable)?
+            job.ok_or(Error::Unavailable)?.done.subscribe()
         };
-        let mut watch = job.done.subscribe();
         let window = tokio::select! {biased;_=self.stop.cancelled()=>return Err(Error::Cancelled),v=watch.wait_for(Option::is_some)=>v.map_err(|_|Error::Cancelled)?.clone().ok_or(Error::Unavailable)??};
         Ok(if init {
             window.initialization.clone()

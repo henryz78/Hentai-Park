@@ -960,6 +960,11 @@ enum SourceResultsMerge {
 
 @MainActor struct SourceResults: View {
   @Environment(\.dataSavingMode) private var savingMode
+  @Environment(\.onlineSearchSuggestions) private var suggestionsEnabled
+  @FocusState private var inputFocused: Bool
+  @State private var composing = false
+  @State private var suggestions: [SiteQuerySuggestion] = []
+  @State private var suggestedFor: [String] = []
   let session: ProgressSession
   let library: SourceLibrary
   let site: InstalledSite
@@ -1023,6 +1028,53 @@ enum SourceResultsMerge {
   @StateObject private var prompt = SitePrompt()
   @StateObject private var filterPrompt = SitePrompt()
 
+  private var suggestionKey: [String] {
+    guard site.searchSuggestions, site.search == true, referenceDomain == nil, startingLink == nil,
+          selected == nil, randomTarget == nil else { return [] }
+    return SearchSuggestionInput.key(input, locale: locale, sites: [site.key],
+      enabled: suggestionsEnabled, incognito: incognito, focused: inputFocused, composing: composing)
+  }
+
+  private var searchField: some View {
+    VStack(spacing: ParkGap.xs) {
+      ParkSearchCapsule(text: $input,
+        placeholder: tr("在 {source} 中搜索").replacingOccurrences(of: "{source}", with: site.name ?? site.key),
+        accessibilityID: "site-keyword", onSubmit: submit)
+        .focused($inputFocused)
+        .modifier(SearchComposition(focused: inputFocused, marked: $composing))
+        .submitLabel(.search)
+      if !suggestions.isEmpty, !suggestionKey.isEmpty, suggestionKey == suggestedFor {
+        ScrollView {
+          LazyVStack(spacing: 0) {
+            ForEach(suggestions, id: \.keyword) { option in
+              ParkResultLink(title: option.label, subtitle: option.subtitle, icon: "magnifyingglass") {
+                input = option.keyword
+                submit()
+              }
+            }
+          }
+        }
+        .frame(maxHeight: min(196, CGFloat(suggestions.count) * 68))
+      }
+    }
+    .padding(.horizontal)
+    .task(id: suggestionKey) {
+      let key = suggestionKey
+      suggestedFor = key
+      suggestions = []
+      guard let word = key.first else { return }
+      do {
+        try await Task.sleep(nanoseconds: 300_000_000)
+        guard key == suggestionKey else { return }
+        let matches = try await prompt.perform { ticket in
+          try await session.querySuggestions(library, site: site, keyword: word, locale: locale, confirmation: ticket)
+        }
+        guard !Task.isCancelled, key == suggestionKey else { return }
+        suggestions = matches
+      } catch { /* Suggestions are optional. The submitted search remains available. */ }
+    }
+  }
+
   private var feed: String? { chosenFeed ?? site.entryFeed?.key }
   private var searchOnly: Bool {
     startInSearch || (savingMode.searchOnlySources && startingLink == nil && referenceDomain == nil)
@@ -1084,7 +1136,9 @@ enum SourceResultsMerge {
             pageInput = String(page)
             showPageJump = true
           }.disabled(loading)
-          Button(tr(hidePreviewItems ? "显示预览内容" : "隐藏预览内容")) { hidePreviewItems.toggle() }
+          if site.previewContent {
+            Button(tr(hidePreviewItems ? "显示预览内容" : "隐藏预览内容")) { hidePreviewItems.toggle() }
+          }
           Button {
             if revealBlocked {
               revealBlocked = false
@@ -1221,7 +1275,7 @@ enum SourceResultsMerge {
   @ViewBuilder private func resultsList(width: CGFloat) -> some View {
     let filterVoice = site.mediaType == "voice" && referenceDomain == nil && !awaitingSearch && (searching || feed != nil)
     let visible = works.filter { item in
-      (!hidePreviewItems || !item.onlyPreviews) &&
+      (!site.previewContent || !hidePreviewItems || !item.onlyPreviews) &&
         (!filterVoice || item.matchesVoiceFilters(form: voiceForm, language: voiceLanguage))
     }
     ScrollViewReader { proxy in
@@ -1326,8 +1380,7 @@ enum SourceResultsMerge {
         VStack(alignment: .leading, spacing: 8) {
           headerBar
           if (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
-            ParkSearchCapsule(text: $input, placeholder: tr("在 {source} 中搜索").replacingOccurrences(of: "{source}", with: site.name ?? site.key), accessibilityID: "site-keyword", onSubmit: submit)
-              .padding(.horizontal)
+            searchField
           }
           controlsBar
           if let randomError { Text(tr(randomError)).font(.caption).foregroundStyle(.secondary).padding(.horizontal) }
@@ -1557,6 +1610,8 @@ enum SourceResultsMerge {
   private func submit() {
     let next = input.trimmingCharacters(in: .whitespacesAndNewlines)
     if searchOnly && next.isEmpty { return }
+    inputFocused = false
+    suggestions = []
     if next != keyword, let catalog, var values = filters["search"] {
       let dependent = Set(catalog.searchFilters.filter { $0.keywordDependent == true }.map(\.key))
       SiteBrowseOptions.reset(dependent, in: catalog.searchFilters, values: &values)

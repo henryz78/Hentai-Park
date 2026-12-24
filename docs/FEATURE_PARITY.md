@@ -30,10 +30,10 @@
 | C07 | 应用运行期间定期检查订阅是否到期，跳过锁定和无痕状态 | [Linux](../clients/linux/src/ui/mod.rs) | 1 |
 | C08 | 保存作者视频列表，重开、续播和移除，依赖站点作者链接 | [Linux](../clients/linux/src/ui/author_lists.rs) | 1 |
 | D02 | 漫画阅读器增加自动裁切白边 | [Linux](../clients/linux/src/ui/reader.rs) | 1 |
-| D05 | 分段朗读长章节，保留完整字符边界并支持停止 | [Windows](../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs) | 1 |
-| D06 | 小说阅读器调整朗读速度 | [Windows](../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs)、[Linux](../clients/linux/src/ui/reader/text.rs) | 2 |
-| D07 | 启停自动滚动并调整速度 | [Windows](../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs)、[Linux](../clients/linux/src/ui/reader/text.rs) | 2 |
-| D08 | 翻译授权后切换原文与双语对照 | [Windows](../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs) | 1 |
+| D05 | 分段朗读长章节，保留完整字符边界并支持停止 | [Windows](../clients/windows/src/Park.App/Views/NovelReaderView.cs) | 1 |
+| D06 | 小说阅读器调整朗读速度 | [Windows](../clients/windows/src/Park.App/Views/NovelReaderView.cs)、[Linux](../clients/linux/src/ui/reader/text.rs) | 2 |
+| D07 | 启停自动滚动并调整速度 | [Windows](../clients/windows/src/Park.App/Views/NovelReaderView.cs)、[Linux](../clients/linux/src/ui/reader/text.rs) | 2 |
+| D08 | 翻译授权后切换原文与双语对照 | [Windows](../clients/windows/src/Park.App/Views/NovelReaderView.cs) | 1 |
 | D09 | 按站点和语言管理标签词包，支持离线查词 | [Linux](../clients/linux/src/ui/sites/tools.rs) | 1 |
 | E02 | 视频播放倍速控制 | [Linux](../clients/linux/src/media/player.rs) | 1 |
 | E03 | 按纯音频、带视频、混合或未标注筛作品 | [Windows](../clients/windows/src/Park.App/Views/DiscoverAndSearchViews.cs)、[Linux](../clients/linux/src/ui/browse.rs)、[Web](../clients/web/apps/web/src/result-filters.tsx) | 4 |
@@ -116,7 +116,7 @@
 | --- | --- | --- | --- |
 | F04、F13 | Windows | [详情下载入口](../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs)按章节或文本章节能力显示。[选章](../clients/windows/src/Park.App/Views/ChapterDirectory.cs)统一入队，[普通任务](../clients/windows/src/Park.Library/DownloadCoordinator.cs)使用[漫画适配器](../clients/windows/src/Park.App/Services/AppHost.cs)，后者[请求图片页](../clients/windows/src/Park.App/Services/AppHost.cs)。[下载列表](../clients/windows/src/Park.App/Views/LibraryAndSettingsViews.cs)只给完成的漫画提供阅读入口。已有视频可从另一条[本地播放路径](../clients/windows/src/Park.App/Views/LibraryAndSettingsViews.cs)打开 | 用仅有正文的章节、仅有视频线路的分集各建一条新任务。确认分别请求正文和媒体，完成后断网重启，能从下载页阅读、播放及续读。另测双能力站点，避免错误落到漫画路径 |
 | F05、F06 | Windows | 音声目录只处理目录和音视频播放，下载页缺少与 Android 本地包对应的打开流程。文章、帖子附件也未找到从保存到重开的完整路径 | 分别保存含字幕的音声和带两种附件的帖子。断网后按目录和原顺序重开，缺失文件显示失败，公开预览保持标记 |
-| D05 | Windows | [朗读按钮](../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs)最多取 `FullText[..4000]`，只合成一次。[Android 分段循环](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/NovelSpeech.kt)会等待完成再继续 | 用上述 6,004 字样章检查末段，再从中间位置起读。边界放置表情，确认没有截断、重复或跳段，停止后不再续读 |
+| D05 | Windows | [朗读按钮](../clients/windows/src/Park.App/Views/NovelReaderView.cs)最多取 `FullText[..4000]`，只合成一次。[Android 分段循环](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/NovelSpeech.kt)会等待完成再继续 | 用上述 6,004 字样章检查末段，再从中间位置起读。边界放置表情，确认没有截断、重复或跳段，停止后不再续读 |
 | G01–G04 | Windows | [站点能力](../clients/windows/src/Park.Core/Models/SourceModels.cs)识别 onlineGame，[详情](../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs)提供资源下载。未找到 HTML 或 Flash 运行入口，按键和存档因而不可达。四格按同一启动问题优先处理 | 用两个隔离的演示作品启动 HTML，验证虚拟按键按下和松开、关闭重开、存档导出和恢复、作品间隔离。另用允许的同源播放器验证 Flash |
 | C07 | Linux | [订阅管理](../clients/linux/src/ui/collections.rs)有“自动检查”选项，当前找到的是[手动强制检查](../clients/linux/src/ui/collections.rs)，未找到周期触发。关闭应用后的限制另见 [Linux 说明](linux/DEVELOPMENT.md) | 应用保持运行并退到后台，演示源在下一个周期新增一项，不点检查也出现一次更新。关闭自动检查后停止调度 |
 
@@ -410,7 +410,7 @@
 [B08a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/BlockSettings.kt#L55
 [B08i]: ../clients/apple/App/ContentRulePage.swift#L96
 [B08m]: ../clients/windows/src/Park.App/Controls/WorkCardBuilder.cs#L587
-[B08l]: ../clients/linux/src/ui/mod.rs#L678
+[B08l]: ../clients/linux/src/ui/browse.rs#L1437
 [B08w]: ../clients/web/apps/web/src/block-preferences.tsx#L132
 [B09a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/BlockSettings.kt#L154
 [B09i]: ../clients/apple/App/ContentRulePage.swift#L61
@@ -426,7 +426,7 @@
 [B11i]: ../clients/apple/App/AggregateSearchPage.swift#L129
 [B11m]: ../clients/windows/src/Park.App/Views/DiscoverAndSearchViews.cs#L649
 [B11l]: ../clients/linux/src/ui/browse.rs#L447
-[B11w]: ../clients/web/apps/web/src/settings-page.tsx#L739
+[B11w]: ../clients/web/apps/web/src/settings-page.tsx#L562
 [C01a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/CategoryManager.kt
 [C01i]: ../clients/apple/App/FavoriteShelf.swift
 [C01m]: ../clients/windows/src/Park.App/Views/CategoryManagerDialog.cs
@@ -435,7 +435,7 @@
 [C02a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/HistoryPage.kt#L118
 [C02i]: ../clients/apple/App/HistoryShelf.swift#L484
 [C02m]: ../clients/windows/src/Park.App/Views/FavoriteShelfView.cs#L175
-[C02l]: ../clients/linux/src/ui/mod.rs#L1617
+[C02l]: ../clients/linux/src/ui/library.rs#L495
 [C02w]: ../clients/web/apps/web/src/pages/library-page.tsx#L317
 [C03a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/FavoriteMigration.kt#L116
 [C03i]: ../clients/apple/App/FavoriteShelf.swift#L140
@@ -451,7 +451,7 @@
 [C05i]: ../clients/apple/App/FavoriteUpdatesPage.swift#L114
 [C05m]: ../clients/windows/src/Park.App/Views/FavoriteShelfView.cs#L107
 [C05l]: ../clients/linux/src/ui/collections.rs#L485
-[C05w]: ../clients/web/apps/web/src/settings-page.tsx#L590
+[C05w]: ../clients/web/apps/web/src/settings-page.tsx#L399
 [C06a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/SubscriptionEditor.kt
 [C06i]: ../clients/apple/App/SubscriptionPage.swift
 [C06m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L222
@@ -461,7 +461,7 @@
 [C07i]: ../clients/apple/App/SubscriptionScheduler.swift
 [C07m]: ../clients/windows/src/Park.App/Services/SubscriptionChecks.cs#L95
 [C07l]: ../clients/linux/src/ui/collections.rs#L351
-[C07w]: ../clients/web/apps/web/src/settings-page.tsx#L723
+[C07w]: ../clients/web/apps/web/src/settings-page.tsx#L546
 [C08a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/AuthorPlaylistPages.kt#L199
 [C08i]: ../clients/apple/App/FavoriteShelf.swift#L818
 [C08m]: ../clients/windows/src/Park.App/Views/AuthorPlaylistViews.cs#L54
@@ -469,42 +469,42 @@
 [C08w]: ../clients/web/apps/web/src/author-playlists.tsx
 [D01a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/ComicOptions.kt#L150
 [D01i]: ../clients/apple/App/ReaderAppearance.swift#L260
-[D01m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L682
+[D01m]: ../clients/windows/src/Park.App/Views/ComicReaderView.cs
 [D01l]: ../clients/linux/src/ui/reader.rs#L290
 [D01w]: ../clients/web/apps/web/src/image-reader-layout.tsx#L389
 [D02a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/ComicOptions.kt#L155
 [D02i]: ../clients/apple/App/ReaderAppearance.swift#L269
-[D02m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L931
+[D02m]: ../clients/windows/src/Park.App/Views/ComicReaderView.cs
 [D02l]: ../clients/linux/src/ui/reader.rs#L290
 [D02w]: ../clients/web/apps/web/src/image-reader-layout.tsx#L416
 [D03a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/ChapterReader.kt#L309
 [D03i]: ../clients/apple/App/ReaderAppearance.swift
-[D03m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs
+[D03m]: ../clients/windows/src/Park.App/Views/ComicReaderView.cs
 [D03l]: ../clients/linux/src/ui/reader.rs
 [D03w]: ../clients/web/apps/web/src/image-reader-layout.tsx
 [D04a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/NovelReader.kt#L307
 [D04i]: ../clients/apple/App/NovelReader.swift#L458
-[D04m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L1621
+[D04m]: ../clients/windows/src/Park.App/Views/NovelReaderView.cs
 [D04l]: ../clients/linux/src/ui/reader/text/tools.rs#L59
 [D04w]: ../clients/web/apps/web/src/novel-reader.tsx#L731
 [D05a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/NovelSpeech.kt#L46
 [D05i]: ../clients/apple/App/NovelReader.swift#L157
-[D05m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L1693
+[D05m]: ../clients/windows/src/Park.App/Views/NovelReaderView.cs
 [D05l]: ../clients/linux/src/ui/reader/text.rs#L161
 [D05w]: ../clients/web/apps/web/src/novel-reader.tsx#L583
 [D06a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/NovelReader.kt#L743
 [D06i]: ../clients/apple/App/NovelReader.swift#L470
-[D06m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L1692
+[D06m]: ../clients/windows/src/Park.App/Views/NovelReaderView.cs
 [D06l]: ../clients/linux/src/ui/reader/text.rs#L161
 [D06w]: ../clients/web/apps/web/src/novel-reader.tsx#L695
 [D07a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/NovelReader.kt#L351
 [D07i]: ../clients/apple/App/NovelReader.swift#L474
-[D07m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L1496
+[D07m]: ../clients/windows/src/Park.App/Views/NovelReaderView.cs
 [D07l]: ../clients/linux/src/ui/reader/text.rs
 [D07w]: ../clients/web/apps/web/src/novel-reader.tsx#L727
 [D08a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/ChapterTranslation.kt#L18
 [D08i]: ../clients/apple/App/NovelReader.swift#L290
-[D08m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L1720
+[D08m]: ../clients/windows/src/Park.App/Views/NovelReaderView.cs
 [D08l]: ../clients/linux/src/ui/reader/text/tools.rs#L90
 [D08w]: ../clients/web/apps/web/src/novel-reader.tsx#L687
 [D09a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/DictionaryManager.kt
@@ -519,12 +519,12 @@
 [D10w]: ../clients/web/apps/web/src/pages/discover-page.tsx#L407
 [E01a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoReader.kt
 [E01i]: ../clients/apple/App/MovieReader.swift
-[E01m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L1759
+[E01m]: ../clients/windows/src/Park.App/Views/MediaPlayerView.cs
 [E01l]: ../clients/linux/src/media/player.rs#L403
 [E01w]: ../clients/web/apps/web/src/pages/reader-page.tsx
 [E02a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoControls.kt#L84
 [E02i]: ../clients/apple/App/MovieReader.swift
-[E02m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L1859
+[E02m]: ../clients/windows/src/Park.App/Views/MediaPlayerView.cs
 [E02l]: ../clients/linux/src/media/player.rs#L515
 [E02w]: ../clients/web/apps/web/src/pages/reader-page.tsx#L560
 [E03a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/Discovery.kt#L948
@@ -564,7 +564,7 @@
 [E09w]: ../clients/web/apps/web/src/media-session.ts
 [E10a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/LiveChat.kt
 [E10i]: ../clients/apple/App/MovieReader.swift#L733
-[E10m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L1941
+[E10m]: ../clients/windows/src/Park.App/Views/MediaPlayerView.cs
 [E10l]: ../clients/linux/src/media/live.rs#L64
 [E10w]: ../clients/web/apps/web/src/live-chat.tsx
 [E11a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/LivePlayer.kt#L38
@@ -584,13 +584,13 @@
 [F02w]: ../clients/web/apps/web/src/runtime-settings.tsx
 [F03a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/ChapterReader.kt
 [F03i]: ../clients/apple/App/DownloadQueue.swift
-[F03m]: ../clients/windows/src/Park.App/Views/DetailAndConsumptionViews.cs#L604
-[F03l]: ../clients/linux/src/media/downloads.rs#L517
+[F03m]: ../clients/windows/src/Park.App/Views/ComicReaderView.cs
+[F03l]: ../clients/linux/src/media/downloads/view.rs#L292
 [F03w]: ../clients/web/apps/web/src/data-controls.tsx#L94
 [F04a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/NovelReader.kt#L546
 [F04i]: ../clients/apple/App/ParkApp.swift#L1167
 [F04m]: ../clients/windows/src/Park.App/Views/ChapterDirectory.cs#L71
-[F04l]: ../clients/linux/src/media/downloads.rs#L515
+[F04l]: ../clients/linux/src/media/downloads/view.rs#L289
 [F04w]: ../clients/web/apps/web/src/data-controls.tsx#L435
 [F05a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VoiceDirectory.kt#L137
 [F05i]: ../clients/apple/App/BundleReaderPage.swift
@@ -605,7 +605,7 @@
 [F07a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/DownloadTaskMenu.kt
 [F07i]: ../clients/apple/App/DownloadQueue.swift
 [F07m]: ../clients/windows/src/Park.App/Views/LibraryAndSettingsViews.cs#L276
-[F07l]: ../clients/linux/src/media/downloads.rs#L494
+[F07l]: ../clients/linux/src/media/downloads/view.rs#L288
 [F07w]: ../clients/web/apps/web/src/data-controls.tsx#L210
 [F08a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/DownloadTaskMenu.kt#L252
 [F08i]: ../clients/apple/Sources/ParkCore/Downloads.swift#L303
@@ -731,17 +731,17 @@
 [H08i]: ../clients/apple/App/ParkApp.swift#L2903
 [H08m]: ../clients/windows/src/Park.App/Views/LibraryAndSettingsViews.cs#L1328
 [H08l]: ../clients/linux/src/settings.rs#L473
-[H08w]: ../clients/web/apps/web/src/settings-page.tsx#L842
+[H08w]: ../clients/web/apps/web/src/settings-backup.tsx#L225
 [H09a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/Backups.kt#L165
 [H09i]: ../clients/apple/Sources/ParkCore/ProgressSession.swift#L332
 [H09m]: ../clients/windows/src/Park.App/Views/LocalBackupCatalog.cs#L60
 [H09l]: ../clients/linux/src/app.rs#L368
-[H09w]: ../clients/web/apps/web/src/settings-page.tsx#L784
+[H09w]: ../clients/web/apps/web/src/settings-page.tsx#L607
 [H10a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/Backups.kt
 [H10i]: ../clients/apple/Sources/ParkCore/BackupImport.swift
 [H10m]: ../clients/windows/src/Park.App/Views/LibraryAndSettingsViews.cs#L1332
 [H10l]: ../clients/linux/src/settings.rs#L572
-[H10w]: ../clients/web/apps/web/src/settings-page.tsx#L842
+[H10w]: ../clients/web/apps/web/src/settings-backup.tsx#L255
 [H11a]: ../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/RuntimeLogPage.kt
 [H11i]: ../clients/apple/App/RuntimeLogPage.swift
 [H11m]: ../clients/windows/src/Park.App/Views/LibraryAndSettingsViews.cs#L1468

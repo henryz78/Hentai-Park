@@ -491,7 +491,7 @@ impl NativeHost {
             }
             // Only the first ordinary read may recover once after crossing the app lifecycle.
             payload["foregroundRecovery"] =
-                json!(attempt == 0 && replayable && !replay && !has_site_headers);
+                json!(call.uses_foreground_time() && attempt == 0 && replayable && !replay && !has_site_headers);
             match browser.request(&self.owner, payload.clone(), call) {
                 Ok(value) if value["recoveryAttempted"] == true && value["error"].is_string() => {
                     return Err(match value["error"].as_str() {

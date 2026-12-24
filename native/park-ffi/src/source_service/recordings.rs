@@ -77,6 +77,7 @@ impl LiveRecording {
         self.recording.id.clone()
     }
     pub fn capture(&self, service: Arc<SourceService>, request: Arc<Request>) -> Result<()> {
+        let request = request.worker_child();
         if self.used.swap(true, Ordering::SeqCst) {
             return Err(SourceFailure::Unsupported);
         }

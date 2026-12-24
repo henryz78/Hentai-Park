@@ -4,7 +4,7 @@ import https from 'node:https';
 import tls from 'node:tls';
 import dns from 'node:dns/promises';
 import net from 'node:net';
-import { isPrivateAddress, HostError } from './index.js';
+import { isPrivateAddress, HostError } from './network-primitives.js';
 
 interface ProxyConfiguration {
   url: URL;

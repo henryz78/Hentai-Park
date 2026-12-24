@@ -93,55 +93,6 @@ export function MediaPlaceholderIcon({ mediaKind, category }: { mediaKind?: stri
   );
 }
 
-export function ViewModeToggle<T extends 'grid' | 'list' | 'grouped'>({
-  value,
-  onChange,
-  options,
-  ariaLabel,
-}: {
-  value: T;
-  onChange: (next: T) => void;
-  options?: ReadonlyArray<{ value: T; label: string }>;
-  ariaLabel?: string;
-}) {
-  const list = (options ?? [
-    { value: 'grid' as T, label: t('网格') },
-    { value: 'list' as T, label: t('列表') },
-  ]);
-  return (
-    <div className="segmented-tabs view-mode-toggle" role="group" aria-label={ariaLabel ?? t('视图')}>
-      {list.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          className={`segmented-tab ${value === option.value ? 'active' : ''}`}
-          aria-pressed={value === option.value}
-          onClick={() => onChange(option.value)}
-        >
-          {option.value === 'grid' ? (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <rect x="3" y="3" width="7" height="7" rx="1" />
-              <rect x="14" y="3" width="7" height="7" rx="1" />
-              <rect x="3" y="14" width="7" height="7" rx="1" />
-              <rect x="14" y="14" width="7" height="7" rx="1" />
-            </svg>
-          ) : option.value === 'list' ? (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
-            </svg>
-          ) : (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="6" rx="1.5" />
-              <rect x="3" y="14" width="18" height="6" rx="1.5" />
-            </svg>
-          )}
-          <span>{option.label}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
 export const categoryLabels: Record<string, string> = {feed:'吃瓜',doujin:'本子',anime:'里番',aiDrama:'AI短剧',jav:'JAV',adult:'成人视频',shortvideo:'短视频',recording:'录播',gallery:'三次元美图',illustration:'二次元美图',game:'游戏资源',onlineGame:'在线游戏',other:'创作社区',live:'直播',novel:'小说',tavern:'酒馆',asmr:'音声'};
 export const domainOrder = [...publicDomainOrder];
 export function categoryInScope(category:string,dimension:string,media:string) {

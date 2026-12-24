@@ -55,8 +55,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.park_ffi.*
 import java.io.File
@@ -103,7 +101,7 @@ internal fun ChapterReader(
 ) {
     val overlay = rememberSaveable(work.source, work.workId) { mutableStateOf(false) }
     var fromChapterButton by rememberSaveable(work.source, work.workId) { mutableStateOf<String?>(null) }
-    ReaderTheme(prefs, dark = true) {
+    ReaderTheme(prefs, dark = prefs.comicOptions.choice("readerBackground") != "white") {
         key(work.source, work.workId, chapter.id) {
             ComicChapterContent(
                 store = store,
@@ -126,6 +124,7 @@ internal fun ChapterReader(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ComicChapterContent(
     store: ProgressStore,
@@ -142,8 +141,9 @@ private fun ComicChapterContent(
     val activity = androidx.activity.compose.LocalActivity.current as? MainActivity
     val appLocked = LocalAppLocked.current
     val windowFocusCount = LocalWindowFocusCount.current
-    DisposableEffect(activity) {
-        activity?.readerSystemBars = true
+    val insetReader = LocalInsetReader.current
+    DisposableEffect(activity, insetReader) {
+        activity?.readerSystemBars = !insetReader
         onDispose { activity?.readerSystemBars = false }
     }
 
@@ -165,10 +165,8 @@ private fun ComicChapterContent(
 
     var page by remember { mutableIntStateOf(0) }
     var lastDirection by remember { mutableIntStateOf(1) }
-    var previousTime by remember { mutableLongStateOf(0L) }
-    var savedPage by remember { mutableIntStateOf(-1) }
-    val progressLock = remember { Mutex() }
-    var saveDebounceJob by remember { mutableStateOf<Job?>(null) }
+    val writes = rememberPageWrites(store, prefs, key, chapter, folder)
+    fun leave() = writes.flush(back)
 
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -199,70 +197,12 @@ private fun ComicChapterContent(
     val currentPageCount = if (mode == 0) 0 else spreads.size + if (hasNextChapter) 1 else 0
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { currentPageCount.coerceAtLeast(1) })
 
-    suspend fun savePositionNow(target: Int) {
-        if (count <= 0) return
-        val clamped = target.coerceIn(0, count - 1)
-        progressLock.withLock {
-            if (savedPage == clamped) return
-            val time = maxOf(System.currentTimeMillis(), previousTime + 1)
-            if (!prefs.incognito) {
-                withContext(Dispatchers.IO + NonCancellable) {
-                    if (folder != null) {
-                        folder.savePosition(clamped)
-                    } else {
-                        Request().use { saveReq ->
-                            store.turnReaderPage(
-                                PageTurn(key, chapter.id, chapter.title, clamped.toLong(), count.toLong(), time),
-                                prefs.deleteAfterRead,
-                                saveReq,
-                            )
-                        }
-                    }
-                }
-            }
-            previousTime = time
-            savedPage = clamped
-        }
-    }
-
     fun scheduleSave(target: Int) {
-        if (count <= 0) return
-        saveDebounceJob?.cancel()
-        saveDebounceJob = scope.launch {
-            delay(800)
-            try {
-                savePositionNow(target)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-        }
+        if (opened && count > 0) writes.note(target.coerceIn(0, count - 1), count.toLong(), 800)
     }
 
-    // Flush progress on pause and dispose (exact v0.15.6 behavior)
-    val latestSaveTarget by rememberUpdatedState(
-        if (mode != 0 && spreads.isNotEmpty()) {
-            val s = spreads.getOrNull(pagerState.currentPage)
-            s?.last ?: page
-        } else page
-    )
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                saveDebounceJob?.cancel()
-                val target = latestSaveTarget
-                scope.launch { runCatching { savePositionNow(target) } }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            saveDebounceJob?.cancel()
-            val target = latestSaveTarget
-            kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) { runCatching { savePositionNow(target) } }
-        }
-    }
+    LaunchedEffect(appLocked) { if (appLocked) writes.flush() }
 
     // Chapter initialization (does NOT block on decoding page 0 — renders immediately & per-page loads smoothly!)
     LaunchedEffect(attempt) {
@@ -270,6 +210,7 @@ private fun ComicChapterContent(
         error = null
         accessProblem = null
         try {
+            writes.awaitPrevious()
             if (folder != null) {
                 val total = folder.size
                 pages = ComicPages(null, folder)
@@ -278,7 +219,7 @@ private fun ComicChapterContent(
                 known = List(total) { 0.0 }
                 val index = if (total > 0) (if (opened) page else folder.position).coerceIn(0, total - 1) else 0
                 page = index
-                savedPage = index
+                writes.start(index, 0L)
                 opened = true
                 return@LaunchedEffect
             }
@@ -309,7 +250,7 @@ private fun ComicChapterContent(
             overridden = storedMode != null
             if (total == 0) {
                 page = 0
-                savedPage = 0
+                writes.start(0, 0L)
                 opened = true
                 return@LaunchedEffect
             }
@@ -317,18 +258,15 @@ private fun ComicChapterContent(
                 ?: progress?.pageIndex
                 ?: work.historyPage.takeIf { work.historyChapter == chapter.id }
                 ?: 0L).coerceIn(0L, (total - 1).toLong()).toInt()
-            var committed = progress?.pageUpdatedMs ?: 0L
+            val committed = progress?.pageUpdatedMs ?: 0L
             val resumeChapter = if (prefs.incognito || opened) chapter.id else withContext(Dispatchers.IO) {
                 store.lastReadChapter(work.source, work.workId)
             }
-            if (!prefs.incognito && !opened && (initialPage != null || resumeChapter != chapter.id || (!work.downloaded && committed == 0L))) {
-                val first = PageTurn(key, chapter.id, chapter.title, index.toLong(), total.toLong(), maxOf(committed + 1, System.currentTimeMillis()))
-                committed = withContext(Dispatchers.IO) { store.turnReaderPage(first, prefs.deleteAfterRead, request).pageUpdatedMs ?: 0L }
-            }
+            val first = !opened && (initialPage != null || resumeChapter != chapter.id || (!work.downloaded && committed == 0L))
             page = index
-            savedPage = index
+            writes.start(if (first) -1 else index, committed)
+            if (first) writes.note(index, total.toLong(), 0)
             opened = true
-            previousTime = committed
             if (initialPage != null) initialPageConsumed()
         } catch (cancel: CancellationException) {
             throw cancel
@@ -357,8 +295,8 @@ private fun ComicChapterContent(
     }
 
     // Track HorizontalPager page changes -> update page, direction, and debounced save
-    LaunchedEffect(pagerState, mode, spreads) {
-        if (mode == 0 || spreads.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(pagerState, mode, spreads, opened) {
+        if (!opened || mode == 0 || spreads.isEmpty()) return@LaunchedEffect
         snapshotFlow { pagerState.currentPage }.collect { idx ->
             val sp = spreads.getOrNull(idx) ?: return@collect
             val nextPage = sp.first
@@ -419,12 +357,7 @@ private fun ComicChapterContent(
     fun changeChapter(delta: Int) {
         val next = work.chapters.getOrNull(chapterIndex + delta)
         if (next != null) {
-            saveDebounceJob?.cancel()
-            val target = latestSaveTarget
-            scope.launch {
-                runCatching { savePositionNow(target) }
-                openChapter(next.id)
-            }
+            writes.flush { openChapter(next.id) }
         } else if (delta > 0) {
             showParkToast(context, prefs.tr("已经是最后一页了"))
         }
@@ -471,7 +404,7 @@ private fun ComicChapterContent(
     val handleKey by rememberUpdatedState<(Int) -> Boolean> handler@{ code ->
         if (options || choosingMode || selectedPage != null) return@handler false
         if (code == KeyEvent.KEYCODE_ESCAPE) {
-            back()
+            leave()
             return@handler true
         }
         val delta = when (code) {
@@ -634,6 +567,10 @@ private fun ComicChapterContent(
     val subtitle = chapter.title.takeIf { it.isNotBlank() && (work.chapters.size > 1 || it != work.title) }
     val subtitleNote = prefs.tr("离线阅读").takeIf { fromDownload }
 
+    var panelHeight by remember { mutableIntStateOf(0) }
+    val navHeight = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    val endClearance = with(androidx.compose.ui.platform.LocalDensity.current) { panelHeight.toDp() } +
+        navHeight + ParkGap.s
     Box(Modifier.fillMaxSize().background(background)) {
         ReaderChrome(
             visible = overlay,
@@ -641,7 +578,7 @@ private fun ComicChapterContent(
             subtitle = subtitle,
             subtitleNote = subtitleNote,
             prefs = prefs,
-            onBack = back,
+            onBack = ::leave,
             actions = {
                 Box {
                     IconButton(onClick = { choosingMode = true }, enabled = overlay) {
@@ -699,6 +636,7 @@ private fun ComicChapterContent(
                     Icon(painterResource(R.drawable.tune), prefs.tr("阅读设置"), tint = ParkScrims.onScrim)
                 }
             },
+            onBottomMeasured = { panelHeight = it },
             bottom = if (count > 0) {
                 {
                     ReaderProgress(
@@ -727,6 +665,7 @@ private fun ComicChapterContent(
             } else null,
         ) {
             // Content layer — ALWAYS underneath ReaderChrome so error view never obscures Back/TopBar!
+            CompositionLocalProvider(LocalContentColor provides readingForeground) {
             Box(Modifier.fillMaxSize()) {
                 when {
                     error != null -> {
@@ -802,9 +741,10 @@ private fun ComicChapterContent(
                             ) {
                                 ReaderChapterEnd(
                                     prefs = prefs,
+                                    modifier = Modifier.padding(bottom = endClearance),
                                     hasNext = hasNextChapter,
                                     onNext = { changeChapter(1) },
-                                    onBack = back,
+                                    onBack = ::leave,
                                     foreground = readingForeground,
                                 )
                             }
@@ -839,9 +779,9 @@ private fun ComicChapterContent(
                                             prefs = prefs,
                                             hasNext = true,
                                             // 条漫由外层 LazyColumn 滚动，只有独立的翻页画面需要自己的滚动容器。
-                                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                                            modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = endClearance),
                                             onNext = { changeChapter(1) },
-                                            onBack = back,
+                                            onBack = ::leave,
                                             foreground = readingForeground,
                                         )
                                     }
@@ -912,6 +852,7 @@ private fun ComicChapterContent(
                         )
                     }
                 }
+            }
             }
         }
 

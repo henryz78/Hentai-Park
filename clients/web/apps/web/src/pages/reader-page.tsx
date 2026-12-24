@@ -640,7 +640,10 @@ export function ReaderContent({
         .map((item) => ('text' in item ? String((item as VTTCue).text) : ''))
         .join('\n');
       setCueText(activeText);
-      const activeIdx = all.findIndex((c) => media.currentTime >= c.startTime && media.currentTime <= c.endTime);
+      // An overlapping previous line may still be visible when the next one starts.
+      let activeIdx = all.length - 1;
+      while (activeIdx >= 0 && !(media.currentTime >= all[activeIdx]!.startTime &&
+        media.currentTime < all[activeIdx]!.endTime)) --activeIdx;
       setActiveCueIdx(activeIdx);
     };
     const configure = () => {
@@ -896,6 +899,7 @@ export function ReaderContent({
                     <button
                       key={i}
                       type="button"
+                      aria-current={i === activeCueIdx ? 'true' : undefined}
                       className={`voice-cue-row ${i === activeCueIdx ? 'active' : ''}`}
                       onClick={() => {
                         if (mediaRef.current) {
@@ -904,7 +908,7 @@ export function ReaderContent({
                         }
                       }}
                     >
-                      <small style={{ fontVariantNumeric: 'tabular-nums', opacity: 0.7 }}>
+                      <small style={{ fontVariantNumeric: 'tabular-nums' }}>
                         {Math.floor(cue.startTime / 60)}:{String(Math.floor(cue.startTime % 60)).padStart(2, '0')}
                       </small>
                       <span>{cue.text}</span>
@@ -1134,7 +1138,10 @@ export function ReaderPage({
         media.currentTime=jump;
         resumePaused.current=false;
       } else if (typeof position === 'number' && Number.isFinite(position) && position > 0 && media.currentTime === 0) {
-        media.currentTime = Math.min(position, Number.isFinite(media.duration) ? media.duration : position);
+        // Returning to an already finished clip must not immediately fire ended and skip it.
+        if (!embedded || position < media.duration - 0.25) {
+          media.currentTime = Math.min(position, Number.isFinite(media.duration) ? media.duration : position);
+        }
       }
       if (resumePaused.current === false) {
         void media
@@ -1146,7 +1153,7 @@ export function ReaderPage({
     if (media.readyState >= 1) restore();
     else media.addEventListener('loadedmetadata', restore, { once: true });
     return () => media.removeEventListener('loadedmetadata', restore);
-  }, [media, state.data?.videoPosition, state.data?.category, token]);
+  }, [embedded, media, state.data?.videoPosition, state.data?.category, token]);
 
   const preservePosition = useCallback(() => {
     if (media) {
@@ -1353,7 +1360,9 @@ export function ReaderPage({
               }}
               chapterFooter={
                 !embedded && reader.mediaKind === 'comic' ? (
-                  <ReaderNavigation source={source} workId={workId} chapterId={chapterId} />
+                  <div className="chapter-footer">
+                    <ReaderNavigation source={source} workId={workId} chapterId={chapterId} />
+                  </div>
                 ) : undefined
               }
             />
@@ -1362,7 +1371,9 @@ export function ReaderPage({
         {reader && reader.category !== 'live' && !embedded && (reader.mediaKind === 'voice' ||
           (reader.mediaKind === 'video' && (reader.webPlayer || reader.offlineContent || mediaError || !reader.mediaAuthorization)) ||
           (reader.offlineContent && reader.mediaKind === 'comic')) ? (
-          <ReaderNavigation source={source} workId={workId} chapterId={chapterId} video={reader.mediaKind === 'video'} voice={reader.mediaKind === 'voice'} />
+          <div className="chapter-footer">
+            <ReaderNavigation source={source} workId={workId} chapterId={chapterId} video={reader.mediaKind === 'video'} voice={reader.mediaKind === 'voice'} />
+          </div>
         ) : null}
         {reader?.category === 'live' ? (
           <div className="live-tools">

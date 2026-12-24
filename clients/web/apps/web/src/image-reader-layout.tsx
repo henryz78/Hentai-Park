@@ -1,8 +1,8 @@
 import { acceptsReaderKey } from './reader-input.js';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { t } from './i18n.js';
 import { usePreferences, useWakeLock } from './preferences.js';
-import { buildSpreads, tapAction } from './reader-geometry.js';
+import { buildSpreads, pageAtReadingLine, tapAction } from './reader-geometry.js';
 import { ReaderOrientation } from './reader-orientation.js';
 import { ReaderTools } from './reader-tools.js';
 import { useReadingChrome } from './reading-chrome.js';
@@ -125,6 +125,7 @@ export function ImageReaderLayout({
   const [aspects, setAspects] = useState<Record<number, number>>({});
   const [half, setHalf] = useState<'left' | 'right' | undefined>();
   const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set());
+  const nearViewport = useRef<ReadonlySet<number>>(visiblePages);
 
   useEffect(() => () => {
     if (pendingTap.current) window.clearTimeout(pendingTap.current.timer);
@@ -149,6 +150,7 @@ export function ImageReaderLayout({
       return;
     }
     const visible = new Set<number>();
+    nearViewport.current = visible;
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -163,14 +165,19 @@ export function ImageReaderLayout({
     figures.current.forEach((figure) => {
       if (figure) observer.observe(figure);
     });
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      visible.clear();
+    };
   }, [layout, count]);
 
   save.current = onPageChange;
   current.current = page;
 
   const cover = p.readerCoverSingle === true ? 1 : 0;
-  const spreads = buildSpreads(count, aspects, layout === 'double', !!cover, layout === 'single' && p.readerSplitWide === true, rtl);
+  const spreads = useMemo(() => layout === 'scroll' ? [] :
+    buildSpreads(count, aspects, layout === 'double', !!cover, layout === 'single' && p.readerSplitWide === true, rtl),
+    [layout, count, aspects, cover, p.readerSplitWide, rtl]);
   const spreadIndex = Math.max(
     0,
     spreads.findIndex((item) => item.pages.includes(page) && (!half || item.half === half)),
@@ -237,19 +244,7 @@ export function ImageReaderLayout({
     const update = () => {
       frame = 0;
       if (!userScrolling.current) return;
-      const target = innerHeight * 0.35;
-      let best = -1;
-      let bestDistance = Infinity;
-      figures.current.forEach((figure, index) => {
-        if (!figure) return;
-        const r = figure.getBoundingClientRect();
-        if (r.bottom <= 0 || r.top >= innerHeight) return;
-        const distance = r.top <= target && r.bottom >= target ? 0 : Math.min(Math.abs(r.top - target), Math.abs(r.bottom - target));
-        if (distance < bestDistance) {
-          best = index;
-          bestDistance = distance;
-        }
-      });
+      const best = pageAtReadingLine(figures.current, count, nearViewport.current, innerHeight);
       if (best >= 0 && best !== current.current) {
         current.current = best;
         setPage(best);
@@ -260,7 +255,8 @@ export function ImageReaderLayout({
       if (userScrolling.current && !frame) frame = requestAnimationFrame(update);
     };
     // 图片解码、页面恢复和控件获焦也会滚动文档。只有用户滚动正文时才据此写回页码。
-    const begin = () => {
+    const begin = (event?: Event) => {
+      if (event?.target instanceof Element && event.target.closest('.mobile-reading-panel,.image-reader-pagination,dialog')) return;
       userScrolling.current = true;
       // 浏览器合成线程可以在主线程收到 wheel 前已经滚动。读取本帧的实际页面。
       schedule();
@@ -635,14 +631,15 @@ export function ImageReaderLayout({
 
       {/* Bottom Floating Seek Bar & Pagination */}
       <div className="reader-floating-bar image-reader-pagination">
-        <div className="reader-seek-row" style={{ direction: rtl && layout !== 'scroll' ? 'rtl' : 'ltr' }}>
+        <div className="reader-seek-row" dir={rtl && layout !== 'scroll' ? 'rtl' : 'ltr'}>
           <button
-            type="button"
+            type="button" aria-label={t('上一页')} title={t('上一页')}
             className="chip"
             disabled={layout === 'scroll' ? page === 0 : spreadIndex === 0}
             onClick={() => move(-1)}
           >
-            {t('上一页')}
+            <span>{t('上一页')}</span>
+            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m14 6-6 6 6 6"/></svg>
           </button>
           <input
             type="range"
@@ -655,16 +652,17 @@ export function ImageReaderLayout({
               select(Number(e.target.value) - 1);
             }}
           />
-          <span aria-live="polite">
+          <span aria-live="polite" dir="ltr">
             {page + 1} / {count}
           </span>
           <button
-            type="button"
+            type="button" aria-label={t('下一页')} title={t('下一页')}
             className="chip"
             disabled={layout === 'scroll' ? page >= count - 1 : spreadIndex >= spreads.length - 1}
             onClick={() => move(1)}
           >
-            {t('下一页')}
+            <span>{t('下一页')}</span>
+            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m10 6 6 6-6 6"/></svg>
           </button>
         </div>
       </div>

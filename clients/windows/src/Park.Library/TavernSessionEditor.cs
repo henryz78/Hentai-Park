@@ -13,6 +13,7 @@ public sealed class TavernSessionEditor:IDisposable
     TavernChat? saved;
     readonly TavernChat temporary;readonly WindowProgress store;
     public string Document{get;private set;}
+    public string Id => id;
     internal TavernSessionEditor(string id,AppSettings.PlaybackHistoryScope privacy,TavernChat temporary,WindowProgress store){
         this.id=id;this.privacy=privacy;this.temporary=temporary;this.store=store;Document=temporary.Document();
     }
@@ -55,6 +56,13 @@ public sealed class TavernSessionEditor:IDisposable
             }
             return chat.Change(op.ToJsonString());
         }, ct);
+    public Task SaveDraftAsync(string text, CancellationToken ct = default)
+    {
+        var expected = Doc(Document)["inputDraft"]?.ToString() ?? "";
+        if (expected == text) return Task.CompletedTask;
+        return ApplyAsync(chat => chat.Change(JsonSerializer.Serialize(new { action = "input", expected, text })), ct);
+    }
+
     public Task BeginReplyAsync(string mode, string text, CancellationToken ct = default) =>
         ApplyAsync(chat => chat.Change(JsonSerializer.Serialize(new { action = "begin", mode, text })), ct);
     public Task<string> PromptAsync(string config, string terms, string mode, CancellationToken ct = default) =>

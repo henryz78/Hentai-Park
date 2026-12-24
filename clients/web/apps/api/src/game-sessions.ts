@@ -169,6 +169,10 @@ export class GameSessions {
     return game;
   }
 
+  keepAlive(id: string, owner: string) {
+    this.get(id, owner);
+  }
+
   async frame(id: string, owner: string) {
     const game = this.get(id, owner);
     return game.context.page.screenshot({ type: 'jpeg', quality: 78, timeout: 10000 });

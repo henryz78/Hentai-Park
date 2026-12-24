@@ -16,7 +16,7 @@ internal static class TavernSessionOptionsView
         var description=new TextBox{Header=L.Tr("角色设定"),AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Text=initial.Description};
         var error=new TextBlock{TextWrapping=TextWrapping.Wrap};var stack=new StackPanel{Spacing=8};
         stack.Children.Add(name);stack.Children.Add(description);stack.Children.Add(error);
-        var dlg=new ContentDialog{XamlRoot=root,Title=L.Tr("用户人格"),PrimaryButtonText=L.Tr("保存"),CloseButtonText=L.Tr("取消"),Content=stack,DefaultButton=ContentDialogButton.Close};
+        var dlg=new ContentDialog{XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme,Title=L.Tr("用户人格"),PrimaryButtonText=L.Tr("保存"),CloseButtonText=L.Tr("取消"),Content=stack,DefaultButton=ContentDialogButton.Close};
         dlg.PrimaryButtonClick+=async(_,args)=>{var wait=args.GetDeferral();dlg.IsPrimaryButtonEnabled=false;try{
             await editor.SetPersonaAsync(initial.Name,initial.Description,name.Text,description.Text,ct);
         }catch{args.Cancel=true;error.Text=L.Tr("保存失败，请重试");}finally{dlg.IsPrimaryButtonEnabled=true;wait.Complete();}};
@@ -31,7 +31,7 @@ internal static class TavernSessionOptionsView
         var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap};var preview=new StackPanel{Spacing=4};
         content.Children.Add(hint);content.Children.Add(buttons);content.Children.Add(feedback);
         content.Children.Add(new ScrollViewer{Content=rows,MaxHeight=208});content.Children.Add(new ScrollViewer{Content=preview,MaxHeight=120});
-        var dialog=new ContentDialog{XamlRoot=root,Title=L.Tr("关联世界书"),PrimaryButtonText=L.Tr("保存"),CloseButtonText=L.Tr("取消"),Content=content,DefaultButton=ContentDialogButton.Close,IsPrimaryButtonEnabled=false};
+        var dialog=new ContentDialog{XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme,Title=L.Tr("关联世界书"),PrimaryButtonText=L.Tr("保存"),CloseButtonText=L.Tr("取消"),Content=content,DefaultButton=ContentDialogButton.Close,IsPrimaryButtonEnabled=false};
         using var active=CancellationTokenSource.CreateLinkedTokenSource(ct);var token=active.Token;
         bool busy=false;
         void Busy(bool b){busy=b;rows.IsHitTestVisible=!b;reload.IsEnabled=import.IsEnabled=!b;dialog.IsPrimaryButtonEnabled=!b&&choice.Ready;}

@@ -16,6 +16,7 @@
   'use strict';
 
   const API_VERSION = 2;
+  const encodeResult = JSON.stringify;
 
   class ParkError extends Error {
     constructor(code, message, extra) {
@@ -1239,6 +1240,13 @@
      * Resolves to {ok: true, value} or {ok: false, error: {code, message}} so errors survive the bridge.
      */
     async invoke(key, path, args, invocation) {
+      const result = await Park.__invokeEncoded(key, path, args, invocation);
+      return result.ok ? { ok: true, value: JSON.parse(result.json) } : result;
+    },
+
+    // Internal bridges can move a detached JSON snapshot to the host without
+    // materializing a second object graph inside the plugin runtime.
+    async __invokeEncoded(key, path, args, invocation) {
       if (invocation === null) invocation = undefined;
       const entry = sources[key];
       if (!entry) return { ok: false, error: { code: ErrorCode.CONFIG, message: '站点未加载' } };
@@ -1421,7 +1429,11 @@
             value.description = html.paragraphs(html.parse('<html><body>' + description + '</body></html>').body).join('\n');
           }
         }
-        return { ok: true, value: value === undefined ? null : JSON.parse(JSON.stringify(value)) };
+        const json = encodeResult(value === undefined ? null : value);
+        // A function or symbol at the root isn't JSON. Keep the existing
+        // parse error and route it through the same error normalization.
+        if (json === undefined) JSON.parse(json);
+        return { ok: true, json };
       } catch (err) {
         const code = (err && err.code) || ErrorCode.PARSE;
         const message = (err && err.message) || String(err);

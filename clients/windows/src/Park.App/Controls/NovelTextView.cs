@@ -21,7 +21,7 @@ internal sealed class NovelTextView : UserControl
     private double restoredPixels;
     private bool restoring = true;
 
-    internal NovelTextView(TextChapterData chapter, bool twoColumns, int savedOffset, Action<int> save, string[]? translations = null)
+    internal NovelTextView(TextChapterData chapter, bool twoColumns, int savedOffset, Action<int> save, Brush ink, string[]? translations = null)
     {
         this.save = save;
         offset = Math.Clamp(savedOffset, 0, chapter.FullText.Length);
@@ -60,7 +60,7 @@ internal sealed class NovelTextView : UserControl
                 CharacterSpacing = (int)Math.Round(settings.NovelLetterSpacing * 1000 / settings.NovelFontSize),
                 FontWeight = settings.NovelBold ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
                 TextAlignment = settings.NovelJustify ? TextAlignment.Justify : TextAlignment.DetectFromContent,
-                Foreground = ParkTheme.Current.OnSurface,
+                Foreground = ink,
                 TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
             };
             if (settings.NovelIndent) block.Inlines.Add(new Run { Text = "　　" });
@@ -69,7 +69,7 @@ internal sealed class NovelTextView : UserControl
             stacks[index].Children.Add(block);
             if (translations != null)
                 stacks[index].Children.Add(new TextBlock { Text = translations[i], FontSize = settings.NovelFontSize,
-                    Foreground = ParkTheme.Current.OnSurface, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+                    Foreground = ink, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
             paragraphs.Add(new Paragraph(block, run, start, text.Length, index));
             start += text.Length + 2;
         }

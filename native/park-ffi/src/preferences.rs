@@ -78,6 +78,19 @@ pub struct CopyCatalog(park_domain::LocalizedCopy);
 #[derive(uniffi::Object)]
 pub struct SearchDictionary(park_domain::TagDictionary);
 
+#[derive(uniffi::Record)]
+pub struct DictionaryTerm {
+    pub name: String,
+    pub namespace: String,
+}
+
+struct DictionarySlot {
+    source: String,
+    locale: String,
+    digest: [u8; 32],
+    value: std::sync::OnceLock<Option<Arc<SearchDictionary>>>,
+}
+
 #[uniffi::export]
 impl SearchDictionary {
     #[uniffi::constructor]
@@ -86,9 +99,49 @@ impl SearchDictionary {
         source: String,
         locale: String,
     ) -> Result<Arc<Self>, PreferenceError> {
-        park_domain::TagDictionary::parse(&bytes, &source, &locale)
-            .map(|dictionary| Arc::new(Self(dictionary)))
+        use sha2::{Digest, Sha256};
+        use std::{
+            collections::VecDeque,
+            sync::{LazyLock, Mutex, OnceLock},
+        };
+        // Content identity also invalidates a same-version replacement or a restored pack.
+        static CACHE: LazyLock<Mutex<VecDeque<Arc<DictionarySlot>>>> =
+            LazyLock::new(Mutex::default);
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err(PreferenceError::InvalidPreferences);
+        }
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        let slot = {
+            let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
+            let hit = cache
+                .iter()
+                .position(|s| s.digest == digest && s.source == source && s.locale == locale);
+            let slot = hit.and_then(|i| cache.remove(i)).unwrap_or_else(|| {
+                Arc::new(DictionarySlot {
+                    source,
+                    locale,
+                    digest,
+                    value: OnceLock::new(),
+                })
+            });
+            cache.push_front(slot.clone());
+            cache.truncate(4);
+            slot
+        };
+        slot.value
+            .get_or_init(|| {
+                park_domain::TagDictionary::parse(&bytes, &slot.source, &slot.locale)
+                    .map(|d| Arc::new(Self(d)))
+            })
+            .clone()
             .ok_or(PreferenceError::InvalidPreferences)
+    }
+
+    pub fn translations(&self, terms: Vec<DictionaryTerm>) -> Vec<Option<String>> {
+        terms
+            .into_iter()
+            .map(|term| self.translation(term.name, term.namespace))
+            .collect()
     }
 
     pub fn suggestions(&self, query: String) -> String {

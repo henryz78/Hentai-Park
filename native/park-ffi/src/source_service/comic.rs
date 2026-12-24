@@ -77,8 +77,10 @@ impl RemoteChapter {
             }
             let chapter = (key.chapter_id != "_").then_some(&key.chapter_id);
             let args = json!({"id":key.work_id,"chapterId":chapter,"index":index,"token":page["token"],"retry":retry});
+            let call = Invocation::child(Duration::from_secs(45), token);
+            let call = if priority == Priority::Background { call } else { call.foreground() };
             let resolved = catalog.invoke_installed(&key.source, "resolveImage", &[args],
-                Invocation::child(Duration::from_secs(45),token), Some(&digest))
+                call, Some(&digest))
                 .map_err(SourceFailure::from)
                 .and_then(|(_, reply)| downloads::checked(reply))
                 .map_err(|failure| match failure {
@@ -107,7 +109,7 @@ impl SourceService {
             &key.source,
             "chapter",
             &[json!(key.work_id), json!(chapter)],
-            Invocation::child(Duration::from_secs(60), &request.cancelled),
+            request.invocation(60),
             None,
         )?;
         let mut result = downloads::checked(reply)?;
@@ -190,7 +192,7 @@ impl SourceService {
             .catalog
             .manifest_with_digest(
                 &key.source,
-                Invocation::child(Duration::from_secs(20), &request.cancelled),
+                request.invocation(20),
             )
             .ok()
             .and_then(|(manifest, digest)| {

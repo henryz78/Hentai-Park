@@ -82,6 +82,7 @@ public struct InstalledSite: Identifiable, Sendable {
   public let category: String?
   public let mediaType: String?
   public let browseLayout: String?
+  public let previewContent: Bool
   public let brandColor: String?
   public let reverseCategory: String?
   public let serviceDescription: String?
@@ -132,6 +133,7 @@ public struct InstalledSite: Identifiable, Sendable {
     category = site["category"] as? String
     mediaType = site["type"] as? String
     browseLayout = site["browseLayout"] as? String
+    previewContent = site["previewContent"] as? Bool == true
     brandColor = site["color"] as? String
     reverseCategory = site["reverseCategory"] as? String
     serviceDescription = site["description"] as? String
@@ -1109,7 +1111,7 @@ extension ProgressSession {
     }
     let source = topItems + decodedSections.flatMap(\.items)
     let file = directory.appendingPathComponent("park/settings.json")
-    let (items, sections): ([SiteWork], [SiteWorkPage.Section]) = try await run { _, _ in
+    let (items, sections): ([SiteWork], [SiteWorkPage.Section]) = try await run { [decodedSections] _, _ in
       if revealBlocked {
         let grouped = decodedSections.map { SiteWorkPage.Section(id: $0.id, title: $0.title, items: $0.items) }
         return (source, grouped)

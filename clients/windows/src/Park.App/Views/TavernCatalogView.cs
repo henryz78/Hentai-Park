@@ -14,7 +14,7 @@ namespace Park.App.Views;
 
 internal static class TavernCatalogView
 {
-    public static FrameworkElement Create(MainWindow window)
+    public static FrameworkElement Create(MainWindow window, string? sessionId = null)
     {
         var db=AppHost.Instance.Library.Database;
         var layout=new Grid{RowSpacing=8,Padding=new Thickness(24)};
@@ -45,7 +45,38 @@ internal static class TavernCatalogView
         var bookActions=new Park.App.Controls.FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };bookActions.Children.Add(fresh);bookActions.Children.Add(edit);top.Children.Add(bookActions);
         actions.Children.Add(upload);actions.Children.Add(refresh);actions.Children.Add(pin);actions.Children.Add(view);actions.Children.Add(remove);top.Children.Add(actions);
         var status=new TextBlock{TextWrapping=TextWrapping.Wrap};top.Children.Add(status);layout.Children.Add(top);
-        var list=new ListView{DisplayMemberPath=nameof(TavernCatalogRow.Label),SelectionMode=ListViewSelectionMode.Single};
+        var list = new ListView { SelectionMode = ListViewSelectionMode.Single };
+        list.ContainerContentChanging += (_, args) =>
+        {
+            if (args.InRecycleQueue || args.Item is not TavernCatalogRow item) return;
+            var entry = item.Entry;
+            var type = L.Tr(entry.Kind switch
+            {
+                "character" => "角色卡",
+                "lorebook" => "世界书",
+                _ => entry.ParentId == null ? "会话" : "分支会话",
+            });
+            var parts = new List<string> { type };
+            if (entry.Kind == "session")
+            {
+                parts.Add(L.Tr("{count} 条消息", new Dictionary<string, object?> { ["count"] = entry.MessageCount }));
+                if (entry.HasDraft) parts.Add(L.Tr("草稿"));
+                parts.Add("#" + entry.Id[..Math.Min(8, entry.Id.Length)]);
+            }
+            if (entry.UpdatedMs is >= 0 and <= 253402300799999)
+                parts.Add(DateTimeOffset.FromUnixTimeMilliseconds(entry.UpdatedMs).ToLocalTime().ToString("g"));
+            var row = new StackPanel { Spacing = 3, Padding = new Thickness(0, 6, 0, 6) };
+            row.Children.Add(new TextBlock { Text = item.Label, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis });
+            row.Children.Add(new TextBlock { Text = string.Join(" · ", parts), Foreground = ParkTheme.Current.OnSurfaceVariant,
+                TextWrapping = TextWrapping.Wrap });
+            if (!string.IsNullOrWhiteSpace(entry.Preview))
+                row.Children.Add(new TextBlock { Text = entry.Preview, TextTrimming = TextTrimming.CharacterEllipsis });
+            args.ItemContainer.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            args.ItemContainer.ContentTemplate = null;
+            args.ItemContainer.Content = row;
+            args.Handled = true;
+        };
         Grid.SetRow(list,1);layout.Children.Add(list);
         CancellationTokenSource? lifetime=null;TavernEntry[] entries=[];bool busy=false;
         void Update(){
@@ -142,8 +173,32 @@ internal static class TavernCatalogView
             await db.ImportTavernFileAsync(input,ct);return null;
         },"导入失败，请检查文件格式");
         bookItem.Click+=async(_,_)=>await Import("lorebook");cardItem.Click+=async(_,_)=>await Import("character");sessionItem.Click+=async(_,_)=>await Import("session");
-        layout.Loaded+=async(_,_)=>{lifetime=new CancellationTokenSource();await Act(_=>Task.FromResult<string?>(null));};
-        layout.Unloaded+=(_,_)=>{lifetime?.Cancel();lifetime?.Dispose();lifetime=null;};
+        void OpenRequestedSession()
+        {
+            if (sessionId is not { } id || busy || !window.OwnsActivePage(layout)) return;
+            var found = entries.FirstOrDefault(x => x.Id == id && x.Kind == "session");
+            sessionId = null;
+            if (found == null) { status.Text = L.Tr("没有找到"); return; }
+            _ = Act(async ct =>
+            {
+                await TavernSessionView.ShowAsync(db, id, found.Title, window, layout.XamlRoot, ct);
+                return id;
+            });
+        }
+        layout.Loaded += async (_, _) =>
+        {
+            lifetime = new CancellationTokenSource();
+            window.ActiveTabChanged += OpenRequestedSession;
+            await Act(_ => Task.FromResult(sessionId));
+            OpenRequestedSession();
+        };
+        layout.Unloaded += (_, _) =>
+        {
+            window.ActiveTabChanged -= OpenRequestedSession;
+            lifetime?.Cancel();
+            lifetime?.Dispose();
+            lifetime = null;
+        };
         return layout;
     }
 }

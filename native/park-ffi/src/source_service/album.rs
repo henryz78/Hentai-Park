@@ -258,7 +258,7 @@ impl SourceService {
                             &source,
                             "subscription.mediaChunk",
                             &[resource.clone(), json!(offset)],
-                            Invocation::child(Duration::from_secs(45), token),
+                            Invocation::child(Duration::from_secs(45), token).foreground(),
                             Some(&entry.sha256),
                         )
                         .map_err(|_| park_media::Error::Unavailable)?;

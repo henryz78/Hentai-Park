@@ -24,8 +24,17 @@ pub fn unprotect_site_data(path: String, data: Vec<u8>) -> Result<Vec<u8>> {
     park_storage::privacy::decode(Path::new(&path), data).map_err(|_| StorageError::IoFailure)
 }
 
+/// A committed turn must never be reported as a failed progress write just
+/// because the subsequent, independently retryable file cleanup failed.
+#[derive(uniffi::Record)]
+pub struct ReaderPageResult {
+    pub progress: ChapterProgress,
+    pub cleanup_pending: bool,
+}
+
 #[derive(uniffi::Object, Default)]
 pub struct Request {
+    worker: bool,
     pub(crate) cancelled: CancellationToken,
     pub(crate) playback_page: std::sync::Mutex<Option<crate::source_service::PlaybackConfirmation>>,
 }
@@ -47,6 +56,26 @@ impl Request {
 }
 
 impl Request {
+    pub(crate) fn worker_child(&self) -> Arc<Self> {
+        Arc::new(Self {
+            worker: true,
+            cancelled: self.cancelled.child_token(),
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn invocation(&self, seconds: u64) -> park_runtime::Invocation {
+        let call = park_runtime::Invocation::child(
+            std::time::Duration::from_secs(seconds),
+            &self.cancelled,
+        );
+        if self.worker {
+            call
+        } else {
+            call.foreground()
+        }
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
         if self.cancelled.is_cancelled() {
             return Err(StorageError::Cancelled);
@@ -250,19 +279,24 @@ impl ProgressStore {
         turn: PageTurn,
         delete_after_read: bool,
         request: Arc<Request>,
-    ) -> Result<ChapterProgress> {
+    ) -> Result<ReaderPageResult> {
         let (progress, became_read) = self
             .ledger
             .turn_page_with_read_event(turn, &|| request.cancelled.is_cancelled())?;
-        if delete_after_read && became_read {
-            let key = &progress.key;
-            self.delete_finished_downloads(
-                key.source.clone(),
-                key.work_id.clone(),
-                vec![key.chapter_id.clone()],
-            )?;
-        }
-        Ok(progress)
+        let key = &progress.key;
+        let cleanup_pending = delete_after_read
+            && became_read
+            && self
+                .delete_finished_downloads(
+                    key.source.clone(),
+                    key.work_id.clone(),
+                    vec![key.chapter_id.clone()],
+                )
+                .is_err();
+        Ok(ReaderPageResult {
+            progress,
+            cleanup_pending,
+        })
     }
     pub fn save_bundle_position(
         &self,

@@ -51,12 +51,12 @@ public static partial class LibraryAndSettingsViews
         flyout.Opening += (_, _) =>
         {
             var fields = new StackPanel { Spacing = 10, MinWidth = 220 };
-            WorkDetailAndReadersViews.AddComicPreferences(fields, prefs.ReaderMode == ReaderPageMode.Vertical, flyout.Hide);
+            ComicReaderView.AddComicPreferences(fields, prefs.ReaderMode == ReaderPageMode.Vertical, flyout.Hide);
             flyout.Content = new ScrollViewer { Content = fields, MaxHeight = Math.Max(180, body.XamlRoot.Size.Height - 110) };
         };
         comic.Flyout = flyout;
         var novel = ParkKit.TonalButton(L.Tr("小说"));
-        novel.Click += async (_, _) => await WorkDetailAndReadersViews.ShowNovelTypographyAsync(novel, () => { });
+        novel.Click += async (_, _) => await NovelReaderView.ShowNovelTypographyAsync(novel, () => { });
         addSection("阅读", ParkKit.RowGroupCard(L.Tr("阅读"),
         [
             Choice("默认阅读模式", Enum.GetValues<ReaderPageMode>(), prefs.ReaderMode, m => prefs.ReaderMode = m,

@@ -43,8 +43,9 @@ pub(super) fn discover(shell: Rc<Shell>) {
             let charts = available("rankings");
             if !charts.is_empty() {
                 let s = shell.clone();
+                let all_sites = rows(&data).to_vec();
                 shortcuts.append(&button(&shell.tr("排行榜"), move || {
-                    rankings::open(s.clone(), &charts)
+                    rankings::open(s.clone(), &all_sites)
                 }));
             }
             let services = available("reverse");

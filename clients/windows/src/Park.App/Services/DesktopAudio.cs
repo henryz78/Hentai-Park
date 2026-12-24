@@ -9,7 +9,9 @@ namespace Park.App.Services;
 internal sealed class DesktopAudio : IDisposable
 {
     private static DesktopAudio? _owner;
-    private readonly MediaPlayerElement _element;
+    private MediaPlayerElement? _element;
+    internal Action? Replaced { get; set; }
+    internal bool Active => _owner == this && !_disposed;
     private readonly MainWindow _window;
     private readonly Microsoft.UI.Dispatching.DispatcherQueue _dispatcher;
     private bool _disposed;
@@ -37,8 +39,10 @@ internal sealed class DesktopAudio : IDisposable
     private void TakeOwnership()
     {
         if (_owner == this) return;
+        var previous = _owner;
         Pause();
         _owner = this;
+        previous?.Replaced?.Invoke();
         Player.CommandManager.IsEnabled = true;
         SetTransportMetadata(true);
     }
@@ -80,13 +84,20 @@ internal sealed class DesktopAudio : IDisposable
         current.Player.Pause();
     }
 
+    internal void DetachElement()
+    {
+        _element?.SetMediaPlayer(null);
+        _element = null;
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         if (_owner == this) Pause();
         Player.PlaybackSession.PlaybackStateChanged -= OnStateChanged;
-        _element.SetMediaPlayer(null);
+        DetachElement();
+        Replaced = null;
         Player.Source = null;
         Player.Dispose();
     }

@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.os.SystemClock
@@ -171,7 +172,6 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
     val downloadListVisible = tab == 2 && !detail && chapterId == null && settings == null &&
         !discover && !recordings && !exportFiles && !folderLibrary && !categories && !backups &&
         !subscriptions && !plugins && !siteOrder && !libraryUpdates && !authorPlaylists && !tavern && session == null
-    val monitorQueueFilter = downloadListVisible && (downloadsFilters.status == "0" || downloadsFilters.status == "1")
     val undoRevision = workUndoRevision()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val downloadRevision = DownloadChanges.revision
@@ -186,21 +186,23 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
             Result.success(withContext(Dispatchers.IO) { org.json.JSONObject(store.favoriteCardStats()) })
         } catch (error: StorageException) { Result.failure(error) }
     }
-    LaunchedEffect(store, retry, undoRevision, downloadRevision, monitorQueueFilter, lifecycle) {
+    LaunchedEffect(store, retry, undoRevision, lifecycle) {
         failure = false
         try {
-            // LibraryWork 含完整章节列表。深比较随查询放在后台，未变化时沿用已有快照。
-            suspend fun load(previous: List<LibraryWork>?) = withContext(Dispatchers.IO) {
-                val next = store.libraryWorks()
-                if (previous != null && next == previous) previous else next
-            }
-            var current = load(works)
-            works = current
-            if (monitorQueueFilter) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (current.any { it.downloadStatus == 0 || it.downloadStatus == 1 }) {
-                    kotlinx.coroutines.delay(1500)
-                    current = load(current)
-                    works = current
+            var revision = DownloadChanges.revision
+            val directory = withContext(Dispatchers.IO) { DownloadDirectory(store) }
+            works = directory.current()
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                works = directory.current()
+                combine(snapshotFlow { DownloadChanges.revision }, DownloadChanges.updates) { version, batch ->
+                    version to batch
+                }.collect { (version, batch) ->
+                    if (version != revision) {
+                        works = withContext(Dispatchers.IO) { directory.update(null) }
+                        revision = version
+                    } else if (batch != null && batch.revision == version) {
+                        works = withContext(Dispatchers.IO) { directory.update(batch) }
+                    }
                 }
             }
         } catch (error: StorageException) {

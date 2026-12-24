@@ -34,15 +34,6 @@ import uniffi.park_ffi.StorageException
 internal val dimensionLabels = mapOf("all" to "全部", "twoD" to "二次元", "threeD" to "三次元")
 internal val mediaLabels = mapOf("all" to "全部", "image" to "图片", "video" to "视频", "voice" to "音声", "other" to "其他")
 
-internal fun homeScopeSummary(prefs: ReaderPreferences): String =
-    prefs.tr(
-        "聚合搜索：{dimension}、{media}",
-        mapOf(
-            "dimension" to prefs.tr(if (prefs.homeDimension == "all") "全部内容" else dimensionLabels.getValue(prefs.homeDimension)),
-            "media" to prefs.tr(if (prefs.homeMedia == "all") "全部类型" else mediaLabels.getValue(prefs.homeMedia)),
-        ),
-    )
-
 internal fun activeScopeFilterText(prefs: ReaderPreferences): String = buildList {
     if (prefs.homeDimension != "all") add(prefs.tr(dimensionLabels.getValue(prefs.homeDimension)))
     if (prefs.homeMedia != "all") add(prefs.tr(mediaLabels.getValue(prefs.homeMedia)))

@@ -1,6 +1,8 @@
 mod catalog;
 mod crypto;
 mod engine;
+mod foreground;
+pub use foreground::{hidden_time, set_app_foreground};
 pub use catalog::{
     compatible_manifest, installed_manifest, release, Installed, PluginPreview, SourceCatalog,
 };

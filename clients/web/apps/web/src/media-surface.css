@@ -62,7 +62,7 @@
 .media-surface-audio .media-actions button { color: var(--browse-text); }
 .media-surface-audio .media-actions button:not(:disabled):hover { background: var(--control-hover); color: var(--browse-text); }
 .media-surface-audio .media-actions { display: grid; grid-template-columns: 1fr auto auto auto 1fr; justify-items: center; gap: 20px; margin-top: 24px; }
-.media-surface-audio .media-play { grid-column: 3; grid-row: 1; width: 64px; height: 64px; border-radius: 50%; background: var(--action); color: var(--on-action); }
+.media-surface-audio .media-actions .media-play { grid-column: 3; grid-row: 1; width: 64px; height: 64px; border-radius: 50%; background: var(--action); color: var(--on-action); }
 .media-surface-audio .media-rewind { grid-column: 2; grid-row: 1; }
 .media-surface-audio .media-forward { grid-column: 4; grid-row: 1; }
 .media-rewind,.media-forward { display: grid; place-items: center; position: relative; }
@@ -87,7 +87,7 @@
  }
  .media-surface[data-controls-visible='false'] .media-topline { visibility: hidden; }
  .media-surface .media-center {
-  position: absolute; inset: 50% auto auto 50%; transform: translate(-50%,-50%);
+  position: absolute; inset: 50% auto auto 50%; translate: -50% -50%;
   width: 52px; height: 52px; display: grid; place-items: center; padding: 0;
   border-radius: 50%; background: rgb(0 0 0 / 62%); color: white; border: 1px solid #fff6;
  }

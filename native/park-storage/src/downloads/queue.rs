@@ -128,6 +128,7 @@ impl DownloadSlot {
 }
 
 pub struct DownloadPlan {
+    created_at: i64,
     pub directory: PathBuf,
     pub media: String,
     pub chapters: Vec<(String, String)>,
@@ -136,29 +137,59 @@ pub struct DownloadPlan {
     pub quality: u32,
     pub bundle_nodes: Value,
 }
+impl DownloadPlan {
+    fn current(&self, task: &Value, created_at: i64) -> bool {
+        self.created_at == created_at
+            && queued(task)
+            && task["media"] == self.media
+            && (self.media != "video" || task["videoSelection"] == self.selection)
+            && (self.media != "bundle" || task["bundleNodes"] == self.bundle_nodes)
+    }
+
+    fn pending(&self, task: &Value, created_at: i64, chapter: &str) -> bool {
+        self.current(task, created_at)
+            && task["chapters"]
+                .as_array()
+                .is_some_and(|cs| cs.iter().any(|c| c["id"] == chapter))
+            && !task["completed"]
+                .as_array()
+                .is_some_and(|cs| cs.iter().any(|c| c == chapter))
+    }
+}
+
 fn queued(data: &Value) -> bool {
     matches!(data["status"].as_i64(), Some(0 | 1))
         && data.get("deletingChapters").is_none_or(Value::is_null)
 }
 /// 只监视正在传输的视频。暂停、移除或更换逻辑线路时放弃旧请求。
-pub fn video_pending(db: &Connection, source: &str, work: &str, selection: &Value) -> Result<bool> {
-    let (_, row) = task(db, &format!("{source}:{work}"), source, work)?;
-    Ok(queued(&row) && row["media"] == "video" && row["videoSelection"] == *selection)
+pub fn video_pending(
+    db: &Connection,
+    source: &str,
+    work: &str,
+    plan: &DownloadPlan,
+    chapter: &str,
+) -> Result<bool> {
+    let (_, row, created_at) = task_version(db, &format!("{source}:{work}"), source, work)?;
+    Ok(plan.media == "video" && plan.pending(&row, created_at, chapter))
 }
 
 pub fn plan(db: &Connection, source: &str, work: &str) -> Result<DownloadPlan> {
     let uid = format!("{source}:{work}");
-    let (dir, task) = task(db, &uid, source, work)?;
+    let (dir, task, created_at) = task_version(db, &uid, source, work)?;
     if !queued(&task) {
         return Err(Error::Unavailable);
     }
     let directory = owned_directory(db, source, work, &dir)?;
-    let completed = task["completed"].as_array();
+    let completed = completed_ids(&task);
     let chapters = task["chapters"]
         .as_array()
         .ok_or(Error::Invalid)?
         .iter()
-        .filter(|chapter| !completed.is_some_and(|list| list.contains(&chapter["id"])))
+        .filter(|chapter| {
+            !chapter["id"]
+                .as_str()
+                .is_some_and(|id| completed.contains(id))
+        })
         .map(|c| {
             Ok((
                 c["id"].as_str().ok_or(Error::Invalid)?.to_owned(),
@@ -167,6 +198,7 @@ pub fn plan(db: &Connection, source: &str, work: &str) -> Result<DownloadPlan> {
         })
         .collect::<Result<_>>()?;
     Ok(DownloadPlan {
+        created_at,
         directory,
         media: task["media"].as_str().ok_or(Error::Invalid)?.into(),
         chapters,
@@ -185,15 +217,13 @@ pub fn with_chapter<T>(
     source: &str,
     work: &str,
     chapter: &str,
-    expected: &Path,
-    selection: Option<&Value>,
+    plan: &DownloadPlan,
     operation: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let plan = plan(&tx, source, work)?;
-    if plan.directory != expected
-        || selection.is_some_and(|s| *s != plan.selection)
-        || !plan.chapters.iter().any(|(id, _)| id == chapter)
+    let (dir, task, created_at) = task_version(&tx, &format!("{source}:{work}"), source, work)?;
+    if !plan.pending(&task, created_at, chapter)
+        || owned_directory(&tx, source, work, &dir)? != plan.directory
     {
         return Err(Error::Unavailable);
     }
@@ -207,7 +237,7 @@ pub fn with_chapter<T>(
             .is_some_and(|v| !v.is_empty())
             && chapter == single
         {
-            plan.directory
+            plan.directory.clone()
         } else {
             plan.directory.join(format!("episode_{}", hash(chapter)))
         }
@@ -244,6 +274,7 @@ fn write_queue_status(
 ) -> Result<()> {
     t["status"] = Value::from(if resume { 0 } else { 2 });
     t["error"] = Value::Null;
+    reconcile(t)?;
     tx.execute(
         "UPDATE download_tasks SET json=? WHERE uid=?",
         params![t.to_string(), uid],
@@ -283,13 +314,13 @@ pub fn record_failure(
     db: &mut Connection,
     source: &str,
     work: &str,
-    selection: Option<&Value>,
+    plan: Option<&DownloadPlan>,
     error: &str,
 ) -> Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let uid = format!("{source}:{work}");
-    let (_, mut t) = task(&tx, &uid, source, work)?;
-    let current = queued(&t) && selection.is_none_or(|choice| t["videoSelection"] == *choice);
+    let (_, mut t, created_at) = task_version(&tx, &uid, source, work)?;
+    let current = plan.map_or_else(|| queued(&t), |plan| plan.current(&t, created_at));
     if current {
         t["status"] = Value::from(4);
         t["error"] = Value::from(error);
@@ -308,23 +339,15 @@ pub fn record_progress(
     source: &str,
     work: &str,
     chapter: &str,
-    selection: Option<&Value>,
+    plan: &DownloadPlan,
     done: u64,
     total: u64,
     bytes: u64,
 ) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let uid = format!("{source}:{work}");
-    let (_, mut row) = task(&tx, &uid, source, work)?;
-    if !queued(&row)
-        || selection.is_some_and(|choice| row["videoSelection"] != *choice)
-        || !row["chapters"]
-            .as_array()
-            .is_some_and(|cs| cs.iter().any(|c| c["id"] == chapter))
-        || row["completed"]
-            .as_array()
-            .is_some_and(|cs| cs.iter().any(|c| c == chapter))
-    {
+    let (_, mut row, created_at) = task_version(&tx, &uid, source, work)?;
+    if !plan.pending(&row, created_at, chapter) {
         return Err(Error::Unavailable);
     }
     row["transfer"] = serde_json::json!({
@@ -345,17 +368,12 @@ pub fn finish_chapter(
     chapter: &str,
     bytes: u64,
     video_file: Option<&str>,
-    selection: Option<&Value>,
+    plan: &DownloadPlan,
 ) -> Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let uid = format!("{source}:{work}");
-    let (_, mut t) = task(&tx, &uid, source, work)?;
-    if !queued(&t)
-        || selection.is_some_and(|choice| t["videoSelection"] != *choice)
-        || !t["chapters"]
-            .as_array()
-            .is_some_and(|cs| cs.iter().any(|c| c["id"] == chapter))
-    {
+    let (_, mut t, created_at) = task_version(&tx, &uid, source, work)?;
+    if !plan.pending(&t, created_at, chapter) {
         return Err(Error::Unavailable);
     }
     if t["completed"].is_null() {
@@ -375,20 +393,14 @@ pub fn finish_chapter(
     if !completed.iter().any(|c| c == chapter) {
         completed.push(serde_json::json!(chapter));
         t["bytes"] = Value::from(t["bytes"].as_u64().unwrap_or(0).saturating_add(bytes));
-    }
-    let count = t["completed"].as_array().ok_or(Error::Invalid)?.len();
-    let all = t["chapters"].as_array().ok_or(Error::Invalid)?;
-    let total = all.len();
-    let finished = all
-        .iter()
-        .all(|c| t["completed"].as_array().unwrap().contains(&c["id"]));
-    if finished {
-        t["status"] = Value::from(3);
+        if !t["chapterBytes"].is_object() {
+            t["chapterBytes"] = serde_json::json!({});
+        }
+        t["chapterBytes"][chapter] = Value::from(bytes);
     }
     t.as_object_mut().ok_or(Error::Invalid)?.remove("transfer");
-    t["total"] = Value::from(total);
-    t["done"] = Value::from(count);
     t["error"] = Value::Null;
+    let finished = reconcile(&mut t)?;
     tx.execute(
         "UPDATE download_tasks SET json=? WHERE uid=?",
         params![t.to_string(), uid],

@@ -79,6 +79,7 @@ public enum DataSavingMode: String, Sendable {
     case off, standard, searchOnly = "super"
 
     public var showsHomeFeeds: Bool { self == .off }
+    public var loadsLibraryCovers: Bool { self == .off }
     public var searchOnlySources: Bool { self == .searchOnly }
 }
 
@@ -102,6 +103,7 @@ public struct LibraryPrivacy: Decodable, Sendable {
     public let homeMedia: String?
     public let homeExpandedDomains, homeHiddenSources: [String]?
     public let dataSavingMode: String?
+    public let onlineSearchSuggestions: Bool?
     public var savingMode: DataSavingMode { DataSavingMode(rawValue: dataSavingMode ?? "") ?? .off }
     public let domainOrder: [String]?
     public let autoSourceUpdates: Bool?
@@ -569,7 +571,7 @@ public actor ProgressSession {
     }
 
     public func setPreference(_ name: String, json: String) async throws {
-        guard ["language", "themeMode", "seedColor", "autoTranslateContent", "homeCategories", "domainOrder", "appLockAfter", "subscriptionUpdateHours", "onboarded", "dataSavingMode"].contains(name) else {
+        guard ["language", "themeMode", "seedColor", "autoTranslateContent", "homeCategories", "domainOrder", "appLockAfter", "subscriptionUpdateHours", "onboarded", "dataSavingMode", "onlineSearchSuggestions"].contains(name) else {
             throw CocoaError(.coderInvalidValue)
         }
         try await run { store, _ in try store.savePreference(name: name, json: json) }
@@ -601,6 +603,12 @@ public actor ProgressSession {
         try await run { store, _ in try store.libraryWorks() }
     }
 
+    public func librarySelection(_ keys: Set<LibraryWorkID>) async throws -> [LibraryWork] {
+        try await run { store, _ in
+            try store.librarySelection(keys: keys.map { DownloadTarget(source: $0.source, work: $0.work) })
+        }
+    }
+
     public func removeHistory(_ works: [LibraryWork]) async throws {
         let entries = works.compactMap { work -> HistoryPosition? in
             guard let time = work.historyMs else { return nil }
@@ -608,7 +616,8 @@ public actor ProgressSession {
                                    position: nil, timeMs: time)
         }
         try await run { store, _ in try store.removeHistoryPositions(entries: entries) }
-        await MainActor.run { NotificationCenter.default.post(name: .parkHistoryChanged, object: nil) }
+        let affected = Set(works.map(\.libraryID))
+        await MainActor.run { NotificationCenter.default.post(name: .parkHistoryChanged, object: affected) }
     }
 
     public func historyPositionsByWork() async throws -> [LibraryWorkID: HistoryPosition] {
@@ -725,9 +734,15 @@ public actor ProgressSession {
         try await run { store, _ in try store.saveShelfPreferences(json: encoded) }
     }
 
-    public func favoriteStats() async throws -> [String: FavoriteCardInfo] {
+    public func favoriteStats(_ selection: Set<LibraryWorkID>? = nil) async throws -> [String: FavoriteCardInfo] {
         try await run { store, _ in
-            try JSONDecoder().decode([String: FavoriteCardInfo].self, from: Data(try store.favoriteCardStats().utf8))
+            let json: String
+            if let selection {
+                json = try store.favoriteCardSelection(keys: selection.map { FavoriteIdentity(source: $0.source, work: $0.work) })
+            } else {
+                json = try store.favoriteCardStats()
+            }
+            return try JSONDecoder().decode([String: FavoriteCardInfo].self, from: Data(json.utf8))
         }
     }
 
@@ -825,12 +840,24 @@ public actor ProgressSession {
         }
     }
     /// Call only after the selected comic page or novel anchor was actually displayed.
-    public func turnReaderPage(_ turn:PageTurn) async throws -> ChapterProgress {
+    public func turnReaderPage(_ turn:PageTurn) async throws -> ReaderPageResult {
         guard let store else{throw CancellationError()}
         let access=try await authorPlaylistPermission(), request=Request()
         return try await withTaskCancellationHandler {
             try await AuthorPlaylistFiles.shared.commitReaderTurn(turn,store:store,root:directory,permission:access,request:request)
         } onCancel:{request.cancel()}
+    }
+
+    /// A departing reader may finish an accepted position even after its window
+    /// closes. Retain only the store and the original privacy generation.
+    public func novelPageWriter() async throws -> @Sendable (PageTurn, Bool) async throws -> ReaderPageResult {
+        guard let store else { throw CancellationError() }
+        let root = directory
+        let permission = try await authorPlaylistPermission()
+        return { turn, markRead in
+            try await AuthorPlaylistFiles.shared.commitReaderTurn(
+                turn, store: store, root: root, permission: permission, request: Request(), markRead: markRead)
+        }
     }
 
     public func turnPage(_ turn: PageTurn) async throws -> ChapterProgress {

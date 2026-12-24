@@ -34,22 +34,17 @@ internal fun rememberGameQueue(store:ProgressStore,refresh:Int,observeTransfers:
     val started = stage.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
     return produceState(null as Result<List<JSONObject>>?,store,refresh,DownloadChanges.revision,observeTransfers,started) {
         if (!started) return@produceState
-        var previous: String? = null
-        do {
-            // JSONObject 按引用比较。相同进度无需重新解析整份队列或触发书库重组。
-            val rows = try {
-                withContext(Dispatchers.IO) {
-                    val raw = store.gameDownloads()
-                    if (raw == previous) null else JSONArray(raw).objects().also { previous = raw }
+        try {
+            val rows = withContext(Dispatchers.IO) { JSONArray(store.gameDownloads()).objects() }
+            value = Result.success(rows)
+            if (observeTransfers && rows.any { it.isActiveDownload() }) {
+                DownloadChanges.updates.collect { batch ->
+                    if (batch != null && batch.revision == DownloadChanges.revision)
+                        batch.games?.let { value = Result.success(it) }
                 }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { value = Result.failure(e); break }
-            if (rows != null) {
-                value = Result.success(rows)
-                if (!observeTransfers || rows.none { it.isActiveDownload() }) break
             }
-            delay(600)
-        } while (true)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { value = Result.failure(e) }
     }
 }
 

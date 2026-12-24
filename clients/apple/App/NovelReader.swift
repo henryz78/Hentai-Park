@@ -247,7 +247,11 @@ private enum NovelNotePanel: String, Identifiable {
   @State private var searchingChapter = false
   @State private var controls = true
   @State private var autoScroll = false
-  @State private var pendingScroll:Int32?
+  @State private var positions = NovelPositionQueue()
+  @State private var commitPosition: (@Sendable (PageTurn, Bool) async throws -> ReaderPageResult)?
+  @State private var writing = false
+  @State private var returning = false
+  private var busy: Bool { pending != nil || writing || returning }
   @State private var orientationDenied=false
   #if os(iOS)
   @State private var canSetBrightness=false
@@ -258,6 +262,7 @@ private enum NovelNotePanel: String, Identifiable {
   @State private var query = ""
   @State private var notePanel: NovelNotePanel?
   @State private var error: NovelFailure?
+  @State private var cleanupPending = false
   @State private var retry = 0
   @State private var pending: Task<Void, Never>?
   @StateObject private var speech = NovelSpeech()
@@ -284,7 +289,7 @@ private enum NovelNotePanel: String, Identifiable {
 
   private func goToChapter(_ id: String) {
     showingDirectory = false
-    guard id != key.chapterId, pending == nil else { return }
+    guard id != key.chapterId, !busy else { return }
     changeChapter?(ChapterKey(source: key.source, workId: key.workId, chapterId: id))
   }
 
@@ -332,21 +337,27 @@ private enum NovelNotePanel: String, Identifiable {
   }
   @ViewBuilder private var readerActivity: some View {
     readerLayout
+      .alert(tr("进度已保存，清理失败，请在下载中重试"), isPresented: $cleanupPending) {
+        Button(tr("确定"), role: .cancel) {}
+      }
     .task(id: retry) { await load() }
-    .onChange(of:pending != nil){busy in
-      guard !busy,let value=pendingScroll else{return}
-      pendingScroll=nil
-      if !obscured,let view,(style?.novelMode ?? "scroll")=="scroll" {jump(view.source(offset:value),display:value)}
+    .onChange(of: incognito) { enabled in
+      if enabled { positions.discardQueued(); commitPosition = nil }
     }
     .onDisappear {
       display.set(false)
       autoScroll=false
-      pendingScroll=nil
+      positions.visible = false
       pending?.cancel()
       if navigationAnchor?.key == key { navigationAnchor = nil }
       speech.stop()
     }
-    .onAppear { display.set(holdingDisplay) }
+    .onAppear {
+      positions.visible = true
+      positions.active = phase == .active && !obscured
+      display.set(holdingDisplay)
+    }
+    .onChange(of: phase == .active && !obscured) { positions.active = $0 }
     .onChange(of:holdingDisplay){display.set($0)}
     .onChange(of: phase) { if $0 != .active { autoScroll=false;speech.stop() } }
     .onChange(of: notePanel != nil || showingDirectory || searchingChapter || seeking || (style?.novelMode ?? "scroll") != "scroll"){blocked in if blocked {autoScroll=false}}
@@ -374,7 +385,7 @@ private enum NovelNotePanel: String, Identifiable {
   @ViewBuilder private var readerHeader: some View {
     if controls || view == nil {
     HStack {
-      if showBack { Button(tr("返回"), action: back) }
+      if showBack { Button(tr("返回"), action: leave).disabled(returning) }
       Text(document.flatMap { $0.title.isEmpty ? nil : $0.title } ?? title).font(.subheadline.weight(.semibold)).lineLimit(2)
       Spacer()
       if let document, view != nil {
@@ -384,7 +395,7 @@ private enum NovelNotePanel: String, Identifiable {
               NovelStyleFields(style: style, tr: tr, updateStyle: updateStyle)
               notesMenu(document)
               speechMenu
-            }.disabled(pending != nil)
+            }.disabled(busy)
       }
     }
     } else {
@@ -448,7 +459,7 @@ private enum NovelNotePanel: String, Identifiable {
     if let error {
       HStack {
         Text(tr(error.message))
-        Button(tr("重试")) { repeatAction(error) }.disabled(pending != nil)
+        Button(tr("重试")) { repeatAction(error) }.disabled(busy)
       }
     }
   }
@@ -468,8 +479,7 @@ private enum NovelNotePanel: String, Identifiable {
       NovelScrollingText(text:text,anchor:cursor,style:appearance,paper:readingPalette.0,ink:readingPalette.1,
         moved:{display in
           guard !obscured else{return}
-          if pending != nil {pendingScroll=display}
-          else {jump(view.source(offset:display),display:display)}
+          jump(view.source(offset: display), display: display, scrolling: true)
         },toggle:{controls.toggle()},tapPages:style?.novelTapToPage ?? true,animate:!reduceMotion && (style?.novelAnimate ?? true),
           autoSpeed:autoScroll && !obscured && phase == .active ? style?.novelAutoScroll ?? 30 : nil,stopAuto:{autoScroll=false})
         .overlay(Color.black.opacity(min(0.7,max(0,style?.novelDim ?? 0))).allowsHitTesting(false))
@@ -482,7 +492,7 @@ private enum NovelNotePanel: String, Identifiable {
       ? NovelPage(text: text, cursor: Int(cursor), box: viewport, fontSize: font, style: style, backwards: true).next
       : Int(cursor)
     let page = NovelPage(text: text, cursor: start, box: viewport, fontSize: font, style: style)
-    let canAdvance = viewport.width > 0 && viewport.height > 0 && pending == nil
+    let canAdvance = viewport.width > 0 && viewport.height > 0 && !busy
       && page.next > Int(cursor) && page.next < text.length
     VStack(spacing:0) {
       pageArtwork(view,font:font,start:start,page:page,canAdvance:canAdvance)
@@ -516,7 +526,7 @@ private enum NovelNotePanel: String, Identifiable {
 
   private func turnPage(_ forward: Bool, view: NovelPresentation, font: CGFloat,
                         start: Int, page: NovelPage, canAdvance: Bool) {
-    guard phase == .active, !obscured, pending == nil, viewport != .zero,
+    guard phase == .active, !obscured, !busy, viewport != .zero,
           !showingDirectory, !searchingChapter, !seeking, notePanel == nil else { return }
     if forward ? canAdvance : start > 0 {
       let position = forward ? page.next : NovelPage(
@@ -579,13 +589,13 @@ private enum NovelNotePanel: String, Identifiable {
         turnPage(false, view: view, font: font, start: start, page: page, canAdvance: canAdvance)
       } label: { Label(tr("上一页"), systemImage: "chevron.backward") }
         .keyboardShortcut(.pageUp, modifiers: [])
-        .disabled((start <= 0 && !canCrossChapter(-1)) || pending != nil || viewport == .zero)
+        .disabled((start <= 0 && !canCrossChapter(-1)) || busy || viewport == .zero)
       Spacer()
       Button {
         turnPage(true, view: view, font: font, start: start, page: page, canAdvance: canAdvance)
       } label: { Label(tr("下一页"), systemImage: "chevron.forward") }
         .keyboardShortcut(.pageDown, modifiers: [])
-        .disabled((!canAdvance && !canCrossChapter(1)) || pending != nil || viewport == .zero)
+        .disabled((!canAdvance && !canCrossChapter(1)) || busy || viewport == .zero)
     }
     .buttonStyle(ParkGlassPillButtonStyle())
     .opacity(controls ? 1 : 0).allowsHitTesting(controls).accessibilityHidden(!controls)
@@ -610,7 +620,7 @@ private enum NovelNotePanel: String, Identifiable {
           guard let document else{return}
           seeking=false
           jump(NovelRatioAnchor.offset(percent:percent,original:document.text as NSString))
-        }.disabled(document==nil || pending != nil)
+        }.disabled(document==nil || busy)
       }
     }.padding()
   }
@@ -711,6 +721,9 @@ private enum NovelNotePanel: String, Identifiable {
       } else {
         body = try await session.offlineNovel(key, locale: locale, engine: engine)
       }
+      await NovelPositionQueue.wait(for: key)
+      try Task.checkCancellation()
+      if !incognito { commitPosition = try await session.novelPageWriter() }
       let saved = try await session.read(key)
       try Task.checkCancellation()
       fontSize = min(42, max(12, settings.novelFontSize ?? 22))
@@ -764,7 +777,7 @@ private enum NovelNotePanel: String, Identifiable {
   }
 
   private func updateStyle(_ change: NovelStyleChange) {
-    guard pending == nil else { return }
+    guard !busy else { return }
     pending = Task {
       defer { pending = nil }
       do {
@@ -774,42 +787,105 @@ private enum NovelNotePanel: String, Identifiable {
     }
   }
 
-  private func jump(_ position: Int32, display: Int32? = nil, followingSpeech: Bool = false) {
-    guard pending == nil, let view, let document else { return }
-    let original = document.text as NSString
-    var anchor = min(original.length, max(0, Int(position)))
-    if anchor < original.length && (0xdc00...0xdfff).contains(original.character(at: anchor)) {
-      anchor -= 1
+  private func leave() {
+    guard !returning else { return }
+    guard writing else { back(); return }
+    returning = true
+    Task {
+      await positions.drain()
+      returning = false
+      if case .page? = error { return }
+      back()
     }
-    let next = display ?? view.displayed(offset: Int32(anchor))
-    if !followingSpeech {speech.stop()}
-    if Int32(anchor) == sourcePosition {
+  }
+
+  private func jump(_ position: Int32, display: Int32? = nil, followingSpeech: Bool = false, scrolling: Bool = false) {
+    guard !returning, (scrolling || !busy), let view, let document else { return }
+    let original = document.text as NSString
+    var offset = min(original.length, max(0, Int(position)))
+    if offset < original.length && (0xdc00...0xdfff).contains(original.character(at: offset)) {
+      offset -= 1
+    }
+    let anchor = Int32(offset)
+    let next = display ?? view.displayed(offset: anchor)
+    if !followingSpeech { speech.stop() }
+    if incognito || (!writing && anchor == sourcePosition) {
+      sourcePosition = anchor
       cursor = next
       error = nil
       return
     }
-    pending = Task {
-      defer { pending = nil }
+
+    // Freeze the source offset now. The presentation can be replaced while
+    // another turn is being persisted (translation, reflow, or dismissal).
+    let count = Int64(original.length) + 1
+    let foreground = phase == .active && !obscured
+    let writer = commitPosition
+    writing = true
+    positions.submit(key: key, write: { visible in
       do {
-        if !incognito {
-          let stamp = max(updated + 1, Int64(Date().timeIntervalSince1970 * 1000))
-          let turn = PageTurn(
-            key: key, historyChapterId: key.chapterId, chapterTitle: title,
-            pageIndex: Int64(anchor),
-            pageCount: Int64(original.length) + 1, updatedMs: stamp)
-          try Task.checkCancellation()
-          if phase == .active && !obscured {
-            updated = try await session.turnReaderPage(turn).pageUpdatedMs ?? stamp
-          } else {
-            updated = try await session.turnPage(turn).pageUpdatedMs ?? stamp
-          }
+        let commit: @Sendable (PageTurn, Bool) async throws -> ReaderPageResult
+        if let writer { commit = writer }
+        else {
+          commit = try await session.novelPageWriter()
+          commitPosition = commit
         }
-        try Task.checkCancellation()
-        sourcePosition = Int32(anchor)
-        cursor = next
-        error = nil
-      } catch { if !Task.isCancelled { self.error = .page(position, display) } }
+        let stamp = max(updated + 1, Int64(Date().timeIntervalSince1970 * 1000))
+        let turn = PageTurn(key: key, historyChapterId: key.chapterId, chapterTitle: title,
+                            pageIndex: Int64(anchor), pageCount: count, updatedMs: stamp)
+        let result = try await commit(turn, foreground && visible && phase == .active && !obscured)
+        updated = result.progress.pageUpdatedMs ?? stamp
+        if result.cleanupPending { cleanupPending = true }
+        if !positions.hasNext {
+          sourcePosition = anchor
+          cursor = next
+          error = nil
+        }
+      } catch {
+        if !positions.hasNext { self.error = .page(position, display) }
+      }
+    }, finished: {
+      writing = false
+      if !positions.visible {
+        let id = LibraryWorkID(source: key.source, work: key.workId)
+        NotificationCenter.default.post(name: .parkHistoryChanged, object: Set([id]))
+      }
+    })
+  }
+}
+
+/// One write and at most one newer position. Scrolling back to the initial
+/// offset also replaces the queued value. A new reader waits for the old tail.
+@MainActor private final class NovelPositionQueue {
+  private static var tails = [ChapterKey: (UUID, Task<Void, Never>)]()
+  private var running: Task<Void, Never>?
+  private var latest: (@MainActor (Bool) async -> Void)?
+  var visible = true
+  var active = false
+  var hasNext: Bool { latest != nil }
+
+  static func wait(for key: ChapterKey) async { await tails[key]?.1.value }
+  func drain() async { await running?.value }
+  func discardQueued() { latest = nil }
+
+  func submit(key: ChapterKey, write: @escaping @MainActor (Bool) async -> Void,
+              finished: @escaping @MainActor () -> Void) {
+    latest = write
+    guard running == nil else { return }
+    let previous = Self.tails[key]?.1
+    let id = UUID()
+    let task = Task {
+      await previous?.value
+      while let commit = latest {
+        latest = nil
+        await commit(visible && active)
+      }
+      running = nil
+      if Self.tails[key]?.0 == id { Self.tails.removeValue(forKey: key) }
+      finished()
     }
+    running = task
+    Self.tails[key] = (id, task)
   }
 }
 

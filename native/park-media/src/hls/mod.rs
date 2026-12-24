@@ -1,4 +1,5 @@
 mod access_units;
+mod cache;
 mod fetch;
 mod payload;
 pub use fetch::HlsClient;

@@ -156,6 +156,7 @@ fn imports(
                     }
                 })
                 .await;
+                if matches!(result,Ok(Ok(_))) {crate::media::downloads_changed();}
                 msg.disconnect(handler);
                 if scope.current(&token) {
                     msg.set_text(&s.tr(match result {

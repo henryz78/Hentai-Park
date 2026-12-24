@@ -9,7 +9,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -67,18 +66,17 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
             }
         })
     }
-    val info: @Composable (Dp?) -> Unit = { height ->
+    val info: @Composable () -> Unit = {
         val heading = if (phone) MaterialTheme.typography.titleLarge.copy(lineHeight=1.3.em) else MaterialTheme.typography.headlineSmall
         val fullTitle = Modifier.pointerInput(title) { detectTapGestures(onLongPress = { showTitle = true }) }
             .semantics { onLongClick { showTitle = true; true } }
-        Column(Modifier.heightIn(max = height ?: Dp.Infinity), verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
-            // Measure the source and facts first, then let the title use the remaining cover height.
-            Box(if (height != null) fullTitle.weight(1f, fill = false) else fullTitle) {
+        Column(verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+            Box(fullTitle) {
                 RemoteText(title, translating, prefs, heading.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold),
-                    maxLines = if (height != null) 8 else 3, silentFailure = true)
+                    silentFailure = true)
             }
             if (subtitle != null) Box(fullTitle) {
-                RemoteText(subtitle, translating, prefs, MaterialTheme.typography.bodyMedium, maxLines = 1, silentFailure = true)
+                RemoteText(subtitle, translating, prefs, MaterialTheme.typography.bodyMedium, silentFailure = true)
             }
             val name=site.optString("name")
             if(name.isNotBlank()) TextButton(onClick = openSite, contentPadding = PaddingValues(0.dp),
@@ -104,8 +102,6 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available=maxWidth
         val scaledWidth=available/LocalDensity.current.fontScale
-        // Keep a readable title line even if a short cover leaves little space for metadata.
-        val minInfoHeight = (if (editions.isEmpty()) 140.dp else 166.dp) * LocalDensity.current.fontScale
         val wide=scaledWidth>=700.dp
         val stacked=(!wide && aspect>1) || scaledWidth<300.dp
         val hasCover=kind!="novel"
@@ -115,7 +111,7 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
                     else (available * .22f).coerceIn(160.dp, 216.dp)
                 cover(Modifier.width(coverWidth))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ParkGap.l)) {
-                    info((coverWidth / aspect - 64.dp).coerceAtLeast(minInfoHeight))
+                    info()
                     actions()
                 }
             }
@@ -124,13 +120,40 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
                 val coverWidth = available * .32f
                 cover(Modifier.width(coverWidth))
                 Column(Modifier.weight(1f)) {
-                    info((coverWidth / aspect).coerceAtLeast(minInfoHeight))
+                    info()
                 }
             } else {
-                if(hasCover)cover(Modifier.width(available * if(aspect>1)1f else .65f).align(Alignment.CenterHorizontally))
-                info(null)
+                if (hasCover) {
+                    val portrait = minOf(available * .65f, (scaledWidth * .8f).coerceAtLeast(120.dp))
+                    cover(Modifier.width(if (aspect > 1) available else portrait).align(Alignment.CenterHorizontally))
+                }
+                info()
             }
             Column(verticalArrangement=Arrangement.spacedBy(if(phone) 12.dp else 8.dp)) { actions() }
+        }
+    }
+}
+
+@Composable
+internal fun DetailActions(
+    primary: (@Composable (Modifier) -> Unit)?,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    BoxWithConstraints(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
+        // Keep the primary label readable alongside up to three 48 dp icon buttons.
+        val stack = primary != null && maxWidth < 168.dp + 150.dp * LocalDensity.current.fontScale
+        if (stack) {
+            Column(verticalArrangement = Arrangement.spacedBy(ParkGap.xs)) {
+                primary?.invoke(Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
+                    verticalAlignment = Alignment.CenterVertically, content = actions)
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
+                verticalAlignment = Alignment.CenterVertically) {
+                primary?.invoke(Modifier.weight(1f))
+                actions()
+            }
         }
     }
 }

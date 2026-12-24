@@ -278,7 +278,7 @@ struct ChapterJob<'a> {
     source: &'a str,
     work: &'a str,
     chapter: &'a str,
-    root: &'a Path,
+    plan: &'a queue::DownloadPlan,
     selection: Option<&'a Value>,
     request: &'a Request,
 }
@@ -294,9 +294,13 @@ impl ChapterJob<'_> {
             self.source,
             self.work,
             self.chapter,
-            self.root,
-            self.selection,
-            op,
+            self.plan,
+            |dir| {
+                if self.request.cancelled.is_cancelled() {
+                    return Err(queue::Error::Unavailable);
+                }
+                op(dir)
+            },
         )
         .map_err(|_| SourceFailure::Storage)
     }
@@ -308,7 +312,7 @@ impl ChapterJob<'_> {
             self.source,
             self.work,
             self.chapter,
-            self.selection,
+            self.plan,
             done,
             total,
             bytes,
@@ -333,10 +337,7 @@ impl ChapterJob<'_> {
         Ok(bytes.len() as u64)
     }
     fn video(&self, plan: &queue::DownloadPlan) -> Result<(u64, String)> {
-        let req = Arc::new(Request {
-            cancelled: self.request.cancelled.child_token(),
-            ..Request::default()
-        });
+        let req = self.request.worker_child();
         let lines = self.service.video_lines(
             self.source.to_owned(),
             self.work.to_owned(),
@@ -356,7 +357,7 @@ impl ChapterJob<'_> {
         );
         let (path, size) = self.media(line, &name, false)?;
         let relative = path
-            .strip_prefix(self.root)
+            .strip_prefix(&self.plan.directory)
             .ok()
             .and_then(Path::to_str)
             .ok_or(SourceFailure::Storage)?;
@@ -396,7 +397,7 @@ impl ChapterJob<'_> {
                     .map(|_| &report as park_media::download::MediaProgress<'_>),
             );
             tokio::pin!(save);
-            if let Some(selection) = self.selection {
+            if self.selection.is_some() {
                 // 另一个进程也能重新选线。等待网络数据期间检测任务，取消后等传输退出再交还作品锁。
                 loop {
                     if let Ok(result) =
@@ -406,7 +407,7 @@ impl ChapterJob<'_> {
                     }
                     let current = {
                         let db = self.store.lock().map_err(storage)?;
-                        queue::video_pending(&db, self.source, self.work, selection)
+                        queue::video_pending(&db, self.source, self.work, self.plan, self.chapter)
                     };
                     if !matches!(current, Ok(true)) {
                         token.cancel();
@@ -615,14 +616,41 @@ impl ChapterJob<'_> {
         }
         let ticket = chapter.ticket(index, 0, false, Priority::Background);
         let image = ticket.wait(|| cancel.is_cancelled())?;
-        let size = self.write(|dir| {
-            let mut input = io(fs::File::open(image.file.path()))?;
-            let size = io(input.metadata())?.len();
-            atomic(dir, &name, |file| {
-                std::io::copy(&mut input, file)?;
-                Ok(())
-            })?;
-            Ok(size)
+        // The chapter directory was checked before starting the page workers.
+        // Hold no ledger lock while copying or flushing a potentially large file.
+        if dir.canonicalize().ok().as_deref() != Some(dir) {
+            return Err(SourceFailure::Storage);
+        }
+        let mut input = fs::File::open(image.file.path()).map_err(|_| SourceFailure::Storage)?;
+        let size = input.metadata().map_err(|_| SourceFailure::Storage)?.len();
+        let mut staged =
+            tempfile::NamedTempFile::new_in(dir).map_err(|_| SourceFailure::Storage)?;
+        let copied = std::io::copy(&mut input, &mut staged).map_err(|_| SourceFailure::Storage)?;
+        if copied != size {
+            return Err(SourceFailure::Storage);
+        }
+        if cancel.is_cancelled() {
+            return Err(SourceFailure::Cancelled);
+        }
+        staged
+            .as_file()
+            .sync_all()
+            .map_err(|_| SourceFailure::Storage)?;
+        self.write(|verified| {
+            if dir != verified || cancel.is_cancelled() {
+                return Err(queue::Error::Unavailable);
+            }
+            staged
+                .persist(verified.join(&name))
+                .map_err(|_| queue::Error::Unavailable)?;
+            Ok(())
+        })
+        .map_err(|e| {
+            if cancel.is_cancelled() {
+                SourceFailure::Cancelled
+            } else {
+                e
+            }
         })?;
         Ok((name, size))
     }
@@ -639,6 +667,7 @@ impl SourceService {
         pages: u32,
         request: Arc<Request>,
     ) -> Result<bool> {
+        let request = request.worker_child();
         let Some(_slot) = queue::DownloadSlot::acquire(
             &store.root,
             &source,
@@ -675,7 +704,7 @@ impl SourceService {
                     source: &source,
                     work: &work,
                     chapter,
-                    root: &plan.directory,
+                    plan: &plan,
                     selection,
                     request: &request,
                 };
@@ -702,7 +731,7 @@ impl SourceService {
                     chapter,
                     bytes,
                     video.as_deref(),
-                    selection,
+                    &plan,
                 )
                 .map_err(|_| SourceFailure::Storage)?;
             }
@@ -717,7 +746,7 @@ impl SourceService {
                 return Ok(false);
             }
             let code = source_failure_code(error);
-            if !queue::record_failure(&mut db, &source, &work, selection, code)
+            if !queue::record_failure(&mut db, &source, &work, Some(&plan), code)
                 .map_err(|_| SourceFailure::Storage)?
             {
                 // 书库已接受其他窗口的选择，由调度器领取最新任务。

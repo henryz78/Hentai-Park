@@ -306,17 +306,18 @@ async function load() {
           await globalThis.__setupPromise;
           const result = globalThis.__modern && !p.special
             ? { ok: true, value: await __definition[p.method].call(__definition, p.rawParams) }
-            : await Park.invoke(p.manifestKey, p.pathName, p.args, p.id);
+            : await Park.__invokeEncoded(p.manifestKey, p.pathName, p.args, p.id);
           if (!result.ok) throw result.error;
           await __definition.store?.flush?.();
           if (p.account && (p.operation === 'login' || p.operation === 'enableManaged')) {
-            const status = await Park.invoke(p.manifestKey, 'account.status', [], p.id);
+            const status = await Park.__invokeEncoded(p.manifestKey, 'account.status', [], p.id);
             if (!status.ok) throw status.error;
-            return status.value;
+            return { encoded: status.json };
           }
-          return p.account && p.operation === 'logout' ? { loggedIn: false } : result.value;
+          if (p.account && p.operation === 'logout') return { result: { loggedIn: false } };
+          return Object.hasOwn(result, 'json') ? { encoded: result.json } : { result: result.value };
         }).then(
-          result => __bridge.results.set(p.id, { id: p.id, result }),
+          result => __bridge.results.set(p.id, { id: p.id, ...result }),
           error => __bridge.results.set(p.id, {
             id: p.id,
             error: {
@@ -457,11 +458,14 @@ function drain() {
 
       jobs();
       const rawResults = callGlobalJson(drainResultsFn) ?? '[]';
-      const results = JSON.parse(rawResults) as Array<{ id: string; result?: unknown; error?: unknown }>;
+      const results = JSON.parse(rawResults) as Array<{ id: string; result?: unknown; encoded?: string; error?: unknown }>;
       for (const result of results) {
         progressed = true;
         if (!abortedInvocations.has(result.id)) {
-          send(result.error ? { id: result.id, error: normalizePluginError(result.error) } : result);
+          if (result.error) send({ id: result.id, error: normalizePluginError(result.error) });
+          else if (typeof result.encoded === 'string') {
+            send({ id: result.id, result: JSON.parse(result.encoded) });
+          } else send(result);
         } else {
           requestDeadlines.delete(result.id);
           abortedInvocations.delete(result.id);

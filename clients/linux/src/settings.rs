@@ -37,7 +37,7 @@ fn stacked_row(container: &gtk::Box, name: &str, widget: &impl IsA<gtk::Widget>)
 pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     let win = gtk::Window::builder()
         .transient_for(parent)
-        .modal(false)
+        .modal(true)
         .destroy_with_parent(true)
         .title(app.tr("设置"))
         .default_width(620)
@@ -381,6 +381,14 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     let private = gtk::CheckButton::with_label(&app.tr("无痕模式"));
     private.set_active(app.incognito());
     privacy.append(&private);
+    let suggestions = gtk::CheckButton::with_label(&app.tr("在线搜索联想"));
+    suggestions.set_active(app.pref_bool("onlineSearchSuggestions"));
+    privacy.append(&suggestions);
+    let hint=gtk::Label::new(Some(&app.tr("开启后，输入中的关键词可能发送给多个站点。无痕模式下暂停。")));
+    hint.set_xalign(0.);
+    hint.set_wrap(true);
+    hint.add_css_class("dim-label");
+    privacy.append(&hint);
 
     let blur = gtk::CheckButton::with_label(&app.tr("在列表与预览中模糊所有封面"));
     blur.set_active(app.pref_bool("blurCovers"));
@@ -548,6 +556,7 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 ("novelFontSize".into(), json!(chosen_novel_size)),
                 ("novelTheme".into(), json!(chosen_novel_theme)),
                 ("incognito".into(), json!(private.is_active())),
+            ("onlineSearchSuggestions".into(),json!(suggestions.is_active())),
                 ("blurCovers".into(), json!(blur.is_active())),
                 ("secureScreen".into(), json!(secure_screen.is_active())),
                 ("appLock".into(), json!(app_lock_enabled)),
@@ -823,10 +832,10 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 );
                 let result = gio::spawn_blocking(move || {
                     let request = Request::new();
-                    if restore {
-                        store
+                if restore {
+                    return store
                             .restore_backup(path, polyfills, Box::new(browser), secret, request)
-                            .map_err(|_| ())?;
+                        .map_err(|_| ());
                     } else {
                         let stamp = glib::DateTime::now_local()
                             .and_then(|dt| dt.format("%Y%m%d_%H%M%S"))
@@ -849,18 +858,30 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                             )
                             .map_err(|_| ())?;
                     }
-                    Result::<(), ()>::Ok(())
+                Ok(Vec::new())
                 })
                 .await;
-                drop(guard);
-                win.set_deletable(true);
-                win.set_sensitive(true);
-                if matches!(result, Ok(Ok(()))) {
-                    let msg = state.tr(if restore {
-                        "恢复完成"
-                    } else {
-                        "备份已保存"
-                    });
+            if let Ok(Ok(sources)) = &result {
+                if restore {
+                    // The old form contains the entire preferences snapshot. Never re-enable it.
+                    let application = win.transient_for().and_then(|parent| parent.application());
+                    let mut detail = state.tr("恢复已完成。请退出并重新打开应用，使恢复的设置生效。");
+                    if !sources.is_empty() {
+                        detail.push_str(&format!("\n\n{}\n",state.tr("以下站点需要重新安装")));
+                        for source in sources {
+                            detail.push_str(&format!("{}  {}\n", source.key, source.url));
+                        }
+                    }
+                    let dialog = gtk::AlertDialog::builder()
+                        .message(state.tr("恢复完成")).detail(detail).modal(true)
+                        .buttons([state.tr("退出")]).default_button(0).build();
+                    let _ = dialog.choose_future(Some(&win)).await;
+                    win.destroy();
+                    if let Some(application) = application { application.quit(); }
+                    drop(guard);
+                    return;
+                }
+                let msg = state.tr("备份已保存");
                     status.set_label(&msg);
                     if let Some(p) = parent_weak.upgrade() {
                         crate::ui::show_toast(&p, &msg);
@@ -868,6 +889,9 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 } else {
                     status.set_label(&state.tr("操作失败，请重试"));
                 }
+            win.set_deletable(true);
+            win.set_sensitive(true);
+            drop(guard);
             });
         });
     }

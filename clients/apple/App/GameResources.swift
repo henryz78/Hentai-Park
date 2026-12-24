@@ -223,7 +223,7 @@ import UIKit
       if failed {
         Text(tr("加载失败")); Button(tr("重试")) { retry += 1 }
       }
-    }.task(id:Refresh(revision:queue.revision,retry:retry,active:phase == .active)) {
+    }.task(id:Refresh(revision:queue.gameRevision,retry:retry,active:phase == .active)) {
       guard phase == .active else { return }
       do {
         while true {

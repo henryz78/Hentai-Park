@@ -94,6 +94,7 @@ pub fn stop_queue() {
 }
 
 pub fn start_queue(app: &Rc<App>) {
+    downloads_changed();
     if QUEUE.with_borrow_mut(|q| {
         if q.scanning {
             q.rescan = true;
@@ -116,7 +117,7 @@ pub fn start_queue(app: &Rc<App>) {
                 limit("downloadConcurrency", 3),
             );
             (
-                store.library_works(),
+                store.download_summaries(),
                 games(&store).unwrap_or_default(),
                 limits,
             )
@@ -126,11 +127,10 @@ pub fn start_queue(app: &Rc<App>) {
         let Ok((Ok(works), games, (sites, tasks, pages))) = snapshot else {
             return;
         };
-        for work in works.into_iter().filter(|w| {
-            matches!(w.download_status, Some(0 | 1))
-                && !w.invalid_download
-                && w.pending_deletion.is_none()
-        }) {
+        for work in works
+            .into_iter()
+            .filter(|w| matches!(w.status, Some(0 | 1)) && !w.deleting)
+        {
             let key = (work.source, work.work_id);
             let request = QUEUE.with_borrow_mut(|queue| {
                 if !queue.available(&key.0, sites, tasks) || queue.running.contains_key(&key) {
@@ -282,6 +282,7 @@ fn change_queue(parent: &gtk::ApplicationWindow, app: Rc<App>, key: Work, resume
         let result =
             gio::spawn_blocking(move || store.set_download_queued(source, work, resume)).await;
         if matches!(result, Ok(Ok(()))) {
+            downloads_changed();
             if resume {
                 start_queue(&app);
             } else {
@@ -349,6 +350,7 @@ fn confirm_delete(
         })
         .await;
         if matches!(result, Ok(Ok(()))) {
+            downloads_changed();
             QUEUE.with_borrow(|q| {
                 if let Some(request) = q.running.get(&key) {
                     request.cancel();
@@ -360,223 +362,6 @@ fn confirm_delete(
     });
 }
 
-struct DownloadView {
-    batch: gtk::Box,
-    app: Rc<App>,
-    window: glib::WeakRef<gtk::ApplicationWindow>,
-    list: gtk::Box,
-    loading: Cell<bool>,
-    previous: RefCell<Option<Vec<String>>>,
-}
-
-impl DownloadView {
-    fn refresh(self: &Rc<Self>) {
-        if self.loading.replace(true) {
-            return;
-        }
-        let view = self.clone();
-        let store = self.app.store.clone();
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || (rows(&store), games(&store))).await;
-            view.loading.set(false);
-            let Some(window) = view.window.upgrade() else {
-                return;
-            };
-            let Ok((Ok(items), games)) = result else {
-                if view.previous.borrow_mut().take().is_some() || view.list.first_child().is_none()
-                {
-                    view.clear();
-                    view.list
-                        .append(&gtk::Label::new(Some(&view.app.tr("加载失败"))));
-                }
-                return;
-            };
-            let fingerprint: Vec<_> =
-                items
-                    .iter()
-                    .map(|(row, bytes)| format!("{row:?}/{bytes}"))
-                    .chain(games.iter().flatten().map(|v| {
-                        format!("{}/{}/{}/{}", v["key"], v["status"], v["bytes"], v["total"])
-                    }))
-                    .chain(games.is_err().then_some("invalid".to_owned()))
-                    .collect();
-            if view.previous.borrow().as_ref() == Some(&fingerprint) {
-                return;
-            }
-            view.previous.replace(Some(fingerprint));
-            view.batch
-                .set_visible(!items.is_empty() || games.as_ref().is_ok_and(|v| !v.is_empty()));
-            view.clear();
-            if let Ok(games) = &games {
-                for row in games {
-                    actions::game_row(&view.list, &window, &view.app, row);
-                }
-            } else {
-                view.list
-                    .append(&gtk::Label::new(Some(&view.app.tr("下载记录恢复失败"))));
-            }
-            if items.is_empty() && games.is_ok_and(|v| v.is_empty()) {
-                view.list
-                    .append(&gtk::Label::new(Some(&view.app.tr("没有下载任务"))));
-            }
-            for (row, bytes) in items {
-                view.add(&window, row, bytes);
-            }
-        });
-    }
-
-    fn clear(&self) {
-        while let Some(widget) = self.list.first_child() {
-            self.list.remove(&widget);
-        }
-    }
-
-    fn add(&self, window: &gtk::ApplicationWindow, row: LibraryWork, bytes: u64) {
-        let group = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let name = gtk::Label::new(Some(&row.title));
-        name.set_xalign(0.0);
-        name.set_wrap(true);
-        name.add_css_class("heading");
-        group.append(&name);
-        let state = self.app.tr(status(&row));
-        let text = if bytes == 0 {
-            state
-        } else {
-            format!("{state} · {}", glib::format_size(bytes))
-        };
-        let label = gtk::Label::new(Some(&text));
-        label.set_xalign(0.0);
-        group.append(&label);
-        if matches!(row.download_status, Some(0 | 1 | 2 | 4)) {
-            let resume = matches!(row.download_status, Some(2 | 4));
-            let key = (row.source.clone(), row.work_id.clone());
-            let button = gtk::Button::with_label(&self.app.tr(if resume {
-                "继续下载"
-            } else {
-                "暂停下载"
-            }));
-            button.set_halign(gtk::Align::Start);
-            let parent = window.downgrade();
-            let app = self.app.clone();
-            button.connect_clicked(move |_| {
-                if let Some(window) = parent.upgrade() {
-                    change_queue(&window, app.clone(), key.clone(), resume);
-                }
-            });
-            group.append(&button);
-        }
-        let remove = gtk::Button::with_label(&self.app.tr("删除下载"));
-        remove.set_halign(gtk::Align::Start);
-        let key = (row.source.clone(), row.work_id.clone());
-        if row.media == "comic" && !row.chapters.is_empty() {
-            for pdf in [false, true] {
-                let kind = actions::Export::Comic(row.source.clone(), row.work_id.clone(), pdf);
-                group.append(&actions::export_button(window, &self.app, kind));
-            }
-        }
-        let title = row.title;
-        let invalid = row.invalid_download;
-        let app = self.app.clone();
-        let parent = window.downgrade();
-        remove.connect_clicked(move |_| {
-            if let Some(w) = parent.upgrade() {
-                confirm_delete(&w, app.clone(), key.clone(), title.clone(), invalid);
-            }
-        });
-        group.append(&remove);
-        for chapter in row.chapters {
-            let key = ChapterKey {
-                source: row.source.clone(),
-                work_id: row.work_id.clone(),
-                chapter_id: chapter.id,
-            };
-            let app = self.app.clone();
-            let media = row.media.clone();
-            if !matches!(media.as_str(), "comic" | "novel" | "video" | "bundle") {
-                continue;
-            }
-            if media == "video" {
-                group.append(&actions::export_button(
-                    window,
-                    &app,
-                    actions::Export::Video(key.clone()),
-                ));
-            }
-            let title = chapter.title;
-            let button = gtk::Button::with_label(&format!("{} · {title}", app.tr("打开")));
-            let parent = window.downgrade();
-            button.connect_clicked(move |_| {
-                let Some(w) = parent.upgrade() else { return };
-                match media.as_str() {
-                    "bundle" => {
-                        super::voice::open_bundle(&w, app.clone(), key.clone(), title.clone())
-                    }
-                    "video" => player::open_offline(&w, app.clone(), key.clone(), title.clone()),
-                    "novel" => {
-                        crate::ui::offline_novel(&w, app.clone(), key.clone(), title.clone())
-                    }
-                    _ => crate::ui::offline_reader(&w, app.clone(), key.clone(), title.clone()),
-                }
-            });
-            group.append(&button);
-        }
-        self.list.append(&group);
-        self.list
-            .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    }
-}
-
-fn rows(store: &ProgressStore) -> Result<Vec<(LibraryWork, u64)>, park_ffi::StorageError> {
-    store
-        .library_works()?
-        .into_iter()
-        .filter(|w| w.downloaded)
-        .map(|w| {
-            let bytes = if w.invalid_download {
-                0
-            } else {
-                store
-                    .download_row_info(w.source.clone(), w.work_id.clone())?
-                    .bytes
-            };
-            Ok((w, bytes))
-        })
-        .collect()
-}
-
-pub fn open_downloads(parent: &gtk::ApplicationWindow, app: Rc<App>) {
-    let window = child(parent, &app.tr("下载任务"), 600, 540);
-    let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    list.set_margin_start(16);
-    list.set_margin_end(16);
-    list.set_margin_top(16);
-    list.set_margin_bottom(16);
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&list)
-        .build();
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    crate::ui::download_imports(&window, &app, &body);
-    super::live::library(&window, &app, &body);
-    let batch = actions::toolbar(&body, &window, &app);
-    scroll.set_vexpand(true);
-    body.append(&scroll);
-    window.set_child(Some(&body));
-    let view = Rc::new(DownloadView {
-        batch,
-        window: window.downgrade(),
-        app,
-        list,
-        loading: Cell::new(false),
-        previous: RefCell::new(None),
-    });
-    view.refresh();
-    glib::timeout_add_local(Duration::from_millis(1000), move || {
-        if view.window.upgrade().is_none_or(|w| !w.is_visible()) {
-            return glib::ControlFlow::Break;
-        }
-        view.refresh();
-        glib::ControlFlow::Continue
-    });
-    window.present();
-}
+mod view;
+pub(crate) use view::downloads_changed;
+pub use view::open_downloads;

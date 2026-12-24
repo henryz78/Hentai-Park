@@ -50,6 +50,7 @@ import androidx.media3.ui.PlayerView
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import org.json.JSONObject
 import uniffi.park_ffi.*
 import kotlin.math.abs
@@ -76,25 +77,6 @@ internal fun voiceTracks(siblings: List<VoiceSibling>): List<VoiceTrack> {
 
 private fun formatVoiceSpeed(speed: Float): String =
     if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x"
-
-/** 返回当前时间点激活的全部字幕索引，兼容双语重叠 LRC/SRT 字幕。 */
-internal fun voiceCuesAt(cues: List<VoiceCue>, position: Long): Set<Int> {
-    if (cues.isEmpty()) return emptySet()
-    var low = 0
-    var high = cues.size
-    while (low < high) {
-        val mid = (low + high) ushr 1
-        if (cues[mid].startMs <= position) low = mid + 1 else high = mid
-    }
-    val active = LinkedHashSet<Int>()
-    for (i in 0 until low) {
-        if ((cues[i].endMs ?: Long.MAX_VALUE) > position) active.add(i)
-    }
-    return active
-}
-
-internal fun voiceCueAt(cues: List<VoiceCue>, position: Long): Int =
-    voiceCuesAt(cues, position).lastOrNull() ?: -1
 
 @Composable
 private fun VoiceTimeline(
@@ -352,9 +334,9 @@ internal fun VoicePlayer(
     }
 
     // Keep WakeLock held while user wants playback (including during buffering/track transitions)
-    LaunchedEffect(lease, backgroundReady, ready, wanted, appLocked) {
+    LaunchedEffect(lease, backgroundReady, ready, wanted, appLocked, failed) {
         if (backgroundReady) {
-            VoicePlaybackService.setPlaying(lease, wanted && !appLocked, ready || wanted)
+            VoicePlaybackService.setPlaying(lease, wanted && !appLocked && !failed, !failed && (ready || wanted))
         }
     }
 
@@ -381,6 +363,17 @@ internal fun VoicePlayer(
         var route: PlaybackSession? = null
         var engine: ExoPlayer? = null
         var started = false
+        var lastSample: Pair<Long, Long?>? = null
+        fun sample(p: ExoPlayer) {
+            if (!started || p !== engine) return
+            position = p.currentPosition.coerceAtLeast(0L)
+            if (p.duration > 0L) durations[track.id] = p.duration
+            val next = position / 1000L to durations[track.id]?.div(1000L)
+            if (next != lastSample) {
+                lastSample = next
+                writer.save(next.first, next.second)
+            }
+        }
 
         suspend fun openEngine(local: BundleFile?, address: String?, offset: Long, resumeFromSaved: Boolean): Boolean {
             val p = createParkPlayer(context)
@@ -401,6 +394,11 @@ internal fun VoicePlayer(
             p.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     playing = isPlaying
+                }
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int,
+                ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) sample(p)
                 }
                 override fun onPlayerError(error: PlaybackException) {
                     lineFailed = true
@@ -519,17 +517,19 @@ internal fun VoicePlayer(
                 }
             }
             if (opened) {
-                while (true) {
-                    val p = engine
-                    if (started && p != null) {
-                        position = p.currentPosition.coerceAtLeast(0L)
-                        if (p.duration > 0L) durations[track.id] = p.duration
-                        writer.save(position / 1000L, durations[track.id]?.div(1000L))
-                    }
-                    delay(250)
+                val p = checkNotNull(engine)
+                val ticker = launch {
+                    snapshotFlow { playing && ready && !failed && !currentAppLocked && (foreground || backgroundReady) }
+                        .collectLatest { running ->
+                            sample(p)
+                            if (running) while (isActive) {
+                                delay(250)
+                                sample(p)
+                            }
+                        }
                 }
-            } else {
-                awaitCancellation()
+                try { snapshotFlow { failed }.first { it } }
+                finally { ticker.cancel() }
             }
         } catch (e: CancellationException) {
             throw e
@@ -555,8 +555,9 @@ internal fun VoicePlayer(
     }
 
     // Subtitle loading & cache
-    var cues by remember(track.id) { mutableStateOf<List<VoiceCue>?>(null) }
-    val captions = remember(source, work) { mutableStateMapOf<String, List<VoiceCue>>() }
+    var cueIndex by remember(track.id) { mutableStateOf<VoiceCueIndex?>(null) }
+    val cues = cueIndex?.cues
+    val captions = remember(source, work) { mutableStateMapOf<String, VoiceCueIndex>() }
     var captionIndex by rememberSaveable(track.id) { mutableIntStateOf(0) }
     var captionError by remember(track.id) { mutableStateOf<String?>(null) }
     var captionRetry by remember { mutableIntStateOf(0) }
@@ -565,23 +566,24 @@ internal fun VoicePlayer(
     LaunchedEffect(track.id, activeSubId, captionRetry) {
         captionError = null
         if (activeSubId == null) {
-            cues = emptyList()
+            cueIndex = VoiceCueIndex(emptyList())
             return@LaunchedEffect
         }
         val cached = captions[activeSubId]
         if (cached != null) {
-            cues = cached
+            cueIndex = cached
             return@LaunchedEffect
         }
-        cues = null
+        cueIndex = null
         try {
             val loaded = if (offline != null) {
                 withContext(Dispatchers.IO) { store.offlineSubtitles(offline, activeSubId) }
             } else {
                 sourceCall(context) { s, r -> s.voiceSubtitles(source, work, activeSubId, r) }
             }
-            captions[activeSubId] = loaded
-            cues = loaded
+            val indexed = withContext(Dispatchers.Default) { VoiceCueIndex(loaded) }
+            captions[activeSubId] = indexed
+            cueIndex = indexed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -650,8 +652,8 @@ internal fun VoicePlayer(
         }
     }
 
-    val activeCues by remember(track.id, cues) {
-        derivedStateOf { voiceCuesAt(cues.orEmpty(), position) }
+    val activeCues by remember(cueIndex) {
+        derivedStateOf { cueIndex?.active(position).orEmpty() }
     }
 
     // Episode selector AdaptiveSheet (does NOT pause playback!)
@@ -1208,19 +1210,7 @@ private fun VoiceVideoStage(
         val actual = streamVolume()
         if (actual > 0) { unmutedVolume = actual; changeVolume(0f) } else changeVolume(unmutedVolume)
     }
-    val scheme = MaterialTheme.colorScheme
-    val menuColors = remember(scheme) {
-        VideoMenuColors(
-            surface = scheme.surfaceContainerHigh.toArgb(),
-            textPrimary = scheme.onSurface.toArgb(),
-            textSecondary = scheme.onSurfaceVariant.toArgb(),
-            textHint = scheme.onSurfaceVariant.copy(alpha = 0.6f).toArgb(),
-            divider = scheme.outlineVariant.toArgb(),
-            accent = scheme.primary.toArgb(),
-            selection = scheme.secondaryContainer.toArgb(),
-            onSelection = scheme.onSecondaryContainer.toArgb(),
-        )
-    }
+    val menuColors = rememberVideoMenuColors()
     val fsCb by rememberUpdatedState(onToggleFullscreen)
     val rotCb by rememberUpdatedState(onRotate)
     val spdCb by rememberUpdatedState(onSpeed)
@@ -1278,7 +1268,7 @@ private fun VoiceSubtitlesPanel(
     activeIndex: Int,
     activeSubId: String?,
     cues: List<VoiceCue>?,
-    cachedCaptions: Map<String, List<VoiceCue>>,
+    cachedCaptions: Map<String, VoiceCueIndex>,
     activeCues: Set<Int>,
     joined: Boolean,
     translating: Boolean,
@@ -1339,7 +1329,7 @@ private fun VoiceSubtitlesPanel(
                 buildList<JoinedSubtitleRow> {
                     tracks.forEachIndexed { i, t ->
                         add(JoinedSubtitleRow.Header(i, t))
-                        val list = if (i == activeIndex) cues.orEmpty() else cachedCaptions[t.captions.firstOrNull()].orEmpty()
+                        val list = if (i == activeIndex) cues.orEmpty() else cachedCaptions[t.captions.firstOrNull()]?.cues.orEmpty()
                         list.forEachIndexed { ci, cue ->
                             add(JoinedSubtitleRow.Cue(i, t.id, ci, cue))
                         }

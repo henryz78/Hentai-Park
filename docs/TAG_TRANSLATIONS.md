@@ -10,7 +10,17 @@ E-Hentai 名称列来自 [EhTagTranslation/Database](https://github.com/EhTagTra
 
 重建流程：`tools/import_tag_translations.mjs --input <上游快照目录> --commit <固定提交>`；采样后 `tools/build_reviewed_tag_packs.mjs --inventory <采样文件> --report <根test目录中的报告文件>`。采样中每站提供`source`、`scope`与`tags`；标签提供原始`name`、`namespace`，人工译文用`reviewed: true`和`translation`明确声明，已确认专名可用`preserve: true`。原始采样与审校报告只保存于根`test/`。再次采样时，只复用实际出现且已有审校记录的译文，不保留未观察到的旧词。需要简化中文译文时用安装有OpenCC的Python执行`tools/normalize_tag_chinese.py`。
 
-运行时从实际 Flutter 资源清单发现内置词包，不按固定八站限制解析或安装；新增内置词包需在 `pubspec.yaml` 声明对应资源目录。官方菜单可检查并发现经过身份、地址、版本与摘要校验的远端索引，按实际站点和语言展示可安装包。没有专用词包的域或站点可开启内容翻译，未命中标签交由机器翻译，原标签保持不变。
+新增内置词包时，将文件放入 `assets/tag_translations/<source>/<locale>.json`，按下表核对构建产物。各端直接读取这个目录，不需要在 `pubspec.yaml` 增加条目。根目录的 `pubspec.yaml` 和 `pubspec.lock` 仍用于版本与依赖校验。
+
+| 客户端 | 随包入口 | 发现方式 |
+| --- | --- | --- |
+| Android 手机和平板 | [应用 Gradle 任务](../clients/android/app/build.gradle.kts) | 复制 `*/*.json`，从 APK 的 `assets/tag_translations` 枚举站点与语言 |
+| iPhone、iPad、macOS | [Apple 资源构建](../tools/build_apple_core.py) | `source_resources` 按相对路径复制，ParkCore 从资源目录枚举 |
+| Windows | [资源同步](../clients/windows/scripts/sync-assets.mjs) | 同步词包目录，发布时复制到应用的 `assets` |
+| Linux | [Debian 打包](../clients/linux/package.sh) | 逐包安装到 `share/hentai-park/tag_translations`，GTK 从共享目录枚举 |
+| Web | [词包控件](../clients/web/apps/web/src/tag-repository-controls.tsx) | Vite 按 `*/*.json` 建立按需加载的模块，容器构建输入须覆盖同一目录 |
+
+在词包管理页按站点和语言选择内置包，或检查官方索引中可安装的包。没有对应译文时保留原标签。支持内容翻译的页面也可按用户设置请求机器翻译。
 
 格式包含 `schema: 1`、`source`、`locale`、三段 `version` 与 `tags` 映射。键为源站标签，命名空间键写作 `namespace:label`，优先于普通 `label`；查找忽略大小写，但不改变用于搜索、屏蔽或保存的原标签。译文不得为空或使用TODO等占位符。明确保留的同名专名不计作新增译文。每次重新采集时都必须保留原始键，不从已简化的展示值反推原文。
 
@@ -18,12 +28,12 @@ E-Hentai 名称列来自 [EhTagTranslation/Database](https://github.com/EhTagTra
 
 修改词包时提高该词包版本。执行 `node tools/publish_tag_translations.mjs` 离线校验。官方工作流向独立 `tag-translations` 分支发布索引，词包地址固定到完整 Git 提交，并附 SHA-256；不修改源插件的 `sources` 分支。
 
-词包随应用附带，首次引导经用户选择后只安装当前站点、当前语言的词包；也可选择下次提醒或永久关闭提醒。设置中可手动安装、更新和移除，原标签与搜索参数不变。远端更新失败保留已安装词表。单包最大 8 MiB、100,000 条，远端下载验证身份、版本和 SHA-256。
+随包提供的文件与用户已安装的词包分开管理。在设置中安装、更新或移除时，核对站点和语言。原标签与搜索参数保持不变。远端更新失败保留已安装词表。单包最大 8 MiB、100,000 条，远端下载验证身份、版本和 SHA-256。
 
 ## 按站点隔离
 
 发布文件始终是 `<source>/<locale>.json`，每个文件独立版本和 SHA-256；官方索引仅汇总地址与元数据，不包含合并词表。公共审校术语仅为构建输入，各站点产物仍独立，不在运行时查找其他站点词表。
 
-本机安装位于 `AppPaths.data/tag_translations/<sourceIdentity>/<locale>.json`，站点身份使用可逆十六进制编码，避免大小写不敏感文件系统冲突。下载、更新、移除及原子写入只影响目标文件。启动仅扫描安装路径，不解析所有词表；页面可见标签或词库管理明确请求某站点语言时才加载。查词范围严格为站点、语言、命名空间，不存在全站词表回退。
+共享原生存储在应用数据目录的 `tag_translations/<sourceIdentity>/<locale>.json` 保存已安装的文件。站点身份使用可逆十六进制编码，避免大小写不敏感文件系统冲突。Web 实例在 `tag_translation_packs` 中按站点和语言保存。标签展示只使用对应站点的词表。聚合搜索可以合并所选站点的候选，交给插件的 `context.dictionary` 只含本站匹配的词条，最多 20 条。查询语法由本站插件决定。
 
 旧 `tag_translations.json` 只进行一次性拆分，全部可迁移内容写入独立文件后将原文件原字节归档为 `.migrated`；失败保留原文件，完成后不双写、不从旧包查词。

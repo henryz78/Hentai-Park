@@ -10,7 +10,7 @@ description: HentaiPark 发布前的检查清单（应用 APK 或官方插件）
 ## 1. 工作区
 
 - `git status`：列出将要发布的改动；确认 `/test/` 仍在 `.gitignore` 中，`test/` 下没有被跟踪的文件（`git ls-files test` 应为空）。
-- 不要提交与本次发布无关的本地修改（例如 Flutter 生成的机器相关文件）。
+- 排除与本次发布无关的本地改动和工具链生成的机器配置。
 - 检查跟踪文件、暂存内容和待发布附件：不含真实凭据、签名私钥、用户备份、会话导出、抓包、原始日志和本机信息；确认 `.gitignore` 对这些本地产物有效。文档不附会话提取教程或逆向调试记录，截图使用演示数据。公开协议字段、功能所需的公开客户端常量与上游许可证不当作用户秘密删除；发现真实泄露凭据必须先撤销或轮换。
 
 ## 2. 自动检查
@@ -19,7 +19,7 @@ description: HentaiPark 发布前的检查清单（应用 APK 或官方插件）
 .\tools\check.ps1
 ```
 
-必须全部通过：八语言文案、样式令牌、`flutter analyze`、`dart format`、官方插件离线校验。
+上述命令检查八语言文案和官方插件清单。两项都要通过。再按[检查与验证](../../../docs/DEVELOPMENT.md#检查与验证)执行受影响平台的构建和运行检查。涉及词包时，运行 `node tools/publish_tag_translations.mjs` 并按[词包维护说明](../../../docs/TAG_TRANSLATIONS.md)核对随包文件。
 
 ## 3. 插件
 
@@ -30,7 +30,7 @@ description: HentaiPark 发布前的检查清单（应用 APK 或官方插件）
 ## 4. 应用
 
 - 版本号只在用户要求时修改；核对 `pubspec.yaml` 的 versionName / versionCode 递增、包名不变。
-- 正式构建需要 `android/key.properties` 与正式证书：`flutter build apk --release --split-per-abi`。
+- 按 [Android 手机和平板构建说明](../../../docs/DEVELOPMENT.md#android-手机和平板)准备工具链、`android/key.properties` 和正式证书。在仓库根目录执行 `gradle -p clients/android :app:assembleRelease`，核对各 ABI 的 APK、版本号和签名。保留 `pubspec.lock` 固定的安全存储依赖版本与摘要。
 - 在真机或模拟器上覆盖安装旧版本，确认书库、进度、Cookie 登录、下载、备份恢复都还在（旧数据完整可读）。
 - 更新产品演示素材时，检查各语言 README 中的演示链接。
 

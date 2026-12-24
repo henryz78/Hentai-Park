@@ -112,7 +112,7 @@ internal static class AuthorPlaylistViews
                 await Store.SaveAsync(updated,scope,true,ct);ct.ThrowIfCancellationRequested();
                 list=updated;
                 void ReplaceEpisode(FrameworkElement reader){if(root.IsLoaded&&wanted==i)frame.Content=reader;}
-                ReplaceEpisode(WorkDetailAndReadersViews.CreateMediaPlayerView(detail,target.ChapterId,target.ChapterTitle,target.PositionSeconds,w,queueScope:scope,replaceEpisode:ReplaceEpisode));
+                ReplaceEpisode(MediaPlayerView.CreateMediaPlayerView(detail,target.ChapterId,target.ChapterTitle,target.PositionSeconds,w,queueScope:scope,replaceEpisode:ReplaceEpisode));
             }catch(Exception)when(ct.IsCancellationRequested){}catch{status.Text=L.Tr("站点加载失败，请重试");retry.Visibility=Visibility.Visible;}
             finally{if(ReferenceEquals(current,pending)){pending=null;navHost.IsEnabled=true;}}
         }

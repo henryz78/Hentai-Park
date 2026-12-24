@@ -16,6 +16,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -75,6 +77,8 @@ internal fun showParkToast(context: Context, message: String) {
     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 }
 
+// The host, not the reading paper, supplies the system bar background on inset routes.
+internal val LocalInsetReader = staticCompositionLocalOf { false }
 @Composable
 internal fun ReaderTheme(
     prefs: ReaderPreferences,
@@ -105,6 +109,7 @@ internal fun ReaderChrome(
     fade: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
     bottom: (@Composable () -> Unit)? = null,
+    onBottomMeasured: ((Int) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val animMs = ReaderMotion.duration(ReaderMotion.MEDIUM_MS)
@@ -271,10 +276,19 @@ internal fun ReaderChrome(
         }
 
         // Bottom Floating Card / Scrim Bar
-        if (bottom != null && (visible || progress > 0.001f)) {
+        val showBottom = visible || progress > 0.001f
+        if (bottom != null && (showBottom || onBottomMeasured != null)) {
             val bottomModifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                // Measure the end-of-chapter clearance before the first toggle. An unplaced
+                // slider cannot take pointer or keyboard input while the chrome is hidden.
+                .layout { measurable, constraints ->
+                    val panel = measurable.measure(constraints)
+                    layout(panel.width, panel.height) {
+                        if (showBottom) panel.placeRelative(0, 0)
+                    }
+                }
                 .graphicsLayer {
                     translationY = size.height * 1.2f * (1f - progress)
                     alpha = bottomAlpha
@@ -316,7 +330,8 @@ internal fun ReaderChrome(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .widthIn(max = 720.dp),
+                            .widthIn(max = 720.dp)
+                            .onSizeChanged { onBottomMeasured?.invoke(it.height) },
                         shape = RoundedCornerShape(ParkRadii.large),
                         color = panelColor,
                         contentColor = foreground,

@@ -93,6 +93,22 @@ final class AppleSystemProxy: SystemProxyResolver {
   }
 }
 
+// Use the same accumulated pause as QuickJS, capped per request. Dispatch waits
+// still use real time so cancellation and the hard release bound remain effective.
+private struct BrowserClock: Sendable {
+  private let initialHidden: UInt64?
+
+  init(foreground: Bool = false) {
+    initialHidden = foreground ? sourceHiddenMillis() : nil
+  }
+
+  func now() -> DispatchTime {
+    guard let initialHidden else { return .now() }
+    let pause = min(300_000, sourceHiddenMillis() - initialHidden) * 1_000_000
+    let uptime = DispatchTime.now().uptimeNanoseconds
+    return DispatchTime(uptimeNanoseconds: uptime - min(pause, uptime))
+  }
+}
 /// UniFFI invokes the synchronous callback on a worker thread. WebKit stays on the main actor.
 final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private final class Reply: @unchecked Sendable {
@@ -126,6 +142,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     admission.lock()
     if background != value { epoch += 1 }
     background = value
+    setSourceAppForeground(visible: !value)
     admission.broadcast()
     admission.unlock()
   }
@@ -153,11 +170,11 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   }
 
   // Waiting readers for an existing origin must not occupy all browser slots.
-  private func reserve(_ key: Session, id: String, until deadline: DispatchTime) -> Bool {
+  private func reserve(_ key: Session, id: String, clock: BrowserClock, until deadline: DispatchTime) -> Bool {
     admission.lock()
     defer { admission.unlock() }
     while busy.contains(key) {
-      if interrupted.contains(id) || DispatchTime.now() >= deadline { return false }
+      if interrupted.contains(id) || clock.now() >= deadline { return false }
       _ = admission.wait(until: Date(timeIntervalSinceNow: 0.1))
     }
     busy.insert(key)
@@ -207,9 +224,14 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
             let name = domain.lowercased()
             return !name.isEmpty && (host == name || host.hasSuffix("." + name))
           }) else { return #"{"error":"BLOCKED"}"# }
-    let start = DispatchTime.now()
+    let foreground = input["foregroundBudget"] as? Bool == true
+    let clock = BrowserClock(foreground: foreground)
+    let start = clock.now()
     let hasConfirmation = input["confirmation"] is [String: Any]
-    let deadline = start + (hasConfirmation ? 45 : 35)
+    let cap = hasConfirmation ? 55.0 : 45.0
+    let remaining = (input["remainingMs"] as? NSNumber)?.doubleValue
+    let limit = start + min(cap, (remaining ?? cap * 1000) / 1000)
+    let deadline = min(limit, start + (cap - 10))
     let cancelledResult = #"{"error":"CANCELLED"}"#
     admission.lock()
     let originalEpoch = epoch
@@ -218,40 +240,47 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     func run(until end: DispatchTime) -> String {
       if isInterrupted(id) { return cancelledResult }
       return perform(source: source, id: id, input: input, payload: payload, origin: origin,
-                     url: url, domains: domains, deadline: end)
+                     url: url, domains: domains, clock: clock, deadline: end)
     }
     let raw = run(until: deadline)
-    guard input["foregroundRecovery"] as? Bool == true, input["mediaSession"] == nil,
+    guard foreground, input["foregroundRecovery"] as? Bool == true, input["mediaSession"] == nil,
           let failure = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
           let code = failure["error"] as? String,
-          ["CONNECTION", "NETWORK", "RECEIVE_TIMEOUT"].contains(code) else { return raw }
-    let limit = start + (hasConfirmation ? 55 : 45)
+          failure["recoveryAttempted"] as? Bool != true,
+          ["CONNECTION", "NETWORK", "RECEIVE_TIMEOUT", "TIMEOUT"].contains(code) else { return raw }
     admission.lock()
     let crossedBackground = startedHidden || originalEpoch != epoch
-    while background && !interrupted.contains(id) && DispatchTime.now() < limit {
+    while background && !interrupted.contains(id) && clock.now() < limit {
       _ = admission.wait(until: Date(timeIntervalSinceNow: 0.1))
     }
     admission.unlock()
-    guard crossedBackground, DispatchTime.now() < limit else { return raw }
-    return run(until: limit)
+    guard crossedBackground, clock.now() < limit else { return raw }
+    let recovered = run(until: limit)
+    guard var response = try? JSONSerialization.jsonObject(with: Data(recovered.utf8)) as? [String: Any]
+    else { return recovered }
+    response["recoveryAttempted"] = true
+    guard let data = try? JSONSerialization.data(withJSONObject: response) else { return recovered }
+    return String(decoding: data, as: UTF8.self)
   }
 
   private func perform(source: String, id: String, input: [String: Any], payload: String,
-                       origin: String, url: URL, domains: [String], deadline: DispatchTime) -> String {
+                       origin: String, url: URL, domains: [String], clock: BrowserClock,
+                       deadline: DispatchTime) -> String {
     let reply = Reply()
     let session = (input["mediaSession"] as? String).map { Session(source: source, id: $0) }
     let reusable = session == nil && input["documentDomains"] == nil &&
       input["allowDocument"] as? Bool != false && input["redirect"] as? String != "error"
     let key = Session(source: source, id: origin)
-    if reusable && !reserve(key, id: id, until: deadline) {
+    if reusable && !reserve(key, id: id, clock: clock, until: deadline) {
       return isInterrupted(id) ? #"{"error":"CANCELLED"}"# : #"{"error":"TIMEOUT"}"#
     }
     defer { if reusable { release(key) } }
-    while slots.wait(timeout: min(deadline, .now() + 0.1)) != .success {
+    while slots.wait(timeout: .now() + 0.1) != .success {
       if isInterrupted(id) { return #"{"error":"CANCELLED"}"# }
-      if DispatchTime.now() >= deadline { return #"{"error":"TIMEOUT"}"# }
+      if clock.now() >= deadline { return #"{"error":"TIMEOUT"}"# }
     }
     defer { slots.signal() }
+    if clock.now() >= deadline { return #"{"error":"TIMEOUT"}"# }
     DispatchQueue.main.async {
       if self.cancelled.remove(id) != nil || session.map({ self.closed.contains($0) }) == true {
         reply.send(#"{"error":"CANCELLED"}"#)
@@ -273,7 +302,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           page = BrowserPage(origin: url, domains: domains, media: session != nil)
         }
         if let session { self.mediaPages[session] = page }
-        page.start(input: input, deadline: deadline)
+        page.start(input: input, clock: clock, deadline: deadline)
       }
       self.pages[id] = page
       page.enqueue(id: id, payload: payload) { [weak self, weak page] value in
@@ -292,9 +321,12 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         reply.send(value)
       }
     }
-    guard reply.ready.wait(timeout: deadline) == .success else {
-      DispatchQueue.main.async { self.cancel(id) }
-      return #"{"error":"TIMEOUT"}"#
+    while reply.ready.wait(timeout: .now() + 0.1) != .success {
+      if isInterrupted(id) { return #"{"error":"CANCELLED"}"# }
+      if clock.now() >= deadline {
+        DispatchQueue.main.async { self.cancel(id) }
+        return #"{"error":"TIMEOUT"}"#
+      }
     }
     return reply.value
   }
@@ -331,6 +363,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private var documentURL: URL?
   private var recovering = false
   private var challengeRetried = false
+  private var clock = BrowserClock()
   private var confirmationDeadline = DispatchTime.now()
   private var confirmationFailure = ""
   private var generation = 0
@@ -358,7 +391,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     view.navigationDelegate = self
   }
 
-  func start(input: [String: Any], deadline: DispatchTime) {
+  func start(input: [String: Any], clock: BrowserClock, deadline: DispatchTime) {
+    self.clock = clock
     requestDeadline = deadline
     ready = false
     reusable = false
@@ -467,7 +501,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     if value["_needsChallenge"] as? Bool == true {
       let embedded = value["_embeddedTurnstile"] as? Bool == true
       let cap: Double = embedded ? 10 : 22
-      let targetDeadline = min(requestDeadline - 2, .now() + cap)
+      let targetDeadline = min(requestDeadline - 2, self.clock.now() + cap)
       if syncSession, !recovering, !challengeRetried, let job = current,
          let input = try? JSONSerialization.jsonObject(with: Data(job.payload.utf8)) as? [String: Any],
          input["method"] as? String == "GET", input["body"] == nil || input["body"] is NSNull,
@@ -475,7 +509,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
          let requested = input["url"] as? String, let target = URL(string: requested),
          target.scheme == "https", target.host?.lowercased() == host, (target.port ?? 443) == 443,
          target.user == nil, target.password == nil,
-         targetDeadline > .now() + 3 {
+         targetDeadline > self.clock.now() + 3 {
         challengeRetried = true
         reusable = false
         ready = false
@@ -502,8 +536,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
             let requested = input["url"] as? String, let target = URL(string: requested),
             target.scheme == "https", target.host?.lowercased() == host, (target.port ?? 443) == 443,
             target.user == nil, target.password == nil else { complete(id, raw); return }
-      let targetDeadline = min(requestDeadline - 2, .now() + 4)
-      guard targetDeadline > .now() + 1 else { complete(id, raw); return }
+      let targetDeadline = min(requestDeadline - 2, self.clock.now() + 4)
+      guard targetDeadline > self.clock.now() + 1 else { complete(id, raw); return }
       // Only watch the original document. A persistent gate needs the visible site window.
       recovering = true
       reusable = false
@@ -513,10 +547,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       current = nil
       queue.insert(job, at: 0)
       documentURL = url
-      DispatchQueue.main.asyncAfter(deadline: confirmationDeadline) { [weak self] in
-        guard let self, self.recovering, !self.closed, self.queue.first?.id == id else { return }
-        self.close(self.confirmationFailure)
-      }
+      scheduleConfirmationTimeout(id)
       if view.url == url && !view.isLoading { inspectConfirmation(job, stable: nil) }
       else { view.load(URLRequest(url: url, timeoutInterval: 15)) }
       return
@@ -557,9 +588,18 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     }
   }
 
+  private func scheduleConfirmationTimeout(_ id: String) {
+    guard recovering, !closed, queue.first?.id == id else { return }
+    let now = clock.now()
+    guard now < confirmationDeadline else { close(confirmationFailure); return }
+    let remaining = confirmationDeadline.uptimeNanoseconds - now.uptimeNanoseconds
+    DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(remaining))) { [weak self] in
+      self?.scheduleConfirmationTimeout(id)
+    }
+  }
   private func inspectConfirmation(_ job: Job, stable: (marker: String, since: DispatchTime)?) {
     guard !closed, queue.first?.id == job.id, recovering else { return }
-    guard DispatchTime.now() < confirmationDeadline, let target = documentURL,
+    guard self.clock.now() < confirmationDeadline, let target = documentURL,
           let url = view.url, allowed(url), (200..<300).contains(status) else {
       close(confirmationFailure)
       return
@@ -569,7 +609,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     view.callAsyncJavaScript(script, arguments: ["payload": job.payload, "target": target.absoluteString],
                              in: nil, in: .defaultClient) { [weak self] result in
       guard let self, !self.closed, self.recovering, self.queue.first?.id == job.id else { return }
-      guard DispatchTime.now() < self.confirmationDeadline else {
+      guard self.clock.now() < self.confirmationDeadline else {
         self.close(self.confirmationFailure)
         return
       }
@@ -578,13 +618,13 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       var next: (marker: String, since: DispatchTime)?
       if let state, state.hasPrefix("READY:"), self.view.url == url {
         if let stable, stable.marker == state {
-          if DispatchTime.now() >= stable.since + 0.5 {
+          if self.clock.now() >= stable.since + 0.5 {
             self.ready = true
             self.runNext()
             return
           }
           next = stable
-        } else { next = (state, .now()) }
+        } else { next = (state, self.clock.now()) }
       }
       let observation = next
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
@@ -658,7 +698,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       return
     }
     if !challengeRetried {
-      documentDeadline = min(requestDeadline - 2, .now() + 25)
+      documentDeadline = min(requestDeadline - 2, self.clock.now() + 25)
     }
     if documentURL != nil, let job = queue.first {
       inspectDocument(job, stable: false)
@@ -740,9 +780,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           return
         }
         if raw == "CONFIRM" || raw == "TURNSTILE" {
-          let firstSeen = raw == "TURNSTILE" ? (turnstileSince ?? .now()) : turnstileSince
-          let waitLimit = raw == "TURNSTILE" ? min(self.documentDeadline, (firstSeen ?? .now()) + 10) : self.documentDeadline
-          if DispatchTime.now() < waitLimit {
+          let firstSeen = raw == "TURNSTILE" ? (turnstileSince ?? self.clock.now()) : turnstileSince
+          let waitLimit = raw == "TURNSTILE" ? min(self.documentDeadline, (firstSeen ?? self.clock.now()) + 10) : self.documentDeadline
+          if self.clock.now() < waitLimit {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
               guard let self, self.generation == version else { return }
               self.inspectDocument(job, stable: false, turnstileSince: firstSeen)
@@ -754,7 +794,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         }
         let loading = raw == "LOADING"
         if loading || (!stable && (200..<300).contains(self.status)) {
-          guard DispatchTime.now() < self.documentDeadline else {
+          guard self.clock.now() < self.documentDeadline else {
             self.close(#"{"error":"RECEIVE_TIMEOUT"}"#)
             return
           }
@@ -797,7 +837,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
                                 in: nil, in: .defaultClient) { [weak self] result in
       guard let self, !self.closed, version == self.generation else { return }
       let state = try? result.get() as? String
-      if state == "confirm", DispatchTime.now() < deadline {
+      if state == "confirm", self.clock.now() < deadline {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
           guard let self, !self.closed, version == self.generation else { return }
           self.inspectMediaDocument(until: deadline)

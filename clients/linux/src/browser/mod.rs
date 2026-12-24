@@ -1,4 +1,6 @@
 mod game;
+mod playback;
+pub use playback::play_web;
 mod site;
 pub use game::open_game;
 pub use site::open_site;

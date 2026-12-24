@@ -21,6 +21,10 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.toArgb
 
 /** 视频菜单配色：底部弹层随应用主题，横屏全屏的右侧抽屉固定为暗色。 */
 internal class VideoMenuColors(
@@ -33,6 +37,23 @@ internal class VideoMenuColors(
     val selection: Int,
     val onSelection: Int,
 )
+
+@Composable
+internal fun rememberVideoMenuColors(): VideoMenuColors {
+    val scheme = MaterialTheme.colorScheme
+    return remember(scheme) {
+        VideoMenuColors(
+            surface = scheme.surfaceContainerHigh.toArgb(),
+            textPrimary = scheme.onSurface.toArgb(),
+            textSecondary = scheme.onSurfaceVariant.toArgb(),
+            textHint = scheme.onSurfaceVariant.copy(alpha = 0.6f).toArgb(),
+            divider = scheme.outlineVariant.toArgb(),
+            accent = scheme.primary.toArgb(),
+            selection = scheme.secondaryContainer.toArgb(),
+            onSelection = scheme.onSecondaryContainer.toArgb(),
+        )
+    }
+}
 
 /**
  * 视频「更多」菜单：内联与竖屏全屏为底部弹层，横屏全屏为右侧抽屉。

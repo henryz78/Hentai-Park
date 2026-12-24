@@ -382,10 +382,7 @@ impl ChapterJob<'_> {
                     .as_str()
                     .or(raw["voice"].as_str())
                     .unwrap_or("_");
-                let req = Arc::new(Request {
-                    cancelled: self.request.cancelled.child_token(),
-                    ..Request::default()
-                });
+                let req = self.request.worker_child();
                 let lines = self.service.video_lines(
                     self.source.to_owned(),
                     self.work.to_owned(),

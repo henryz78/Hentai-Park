@@ -803,7 +803,7 @@ class MainActivity : ComponentActivity() {
             }
             DisposableEffect(library) {
                 val owned = library
-                onDispose { owned?.first?.copy?.close(); owned?.second?.close() }
+                onDispose { owned?.first?.copy?.close(); owned?.second?.let(ReaderPageQueue::retire) }
             }
             val state = library
             if (state == null) {

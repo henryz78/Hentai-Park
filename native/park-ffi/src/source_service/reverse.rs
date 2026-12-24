@@ -244,7 +244,7 @@ impl ReverseQuery {
             rows: self.candidates.rows.clone(),
             continuation: self.candidates.continuation.clone(),
         };
-        let call = Invocation::child(Duration::from_secs(120), &request.cancelled);
+        let call = request.invocation(120);
         while let Some(next) = current.continuation.clone() {
             if request.cancelled.is_cancelled() {
                 return Err(SourceFailure::Cancelled);
@@ -342,7 +342,7 @@ impl SourceService {
             return invalid();
         }
         // 上传与检索共用一次调用，允许插件声明的 80–90 秒请求完成。取消仍由调用方控制。
-        let call = Invocation::child(Duration::from_secs(120), &request.cancelled);
+        let call = request.invocation(120);
         let (manifest, digest) = self.catalog.manifest_with_digest(&source, call.clone())?;
         if manifest["capabilities"]["reverseSearch"] != true {
             return invalid();

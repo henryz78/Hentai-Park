@@ -116,7 +116,7 @@ export function WorkPage({
     undefined,
     { cacheKey: 'work:' + JSON.stringify([source, id, directory, requestedChapter]), refreshKey: readRetry },
   );
-  const historyVersion = useServerVersion();
+  const historyVersion = useServerVersion(undefined, true);
   const resume = useAsync(() => api.history({ source, workId: id, resume: true, limit: 1 }), [source, id, historyVersion]);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);

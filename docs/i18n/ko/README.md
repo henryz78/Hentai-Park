@@ -18,9 +18,6 @@
 
 ## 다운로드 및 플랫폼
 
-- **안정 버전**: [v0.18.1](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.18.1)
-- **체험 버전**: [v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
-
 HentaiPark는 처음에 Android 휴대폰만을 위해 만들었습니다. **지금도 일상용으로 추천하는 버전은 Android 휴대폰용뿐입니다.** 화면 배치와 조작감을 실기기에서 직접 확인하고 세세하게 다듬은 버전은 휴대폰용이 유일합니다. Android 태블릿과 나머지 플랫폼은 모두 시제품을 검증하는 단계입니다.
 
 - **Android 휴대폰과 태블릿**에는 Android 7.0 이상용 APK를 설치할 수 있습니다. 대부분의 기기에는 `arm64-v8a`가 맞습니다. 태블릿의 큰 화면 배치와 조작 방식은 아직 검증 중입니다.

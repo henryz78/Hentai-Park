@@ -63,6 +63,7 @@ public sealed partial class DownloadCoordinator
     private readonly HashSet<string> _interrupted = new(StringComparer.Ordinal);
 
     public event Action? TasksChanged;
+    public event Action<string>? ProgressChanged;
 
     public Func<DownloadTaskItem, int, CancellationToken, Task>? ExecuteAdapter { get; set; }
 
@@ -75,6 +76,10 @@ public sealed partial class DownloadCoordinator
     {
         lock (_lock) return [.. _tasks];
     }
+
+    public bool HasNovelChapter(string source, string work, string chapter) =>
+        StoredMovies.Any(movie => movie.Work.MediaKind == "novel" && movie.Work.Source == source &&
+            movie.Work.Id == work && movie.Available.Any(item => item.Id == chapter));
 
     public Task<string> ExportEpisodeAsync(WorkItem work, ChapterInfo chapter, string directory, CancellationToken cancellation) =>
         _db.Progress.ExportVideoEpisodeAsync(new(work.Source, work.Id, chapter.Id), directory, cancellation);
@@ -573,7 +578,7 @@ public sealed partial class DownloadCoordinator
         }
     }
 
-    public void NotifyProgress() => TasksChanged?.Invoke();
+    public void NotifyProgress(DownloadTaskItem task) => ProgressChanged?.Invoke(task.Uid);
 
     private Task PersistTaskAsync(DownloadTaskItem item, CancellationToken ct = default)
     {

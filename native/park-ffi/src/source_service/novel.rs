@@ -15,7 +15,7 @@ impl SourceService {
             source,
             "textChapter",
             &[json!(work), json!(chapter)],
-            Invocation::child(Duration::from_secs(60), &request.cancelled),
+            request.invocation(60),
         )?;
         let body = downloads::checked(reply)?;
         let paragraphs = body["paragraphs"]

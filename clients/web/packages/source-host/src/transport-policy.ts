@@ -1,6 +1,6 @@
 import type {PluginManifest} from '@hentai-park/source-contract';
 import {getPublicSuffix} from 'tough-cookie';
-import type {NetworkRequest} from './index.js';
+import type {NetworkRequest} from './network-primitives.js';
 const blocked=(message:string)=>Object.assign(new Error(message),{code:'BLOCKED',statusCode:400,publicError:true,causeCategory:'source',retryable:false});
 const config=(message:string)=>Object.assign(new Error(message),{code:'CONFIG',statusCode:400,publicError:true,causeCategory:'source',retryable:false});
 export function hostAllowed(host:string,domains:string[]){const h=host.toLowerCase().replace(/\.$/,'');return domains.some(entry=>{const d=entry.replace(/^\*\./,'').toLowerCase().replace(/\.$/,'');return entry.startsWith('*.')?h.endsWith('.'+d)&&h.split('.').length===d.split('.').length+1:h===d||h.endsWith('.'+d);});}

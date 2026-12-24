@@ -252,71 +252,6 @@ private extension View {
     }
 }
 
-@MainActor final class ShelfOptions: ObservableObject {
-    @Published var term = ""
-    @Published var category: Int64?
-    @Published var grid = true
-    @Published var display = ShelfPreferences()
-    @Published var stats: [String: FavoriteCardInfo] = [:]
-    @Published var categories: [LibraryCategory] = []
-    @Published var selected = Set<LibraryWorkID>()
-    @Published var selecting = false
-    @Published var failed = false
-
-    func refresh(_ session: ProgressSession) async {
-        do {
-            let info = try await session.favoriteStats()
-            let groups = try await session.shelfCategories()
-            let prefs = try await session.shelfPreferences()
-            let layout = try await session.shelfGrid()
-            try Task.checkCancellation()
-            stats = info
-            categories = groups
-            display = prefs
-            grid = layout
-            failed = false
-        } catch { if !Task.isCancelled { failed = true } }
-    }
-
-    func rows(_ works: [LibraryWork]) -> [LibraryWork] {
-        let sort = display.librarySort, ascending = display.librarySortAsc
-        let sources = Set(display.libraryFilterSources)
-        let categoryName = categories.first { $0.id == category }?.name
-        func info(_ work: LibraryWork) -> FavoriteCardInfo? { stats[work.source + ":" + work.workId] }
-        func rank(_ work: LibraryWork) -> Int64 {
-            switch sort {
-            case "read": return work.historyMs ?? 0
-            case "updated": return info(work)?.updated ?? 0
-            default: return info(work)?.added ?? 0
-            }
-        }
-        return works.filter { work in
-            work.favorite && (term.isEmpty || work.title.localizedCaseInsensitiveContains(term)) &&
-                (category == nil || categoryName.map(work.categoryNames.contains) == true) &&
-                (display.libraryFilterKind == "all" || work.media == display.libraryFilterKind) &&
-                (sources.isEmpty || sources.contains(work.source)) &&
-                (!display.libraryFilterUnread || (info(work)?.unread ?? 0) > 0) &&
-                (!display.libraryFilterDownloaded || info(work)?.downloaded == true)
-        }.sorted { a, b in
-            let titles = a.title.localizedStandardCompare(b.title)
-            if sort == "title", titles != .orderedSame { return ascending ? titles == .orderedAscending : titles == .orderedDescending }
-            if sort != "title", rank(a) != rank(b) { return ascending ? rank(a) < rank(b) : rank(a) > rank(b) }
-            if titles != .orderedSame { return titles == .orderedAscending }
-            return (a.source, a.workId) < (b.source, b.workId)
-        }
-    }
-
-    func setSelected(_ id: LibraryWorkID, to value: Bool) {
-        selecting = true
-        if value { selected.insert(id) } else { selected.remove(id) }
-    }
-
-    func finishSelection() {
-        selecting = false
-        selected.removeAll()
-    }
-}
-
 @MainActor struct ShelfWorkGrid: View {
     @ObservedObject var options: ShelfOptions
     let works: [LibraryWork]
@@ -383,7 +318,7 @@ private extension View {
                                     address: info?.cover ?? "",
                                     aspect: ParkAspect.portrait,
                                     placeholder: placeholder, coverBlurred: info?.coverBlurred == true,
-                                    bookPaper: jacket ? ParkCoverImage.paper(work.source, work.workId) : nil
+                                    bookPaper: jacket ? ParkCoverImage.paper(work.source, work.workId) : nil, libraryArtwork: true
                                 )
                                 if jacket {
                                     ParkBookText(author: info?.author ?? "",
@@ -444,9 +379,9 @@ private extension View {
                                 source: work.source,
                                 address: info?.cover ?? "",
                                 aspect: ParkAspect.portrait,
-                                placeholder: placeholder,
+                                placeholder: placeholder, coverBlurred: info?.coverBlurred == true,
                                 maxDecodeSize: 240,
-                                cornerRadius: 8
+                                cornerRadius: 8, libraryArtwork: true
                             )
                             .frame(width: 46, height: 64)
                             VStack(alignment: .leading, spacing: 4) {
@@ -553,7 +488,6 @@ enum DownloadTileAction: Equatable {
 @MainActor struct DownloadArtwork: View {
     let session: ProgressSession
     let work: LibraryWork
-    let allowRemote: Bool
     var aspect: CGFloat = ParkAspect.portrait
     @Environment(\.blurCovers) private var globalBlur
     @Environment(\.colorScheme) private var scheme
@@ -583,7 +517,7 @@ enum DownloadTileAction: Equatable {
                         RoundedRectangle(cornerRadius: ParkRadii.small, style: .continuous)
                             .stroke(ParkPalette.outlineVariant(scheme), lineWidth: 0.5)
                     )
-            } else if allowRemote, let descriptor {
+            } else if let descriptor {
                 ParkCoverImage(
                     session: session,
                     source: work.source,
@@ -591,7 +525,7 @@ enum DownloadTileAction: Equatable {
                     aspect: aspect,
                     placeholder: placeholder,
                     coverBlurred: descriptor.1,
-                    maxDecodeSize: 360
+                    maxDecodeSize: 360, libraryArtwork: true
                 )
             } else {
                 ParkCoverImage(
@@ -604,7 +538,7 @@ enum DownloadTileAction: Equatable {
             }
         }
         .accessibilityHidden(true)
-        .task(id: "\(work.source)|\(work.workId)|\(allowRemote)|\(work.chapters.count)") {
+        .task(id: "\(work.source)|\(work.workId)|\(work.downloaded)|\(work.chapters.count)") {
             descriptor = nil
             offlinePixels = nil
             if work.downloaded && !work.invalidDownload && work.media == "comic" {
@@ -616,7 +550,7 @@ enum DownloadTileAction: Equatable {
                     }
                 }
             }
-            guard allowRemote else { return }
+            guard !Task.isCancelled else { return }
             do {
                 let value = try await session.downloadCoverDescriptor(work)
                 try Task.checkCancellation()
@@ -646,24 +580,6 @@ enum DownloadTileAction: Equatable {
         ParkHaptics.selection()
         selection.selected = [work.libraryID]
         selection.selecting = true
-    }
-}
-
-@MainActor struct ShelfCover: View {
-    let session: ProgressSession
-    let source: String
-    let address: String
-    var placeholder = "book"
-    var aspect: CGFloat = ParkAspect.portrait
-
-    var body: some View {
-        ParkCoverImage(
-            session: session,
-            source: source,
-            address: address,
-            aspect: aspect,
-            placeholder: placeholder
-        )
     }
 }
 

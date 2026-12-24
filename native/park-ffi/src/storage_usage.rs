@@ -51,6 +51,7 @@ impl ProgressStore {
         cache_directory: String,
         backup_directory: String,
     ) -> Result<StorageUsage, StorageError> {
+        self.recount_downloads(None)?;
         let cache = Path::new(&cache_directory);
         let mut result = StorageUsage {
             home_cache: park_media::image_disk::cache_bytes(cache, true, false)
@@ -131,14 +132,21 @@ impl ProgressStore {
         work: String,
         chapters: Vec<String>,
     ) -> Result<u64, StorageError> {
-        let mut db = self.lock()?;
-        Ok(park_storage::downloads::delete_finished_chapters(
-            &mut db, &source, &work, &chapters,
-        )?)
+        let count = park_storage::downloads::delete_finished_chapters(
+            &mut *self.lock()?,
+            &source,
+            &work,
+            &chapters,
+        )?;
+        if count > 0 {
+            let _ = self.recount_downloads(Some((&source, &work)));
+        }
+        Ok(count)
     }
 
     pub fn delete_read_downloads(&self) -> Result<u64, StorageError> {
-        let mut db = self.lock()?;
-        Ok(park_storage::downloads::delete_read(&mut db)?)
+        let count = park_storage::downloads::delete_read(&mut *self.lock()?)?;
+        let _ = self.recount_downloads(None);
+        Ok(count)
     }
 }

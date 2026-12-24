@@ -24,6 +24,11 @@ install -d "$shared/runtime" "$stage/DEBIAN"
 install -d "$shared/sources" "$shared/i18n"
 install -m644 assets/sources/{*.js,index.json} "$shared/sources/"
 install -m644 assets/i18n/*.json "$shared/i18n/"
+install -d "$shared/worldbook_terms"
+install -m644 assets/worldbook_terms/*.json "$shared/worldbook_terms/"
+for pack in assets/tag_translations/*/*.json; do
+    install -Dm644 "$pack" "$shared/${pack#assets/}"
+done
 install -m644 assets/public-contract.json "$shared/"
 install -m644 assets/runtime/park_runtime.js "$shared/runtime/"
 node clients/web/scripts/build-polyfills.mjs "$shared/runtime/park_polyfills.js"

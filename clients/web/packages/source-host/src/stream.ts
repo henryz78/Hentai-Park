@@ -5,7 +5,9 @@ import http from 'node:http';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import {Readable,Transform,pipeline} from 'node:stream';
-import {validateNetworkUrl,HostError,REDIRECT_STATUSES} from './index.js';
+import { HostError } from './network-primitives.js';
+import { validateNetworkUrl } from './network-target.js';
+import { REDIRECT_STATUSES } from './transport-policy.js';
 import {pinnedProxyAgent} from './proxy.js';
 /** Server-owned provider stream: explicit Authorization is allowed; no source jar or Cookie is used. */
 export async function requestPinnedStream(url:string,options:{method:'GET'|'POST';headers?:Record<string,string>;body?:string;signal?:AbortSignal;followRedirects:false;allowLoopback?:boolean;allowHttpsPort?:boolean}):Promise<Response>{

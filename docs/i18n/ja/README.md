@@ -18,9 +18,6 @@
 
 ## ダウンロードと対応環境
 
-- **安定版**：[v0.18.1](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.18.1)
-- **プレビュー版**：[v0.17.6](https://github.com/twobirdsfly/Hentai-Park/releases/tag/v0.17.6)
-
 HentaiPark はもともと Android スマートフォン専用に作ったアプリです。**今のところ、普段使いにおすすめできるのは Android スマートフォン版だけです。** 画面の配置や操作感を実機で確かめ、細かく調整したのはこの版だけです。Android タブレットを含め、それ以外はすべて試作・検証段階です。
 
 - **Android スマートフォン・タブレット**は Android 7.0 以上の APK を使えます。ほとんどの端末には `arm64-v8a` が適しています。タブレットの画面配置や操作方法は検証中です。

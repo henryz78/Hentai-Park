@@ -1,7 +1,10 @@
 use crate::normalized_search_text;
 use regex_lite::Regex;
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 struct Tag {
     scope: String,
@@ -14,10 +17,33 @@ struct Tag {
 
 pub struct TagDictionary {
     entries: Vec<Tag>,
+    names: HashMap<String, HashMap<String, usize>>,
     version: [u64; 3],
 }
 
 impl TagDictionary {
+    /// Read only the header for the package picker. Installation still validates all entries.
+    pub fn package_version(bytes: &[u8], source: &str, locale: &str) -> Option<[u64; 3]> {
+        #[derive(serde::Deserialize)]
+        struct Header {
+            schema: u32,
+            source: String,
+            locale: String,
+            version: String,
+        }
+        if bytes.len() > 8 * 1024 * 1024 {
+            return None;
+        }
+        let header: Header = serde_json::from_slice(bytes).ok()?;
+        let version = semver::Version::parse(&header.version).ok()?;
+        (header.schema == 1
+            && source == header.source
+            && locale == header.locale
+            && version.pre.is_empty()
+            && version.build.is_empty())
+        .then_some([version.major, version.minor, version.patch])
+    }
+
     pub fn parse(bytes: &[u8], source: &str, locale: &str) -> Option<Self> {
         if bytes.len() > 8 * 1024 * 1024 {
             return None;
@@ -43,6 +69,7 @@ impl TagDictionary {
             LazyLock::new(|| Regex::new(r"(?i)^(TODO|TBD|N/A|\?+|-+)$").unwrap());
         let mut seen = HashSet::new();
         let mut entries = Vec::with_capacity(tags.len());
+        let mut names: HashMap<String, HashMap<String, usize>> = HashMap::new();
         for (key, value) in tags {
             let name = key.trim();
             let translation = value.as_str()?.trim();
@@ -59,6 +86,11 @@ impl TagDictionary {
                 return None;
             }
             let (scope, name) = key.split_once(':').unwrap_or(("", &key));
+            names
+                .entry(scope.to_owned())
+                .or_default()
+                .entry(name.to_owned())
+                .or_insert(entries.len());
             entries.push(Tag {
                 scope: scope.into(),
                 name: name.into(),
@@ -70,6 +102,7 @@ impl TagDictionary {
         }
         Some(Self {
             entries,
+            names,
             version: [version.major, version.minor, version.patch],
         })
     }
@@ -81,18 +114,9 @@ impl TagDictionary {
     pub fn translation(&self, name: &str, namespace: &str) -> Option<&str> {
         let name = name.trim().to_lowercase();
         let namespace = namespace.trim().to_lowercase();
-        let mut unscoped = None;
-        for tag in &self.entries {
-            if tag.name == name {
-                if tag.scope == namespace {
-                    return Some(&tag.translation);
-                }
-                if tag.scope.is_empty() {
-                    unscoped = Some(tag.translation.as_str());
-                }
-            }
-        }
-        unscoped
+        let lookup = |scope: &str| self.names.get(scope)?.get(&name);
+        let index = lookup(&namespace).or_else(|| lookup(""))?;
+        Some(&self.entries[*index].translation)
     }
 
     pub fn suggestions(&self, query: &str) -> Value {

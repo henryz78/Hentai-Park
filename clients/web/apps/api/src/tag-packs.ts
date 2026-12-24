@@ -14,4 +14,17 @@ export function validateTagPack(input:unknown){
   if(value.provenance!==undefined&&(!Array.isArray(value.provenance)||value.provenance.length>32||value.provenance.some(item=>!item||typeof item!=='object'||Array.isArray(item))))throw fail('BAD_REQUEST');
   return {schema:1,source:String(value.source),locale:String(value.locale),version:value.version,tags,...(value.provenance?{provenance:value.provenance}:{})};
 }
-export function storeTagPack(db:DatabaseSync,input:unknown){const pack=validateTagPack(input),prior=db.prepare('SELECT version FROM tag_translation_packs WHERE source=? AND locale=?').get(pack.source,pack.locale);if(prior&&compareRelease(pack.version,String(prior.version))<0)throw fail('VERSION_DOWNGRADE',409);db.prepare('INSERT INTO tag_translation_packs VALUES(?,?,?,?,?) ON CONFLICT(source,locale) DO UPDATE SET version=excluded.version,payload_json=excluded.payload_json,updated_at=excluded.updated_at').run(pack.source,pack.locale,pack.version,JSON.stringify(pack),new Date().toISOString());return {source:pack.source,locale:pack.locale,version:pack.version};}
+export function storeTagPack(db: DatabaseSync, input: unknown) {
+  const pack = validateTagPack(input);
+  const prior = db.prepare('SELECT version,updated_at FROM tag_translation_packs WHERE source=? AND locale=?')
+    .get(pack.source, pack.locale);
+  if (prior && compareRelease(pack.version, String(prior.version)) < 0) throw fail('VERSION_DOWNGRADE', 409);
+  // The daemon caches parsed dictionaries by revision. A same-version edit can share a clock tick.
+  const previous = prior ? Date.parse(String(prior.updated_at)) : NaN;
+  const updated = new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
+  db.prepare(`INSERT INTO tag_translation_packs(source,locale,version,payload_json,updated_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(source,locale) DO UPDATE SET
+    version=excluded.version,payload_json=excluded.payload_json,updated_at=excluded.updated_at`)
+    .run(pack.source, pack.locale, pack.version, JSON.stringify(pack), updated);
+  return {source: pack.source, locale: pack.locale, version: pack.version};
+}

@@ -47,6 +47,18 @@ public sealed class WindowProgress : IAsyncDisposable
     public Task<string> DictionaryInventoryAsync(CancellationToken ct) => Run(_ => store.DictionaryInventory(), ct);
     public Task<TavernTextRevision[]> TavernVersionsAsync(string uid,CancellationToken ct) =>
         Run(_ => store.TavernTextRevisions(uid),ct);
+    public Task<TavernChat> StartChatAsync(SourceTavernResource asset, uint greeting, bool privateSession,
+        Action<Action> authorize, CancellationToken ct) => Run(_ =>
+    {
+        if (privateSession) return asset.StartChat(store, true, greeting);
+        TavernChat? chat = null;
+        authorize(() => { ct.ThrowIfCancellationRequested(); chat = asset.StartChat(store, false, greeting); });
+        return chat ?? throw new InvalidOperationException("session_privacy_changed");
+    }, ct);
+
+    public Task<string> SaveAssetAsync(SourceTavernResource asset, string? bookTitle, CancellationToken ct) =>
+        Run(_ => bookTitle == null ? asset.Save(store) : asset.ImportRelatedBook(store, bookTitle), ct);
+
     public Task<TavernChat> OpenSavedChatAsync(string id,Action<Action> authorize,CancellationToken ct) =>
         Run(_ => {
             TavernChat? chat=null;
@@ -93,6 +105,13 @@ public sealed class WindowProgress : IAsyncDisposable
 
     public Task<string> FavoriteCardStatsAsync(CancellationToken ct) =>
         Run(_ => store.FavoriteCardStats(), ct);
+
+    public Task<string> FavoriteUpdatesAsync(long? category, CancellationToken ct) =>
+        Run(_ => store.FavoriteUpdates(category), ct);
+    public Task<string?> StoredWorkAsync(string source, string work, CancellationToken ct) =>
+        Run(_ => store.StoredWork(source, work), ct);
+    public Task QueueUpdatesAsync(ChapterKey[] entries, Dictionary<string, string> types, string directory, CancellationToken ct) =>
+        Run(_ => { store.EnqueueFavoriteUpdates(entries, types, directory); return true; }, ct);
 
     public Task<HostFavoriteCheck?> BeginFavoriteCheckAsync(long? category, string manifests, string downloadDirectory, CancellationToken ct) =>
         Run(_ => store.BeginHostFavoriteCheck(category, manifests, downloadDirectory), ct);
@@ -191,7 +210,11 @@ public sealed class WindowProgress : IAsyncDisposable
                 try
                 {
                     var result = action(request);
-                    linked.Token.ThrowIfCancellationRequested();
+                    if (linked.IsCancellationRequested)
+                    {
+                        if (result is IDisposable handle) handle.Dispose();
+                        linked.Token.ThrowIfCancellationRequested();
+                    }
                     return result;
                 }
                 catch (StorageException.Cancelled) when (linked.IsCancellationRequested)

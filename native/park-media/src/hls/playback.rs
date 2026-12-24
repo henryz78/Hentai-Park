@@ -23,6 +23,7 @@ struct HlsRoute {
     authority: String,
     prefix: String,
     stop: CancellationToken,
+    segments: super::cache::SegmentCache,
     permits: Semaphore,
 }
 pub(super) fn playlist(list: &MediaList, kind: &str, windows: bool) -> String {
@@ -102,6 +103,7 @@ impl PlaybackRoute {
             authority: listener.authority.clone(),
             prefix: listener.prefix.clone(),
             stop: stop.clone(),
+            segments: Default::default(),
             permits: Semaphore::new(4),
         };
         Ok(listener.serve(
@@ -178,6 +180,7 @@ async fn serve(State(s): State<Arc<HlsRoute>>, request: Request) -> Response<Bod
         let Some((track, name)) = path.split_once('/') else {
             return empty(StatusCode::NOT_FOUND);
         };
+        let audio = track == "audio";
         let track = match track {
             "video" => Some(&s.video),
             "audio" => s.audio.as_ref(),
@@ -186,24 +189,34 @@ async fn serve(State(s): State<Arc<HlsRoute>>, request: Request) -> Response<Bod
         let Some(track) = track else {
             return empty(StatusCode::NOT_FOUND);
         };
-        let segment = if name == "init.mp4" {
-            track.list.initialization.as_ref()
+        let (index, segment) = if name == "init.mp4" {
+            (None, track.list.initialization.as_ref())
         } else {
-            name.split_once('.').and_then(|(i, ext)| {
-                let s = track.list.segments.get(i.parse::<usize>().ok()?)?;
-                (ext == if s.kind == Kind::TransportStream {
+            let Some((index, ext)) = name
+                .split_once('.')
+                .and_then(|(n, ext)| Some((n.parse::<usize>().ok()?, ext)))
+            else {
+                return empty(StatusCode::NOT_FOUND);
+            };
+            let segment = track.list.segments.get(index).filter(|s| {
+                ext == if s.kind == Kind::TransportStream {
                     "ts"
                 } else {
                     "m4s"
-                })
-                .then_some(s)
-            })
+                }
+            });
+            (Some(index), segment)
         };
         let Some(segment) = segment else {
             return empty(StatusCode::NOT_FOUND);
         };
         let _permit = tokio::select! {biased;_=s.stop.cancelled()=>return empty(StatusCode::GONE),p=s.permits.acquire()=>p};
-        let data = match s.client.segment(&track.url, segment, false, &s.stop).await {
+        let fetch = s.client.segment(&track.url, segment, false, &s.stop);
+        let data = match s
+            .segments
+            .read(super::cache::Key { audio, index }, fetch)
+            .await
+        {
             Ok(v) => v,
             Err(Error::Cancelled) => return empty(StatusCode::GONE),
             Err(_) => return empty(StatusCode::BAD_GATEWAY),
@@ -214,7 +227,7 @@ async fn serve(State(s): State<Arc<HlsRoute>>, request: Request) -> Response<Bod
             } else {
                 "video/mp4"
             },
-            axum::body::Bytes::from(data),
+            data,
         )
     };
     resource_response(&request, content_type, bytes)

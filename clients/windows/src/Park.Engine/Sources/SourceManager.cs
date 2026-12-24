@@ -310,7 +310,7 @@ public sealed partial class SourceManager
         int page = 1,
         string? cursor = null,
         JsonObject? options = null,
-        CancellationToken ct = default, SiteVerification? resume = null)
+        CancellationToken ct = default, SiteVerification? resume = null, JsonObject? common = null)
     {
         var rec = RequireSource(sourceKey);
         var effectiveFeed = feedKey
@@ -321,17 +321,19 @@ public sealed partial class SourceManager
         var req = new JsonObject { ["page"] = page };
         if (!string.IsNullOrEmpty(cursor)) req["cursor"] = cursor;
         if (options is not null) req["options"] = options.DeepClone();
+        if (common is { Count: > 0 }) req["common"] = common.DeepClone();
 
         var res = await InvokeRawAsync(rec, "feed", [effectiveFeed, req], ct, resume: resume, manualVerification: true);
         return ParseWorkPage(sourceKey, rec.Manifest.Type, res as JsonObject);
     }
 
     public async Task<IReadOnlyList<JsonObject>> SearchSuggestionsAsync(string sourceKey, string keyword,
-        CancellationToken ct = default, ReviewSitePage? review = null)
+        CancellationToken ct = default, ReviewSitePage? review = null, JsonArray? dictionary = null)
     {
         var rec = RequireSource(sourceKey);
         if (!rec.Manifest.Capabilities.SearchSuggestions || string.IsNullOrWhiteSpace(keyword)) return [];
-        var result = await InvokeRawAsync(rec, "searchSuggestions", [keyword.Trim(), new JsonObject()], ct, review: review) as JsonArray
+        var context = new JsonObject { ["dictionary"] = dictionary ?? new JsonArray() };
+        var result = await InvokeRawAsync(rec, "searchSuggestions", [keyword.Trim(), context], ct, review: review) as JsonArray
             ?? throw new SourceError("PARSE", "站点联想数据无效");
         if (result.Count > 20) throw new SourceError("PARSE", "站点联想数据无效");
         var rows = new List<JsonObject>(result.Count);
@@ -424,7 +426,7 @@ public sealed partial class SourceManager
         string? cursor = null,
         JsonObject? filters = null,
         CancellationToken ct = default, ReviewSitePage? review = null, string? category = null,
-        SiteVerification? resume = null, bool manualVerification = false)
+        SiteVerification? resume = null, bool manualVerification = false, JsonObject? common = null)
     {
         var rec = RequireSource(sourceKey);
         if (rec.Manifest.Capabilities.MetadataSearch && !rec.Manifest.Capabilities.Search)
@@ -444,6 +446,7 @@ public sealed partial class SourceManager
         };
         if (!string.IsNullOrEmpty(cursor)) req["cursor"] = cursor;
         if (filters is not null) req["filters"] = filters.DeepClone();
+        if (common is { Count: > 0 }) req["common"] = common.DeepClone();
 
         var res = await InvokeRawAsync(rec, "search", [req], ct, review: review,
             resume: resume, manualVerification: manualVerification);
@@ -668,8 +671,9 @@ public sealed partial class SourceManager
                     bType,
                     b["text"]?.GetValue<string>(),
                     b["url"]?.GetValue<string>(),
-                    b["id"]?.ToString(),
-                    b["preview"]?.GetValue<string>()));
+                    b["id"]?.ToString() ?? b["episodeId"]?.ToString(),
+                    b["preview"]?.GetValue<string>(),
+                    b["blurred"]?.GetValue<bool>() == true));
             }
         }
 
@@ -786,6 +790,7 @@ public sealed partial class SourceManager
                     transform) { Origin = p["token"] is null ? null : origin });
             }
         }
+        if (pages.Count == 0) throw new SourceError("PARSE", "章节数据无效");
         return pages;
     }
 

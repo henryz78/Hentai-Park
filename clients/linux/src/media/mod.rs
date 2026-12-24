@@ -6,7 +6,7 @@ mod sequence;
 pub use sequence::{author_list, paged_short_videos};
 mod voice;
 
-pub(crate) use downloads::download_limits;
+pub(crate) use downloads::{download_limits,downloads_changed};
 pub use downloads::{enqueue, enqueue_game, open_downloads, start_queue, stop_queue};
 pub use player::open_video;
 pub use voice::attachments;
