@@ -77,6 +77,9 @@ const stopRendering = (page: Page) =>
 const failure = (code: string) =>
   Object.assign(new Error('Browser network request failed'), { code, retryable: ['NETWORK', 'TIMEOUT'].includes(code) });
 
+/** 站点拦下了复用页面里的 fetch，需要新开页面重读。 */
+const fetchRejected = new Error('document fetch rejected');
+
 const operationError = (error: unknown, guarded?: GuardedPageContext) => {
   const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
   return ['CLOUDFLARE', 'VERIFICATION_REQUIRED', 'BLOCKED', 'HTTP', 'CANCELLED', 'TIMEOUT'].includes(code)
@@ -145,7 +148,11 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         });
       }
       signal.throwIfAborted();
-      return await this.executeDocument(input, signal);
+      return await this.executeDocument(input, signal).catch((error) => {
+        // 在被拦的页面里重试只会一直等到超时，换新页面重读一次。此时站点已记入 freshOnly，不会再走到这里。
+        if (error !== fetchRejected) throw error;
+        return this.executeDocument(input, signal);
+      });
     } finally {
       unlock();
       void tail.then(() => {
@@ -727,7 +734,10 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
             request.bodyBase64 === undefined &&
             ((['GET', 'HEAD'].includes(method) && request.body === undefined) ||
               (method === 'POST' && request.readOnly === true && typeof request.body === 'string' && Buffer.byteLength(request.body) <= 2 * 1024 * 1024));
-          if (challenge && documentRequest) this.freshOnly.add(input.source);
+          if (challenge && documentRequest) {
+            this.freshOnly.add(input.source);
+            if (reuseDocument) throw fetchRejected;
+          }
           if (challenge === 'BLOCKED' || !safe) throw challengeFailure(challenge ?? 'VERIFICATION_REQUIRED', 'target-response');
           await guarded.page.goto(target.href, {
             waitUntil: 'domcontentloaded',
@@ -767,6 +777,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
         cookies,
       };
     } catch (error) {
+      if (error === fetchRejected && !signal.aborted) throw error;
       throw signal.aborted ? toAbortError(signal) : operationError(error, guarded);
     } finally {
       if (reserved) this.creatingSessions--;
