@@ -8,7 +8,7 @@ import https from 'node:https';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform, pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, TextDecoder as HostTextDecoder } from 'node:util';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
@@ -380,6 +380,44 @@ async function pinnedRequest(
   });
 }
 
+/** 上游每次只来一小块，逐块穿过多层流和套接字很费 CPU。攒到 128 KB 或等 10 毫秒再往下传。 */
+export function batchChunks(source: Readable): Readable {
+  let parts: Buffer[] = [];
+  let size = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const push = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (size) out.push(Buffer.concat(parts, size));
+    parts = [];
+    size = 0;
+  };
+  // 下游读得慢时先不推，留给 transform 按 128 KB 推送并触发背压。
+  const tick = () => {
+    if (out.readableLength < out.readableHighWaterMark) push();
+    else timer = setTimeout(tick, 50);
+  };
+  const out = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      parts.push(chunk);
+      size += chunk.length;
+      if (size >= 131072) push();
+      else timer ??= setTimeout(tick, 10);
+      done();
+    },
+    flush(done) {
+      push();
+      done();
+    },
+    destroy(error, done) {
+      clearTimeout(timer);
+      done(error);
+    },
+  });
+  pipeline(source, out, () => {});
+  return out;
+}
+
 export async function fetchPinnedResource(
   url: string,
   domains: string[] | undefined,
@@ -428,7 +466,7 @@ export async function fetchPinnedResource(
             new Response(
               emptyBody
                 ? null
-                : (Readable.toWeb(res) as ReadableStream<Uint8Array>),
+                : (Readable.toWeb(batchChunks(res)) as ReadableStream<Uint8Array>),
               { status, headers: resHeaders },
             ),
           );
