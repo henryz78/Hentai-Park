@@ -79,9 +79,11 @@ COPY --from=daemon --chown=node:node /out/park-daemon ./apps/api/dist/park-daemo
 COPY --from=daemon --chown=node:node /out/park-runner ./apps/source-runner/dist/park-runner
 # 固定脚本预编译成字节码，插件进程启动时不必每次重新编译。
 RUN ./apps/source-runner/dist/park-runner --precompile assets/runtime
+# 大块缓冲用完即还给系统，并限制 glibc 的分配区数量，减少主服务用过之后占着不放的内存。
+ENV MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072
 USER node
 VOLUME ["/data"]
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/$PORT && printf 'GET /health HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n' >&3 && read -r _ code _ <&3 && [ \"$code\" = 200 ]"]
 ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
-CMD ["node", "scripts/start-web.mjs"]
+CMD ["node", "--max-semi-space-size=4", "scripts/start-web.mjs"]
