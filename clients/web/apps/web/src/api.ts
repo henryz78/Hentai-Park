@@ -571,6 +571,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     response.ok &&
     !verificationAction &&
     !path.startsWith('/api/v1/web-player/') &&
+    // 播放中每两秒存一次进度，只靠服务器推送的 chapter.progressed 通知，避免各页重读两遍。
+    !(init.method === 'PATCH' && path.startsWith('/api/v1/history/')) &&
     init.method &&
     init.method !== 'GET' &&
     ![

@@ -61,9 +61,11 @@ export function LibraryPage({
   );
   const updatesFeed = useAsync(
     (signal) => (view === 'recent' ? api.libraryUpdates({ limit: 100 }, signal) : Promise.resolve(undefined)),
-    [view, version],
+    [view],
+    undefined,
+    { refreshKey: version },
   );
-  const sourceState = useAsync(() => allPages(api.sources), [version]);
+  const sourceState = useAsync(() => allPages(api.sources), [], undefined, { refreshKey: version });
 
   const checkUpdates = async () => {
     if (activeCheck.current) {

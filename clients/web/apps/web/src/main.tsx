@@ -670,18 +670,31 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
     colorScheme.addEventListener('change', themeChanged);
     window.addEventListener('languagechange', themeChanged);
 
+    // 播放时进度约每两秒变一次，停顿三秒或满三十秒才重读全局状态。
+    let progressTimer: ReturnType<typeof setTimeout> | undefined;
+    let progressSince = 0;
+    const refreshProgress = () => {
+      progressSince ||= Date.now();
+      clearTimeout(progressTimer);
+      progressTimer = setTimeout(() => {
+        progressSince = 0;
+        void refresh();
+      }, Math.max(0, Math.min(3000, progressSince + 30000 - Date.now())));
+    };
+
     const changedTypes = new Set<string>();
     const schedule = (event?: Event | { eventType: string }) => {
       const evtType = event && 'eventType' in event ? event.eventType : 'sync.required';
       if (evtType === 'download.telemetry') return;
       changedTypes.add(evtType);
-      generation++;
+      if (evtType !== 'chapter.progressed') generation++;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         const eventTypes = [...changedTypes];
         changedTypes.clear();
         window.dispatchEvent(new CustomEvent('hp:server-update', { detail: { eventTypes } }));
-        void refresh();
+        if (eventTypes.every((type) => type === 'chapter.progressed')) refreshProgress();
+        else void refresh();
       }, 140);
     };
 
@@ -727,6 +740,7 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
       window.removeEventListener('languagechange', themeChanged);
       window.removeEventListener('hp:invalidate', invalidateBrowse);
       if (timer) clearTimeout(timer);
+      clearTimeout(progressTimer);
       stop();
       window.removeEventListener('hp:committed', committed);
       window.removeEventListener('hp:invalidate', schedule);

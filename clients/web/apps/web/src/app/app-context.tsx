@@ -112,6 +112,9 @@ export function identityMatches(key: string, source: string, workId: string) {
   }
 }
 
+/** 根页面藏在后台时为 false，useServerVersion 据此推迟到重新显示时再刷新。 */
+export const PageActive = createContext(true);
+
 /** Keeps root tab trees mounted across switches while preserving each root view's window scrollY synchronously. */
 export function KeepAliveView({
   active,
@@ -195,7 +198,7 @@ export function KeepAliveView({
 
   return (
     <div className="root-page" hidden={!active} aria-hidden={!active || undefined} style={active ? undefined : { display: 'none' }}>
-      {children}
+      <PageActive.Provider value={active}>{children}</PageActive.Provider>
     </div>
   );
 }
