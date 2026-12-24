@@ -557,7 +557,8 @@ export class SourceHostDownloadAdapter implements DownloadTaskAdapter {
         };
         const progress=setInterval(()=>{try{sample();}catch(error){transferAbort.abort(error);}},1000);
         progress.unref();
-        const receiveFor=(index:number)=>(size:number)=>{aborted(transferSignal);context.assertLease();received+=size;inflight.set(index,(inflight.get(index)??0)+size);currentReceived=[...inflight.values()].reduce((a,b)=>a+b,0);};
+        // 任务归属不逐块查库：progress 每秒核对一次，失效即中止传输；落盘和提交前仍各查一次。
+        const receiveFor=(index:number)=>(size:number)=>{aborted(transferSignal);received+=size;inflight.set(index,(inflight.get(index)??0)+size);currentReceived=[...inflight.values()].reduce((a,b)=>a+b,0);};
         const transfer=async(index:number)=>{
             const receive=receiveFor(index);
             context.assertLease();
@@ -624,7 +625,6 @@ export class SourceHostDownloadAdapter implements DownloadTaskAdapter {
                 transferSignal.addEventListener('abort', cancelRead, { once: true });
                 try {
                     while (true) {
-                        context.assertLease();
                         aborted(context.signal);
                         aborted(transferSignal);
                         const chunk = await reader.read();
