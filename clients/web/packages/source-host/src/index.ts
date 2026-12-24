@@ -10,7 +10,6 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { Readable, Transform, pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, TextDecoder as HostTextDecoder } from 'node:util';
-import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import { Cookie, CookieJar } from 'tough-cookie';
 import {
   // 旧插件提交的私有状态进入宿主缓存前移除已停用的字段。
@@ -29,6 +28,7 @@ import { validateNetworkUrl } from './network-target.js';
 import { chatRequest, connectChat, validateChatUrl, type ChatConnection, type ChatEvent } from './chat-network.js';
 import { challengePage, firewallPage, responseChallenge } from './challenge.js';
 import { unwrapHlsResource } from './hls-envelope.js';
+import { decodedResponse, pinnedHttp2Request } from './http2-request.js';
 import { decodeImage } from './image.js';
 import { validatePrivateState, validateSourceSettings, type PrivateStateOptions } from './private-state.js';
 import { siteRequestHeaders, importCookieHeader } from './private-state.js';
@@ -175,17 +175,7 @@ async function pinnedRequest(
           }
           const status = response.statusCode ?? 502;
           try {
-            let body: Buffer<ArrayBufferLike> = Buffer.concat(chunks);
-            const encoding = headers.get('content-encoding')?.toLowerCase();
-            const options = { maxOutputLength: maxResponseBytes };
-            if (encoding === 'gzip' || encoding === 'x-gzip') body = gunzipSync(body, options);
-            else if (encoding === 'deflate') body = inflateSync(body, options);
-            else if (encoding === 'br') body = brotliDecompressSync(body, options);
-            if (encoding) {
-              headers.delete('content-encoding');
-              headers.delete('content-length');
-            }
-            done(new Response(req.method === 'HEAD' || [204, 205, 304].includes(status) ? null : new Uint8Array(body), { status, headers }));
+            done(decodedResponse(status, headers, chunks, req.method ?? 'GET', maxResponseBytes));
           } catch (error) {
             reject(error);
           }
@@ -246,6 +236,7 @@ export async function fetchPinnedResource(
     followRedirects?: false;
     allowPort?: boolean;
     timeoutMs?: number;
+    http2?: boolean;
   } = {},
 ): Promise<Response> {
   let raw = url;
@@ -255,7 +246,9 @@ export async function fetchPinnedResource(
   for (let hop = 0; ; hop++) {
     const { target, addresses } = await validateNetworkUrl(raw, domains, dns.lookup, options.allowPort === true);
     const proxyRemote = addresses[0]?.address === 'proxy-remote';
-    const response = await new Promise<Response>((done, reject) => {
+    const response = options.http2
+      ? await pinnedHttp2Request(target, { method: options.method, headers, signal: options.signal }, addresses[0], 20 * 1024 * 1024)
+      : await new Promise<Response>((done, reject) => {
       const request = https.request(
         target,
         {
@@ -347,10 +340,12 @@ export class NetworkBroker {
     private readonly persistCookies?: () => Promise<void>,
     private readonly maxResponseBytes = 32 * 1024 * 1024,
     private readonly siteHeaders: Record<string, string> = {},
+    /** 只试一次 HTTP/2，失败由调用方改用浏览器。 */
+    private readonly http2 = false,
   ) {}
 
   async request(req: NetworkRequest): Promise<NetworkResponse> {
-    const canRetry = this.fetchImpl === fetch && isSafeRetryableRead(req);
+    const canRetry = !this.http2 && this.fetchImpl === fetch && isSafeRetryableRead(req);
     const maxAttempts = canRetry ? 3 : 1;
     let lastError: unknown;
 
@@ -438,7 +433,9 @@ export class NetworkBroker {
         outgoing.headers = Object.fromEntries(headers.entries());
       }
       const response =
-        this.fetchImpl === fetch
+        this.http2
+          ? await pinnedHttp2Request(target, outgoing, addresses[0], this.maxResponseBytes)
+          : this.fetchImpl === fetch
           ? await pinnedRequest(target, outgoing, addresses, this.maxResponseBytes).catch((error) => {
               throw req.signal?.aborted ? runnerError(toAbortError(req.signal)) : error;
             })
@@ -872,6 +869,10 @@ export class SourceHost {
   private browserExecutor?: SourceBrowserExecutor;
   // Remember hosts where native image fetch failed and browser image fetch succeeded during this runtime
   private readonly browserImageRoutes = new Set<string>();
+  /** 普通请求被拦、但 HTTP/2 能读的图片域名，后续图片直接走 HTTP/2。 */
+  private readonly http2ImageRoutes = new Set<string>();
+  /** 连 HTTP/2 也拦的站点，到期前直接用浏览器，不再白试。 */
+  private readonly http2Blocked = new Map<string, number>();
 
   setBrowserExecutor(executor: SourceBrowserExecutor) {
     this.browserExecutor = executor;
@@ -942,6 +943,51 @@ export class SourceHost {
     await this.syncBrowserCookies(record.manifest, state, cookies, initial, signal);
   }
 
+  /**
+   * 声明必须用浏览器的站点，先用 HTTP/2 读一次，读不到再由调用方启动浏览器。只处理可以安全重发的读取。
+   * 有年龄确认的站点要等确认完成（Cookie 齐全）后才这样读，确认本身仍在浏览器里进行。
+   */
+  private async readWithoutBrowser(
+    manifest: PluginManifest,
+    state: PrivateSourceState,
+    request: NetworkRequest,
+    initial: SourceBrowserCookie[],
+  ): Promise<NetworkResponse | undefined> {
+    const confirmation = manifest.network?.confirmation;
+    const key = `${manifest.key}|${new URL(request.url).hostname}`;
+    if (
+      manifest.network?.mode !== 'browser' ||
+      !isSafeRetryableRead(request) ||
+      request.followRedirects === false ||
+      (this.http2Blocked.get(key) ?? 0) > Date.now()
+    ) return;
+    if (confirmation) {
+      const ready = new Set((await state.jar.getCookies(request.url)).filter((c) => c.value).map((c) => c.key));
+      if (!confirmation.requiredCookies?.length || !confirmation.requiredCookies.every((name) => ready.has(name))) return;
+    }
+    // 失败的响应也会带 Cookie。先写进副本，读成功才合并，避免影响随后的浏览器会话。
+    const draft = { ...state, jar: CookieJar.deserializeSync(state.jar.serializeSync()!) };
+    // 浏览器提交表单时会带 Origin，站点可能据此校验。
+    const read = request.body === undefined ? request : {
+      ...request,
+      headers: { origin: new URL(request.origin ?? manifest.network.origin ?? request.url).origin, ...request.headers },
+    };
+    try {
+      const result = await new NetworkBroker(manifest, fetch, dns.lookup, draft.jar, undefined, undefined, {}, true).request(read);
+      await validateNetworkUrl(result.url, manifest.domains);
+      const body = request.responseType === 'base64' ? Buffer.from(result.body, 'base64').toString('utf8') : result.body;
+      if ((result.status < 400 || [401, 402, 404, 410].includes(result.status)) && !responseChallenge({ ...result, body })) {
+        const cookies = this.cookiesForBrowser(manifest, draft);
+        if (!isDeepStrictEqual(cookies, initial)) await this.syncBrowserCookies(manifest, state, cookies, initial, request.signal);
+        return result;
+      }
+    } catch {
+      if (request.signal?.aborted) throw runnerError(toAbortError(request.signal));
+    }
+    this.http2Blocked.set(key, Date.now() + 30 * 60 * 1000);
+    return;
+  }
+
   private sourceBroker(manifest: PluginManifest, state: PrivateSourceState): Pick<NetworkBroker, 'request'> {
     return {
       request: async (request) => {
@@ -975,6 +1021,8 @@ export class SourceHost {
         if (!this.browserExecutor) throw new HostError('UNSUPPORTED', 'browser request executor is unavailable');
         await validateNetworkUrl(request.url, manifest.domains);
         const initial = await this.browserCookies(manifest.key);
+        const direct = await this.readWithoutBrowser(manifest, state, request, initial);
+        if (direct) return direct;
         const result = await this.browserExecutor.request({ source: manifest.key, manifest, request, cookies: initial });
         if (request.signal?.aborted) throw runnerError(toAbortError(request.signal));
         if (result.cookies && result.status >= 200 && result.status < 300) {
@@ -1799,18 +1847,19 @@ export class SourceHost {
       return browser();
     }
 
-    try {
+    const direct = async (http2: boolean) => {
       const response = await fetchPinnedResource(url, resource?.session ? undefined : domains, {
         signal: options.signal,
         method: options.method,
         headers,
         allowPort: options.image === true,
+        http2,
       });
       if (!options.image) return response;
       if (!response.ok) {
         if (!fallback) return response;
         await response.body?.cancel();
-        return browser();
+        return;
       }
       if (options.method === 'HEAD') return response;
       const reader = response.body?.getReader();
@@ -1839,12 +1888,23 @@ export class SourceHost {
       const result = new Response(new Uint8Array(decoded.bytes), { status: response.status, headers: outHeaders });
       Object.defineProperty(result, 'url', { value: response.url });
       return result;
-    } catch (error) {
-      if (!fallback || options.signal?.aborted || ['BLOCKED', 'CONFIG'].includes(toPluginError(error).code)) {
-        throw runnerError(options.signal?.aborted ? toAbortError(options.signal) : toPluginError(error));
+    };
+
+    // 有浏览器兜底的图片依次尝试普通请求、HTTP/2、浏览器，记住该域名第一个可用的方式。
+    for (const http2 of fallback ? (this.http2ImageRoutes.has(routeKey) ? [true] : [false, true]) : [false]) {
+      try {
+        const response = await direct(http2);
+        if (response) {
+          if (http2) this.http2ImageRoutes.add(routeKey);
+          return response;
+        }
+      } catch (error) {
+        if (!fallback || options.signal?.aborted || ['BLOCKED', 'CONFIG'].includes(toPluginError(error).code)) {
+          throw runnerError(options.signal?.aborted ? toAbortError(options.signal) : toPluginError(error));
+        }
       }
-      return browser();
     }
+    return browser();
   }
 
   async setCookies(
@@ -2443,11 +2503,15 @@ export class SourceHost {
       }
     }
     if (source) {
-      for (const routeKey of [...this.browserImageRoutes]) {
-        if (routeKey.startsWith(`${source}|`)) this.browserImageRoutes.delete(routeKey);
+      for (const routes of [this.browserImageRoutes, this.http2ImageRoutes, this.http2Blocked]) {
+        for (const routeKey of [...routes.keys()]) {
+          if (routeKey.startsWith(`${source}|`)) routes.delete(routeKey);
+        }
       }
     } else {
       this.browserImageRoutes.clear();
+      this.http2ImageRoutes.clear();
+      this.http2Blocked.clear();
     }
     await this.browserExecutor?.dispose?.(source);
     return this.withPool(async () => {
