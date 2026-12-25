@@ -11,7 +11,8 @@ const TIMEOUT_MS = 10000;
 /** 按响应头解压，去掉解压后不再成立的头。解压后的大小同样受限。 */
 export function decodedResponse(status: number, headers: Headers, chunks: Buffer[], method: string, maxBytes: number): Response {
   let body: Buffer<ArrayBufferLike> = Buffer.concat(chunks);
-  const encoding = headers.get('content-encoding')?.toLowerCase();
+  // HEAD 和 304 会带压缩头但没有正文。
+  const encoding = body.length ? headers.get('content-encoding')?.toLowerCase() : undefined;
   const options = { maxOutputLength: maxBytes };
   if (encoding === 'gzip' || encoding === 'x-gzip') body = gunzipSync(body, options);
   else if (encoding === 'deflate') body = inflateSync(body, options);

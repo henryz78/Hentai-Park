@@ -130,7 +130,11 @@ async function pinnedRequest(
       : req.body !== undefined
         ? Buffer.from(req.body, 'utf8')
         : undefined;
+  const names = Object.keys(req.headers ?? {}).map((name) => name.toLowerCase());
+  // 有的站点只缓存压缩过的页面，不声明支持压缩就读不到缓存，会被当成程序拦下。取大小和分段读取要原始字节，不加。
+  const compress = req.method?.toUpperCase() !== 'HEAD' && !names.includes('range') && !names.includes('accept-encoding');
   const requestHeaders = {
+    ...(compress ? { 'accept-encoding': 'gzip, br' } : {}),
     ...req.headers,
     ...(payload === undefined ? {} : { 'content-length': String(payload.length) }),
   };
