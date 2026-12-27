@@ -6,12 +6,13 @@ import { t } from './i18n.js';
 import { errorMessage } from './page-ui.js';
 
 export function LibraryMigration({
-  items,
+  disabled, items,
   works,
   sources,
   incognito,
   onComplete,
 }: {
+  disabled: boolean;
   items: LibraryEntry[];
   works: ApiWork[];
   sources: Source[];
@@ -35,6 +36,8 @@ export function LibraryMigration({
   const searchGeneration = useRef(0);
 
   const current = batch[index];
+  const currentValid = current && items.some(item =>
+    item.source === current.source && item.workId === current.workId && item.version === current.version);
   const currentWork = works.find((work) => work.source === current?.source && work.workId === current?.workId);
   const kind = currentWork?.mediaKind;
   const canCopyProgress = !incognito && kind !== 'game';
@@ -131,7 +134,7 @@ export function LibraryMigration({
   };
 
   const migrate = async (target: ApiWork) => {
-    if (!current || busy) return;
+    if (!current || !currentValid || busy) return;
     setBusy(true);
     setError('');
     try {
@@ -167,7 +170,7 @@ export function LibraryMigration({
     <>
       <button
         className="chip"
-        disabled={busy}
+        disabled={busy || disabled}
         onClick={() => {
           setBatch([...items]);
           setFailed([]);
@@ -250,7 +253,8 @@ export function LibraryMigration({
           </button>
         </div>
 
-        <fieldset disabled={busy}>
+        {!currentValid && !busy && <p role="status">{t('选择已变化，请重新确认。')}</p>}
+        <fieldset disabled={busy || !currentValid}>
           <legend>{t('迁移选项')}</legend>
           <label>
             <input type="checkbox" checked={copyCategories} onChange={(event) => setCopyCategories(event.target.checked)} />
@@ -284,7 +288,7 @@ export function LibraryMigration({
                   {result.pages ? ` · ${result.pages}P` : ''}
                 </small>
               </span>
-              <button className="primary-link" disabled={busy} onClick={() => void migrate(result)}>
+              <button className="primary-link" disabled={busy || !currentValid} onClick={() => void migrate(result)}>
                 {t('选择并迁移')}
               </button>
             </li>

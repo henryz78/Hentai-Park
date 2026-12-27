@@ -75,7 +75,7 @@ internal fun LibraryCover(store: ProgressStore, row: LibraryWork, prefs: ReaderP
                         loader.load(cover, request).use { asset ->
                             val path = asset.path()
                             fun decode() = readBitmap(path) ?: run { asset.invalidate(); throw java.io.IOException() }
-                            memory?.load(CoverKey(source, "", cover), null, loader, path, ::decode)
+                            memory?.load(CoverKey(source, id, cover), null, loader, path, ::decode)
                                 ?: CoverLoad(decode(), false)
                         }
                     } catch (cancel: CancellationException) { throw cancel }

@@ -126,6 +126,16 @@ internal object Dictionaries {
         dictionary(context,site,locale,false)?.translation(name,namespace)
 
     @Synchronized
+    fun choiceTranslations(context: Context, site: String, locale: String, names: List<String>, namespace: String): Map<String, String> {
+        val pack = dictionary(context, site, locale, false) ?: return emptyMap()
+        val terms = names.map { uniffi.park_ffi.DictionaryTerm(it, namespace) }
+        val translations = pack.translations(terms)
+        return buildMap {
+            translations.forEachIndexed { index, text -> if (text != null) put(names[index], text) }
+        }
+    }
+
+    @Synchronized
     fun suggestions(context: Context, site: String, language: String, term: String): JSONArray {
         for(locale in listOf(language,"zh-Hans").distinct()) {
             val found = dictionary(context,site,locale,true)?.suggestions(term)?.let(::JSONArray)
@@ -190,7 +200,7 @@ internal fun SearchField(
     }
     val colors = MaterialTheme.colorScheme
     val hintText = translatedHint ?: prefs.tr(label)
-    ParkSearchSurface(focused, Modifier.fillMaxWidth().padding(horizontal = ParkGap.page, vertical = 4.dp)) {
+    ParkSearchSurface(focused, Modifier.pageSearchPadding()) {
         BasicTextField(
             value = value,
             onValueChange = { clipboardError = null; change(it) },
@@ -198,7 +208,7 @@ internal fun SearchField(
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
             modifier = Modifier
-                .weight(1f)
+                .weight(1f).heightIn(min = 48.dp)
                 .semantics { if (value.text.isNotEmpty()) contentDescription = hintText }
                 .then(focusOnEntry?.let { Modifier.focusRequester(it) } ?: Modifier)
                 .onFocusChanged { focused = it.isFocused },
@@ -212,7 +222,7 @@ internal fun SearchField(
                         text = hintText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
-                        maxLines = if (showSource) 2 else 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     field()

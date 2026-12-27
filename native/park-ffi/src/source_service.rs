@@ -221,6 +221,7 @@ pub struct SourceService {
     catalog: Arc<SourceCatalog>,
     routes: Arc<RouteHost>,
     translations: std::sync::Mutex<translation::TranslationState>,
+    covers: std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<SourceImages>>>,
 }
 
 #[uniffi::export(callback_interface)]
@@ -608,6 +609,7 @@ fn open_source_service(
         catalog: Arc::new(catalog),
         routes,
         translations: Default::default(),
+        covers: Default::default(),
     }))
 }
 

@@ -14,6 +14,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -25,6 +27,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 internal val LocalParkPreferences = staticCompositionLocalOf<ReaderPreferences> { error("Missing Park preferences") }
@@ -99,6 +102,32 @@ internal fun ParkTool(label: String, icon: Int? = null, enabled: Boolean = true,
     }
 }
 
+// 横屏和分屏不能只看宽度。键盘上方放不下标题、页签、搜索行和一条候选时，
+// 输入期间先让出导航空间。读取实际输入法遮挡高度，外接键盘仍保留工具栏。
+@Composable
+internal fun compactSearchIme(): Boolean {
+    val height = LocalConfiguration.current.screenHeightDp.dp
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime
+    val bars = WindowInsets.statusBars
+    return remember(height, density, ime, bars) {
+        derivedStateOf {
+            val keyboard = ime.getBottom(density)
+            keyboard > 0 && with(density) {
+                height - (keyboard + bars.getTop(density)).toDp() < 224.dp
+            }
+        }
+    }.value
+}
+
+// 页面搜索栏的外间距由整行统一处理。弹窗与表单已有边距，不再套用。
+internal fun Modifier.pageSearchPadding(
+    trailingAction: Boolean = false, top: Dp = ParkGap.s, bottom: Dp = ParkGap.s,
+) = padding(
+    start = ParkGap.page, end = if (trailingAction) ParkGap.iconEdge else ParkGap.page,
+    top = top, bottom = bottom,
+)
+
 @Composable
 internal fun ParkSearchSurface(
     focused: Boolean, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit,
@@ -117,7 +146,7 @@ internal fun ParkSearchSurface(
 @Composable
 internal fun ParkSearchInput(
     value: String, onValueChange: (String) -> Unit, hint: String,
-    modifier: Modifier = Modifier, onSearch: (() -> Unit)? = null,
+    modifier: Modifier = Modifier, resultCount: String? = null, onSearch: (() -> Unit)? = null,
 ) {
     val prefs = LocalParkPreferences.current
     val focus = LocalFocusManager.current
@@ -125,11 +154,7 @@ internal fun ParkSearchInput(
     var focused by remember { mutableStateOf(false) }
     val submit = { focus.clearFocus(); onSearch?.invoke(); Unit }
     ParkSearchSurface(focused, modifier.fillMaxWidth()) {
-        if (onSearch == null) {
-            Icon(painterResource(R.drawable.search_action), null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
-            Spacer(Modifier.width(ParkGap.s))
-        }
-        BasicTextField(value, onValueChange, Modifier.weight(1f).padding(vertical = 10.dp)
+        BasicTextField(value, onValueChange, Modifier.weight(1f).heightIn(min = 48.dp)
             .semantics { if (value.isNotEmpty()) contentDescription = hint }
             .onFocusChanged { focused = it.isFocused },
             singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
@@ -137,10 +162,21 @@ internal fun ParkSearchInput(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { submit() }),
             decorationBox = { field ->
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    field()
+                // 放大镜和数量属于同一输入区域，点击它们也能定位到文本框。
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (onSearch == null) {
+                        Icon(painterResource(R.drawable.search_action), null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                        Spacer(Modifier.width(ParkGap.s))
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        field()
+                    }
+                    if (resultCount != null) Text(
+                        resultCount, Modifier.padding(start = ParkGap.s, end = if (value.isEmpty()) ParkGap.m else ParkGap.xs),
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1,
+                    )
                 }
             },
         )

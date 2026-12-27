@@ -727,7 +727,7 @@ internal static class ComicReaderView
         {
             var policies = new[] { "off", "landscape", "always" };
             var spreads = new ComboBox { Header = L.Tr("双页显示") };
-            foreach (var label in new[] { "关闭", "横屏时", "总是" }) spreads.Items.Add(L.Tr(label));
+            foreach (var label in new[] { "关", "横屏时", "总是" }) spreads.Items.Add(L.Tr(label));
             spreads.SelectedIndex = Array.IndexOf(policies, prefs.ReaderDual);
             var cover = new CheckBox { Content = L.Tr("首页单独显示"), IsChecked = prefs.ReaderCoverSingle, IsEnabled = prefs.ReaderDual != "off" };
             spreads.SelectionChanged += (_, _) =>

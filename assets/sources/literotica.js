@@ -165,7 +165,7 @@
     },
     key: 'literotica',
     name: 'Literotica',
-    version: '0.0.13', minAppVersion: '0.9.2',
+    version: '0.0.14', minAppVersion: '0.9.2',
     type: 'novel',
     category: 'novel',
     language: 'en',
@@ -177,7 +177,7 @@
     linkPatterns: ['literotica\\.com/s/([a-z0-9-]+)'],
     idPattern: '^[a-z0-9][a-z0-9-]+$',
     defaultFeed: 'rank',
-    feeds: [{ key: 'rank', label: '排行' }, {key: 'categories', label: '分类', options: [{key: 'category', label: '分类', type: 'select', default: '', dynamic: true, values: []}]}],
+    feeds: [{ key: 'rank', label: '排行' }, {key: 'categories', label: '分类', directory: {option: 'category', mode: 'page'}, options: [{key: 'category', label: '分类', type: 'select', default: '', dynamic: true, values: []}]}],
     async filterOptions(req) {
       if (req.scope !== 'feed' || req.feed !== 'categories' || req.filter !== 'category') return [];
       const d = await doc(this, HOME + '/stories'), options = [{value: '', label: '全部'}], seen = new Set();

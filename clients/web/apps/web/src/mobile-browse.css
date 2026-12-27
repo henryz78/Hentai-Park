@@ -111,11 +111,8 @@
       font-size: 14px;
     }
     .app-shell .domain-nav .all-sites-entry {
-      order: 1;
-      position: sticky;
-      inset-inline-end: 0;
-      z-index: 1;
-      background: var(--mobile-canvas);
+      border-inline-start: 1px solid var(--browse-border);
+      border-radius: 0;
       font-weight: 500;
       padding-inline: 12px 2px;
       max-width: 42%;
@@ -154,7 +151,6 @@
     @media (max-width: 359px) {
       .app-shell .source-toolbar h1 { font-size: 16px; }
     }
-    .app-shell .domain-nav:has(.all-sites-entry) { scroll-padding-inline-end: 7rem; }
     .app-shell .source-heading h2 > a { display: inline-flex; align-items: center; gap: 8px; }
     .app-shell .source-heading .source-initial {
       width: 24px;

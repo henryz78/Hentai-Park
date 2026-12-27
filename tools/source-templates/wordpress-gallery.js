@@ -236,10 +236,10 @@
 __LINKS__
     defaultFeed: SITE.key === 'pixibb' ? 'recommend' : 'popular',
     feeds: [
-      {key: SITE.key === 'pixibb' ? 'recommend' : 'popular', label: SITE.key === 'pixibb' ? '推荐' : '热门', options: filters},
-      ...(SITE.month ? [{key: 'month', label: '本月热门', options: filters},
-        {key: 'week', label: '本周热门', options: filters}] : []),
-      {key: 'latest', label: '最新', options: filters},
+      {key: SITE.key === 'pixibb' ? 'recommend' : 'popular', label: SITE.key === 'pixibb' ? '推荐' : '热门', directory: {option: 'category', mode: 'shortcut'}, options: filters},
+      ...(SITE.month ? [{key: 'month', label: '本月热门', directory: {option: 'category', mode: 'shortcut'}, options: filters},
+        {key: 'week', label: '本周热门', directory: {option: 'category', mode: 'shortcut'}, options: filters}] : []),
+      {key: 'latest', label: '最新', directory: {option: 'category', mode: 'shortcut'}, options: filters},
     ],
     searchFilters: filters,
     async filterOptions(request) {

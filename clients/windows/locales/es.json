@@ -66,5 +66,9 @@
   "批量复制": "Copiar varias",
   "可订阅站点": "Sitios disponibles para suscribirte",
   "暂无搜索历史": "No hay búsquedas recientes",
-  "尚无浏览历史": "Aún no hay historial de navegación"
+  "尚无浏览历史": "Aún no hay historial de navegación",
+  "电脑缺少 Microsoft Edge WebView2 组件，所有站点都无法加载。安装后点“重试”即可": "Falta Microsoft Edge WebView2 y no se puede cargar ningún sitio. Instálalo y pulsa Reintentar",
+  "Microsoft Edge WebView2 组件启动失败，所有站点都无法加载。请重启电脑后再试": "Microsoft Edge WebView2 no pudo iniciarse y no se puede cargar ningún sitio. Reinicia el PC e inténtalo de nuevo",
+  "下载 WebView2": "Descargar WebView2",
+  "全局搜索": "Búsqueda global"
 }

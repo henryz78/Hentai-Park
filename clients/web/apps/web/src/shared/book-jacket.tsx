@@ -1,6 +1,5 @@
-import { useContext } from 'react';
 import type { ApiWork } from '../api.js';
-import { DiscoveryTitle, DiscoveryTranslation } from '../discovery-translation.js';
+import { DiscoveryTitle, isRemoteSource, useContentDisplay } from '../discovery-translation.js';
 import './book-jacket.css';
 
 export function workAuthors(work: ApiWork) {
@@ -26,12 +25,13 @@ export function BookJacket({work}: {work: ApiWork}) {
     const middle = Math.ceil(author.length / 2);
     authorParts.splice(0, 1, author.slice(0, middle), author.slice(middle));
   }
-  const translation = useContext(DiscoveryTranslation);
-  const parts = !translation?.enabled && /^(【.+?】)([（(].+[)）])$/u.exec(work.title);
+  const translation = useContentDisplay();
+  const remote = isRemoteSource(work.source);
+  const parts = (!remote || !translation.enabled) && /^(【.+?】)([（(].+[)）])$/u.exec(work.title);
   return (
     <div className="book-jacket" data-paper={paperIndex(work)}>
       <h3 dir="auto">
-        {parts ? <>{parts[1]}<span className="book-volume">{parts[2]}</span></> : <DiscoveryTitle text={work.title} />}
+        {parts ? <>{parts[1]}<span className="book-volume">{parts[2]}</span></> : remote ? <DiscoveryTitle text={work.title} /> : work.title}
       </h3>
       {author && (
         <span dir="auto" title={author}>

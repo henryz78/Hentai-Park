@@ -301,6 +301,16 @@ impl Session {
             .map(str::to_owned)
     }
 
+    /// 站点显式设置优先。验证得到的 UA 与 Cookie 一样，仅在当前会话与原 origin 内复用。
+    pub fn browser_user_agent(&self, url: &Url) -> Result<Option<String>, Error> {
+        if self.user_agent.is_some() || !self.purpose.credentials() {
+            return Ok(self.user_agent_string());
+        }
+        Ok(self
+            .verified_agent(url)?
+            .and_then(|value| value.to_str().ok().map(str::to_owned)))
+    }
+
     pub fn browser_seed(&self, domains: &[String]) -> Result<Vec<(String, String)>, Error> {
         if !self.purpose.credentials() {
             return Ok(Vec::new());

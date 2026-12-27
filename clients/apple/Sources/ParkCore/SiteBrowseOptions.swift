@@ -56,30 +56,65 @@ public struct SiteFilterPreset: Codable, Sendable {
     return result
   }
 
+  public enum RestoreError: Error, Equatable {
+    case unavailable(String)
+  }
+
+  /// Preserve the user's original typed selections for editing, including choices that
+  /// may have disappeared. Never restore credentials or use a preset to skip a directory.
+  public func draft(definitions: [PluginOption], excluding: Set<String> = []) -> [String: PluginOptionValue] {
+    var result = SiteBrowseOptions.defaults(definitions)
+    for option in definitions where option.secret != true && option.type != "password" && !excluding.contains(option.key) {
+      guard let value = filters[option.key] else { continue }
+      switch value {
+      case .none: result[option.key] = nil
+      case .text where option.type == "multi", .number where option.type == "multi":
+        result[option.key] = value == .text("") ? .list([]) : .list([value])
+      default: result[option.key] = value
+      }
+    }
+    return result
+  }
+
   @MainActor
   public func restored(source: String, feed: String?, keyword: String, definitions: [PluginOption],
+                       excluding: Set<String> = [],
                        load: (SiteFilterQuery) async throws -> [PluginOption.Choice]) async throws -> [String: PluginOptionValue] {
+    let values = draft(definitions: definitions, excluding: excluding)
     var pending = definitions
     var resolved = Set<String>()
     var result: [String: PluginOptionValue] = [:]
-    while let index = pending.firstIndex(where: { resolved.isSuperset(of: $0.dependsOn ?? []) }) {
+    while !pending.isEmpty {
       try Task.checkCancellation()
+      guard let index = pending.firstIndex(where: { resolved.isSuperset(of: $0.dependsOn ?? []) }) else {
+        throw SiteReadError.malformed
+      }
       let option = pending.remove(at: index)
       let key = option.key
       resolved.insert(key)
+      let editable = !excluding.contains(key) && option.secret != true && option.type != "password"
+      let stored = editable && filters[key] != nil
+      let previous = values[key]
+      let selected = previous != nil && previous != .text("") && previous != .list([])
       guard (option.dependsOn ?? []).allSatisfy({ name in
         guard let value = result[name] else { return false }
         return value != .none && value != .text("") && value != .list([])
-      }) else { continue }
+      }) else {
+        if stored && selected { throw RestoreError.unavailable(key) }
+        continue
+      }
       result[key] = option.defaultValue
-      guard let previous = filters[key], option.secret != true, option.type != "password" else { continue }
-      if previous == .none { result[key] = nil; continue }
+      guard stored else { continue }
+      guard let previous else { result[key] = nil; continue }
       var choices = option.values ?? []
-      if let query = SiteFilterQuery(source: source, feed: feed, keyword: keyword, option: option,
-                                     values: result, definitions: definitions) {
-        do { choices = try await load(query) }
-        catch is CancellationError { throw CancellationError() }
-        catch { try Task.checkCancellation() }
+      if option.dynamic == true {
+        if !selected { result[key] = previous; continue }
+        guard let query = SiteFilterQuery(source: source, feed: feed, keyword: keyword, option: option,
+                                          values: result, definitions: definitions) else {
+          throw RestoreError.unavailable(key)
+        }
+        choices = try await load(query)
+        try Task.checkCancellation()
       }
       let offered = Set(choices.map(\.value))
       switch (option.type ?? "select", previous) {
@@ -89,13 +124,10 @@ public struct SiteFilterPreset: Codable, Sendable {
         if value >= (option.min ?? 0), option.max.map({ value <= $0 }) ?? true,
            (option.step ?? 1) < 1 || integer == value { result[key] = previous }
       case ("switch", .flag), ("text", .text): result[key] = previous
-      case ("multi", .list(let values)):
-        if values.allSatisfy(offered.contains) { result[key] = previous }
+      case ("multi", .list(let items)) where items.allSatisfy(offered.contains): result[key] = previous
       case ("select", _) where offered.contains(previous): result[key] = previous
-      default:
-        if option.dynamic == true, let fallback = option.defaultValue, !offered.contains(fallback) {
-          result[key] = nil
-        }
+      case ("multi", _), ("select", _): throw RestoreError.unavailable(key)
+      default: break
       }
     }
     return result
@@ -166,7 +198,29 @@ extension ProgressSession {
 }
 
 public struct SiteBrowseOptions: Sendable {
+  public struct Directory: Decodable, Sendable {
+    public let option: String
+    public let mode: String
+  }
+
   public struct Feed: Decodable, Sendable, Identifiable {
+    public let directory: Directory?
+    public var directoryOption: PluginOption? {
+      guard let directory, ["page", "shortcut"].contains(directory.mode) else { return nil }
+      return options?.first { $0.key == directory.option && ["select", "multi"].contains($0.type ?? "select") }
+    }
+    public var directoryKeys: Set<String> {
+      guard let directoryOption else { return [] }
+      var keys: Set<String> = [directoryOption.key]
+      var queue = [directoryOption]
+      while let option = queue.popLast() {
+        for parent in option.dependsOn ?? [] where keys.insert(parent).inserted {
+          if let field = options?.first(where: { $0.key == parent }) { queue.append(field) }
+        }
+      }
+      return keys
+    }
+
     public let key: String
     public let label: String?
     public let options: [PluginOption]?
@@ -279,7 +333,7 @@ public struct SiteFilterQuery: Hashable, Sendable {
   let parents: [String: PluginOptionValue]
 
   public init?(source: String, feed: String?, keyword: String, option: PluginOption, values: [String: PluginOptionValue], definitions: [PluginOption]) {
-    guard option.dynamic == true else { return nil }
+    guard option.dynamic == true, option.keywordDependent != true || !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     var parents: [String: PluginOptionValue] = [:]
     for key in option.dependsOn ?? [] {
       guard let parent = definitions.first(where: { $0.key == key }), let value = values[key] else { return nil }

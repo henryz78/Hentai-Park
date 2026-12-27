@@ -55,7 +55,7 @@ internal fun FavoriteMigration(store: ProgressStore, prefs: ReaderPreferences, w
                 Text(work.title,style=MaterialTheme.typography.titleMedium)
                 Text(prefs.tr("当前来源：{value0}",mapOf("value0" to (catalog.find { it.optString("key")==work.source }?.optString("name") ?: work.source))),
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                ParkSearchInput(draft,{if(!busy) draft=it},prefs.tr("搜索标题"),Modifier.fillMaxWidth().padding(vertical=8.dp)) {
+                ParkSearchInput(draft,{if(!busy) draft=it},prefs.tr("搜索标题"),Modifier.padding(vertical = ParkGap.s)) {
                     if (!busy && draft.isNotBlank()) { term=draft.trim();generation++ }
                 }
             }

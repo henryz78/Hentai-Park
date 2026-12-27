@@ -95,6 +95,14 @@ pub struct ProgressStore {
 }
 
 impl ProgressStore {
+    pub(crate) fn saved_settings(&self) -> Result<serde_json::Value> {
+        match std::fs::read(self.root.join("settings.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| StorageError::IoFailure),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+            Err(_) => Err(StorageError::IoFailure),
+        }
+    }
+
     pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
         Ok(self.ledger.lock()?)
     }

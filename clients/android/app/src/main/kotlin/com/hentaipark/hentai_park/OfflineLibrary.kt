@@ -127,11 +127,13 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
     val favoritesFilters = rememberLibraryFilters()
     val downloadsFilters = rememberLibraryFilters()
     val filters = if (tab == 2) downloadsFilters else favoritesFilters
-    var selectionMode by rememberSaveable(tab) { mutableStateOf(false) }
-    var selectedWorks by remember(tab) { mutableStateOf<Set<Pair<String, String>>>(emptySet()) }
-    var confirmingDownloads by remember(tab) { mutableStateOf<List<LibraryWork>>(emptyList()) }
-    var individualDelete by remember(tab) { mutableStateOf(false) }
-    var favoriteAction by remember(tab) { mutableStateOf("") }
+    // Selection and pending commands have the same lifetime. Never restore a destructive
+    // command, or an empty selection shell, from the Android saved state.
+    var selectionMode by remember(tab, store, prefs.privacyGeneration) { mutableStateOf(false) }
+    var selectedWorks by remember(tab, store, prefs.privacyGeneration) { mutableStateOf<Set<Pair<String, String>>>(emptySet()) }
+    var confirmingDownloads by remember(tab, store, prefs.privacyGeneration) { mutableStateOf<List<LibraryWork>>(emptyList()) }
+    var individualDelete by remember(tab, store, prefs.privacyGeneration) { mutableStateOf(false) }
+    var favoriteAction by remember(tab, store, prefs.privacyGeneration) { mutableStateOf("") }
     var migration by remember { mutableStateOf(emptyList<LibraryWork>()) }
     var bulkWorking by remember { mutableStateOf(false) }
     var bulkError by remember { mutableStateOf(false) }
@@ -233,7 +235,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
             settings != null -> settings = null
             openingDownload || detail || chapterId != null -> back()
             history -> history = false
-            selectionMode -> { selectionMode = false; selectedWorks = emptySet() }
+            selectionMode -> if (!bulkWorking) { selectionMode = false; selectedWorks = emptySet(); favoriteAction = "" }
             tab != 0 -> tab = 0
             homeDomain.isNotEmpty() -> homeDomain = ""
             else -> {
@@ -417,8 +419,8 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                     catch (e: Exception) { Result.failure(e) }
                 }
             }
-            val damagedRows = remember(tab, tabRows, siteByKey, filters.status, filters.source, filters.domain) {
-                if (tab == 2) tabRows.filter { row ->
+            val damagedRows = remember(tab, tabRows, siteByKey, filters.status, filters.source, filters.domain, selectionMode) {
+                if (tab == 2 && !selectionMode) tabRows.filter { row ->
                     row.invalidDownload && (filters.status.isEmpty() || filters.status == "4") &&
                         (filters.source.isEmpty() || filters.source == row.source) &&
                         (filters.domain.isEmpty() || filters.domain == siteByKey[row.source]?.optString("category"))
@@ -444,6 +446,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
             val filtered = filters.active || activeFavoriteFilters.isNotEmpty()
             var clearingFilters by remember { mutableStateOf(false) }
             fun toggleSelection(row: LibraryWork) {
+                if (bulkWorking) return
                 val key = keyOf(row)
                 selectedWorks = if (key in selectedWorks) selectedWorks - key else selectedWorks + key
                 if (tab == 1 && selectedWorks.isEmpty()) selectionMode = false
@@ -452,9 +455,25 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 selectedWorks = emptySet()
                 selectionMode = false
             }
-            val selectedRows = if (selectedWorks.isEmpty()) emptyList() else {
-                val candidates = if (tab == 2) tabRows else entries
-                remember(candidates, selectedWorks) { candidates.filter { keyOf(it) in selectedWorks } }
+            val selectedRows = remember(entries, selectedWorks) {
+                if (selectedWorks.isEmpty()) emptyList() else entries.filter { keyOf(it) in selectedWorks }.distinctBy(::keyOf)
+            }
+            val selectionKeys = remember(selectedRows) { selectedRows.mapTo(linkedSetOf(), ::keyOf) }
+            val currentKeys by rememberUpdatedState(selectionKeys)
+            val ready = if (tab == 1) favoriteStats != null else sourceKinds?.isSuccess == true
+            LaunchedEffect(selectionKeys, ready, bulkWorking) {
+                if (!bulkWorking && ready && selectedWorks != selectionKeys) {
+                    selectedWorks = selectionKeys
+                    favoriteAction = ""
+                    if (!individualDelete) confirmingDownloads = emptyList()
+                }
+            }
+            val beginSelection: (() -> Unit)? = if (!ready || entries.isEmpty()) null else ({
+                selectedWorks = emptySet()
+                selectionMode = true
+            })
+            fun selectAll(select: Boolean) {
+                selectedWorks = if (select) entries.mapTo(linkedSetOf(), ::keyOf) else emptySet()
             }
             var refreshing by remember(tab) { mutableStateOf(false) }
             fun refresh(allFavorites: Boolean = false) {
@@ -506,7 +525,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
             if(tab==2 && filters.advanced) DownloadFilters(filters,prefs)
             if(tab==2 && concurrencySheet) DownloadLimitSheet(prefs) { concurrencySheet=false }
             suspend fun runBulk(rows: List<LibraryWork> = selectedRows, keepSelection: Boolean = false, action: (LibraryWork) -> Unit) {
-                if (bulkWorking) return
+                if (bulkWorking || rows.isEmpty() || selectionMode && rows.any { keyOf(it) !in currentKeys }) return
                 bulkWorking = true
                 bulkError = false
                 try {
@@ -521,18 +540,21 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
             }
             if (confirmingDownloads.isNotEmpty()) {
                 val targets = confirmingDownloads
+                val valid = if (individualDelete) entries.any { keyOf(it) == keyOf(targets.first()) }
+                    else selectionMode && selectionKeys == targets.mapTo(hashSetOf(), ::keyOf)
+                LaunchedEffect(valid) { if (!valid) confirmingDownloads = emptyList() }
                 AlertDialog(
                     onDismissRequest = { confirmingDownloads = emptyList() },
-                    title = { Text(prefs.tr("删除下载？")) },
+                    title = { Text(prefs.tr("删除下载？") + " · " + targets.size) },
                     text = { Text(prefs.tr(if (individualDelete && targets.singleOrNull()?.source == "local") "导入的本地文件会被删除。" else "已下载的文件也会一并删除。")) },
                     dismissButton = { TextButton(onClick = { confirmingDownloads = emptyList() }) { Text(prefs.tr("取消")) } },
-                    confirmButton = { TextButton(onClick = {
+                    confirmButton = { TextButton(enabled = valid && !bulkWorking, onClick = {
                         confirmingDownloads = emptyList()
                         scope.launch { runBulk(targets) { row -> store.deleteDownload(row.source, row.workId, emptyList()) } }
                     }) { Text(prefs.tr("删除")) } },
                 )
             }
-            if (favoriteAction == "remove") {
+            if (favoriteAction == "remove" && selectedRows.isNotEmpty() && selectedWorks == selectionKeys) {
                 AlertDialog(onDismissRequest = { favoriteAction = "" },
                     title = { Text(prefs.tr("取消收藏 {value0} 部作品？", mapOf("value0" to selectedRows.size.toString()))) },
                     dismissButton = { TextButton(onClick = { favoriteAction = "" }) { Text(prefs.tr("取消")) } },
@@ -541,7 +563,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                         scope.launch { runBulk { row -> store.saveWorkSummary(row.source, row.favoriteSummary(), false) } }
                     }) { Text(prefs.tr("取消收藏")) } })
             }
-            if (favoriteAction == "categories") {
+            if (favoriteAction == "categories" && selectedRows.isNotEmpty() && selectedWorks == selectionKeys) {
                 val single = selectedRows.singleOrNull()
                 FavoriteCategories(store, prefs, single?.source, single?.workId, { favoriteAction = "" }) { ids ->
                     favoriteAction = ""
@@ -738,7 +760,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 val palette=MaterialTheme.colorScheme
                 val libraryGrid = tab in 1..2 && isGrid
                 val libraryColumns = if (libraryGrid) columns else 1
-                val queueActions = tab == 2 && (tabRows.isNotEmpty() || gameTasks.isNotEmpty())
+                val queueActions = tab == 2 && !selectionMode && (tabRows.isNotEmpty() || gameTasks.isNotEmpty())
                 // 筛选与状态提示共用一行，录制、异常下载和游戏任务单列，不计入普通作品序号。
                 val libraryHeaders = 1 + (if (queueActions) 1 else 0) + damagedRows.size + recordingRows.size + visibleGames.size
                 if (tab in 1..2) PreserveWorkAnchor(lists[tab], libraryColumns, entries.size, libraryHeaders, libraryAnchors[tab])
@@ -909,11 +931,15 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                     val progress = if (count > 0) ((row.historyPage+1).toFloat()/count).coerceIn(0f,1f) else 0f
                                     val readLabel = if (favorite) prefs.lastReadLabel(row.historyMs) else ""
                                     val progressLabel = if (progress > 0) prefs.tr("已读 {value0}%",mapOf("value0" to (progress*100).toInt().toString())) else ""
-                                    Column(Modifier.weight(1f).combinedClickable(
-                                        onClick = { if (selectionMode) toggleSelection(row) else open(row) },
-                                        onLongClick = { selectionMode = true; toggleSelection(row) }
-                                    ).semantics {
-                                        stateDescription = if (favorite) listOf(readLabel,progressLabel).filter { it.isNotEmpty() }.joinToString(", ") else downloadLabel
+                                    val checked = keyOf(row) in selectedWorks
+                                    val action = if (selectionMode) Modifier.toggleable(checked, enabled = !bulkWorking, role = Role.Checkbox) {
+                                        toggleSelection(row)
+                                    } else Modifier.combinedClickable(
+                                        onClick = { open(row) }, onLongClickLabel = prefs.tr("批量选择"),
+                                        onLongClick = { selectionMode = true; toggleSelection(row) })
+                                    Column(Modifier.weight(1f).then(action).semantics {
+                                        val summary = if (favorite) listOf(readLabel, progressLabel).filter { it.isNotEmpty() }.joinToString(", ") else downloadLabel
+                                        if (summary.isNotBlank()) stateDescription = summary
                                     }) {
                                         val coverClick = if (favorite || selectionMode) Modifier else Modifier.combinedClickable(
                                             onClick = { openDownload(row,true) },
@@ -939,7 +965,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                             else DownloadCoverProgress(state, download?.fraction())
                                             if (selectionMode) Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
                                                 shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surface) {
-                                                Checkbox(keyOf(row) in selectedWorks, null, modifier = Modifier.size(24.dp))
+                                                Checkbox(checked, null, modifier = Modifier.size(24.dp))
                                             }
                                         }
                                         Spacer(Modifier.height(6.dp))
@@ -987,10 +1013,17 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 if (tab == 1) {
                     Column(Modifier.fillMaxSize()) {
                         if (selectionMode) {
-                            FavoriteSelectionHeader(prefs, selectedRows.size, !bulkWorking, ::clearSelection,
-                                { favoriteAction = "categories" }, {
-                                    scope.launch { runBulk { row -> store.markFavoriteRead(row.source, row.workId, row.media in setOf("video","voice")) } }
-                                }, { migration = selectedRows.toList() }, { favoriteAction = "remove" })
+                            LibrarySelectionHeader(prefs, selectedRows.size, entries.size, !bulkWorking, ::clearSelection, ::selectAll) {
+                                FavoriteSelectionActions(prefs, ready && !bulkWorking && selectedRows.isNotEmpty(), wide = it,
+                                    categorize = { favoriteAction = "categories" },
+                                    markRead = {
+                                        if (!prefs.incognito) scope.launch {
+                                            runBulk { row -> store.markFavoriteRead(row.source, row.workId, row.media in setOf("video","voice")) }
+                                        }
+                                    },
+                                    migrate = { migration = selectedRows.toList() },
+                                    remove = { favoriteAction = "remove" })
+                            }
                             content()
                         } else {
                             val actions = buildList<Pair<String, () -> Unit>> {
@@ -1008,7 +1041,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                     }
                                     catch (_: StorageException) { bulkError = true }
                                 }
-                            }, actions, onUpdates={ shelfUpdates=true })
+                            }, actions, onUpdates={ shelfUpdates=true }, select = beginSelection)
                             PullToRefreshBox(isRefreshing=refreshing,onRefresh={refresh()}) { content() }
                         }
                     }
@@ -1024,29 +1057,27 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                     }
                                     catch (_: StorageException) { bulkError = true }
                                 }
-                            }, listOf("批量选择" to { selectionMode = true; selectedWorks = emptySet() },
-                                "导入本地漫画" to importComic, "只读文件夹" to { folderLibrary = true },
+                            }, listOf("导入本地漫画" to importComic, "只读文件夹" to { folderLibrary = true },
                                 "导出文件" to { exportFiles=true },
                                 "下载并发设置" to { concurrencySheet=true }, "管理分类" to { categories=true },
-                                "录制分卷" to { recordings=true }))
-                        } else Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = ::clearSelection) {
-                                Icon(painterResource(R.drawable.close_action), prefs.tr("取消选择"))
+                                "录制分卷" to { recordings=true }), select = beginSelection)
+                        } else LibrarySelectionHeader(prefs, selectedRows.size, entries.size, !bulkWorking, ::clearSelection, ::selectAll) {
+                            for (resume in listOf(false, true)) {
+                                val rows = selectedRows.filter {
+                                    it.source != "local" && if (resume) it.downloadStatus in listOf(2, 4) else it.downloadStatus in listOf(0, 1)
+                                }
+                                if (rows.isNotEmpty()) ParkTool(prefs.tr(if (resume) "继续" else "暂停") + " · " + rows.size,
+                                    if (resume) R.drawable.play_action else R.drawable.pause_action, !bulkWorking) {
+                                    scope.launch {
+                                        runBulk(rows, keepSelection = true) { store.setDownloadQueued(it.source, it.workId, resume) }
+                                        DownloadChanges.notifyQueued()
+                                    }
+                                }
                             }
-                            ParkBarTitle(prefs.tr("已选 {value0}", mapOf("value0" to selectedRows.size.toString())))
-                            PageTranslationAction(prefs, filters.translation, true) { filters.translation = it }
-                            fun changeQueue(resume: Boolean) {
-                                val rows = selectedRows.filter { if (resume) it.downloadStatus in listOf(2,4) else it.downloadStatus in listOf(0,1) }
-                                scope.launch { runBulk(rows, keepSelection = true) { store.setDownloadQueued(it.source, it.workId, resume) } }
-                            }
-                            IconButton(enabled = !bulkWorking, onClick = { changeQueue(false) }) {
-                                Icon(painterResource(R.drawable.pause_action), prefs.tr("暂停"))
-                            }
-                            IconButton(enabled = !bulkWorking, onClick = { changeQueue(true) }) {
-                                Icon(painterResource(R.drawable.play_action), prefs.tr("继续"))
-                            }
-                            IconButton(enabled = !bulkWorking && selectedRows.isNotEmpty(), onClick = { individualDelete=false; confirmingDownloads = selectedRows }) {
-                                Icon(painterResource(R.drawable.delete_action), prefs.tr("删除"))
+                            ParkTool(prefs.tr("删除") + " · " + selectedRows.size, R.drawable.delete_action,
+                                enabled = !bulkWorking && selectedRows.isNotEmpty()) {
+                                individualDelete = false
+                                confirmingDownloads = selectedRows
                             }
                         }
                         content()
@@ -1120,7 +1151,7 @@ private fun LazyListScope.libraryRows(
             val choose = { toggleSelection(row) }
             val press = longPress?.let { { it(row) } }
             val action = if (selectionMode) Modifier.toggleable(checked, role = Role.Checkbox) { choose() }
-                else Modifier.combinedClickable(onLongClick = press, onClick = { downloadOpen(row,true) })
+                else Modifier.combinedClickable(onLongClick = press, onLongClickLabel = prefs.tr("批量选择"), onClick = { downloadOpen(row,true) })
             Row(Modifier.widthIn(max = 960.dp).fillMaxWidth().then(action)
                 .padding(start = ParkGap.page, end = 6.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -1150,7 +1181,7 @@ private fun LazyListScope.libraryRows(
         val novel = favoriteStats!=null && (row.media=="novel" || row.contentDomain=="novel" || sites[row.source]?.optString("type")=="novel")
         ListItem(leadingContent = if(novel && !selectionMode)null else {
             {
-            if (selectionMode) Checkbox(checked = (row.source to row.workId) in selected, onCheckedChange = { toggleSelection(row) })
+            if (selectionMode) Checkbox(checked = (row.source to row.workId) in selected, onCheckedChange = null)
             else LibraryCover(store, row, prefs, Modifier.size(46.dp, 62.dp))
             }
         },
@@ -1171,8 +1202,10 @@ private fun LazyListScope.libraryRows(
                 favoriteStats!=null -> {{FavoriteBadges(prefs,favoriteStats.optJSONObject(row.source+":"+row.workId))}}
                 else -> null
             },
-            modifier = Modifier.combinedClickable(onLongClick=longPress?.let { { it(row) } },
-                onClick={if(selectionMode)toggleSelection(row) else open(row)}))
+            modifier = if (selectionMode) Modifier.toggleable((row.source to row.workId) in selected, role = Role.Checkbox) {
+                toggleSelection(row)
+            } else Modifier.combinedClickable(onLongClick = longPress?.let { { it(row) } },
+                onLongClickLabel = prefs.tr("批量选择"), onClick = { open(row) }))
     }
 }
 

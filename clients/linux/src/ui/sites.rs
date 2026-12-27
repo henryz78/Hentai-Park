@@ -243,7 +243,7 @@ pub(super) fn manage(shell: Rc<Shell>) {
                     .iter()
                     .map(|&i| (items[i].clone(), string(&labels[i], "name")))
                     .collect();
-                maintenance::batch(s.clone(), &entries)
+                maintenance::batch(s.clone(), &entries, &items)
             });
             actions.append(&batch);
             page.body.append(&actions);

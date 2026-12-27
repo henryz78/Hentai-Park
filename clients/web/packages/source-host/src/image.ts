@@ -15,13 +15,21 @@ export function decodeImage(input:Uint8Array,decrypt?:ImageDecrypt):{bytes:Buffe
       }else if(decrypt.type==='xor'){
         const key=Buffer.from(decrypt.key,'utf8');
         if(!key.length||key.length>256)throw Error();
-        const clean=bytes.toString('utf8').replace(/\s+/g,'');
-        if(!clean)throw Error();
-        const decoded=Buffer.from(clean,'base64');
-        if(!decoded.length)throw Error();
-        const out=Buffer.allocUnsafe(decoded.length);
-        for(let i=0;i<decoded.length;i++)out[i]=decoded[i]^key[i%key.length];
-        bytes=out;
+        if(decrypt.bytes!==undefined){
+          if(typeof decrypt.bytes!=='number'||!Number.isSafeInteger(decrypt.bytes)||decrypt.bytes<1||decrypt.bytes>20*1024*1024)throw Error();
+          const out=Buffer.from(bytes);
+          const length=Math.min(decrypt.bytes,out.length);
+          for(let i=0;i<length;i++)out[i]^=key[i%key.length];
+          bytes=out;
+        }else{
+          const clean=bytes.toString('utf8').replace(/\s+/g,'');
+          if(!clean)throw Error();
+          const decoded=Buffer.from(clean,'base64');
+          if(!decoded.length)throw Error();
+          const out=Buffer.allocUnsafe(decoded.length);
+          for(let i=0;i<decoded.length;i++)out[i]=decoded[i]^key[i%key.length];
+          bytes=out;
+        }
       }else if(decrypt.type==='base-envelope'){
         const parts=bytes.toString('utf8').trim().split(':');
         if(parts.length!==4||parts[0]!=='base'||!parts[1]||!parts[3])throw Error();

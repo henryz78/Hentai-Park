@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { confirmAction, showToast } from '@hentai-park/design-system';
 import { translateContent } from './content-translation.js';
 import { t, useLanguage } from './i18n.js';
-import { usePreferences } from './preferences.js';
+import { PreferenceSettingsContext, usePreferences } from './preferences.js';
 
 export function useDiscoveryTranslation() {
   const prefs = usePreferences();
@@ -11,9 +11,9 @@ export function useDiscoveryTranslation() {
   const reported = useRef(false);
   const enabled = prefs.settings.contentTranslationEnabled === true && (manual ?? prefs.settings.autoTranslateContent === true);
   const failed = useCallback(() => {
-    if (!reported.current) showToast(t('翻译失败，原文仍可使用。'), 'danger');
+    if (manual && !reported.current) showToast(t('翻译失败，原文仍可使用。'), 'danger');
     reported.current = true;
-  }, []);
+  }, [manual]);
   const start = async () => {
     if (prefs.settings.contentTranslationEnabled !== true) {
       if (!await confirmAction({
@@ -27,14 +27,37 @@ export function useDiscoveryTranslation() {
     setManual(true);
     setAttempt(n => n + 1);
   };
-  return {enabled, attempt, failed, start, original: () => setManual(false), ready: prefs.ready && !prefs.busy};
+  return {enabled, manual, attempt, failed, start, original: () => setManual(false), ready: prefs.ready && !prefs.busy};
 }
 
-export const DiscoveryTranslation = createContext<ReturnType<typeof useDiscoveryTranslation> | null>(null);
+export const DiscoveryTranslation = createContext<ReturnType<typeof useDiscoveryTranslation> | null | undefined>(undefined);
 
-export function DiscoveryTitle({text}: {text: string}) {
-  const translation = useContext(DiscoveryTranslation);
-  return translation?.enabled
+const silent = () => {};
+export function useContentDisplay() {
+  const page = useContext(DiscoveryTranslation);
+  const settings = useContext(PreferenceSettingsContext);
+  // An explicit null disables translation in the site directory.
+  return page ?? {
+    enabled: page === undefined && settings.contentTranslationEnabled === true && settings.autoTranslateContent === true,
+    attempt: 0, failed: silent,
+  };
+}
+
+export function isRemoteSource(source: string) {
+  return !!source && !['local', '_local', 'tavern-session'].includes(source);
+}
+
+function isContentText(text: string) {
+  const value = text.trim();
+  return /\p{L}/u.test(value)
+    && !/^(?:[a-z][a-z0-9+.-]*:\/\/|magnet:|mailto:|www\.)/i.test(value)
+    && !/^(?:v?\d+(?:\.\d+)+|[a-z]{2,12}[-_]\d{2,8}[a-z]?)$/i.test(value)
+    && !/\.(?:zip|rar|7z|epub|pdf|txt|mp[34]|m4[av]|mkv|avi|webm|wav|flac|jpe?g|png|webp|gif|srt|vtt)$/i.test(value);
+}
+
+export function DiscoveryTitle({text, source}: {text: string; source?: string}) {
+  const translation = useContentDisplay();
+  return translation.enabled && (source === undefined || isRemoteSource(source)) && isContentText(text)
     ? <VisibleTitle key={text} text={text} attempt={translation.attempt} failed={translation.failed} />
     : <>{text}</>;
 }
@@ -47,9 +70,18 @@ function VisibleTitle({text, attempt, failed}: {text: string; attempt: number; f
   const lastFailure = useRef<{locale: string; attempt: number} | undefined>(undefined);
   useEffect(() => {
     if (!node.current) return;
-    const observer = new IntersectionObserver(entries => setVisible(entries.some(entry => entry.isIntersecting)));
+    let inView = false;
+    const update = () => setVisible(inView && !document.hidden);
+    const observer = new IntersectionObserver(entries => {
+      inView = entries.some(entry => entry.isIntersecting && entry.intersectionRatio > 0);
+      update();
+    });
     observer.observe(node.current);
-    return () => observer.disconnect();
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', update);
+    };
   }, []);
   useEffect(() => {
     if (!visible || !text.trim() || result?.locale === locale ||

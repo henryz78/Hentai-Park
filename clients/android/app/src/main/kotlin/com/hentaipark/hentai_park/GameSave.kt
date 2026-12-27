@@ -7,7 +7,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
-import uniffi.park_ffi.OnlineGame
+import uniffi.park_ffi.OnlineGameInterface
 import java.io.File
 import kotlin.coroutines.resume
 
@@ -17,14 +17,14 @@ private suspend fun WebView.evaluate(script: String): String? = suspendCancellab
     evaluateJavascript(script) { if (continuation.isActive) continuation.resume(it) }
 }
 
-private fun origin(view: WebView, target: OnlineGame): String {
+private fun origin(view: WebView, target: OnlineGameInterface): String {
     val address = requireNotNull(view.url)
     require(target.allowsDocument(address))
     val uri = java.net.URI(address)
     return "https://" + requireNotNull(uri.host).lowercase()
 }
 
-internal suspend fun gameSnapshot(view: WebView, source: String, target: OnlineGame): JSONObject {
+internal suspend fun gameSnapshot(view: WebView, source: String, target: OnlineGameInterface): JSONObject {
     val expected = origin(view, target)
     // 页面可能正在导航，取值之前在同一个 JS 任务中再次核对 origin。
     val raw = requireNotNull(view.evaluate("""(()=>{
@@ -42,7 +42,7 @@ internal suspend fun gameSnapshot(view: WebView, source: String, target: OnlineG
         .put("localStorage", JSONObject(entries))
 }
 
-internal fun validateGameSave(data: JSONObject, source: String, target: OnlineGame) {
+internal fun validateGameSave(data: JSONObject, source: String, target: OnlineGameInterface) {
     require(data.opt("source") == source && data.opt("game") == target.storageId())
     val raw = data.opt("origin") as? String ?: error("invalid_game_save")
     require(target.allowsDocument(raw))
@@ -55,7 +55,7 @@ internal suspend fun importGameSave(
     context: Context,
     view: WebView,
     source: String,
-    target: OnlineGame,
+    target: OnlineGameInterface,
     data: JSONObject,
 ) {
     validateGameSave(data, source, target)

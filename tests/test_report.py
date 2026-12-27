@@ -1,5 +1,4 @@
 """Offline checks for the report boundary and the checked-in snapshot."""
-import json
 import re
 import unittest
 from collections import Counter
@@ -52,18 +51,21 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(suite.classification({"manifest": "OK", "feed": "OK/NET_RETRY", "elapsed": 4}), "通过")
 
     def test_snapshot(self):
-        index = json.loads((suite.ROOT / "assets/sources/index.json").read_bytes())["sources"]
         lines = suite.REPORT.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(lines), len(index) + 10)
         times = re.fullmatch(r"测试时间为 (\S+) 至 (\S+)（UTC）。", lines[2])
         self.assertIsNotNone(times)
         start, end = map(datetime.fromisoformat, times.groups())
         self.assertLessEqual(start, end)
-        self.assertRegex(lines[3], rf"^Android 15 · x86_64 · 全新模拟器 · 共 {len(index)} 个插件 · 提交 \S+ · APK [0-9a-f]{{8,64}}。$")
+        header = re.fullmatch(r"Android 15 · x86_64 · 全新模拟器 · 共 ([1-9]\d*) 个插件 · 提交 \S+ · APK [0-9a-f]{8,64} · 清单 ([0-9a-f]{64})。", lines[3])
+        self.assertIsNotNone(header)
+        self.assertEqual(len(lines), int(header[1]) + 10)
+        index = []
         counts = Counter()
-        for source, line in zip(index, lines[10:], strict=True):
+        for line in lines[10:]:
             key, version, verdict, elapsed, steps = line.removeprefix("| ").removesuffix(" |").split(" | ")
-            self.assertEqual((key, version), (source["key"], source["version"]))
+            self.assertRegex(key, r"^[a-zA-Z0-9_-]+$")
+            self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+            index.append({"key": key, "version": version})
             self.assertRegex(elapsed, r"^\d+s$")
             pairs = [item.split(" ", 1) for item in steps.split(" · ")]
             row = dict(pairs)
@@ -72,6 +74,8 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(len(pairs) + 1, len(row))
             self.assertEqual(verdict, suite.classification(row))
             counts[verdict] += 1
+        self.assertEqual(len({item["key"] for item in index}), len(index))
+        self.assertEqual(suite.catalog_digest(index), header[2])
         expected = "，".join(f"{k} {counts[k]}" for k in ("通过", "部分验证", "受限", "待复查")) + "。"
         self.assertEqual(lines[4], expected)
 

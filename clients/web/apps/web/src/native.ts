@@ -288,8 +288,23 @@ export function onScrollIntent(stop: () => void) {
   };
 }
 
+// An identified item takes precedence over an old pixel offset, even if
+// the page becomes tall enough to restore that offset on the next frame.
+const browseAnchor = 'hp:browse-anchor';
+export function focusBrowseAnchor(target: HTMLElement) {
+  window.dispatchEvent(new Event(browseAnchor));
+  target.focus({ preventScroll: true });
+}
+
 const scrollPositions = new Map<string, number>();
-export function useScrollRestoration(routeKey: string, incognito: boolean | undefined, documentScroll: boolean) {
+export function useScrollRestoration(route: string, incognito: boolean | undefined, documentScroll: boolean) {
+  // Layout belongs to the current visit, so changing it must not create a second scroll position.
+  const routeKey = (() => {
+    if (!/^\/(source\/|search(?:\?|$))/.test(route)) return route;
+    const url = new URL(route, location.origin);
+    url.searchParams.delete('view');
+    return url.pathname + url.search + url.hash;
+  })();
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const previous = window.history.scrollRestoration;
@@ -316,6 +331,7 @@ export function useScrollRestoration(routeKey: string, incognito: boolean | unde
       finished = true;
       clearTimeout(timeout);
       stopListening();
+      window.removeEventListener(browseAnchor, finish);
       observer.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
       frame = undefined;
@@ -383,9 +399,11 @@ export function useScrollRestoration(routeKey: string, incognito: boolean | unde
     };
     window.addEventListener('scroll', persist, { passive: true });
     window.addEventListener('pagehide', persistImmediate);
+    window.addEventListener('hp:before-navigate', persistImmediate);
     const observer = new ResizeObserver(schedule);
     observer.observe(document.body);
     const stopListening = onScrollIntent(finish);
+    window.addEventListener(browseAnchor, finish);
     const timeout = setTimeout(() => {
       if (frame !== undefined) cancelAnimationFrame(frame);
       restore();
@@ -396,6 +414,7 @@ export function useScrollRestoration(routeKey: string, incognito: boolean | unde
       flushStorage();
       finish();
       window.removeEventListener('pagehide', persistImmediate);
+      window.removeEventListener('hp:before-navigate', persistImmediate);
       window.removeEventListener('scroll', persist);
       window.history.scrollRestoration = previous;
     };

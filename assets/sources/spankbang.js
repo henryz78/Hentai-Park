@@ -9,7 +9,7 @@ Park.register({
     "ru": {"站点年龄确认未自动完成，请重试": "Автоматическое подтверждение возраста не завершено. Повторите попытку.", "综合成人视频，支持推荐、搜索与多清晰度MP4；站点验证在后台处理": "Видео для взрослых: рекомендации, поиск и MP4 разного качества; проверка сайта в фоне"},
     "ar": {"站点年龄确认未自动完成，请重试": "لم يكتمل تأكيد العمر تلقائيًا. يرجى إعادة المحاولة.", "综合成人视频，支持推荐、搜索与多清晰度MP4；站点验证在后台处理": "فيديو للبالغين مع التوصيات والبحث وجودات MP4 متعددة؛ التحقق من الموقع في الخلفية"},
   },
-  key: 'spankbang', name: 'SpankBang', version: '0.0.15', minAppVersion: '0.13.6', type: 'video', category: 'adult',
+  key: 'spankbang', name: 'SpankBang', version: '0.0.16', minAppVersion: '0.13.6', type: 'video', category: 'adult',
   language: 'en', color: '#F99B1C', homepage: 'https://spankbang.com',
   description: '综合成人视频，支持推荐、搜索与多清晰度MP4；站点验证在后台处理',
   domains: ['spankbang.com'], network: {mode: 'browser', origin: 'https://spankbang.com', vpnHint: true, confirmation: {
@@ -19,7 +19,7 @@ Park.register({
   media: {mode: 'native', scope: 'session', origin: 'https://spankbang.com'},
   imageHeaders: {Referer: 'https://spankbang.com/'},
   defaultFeed: 'recommended', feeds: [{key: 'recommended', label: '推荐'},
-    {key: 'categories', label: '分类', options: [
+    {key: 'categories', label: '分类', directory: {option: 'category', mode: 'page'}, options: [
       {key: 'range', label: '范围', type: 'select', default: '0', dynamic: true, values: []},
       {key: 'category', label: '标签', type: 'select', default: '', dynamic: true, dependsOn: ['range'], values: []}]}],
   linkPatterns: ['spankbang\\.com/([a-z0-9]+/video/[^/?#]+)'],

@@ -1,11 +1,20 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 常见问题
+  - name: 常见问题（中文）
     url: https://github.com/twobirdsfly/Hentai-Park/blob/main/README.md#faq
     about: 查看下载、安装、使用限制和备份说明。
-  - name: 支持的站点与服务
+  - name: FAQ (English)
+    url: https://github.com/twobirdsfly/Hentai-Park/blob/main/docs/i18n/en/README.md#faq
+    about: View download, installation, limitations, and backup instructions.
+  - name: 支持的站点与服务（中文）
     url: https://github.com/twobirdsfly/Hentai-Park/blob/main/docs/SITES.md
     about: 查询已收录的站点、排行榜、反搜和资料服务。
-  - name: 运行日志与问题反馈
+  - name: Supported Sites and Services (English)
+    url: https://github.com/twobirdsfly/Hentai-Park/blob/main/docs/i18n/en/SITES.md
+    about: Browse supported sites, rankings, reverse image search, and work information services.
+  - name: 运行日志与问题反馈（中文）
     url: https://github.com/twobirdsfly/Hentai-Park/blob/main/docs/DIAGNOSTICS.md
     about: 查看怎样导出脱敏报告，以及提交前应检查哪些内容。
+  - name: Runtime Logs and Issue Reports (English)
+    url: https://github.com/twobirdsfly/Hentai-Park/blob/main/docs/i18n/en/DIAGNOSTICS.md
+    about: Learn how to export a redacted report and what to check before submitting.

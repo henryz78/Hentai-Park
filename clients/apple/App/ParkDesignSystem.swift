@@ -1028,6 +1028,7 @@ func bookTitleLines(_ title: String) -> String {
   let title: String
   var subtitle: String? = nil
   let icon: String
+  var translatedTitle: RemoteText? = nil
   let action: () -> Void
   @Environment(\.sizeCategory) private var textSize
 
@@ -1036,7 +1037,9 @@ func bookTitleLines(_ title: String) -> String {
       HStack(spacing: 12) {
         Image(systemName: icon).foregroundStyle(.secondary).frame(width: 22).accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 4) {
-          Text(title).font(.body).lineLimit(textSize.isAccessibilityCategory ? nil : 2)
+          Group {
+            if let translatedTitle { translatedTitle } else { Text(title) }
+          }.font(.body).lineLimit(textSize.isAccessibilityCategory ? nil : 2)
           if let subtitle, !subtitle.isEmpty {
             Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
           }
@@ -1605,30 +1608,59 @@ enum SearchSuggestionInput {
 
 struct ParkSearchCapsule: View {
     @Environment(\.colorScheme) private var scheme
+    @FocusState private var localFocus: Bool
     @Binding var text: String
     let placeholder: String
+    let clearLabel: String
     var accessibilityID: String? = nil
+    var focus: FocusState<Bool>.Binding? = nil
+    var clearID: String? = nil
+    var onClear: (() -> Void)? = nil
     var onSubmit: () -> Void
 
+    private var controlHeight: CGFloat {
+        #if os(macOS)
+        return 32
+        #else
+        return 44
+        #endif
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
+        let fieldFocus = focus ?? $localFocus
+        HStack(spacing: ParkGap.s) {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline)
                 .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                .accessibilityHidden(true)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
+                .focused(fieldFocus)
+                .accessibilityLabel(Text(placeholder))
                 .onSubmit(onSubmit)
                 .modifier(OptionalAccessibilityID(id: accessibilityID))
+                .padding(.vertical, ParkGap.s)
             if !text.isEmpty {
-                Button { text = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
+                Button {
+                    text = ""
+                    onClear?()
+                } label: {
+                    Label(clearLabel, systemImage: "xmark.circle.fill")
+                        .labelStyle(.iconOnly)
                         .font(.subheadline)
                         .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
-                }.buttonStyle(.plain)
+                        .frame(minWidth: controlHeight, minHeight: controlHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .modifier(OptionalAccessibilityID(id: clearID))
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.leading, ParkGap.m)
+        .padding(.trailing, text.isEmpty ? ParkGap.m : ParkGap.xs)
+        .frame(minHeight: controlHeight)
+        .contentShape(Rectangle())
+        .onTapGesture { fieldFocus.wrappedValue = true }
         .parkSurfaceCard(cornerRadius: 22)
     }
 }

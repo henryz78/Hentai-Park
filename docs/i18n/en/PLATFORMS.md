@@ -49,7 +49,7 @@ The universal preview ZIP for macOS 12 and later supports Apple silicon and Inte
 
 ## Windows
 
-For Windows, choose the x64 or ARM64 installer or portable ZIP for your device. Portable ZIPs can be extracted and run directly. Files marked `unsigned` are not signed. Windows backups include reading notes, Tavern assets and conversations. Site sessions are optional. Keep the original file and check the restored passages and conversations.
+For Windows, choose the x64 or ARM64 installer or portable ZIP for your device. Portable ZIPs can be extracted and run directly. Files marked `unsigned` are not signed. Windows backups include reading notes, Tavern assets and conversations. Site sessions are optional. Keep the original file and check the restored passages and conversations. The app needs Microsoft Edge WebView2 on the system. Without it no site can load, and a notice at the bottom of the window explains why and offers a download button.
 
 ## Linux
 

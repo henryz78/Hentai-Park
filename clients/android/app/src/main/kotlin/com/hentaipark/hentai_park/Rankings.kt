@@ -109,11 +109,13 @@ private fun RankingDropdownField(
     value: String,
     choices: Map<String, String>,
     enabled: Boolean = true,
+    translations: ChoiceLabels? = null,
     choose: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var expanded by remember { mutableStateOf(false) }
-    val current = choices[value]?.takeIf { it.isNotBlank() } ?: ""
+    val rawCurrent = choices[value].orEmpty()
+    val current = translations?.display(rawCurrent) ?: rawCurrent
     Box(Modifier.fillMaxWidth()) {
         Surface(
             modifier = Modifier
@@ -144,13 +146,14 @@ private fun RankingDropdownField(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = current.ifBlank { label },
+                    val render: @Composable (String) -> Unit = { text -> Text(
+                        text = text.ifBlank { label },
                         style = MaterialTheme.typography.bodyLarge,
                         color = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.38f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
+                    ) }
+                    if (translations == null) render(current) else translations.Label(rawCurrent, render)
                 }
                 Spacer(Modifier.width(ParkGap.s))
                 Icon(
@@ -179,14 +182,15 @@ private fun RankingDropdownField(
                                 .padding(horizontal = ParkGap.m, vertical = ParkGap.s),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text(
-                                text = text,
+                            val render: @Composable (String) -> Unit = { name -> Text(
+                                text = name,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = if (isSelected) colors.onSecondaryContainer else colors.onSurface,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                            )
+                            ) }
+                            if (translations == null) render(text) else translations.Label(text, render)
                         }
                     },
                     contentPadding = PaddingValues(horizontal = ParkGap.s, vertical = 2.dp),
@@ -513,7 +517,7 @@ internal fun Rankings(
                 preview = preview,
                 sites = displaySites,
                 showBlocked = showBlocked,
-                translated = translation.enabled(prefs),
+                translation = translation,
                 boardHeader = boardHeader,
                 onOptions = { values ->
                     edit({ state ->
@@ -608,6 +612,8 @@ private fun RankingSettingsBody(
 
 @Composable
 private fun RankingOptionBar(
+    board: RankingBoard,
+    translation: PageTranslation,
     options: List<JSONObject>,
     selected: JSONObject,
     copy: CopyCatalog,
@@ -630,6 +636,8 @@ private fun RankingOptionBar(
             val label = copy.text(definition.optString("label", key), emptyMap())
             val type = definition.optString("type", "select")
             val choices = definition.optJSONArray("values").objects()
+            val remote = board.definition.optJSONArray("options").objects().any { it.optString("key") == key && it.optBoolean("dynamic") }
+            val translations = choiceLabels(board.source, definition, choices, remote, translation.pageOverride, prefs)
             when {
                 type == "select" && choices.isNotEmpty() -> {
                     val choiceMap = LinkedHashMap<String, String>(choices.size)
@@ -639,12 +647,13 @@ private fun RankingOptionBar(
                     choices.forEachIndexed { index, choice ->
                         val slot = index.toString()
                         val raw = choice.get("value")
-                        val text = copy.text(choice.optString("label", raw.toString()), emptyMap())
+                        val name = choice.optString("label", raw.toString())
+                        val text = if (remote) name else copy.text(name, emptyMap())
                         choiceMap[slot] = text
                         rawValues[slot] = raw
                         if (sameOptionValue(raw, current)) activeIndex = slot
                     }
-                    RankingDropdownField(label = label, value = activeIndex, choices = choiceMap) { slot ->
+                    RankingDropdownField(label = label, value = activeIndex, choices = choiceMap, translations = translations) { slot ->
                         rawValues[slot]?.let { chosen ->
                             val next = JSONObject(selected.toString()).put(key, chosen)
                             onSelect(next)
@@ -671,7 +680,8 @@ private fun RankingOptionBar(
                         }
                         for (choice in choices) {
                             val raw = choice.get("value")
-                            val text = copy.text(choice.optString("label", raw.toString()), emptyMap())
+                            val name = choice.optString("label", raw.toString())
+                            val text = if (remote) name else copy.text(name, emptyMap())
                             val checked = (0 until current.length()).any { sameOptionValue(current.opt(it), raw) }
                             Box(
                                 modifier = Modifier
@@ -692,14 +702,14 @@ private fun RankingOptionBar(
                                     color = if (checked) colors.secondaryContainer else tonal,
                                     contentColor = if (checked) colors.onSecondaryContainer else colors.onSurface,
                                 ) {
-                                    Text(
-                                        text = text,
+                                    translations.Label(text) { name -> Text(
+                                        text = name,
                                         modifier = Modifier.padding(horizontal = ParkGap.m, vertical = ParkGap.s),
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                    )
+                                    ) }
                                 }
                             }
                         }
@@ -723,7 +733,7 @@ private fun RankingResults(
     preview: JSONObject?,
     sites: List<JSONObject>,
     showBlocked: Boolean,
-    translated: Boolean,
+    translation: PageTranslation,
     boardHeader: @Composable () -> Unit,
     onOptions: (JSONObject) -> Unit,
     openSearch: (String) -> Unit,
@@ -797,7 +807,7 @@ private fun RankingResults(
     var filtering by rememberSaveable { mutableStateOf(false) }
     if (filtering) {
         val resolved = remember(options) { options.map { JSONObject(it.toString()).apply { remove("dynamic") } } }
-        DiscoveryFilters(board.source, board.key, "", resolved, JSONObject(), filters, copy, prefs, { filtering = false }) {
+        DiscoveryFilters(board.source, board.key, "", resolved, JSONObject(), filters, copy, prefs, { filtering = false }, pageOverride = translation.pageOverride) {
             onOptions(validOptions(options, JSONObject(it).optJSONObject("options")))
             filtering = false
         }
@@ -808,6 +818,8 @@ private fun RankingResults(
                 boardHeader()
                 if (options.isNotEmpty()) {
                     RankingOptionBar(
+                        board = board,
+                        translation = translation,
                         options = options,
                         selected = selected,
                         copy = copy,
@@ -841,7 +853,7 @@ private fun RankingResults(
         chartOptions = filters,
         chartShowBlocked = showBlocked,
         chartHeader = header,
-        chartTranslated = translated,
+        chartTranslation = translation,
         openChartSearch = openSearch,
         chartDetails = openInfo,
         select = open,
@@ -909,9 +921,10 @@ internal fun RankingResultRow(
     images: uniffi.park_ffi.SourceImages?,
     category: String,
     boardKind: String,
-    translated: Boolean,
+    translation: PageTranslation,
     onDetail: (() -> Unit)?,
     onSearch: (() -> Unit)?,
+    origin: CoverOrigin,
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -956,7 +969,7 @@ internal fun RankingResultRow(
             with(density) { (measuredPx.toDp() + ParkGap.m * 2).coerceAtLeast(48.dp) }
         }
     }
-    val translateTitle = translated && (boardKind == "work" || boardKind == "genre")
+    val translated = translation.enabled(prefs)
 
     Column(Modifier.fillMaxWidth().padding(horizontal = ParkGap.page)) {
         Row(
@@ -1015,6 +1028,7 @@ internal fun RankingResultRow(
                                     prefs = prefs,
                                     cover = true,
                                     sourceBlurred = row.optBoolean("coverBlurred"),
+                                    origin = origin,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -1030,7 +1044,7 @@ internal fun RankingResultRow(
                                 ) {
                                     RemoteText(
                                         original = title,
-                                        active = translateTitle,
+                                        active = translated && boardKind in setOf("work", "genre"),
                                         prefs = prefs,
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = if (expanded) Int.MAX_VALUE else 3,
@@ -1040,7 +1054,8 @@ internal fun RankingResultRow(
                                     if (subtitle.isNotBlank()) {
                                         RemoteText(
                                             original = subtitle,
-                                            active = translated,
+                                            // Ranking subtitles may contain only performer names or codes.
+                                            active = translated && row.optString("subtitle").isBlank(),
                                             prefs = prefs,
                                             style = MaterialTheme.typography.bodySmall.copy(color = colors.onSurfaceVariant),
                                             maxLines = if (expanded) Int.MAX_VALUE else 2,

@@ -24,7 +24,7 @@ import {SourcePackages} from './source-packages.js';
 import {registerSourceManagementRoutes} from './source-management.js';
 import {registerDataRoutes,markContentRead,subscriptionUnread} from './data-service.js';
 import {dirname,join} from 'node:path';
-import {HostError,backgroundRead} from '@hentai-park/source-host';
+import {HostError, backgroundRead, browserProgress, type BrowserStage} from '@hentai-park/source-host';
 import {isSourceKey,toPluginError} from '@hentai-park/source-contract';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
@@ -322,6 +322,42 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
     });
     app.get('/health', async (request,reply) => {db.db.prepare('SELECT 1').get();const worker=options.workerStatus?.()??'unknown';const ok=worker==='ready';if(!ok)reply.code(503);return {ok,requestId:request.id,database:'ready',worker};});
     app.register(async (router) => {
+        // Progress is ephemeral, scoped to this authenticated session and request.
+        // The browser only receives a stage enum, never the verification target.
+        const steps = new Map<string, Map<string, BrowserStage>>();
+        router.addHook('preHandler', (request, reply, done) => {
+            const id = request.headers['x-request-id'];
+            if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id) ||
+                !/^\/api\/v1\/(works|search|rankings|albums|sources)(\/|$)/.test(request.routeOptions.url ?? '')) return done();
+            const owner = sessions.id(request);
+            let active = true;
+            const clear = () => {
+                active = false;
+                const map = steps.get(owner);
+                map?.delete(id);
+                if (!map?.size) steps.delete(owner);
+            };
+            reply.raw.once('close', clear);
+            reply.raw.once('finish', clear);
+            browserProgress.run(stage => {
+                if (!active) return;
+                const map = steps.get(owner) ?? new Map<string, BrowserStage>();
+                map.set(id, stage);
+                steps.set(owner, map);
+            }, done);
+        });
+        router.get('/browser-progress', async (request, reply) => {
+            reply.header('Cache-Control', 'no-store');
+            const ids = request.headers['x-park-reads'];
+            const map = steps.get(sessions.id(request));
+            if (map && typeof ids === 'string') {
+                for (const id of ids.split(',', 128)) {
+                    const stage = map.get(id);
+                    if (stage) return {id, stage};
+                }
+            }
+            return {};
+        });
         if(catalog)registerAuthorPlaylists(router,db.db,catalog,signal,readSetting,()=>{const prefs=blockPreferences();return row=>isWorkBlocked(row,prefs);});
         registerTranslationRoutes(router,db.db,signal);registerReverseHistoryRoutes(router,{db:db.db,incognito:()=>readSetting('incognito')===true,signal});
         registerDataRoutes(router,{daemon,signal,db:db.db,downloadDir:options.downloadDir??join(dataDirectory,'downloads')});
@@ -389,6 +425,7 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
           if(new Set(chapters.map(row=>row.chapterId)).size!==chapters.length)throw bad('chapters contains duplicate IDs');
           const readState=body.readState;
           return idempotent(db,request,reply,'chapters.read-state',body,{source,workId,chapters,readState},()=>{
+            if (readSetting('incognito') === true) throw conflict('Read state is paused');
             ensureWork(db,source,workId);
             for(const chapter of chapters){const row=db.db.prepare(`SELECT version,node_type FROM chapters WHERE source=? AND work_id=? AND chapter_id=? AND ${listedChapter}`).get(source,workId,chapter.chapterId);if(!row)throw notFound('Chapter not found');if(row.node_type==='directory'||row.node_type==='other')throw bad('Chapter is not consumable');if(Number(row.version)!==chapter.version)throw conflict('Chapter version conflict');}
             const items=chapters.map(chapter=>{db.db.prepare(`UPDATE chapters SET read_state=$state, version=version+1, progress_updated_at=$now,
@@ -533,6 +570,12 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
         });
         router.get('/downloads', async (request) => {
           const {limit, offset} = pageArgs(request);
+          const q = queryObject(request);
+          const filtered = [q.source, q.workId, q.chapterId, q.variant].some(value => value !== undefined);
+          const identity = filtered ? [
+            sourceKey(q.source), stringValue(q.workId, 'workId', 512),
+            stringValue(q.chapterId, 'chapterId', 512), stringValue(q.variant, 'variant', 128),
+          ] : [];
           const rows = db.db.prepare(`SELECT t.*, w.media_kind, w.title AS work_title, w.cover, w.metadata_json,
               c.title AS chapter_title, c.sort AS chapter_sort,
               COALESCE(h.updated_at,c.progress_updated_at) AS last_read_at
@@ -540,7 +583,8 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
             LEFT JOIN works w ON w.source=t.source AND w.work_id=t.work_id
             LEFT JOIN chapters c ON c.source=t.source AND c.work_id=t.work_id AND c.chapter_id=t.chapter_id
             LEFT JOIN history h ON h.source=t.source AND h.work_id=t.work_id AND h.chapter_id=t.chapter_id
-            ORDER BY t.created_at DESC, t.task_id LIMIT ? OFFSET ?`).all(limit, offset) as Row[];
+            ${filtered ? 'WHERE t.source=? AND t.work_id=? AND t.chapter_id=? AND t.variant=?' : ''}
+            ORDER BY t.created_at DESC, t.task_id LIMIT ? OFFSET ?`).all(...identity, limit, offset) as Row[];
           const sid = sessions.id(request);
           const items = rows.map(row => {
             const meta = storedObject(row.metadata_json) ?? {};
@@ -555,9 +599,71 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
         });
         router.post('/recordings',async(request,reply)=>{const body=bodyObject(request.body);if(body.confirmed!==true)throw conflict('Explicit recording confirmation required');const source=sourceKey(body.source),workId=stringValue(body.workId,'workId',512),chapterId=stringValue(body.chapterId,'chapterId',512),durationSeconds=integer(body.durationSeconds,'durationSeconds',1,3600),maxBytes=integer(body.maxBytes??536870912,'maxBytes',1048576,2147483648);const work=ensureWork(db,source,workId);if(work.category!=='live'||!catalog?.manifest(source).capabilities?.videos)throw new HttpError(422,'UNSUPPORTED','Native live media required','source');if(!db.db.prepare('SELECT 1 FROM chapters WHERE source=? AND work_id=? AND chapter_id=?').get(source,workId,chapterId))throw notFound('Chapter not found');const variant='recording-'+createHash('sha256').update(requestKey(request,body)).digest('hex').slice(0,20);return idempotent(db,request,reply,'recordings.create',body,{source,workId,chapterId,durationSeconds,maxBytes},()=>{const taskId=downloadTaskId({source,workId,chapterId,variant}),now=new Date().toISOString();db.db.prepare('INSERT INTO download_tasks(task_id,source,work_id,chapter_id,variant,resource_key,idempotency_key,status,created_at,updated_at,recording_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(taskId,source,workId,chapterId,variant,taskId,taskId,'queued',now,now,JSON.stringify({durationSeconds,maxBytes,recordedSeconds:0}));appendEvent(db,'download.statusChanged','download',taskId,{taskId,source,workId,chapterId,recording:true});return {...mapDownload(db.db.prepare('SELECT * FROM download_tasks WHERE task_id=?').get(taskId) as Row),requestId:request.id};},202);});
         router.post('/recordings/:id/stop',async(request,reply)=>{const body=bodyObject(request.body),taskId=stringValue((request.params as Query).id,'id',4096);return idempotent(db,request,reply,'recordings.stop',body,{taskId},()=>{const row=db.db.prepare('SELECT * FROM download_tasks WHERE task_id=?').get(taskId);if(!row?.recording_json)throw notFound('Recording not found');if(!['queued','running','paused','failed'].includes(String(row.status))||row.status==='failed'&&!db.db.prepare("SELECT 1 FROM download_files WHERE task_id=? AND status='completed' LIMIT 1").get(taskId))throw conflict('Recording cannot be stopped');const recording=JSON.parse(String(row.recording_json));recording.stopRequested=true;db.db.prepare("UPDATE download_tasks SET recording_json=?,status=CASE WHEN status IN ('paused','failed') THEN 'queued' ELSE status END,version=version+1,updated_at=? WHERE task_id=?").run(JSON.stringify(recording),new Date().toISOString(),taskId);appendEvent(db,'download.statusChanged','download',taskId,{taskId,stopRequested:true});return {...mapDownload(db.db.prepare('SELECT * FROM download_tasks WHERE task_id=?').get(taskId) as Row),requestId:request.id};});});
-        router.post('/downloads', async (request, reply) => { const body = bodyObject(request.body); const source = sourceKey(body.source); const workId = stringValue(body.workId, 'workId',512); const chapterId = stringValue(body.chapterId, 'chapterId',512); const variant = stringValue(body.variant ?? 'original', 'variant', 128); if(!/^[A-Za-z0-9._-]+$/.test(variant))throw bad('variant is invalid'); assertStableDownloadVariant(variant); const downloadWork=ensureWork(db,source,workId);if(downloadWork.category==='live')throw new HttpError(422,'UNSUPPORTED','Live media cannot be archived','source');const node=db.db.prepare('SELECT node_type FROM chapters WHERE source=? AND work_id=? AND chapter_id=?').get(source,workId,chapterId);if(node?.node_type==='directory')throw bad('Select individual files inside the directory');if (!db.db.prepare('SELECT 1 FROM chapters WHERE source=? AND work_id=? AND chapter_id=?').get(source, workId, chapterId))
-            throw notFound('Chapter not found'); return idempotent(db, request, reply, 'downloads.create', body, { source, workId, chapterId, variant }, () => { const existing = db.db.prepare('SELECT * FROM download_tasks WHERE source=? AND work_id=? AND chapter_id=? AND variant=?').get(source, workId, chapterId, variant) as Row | undefined; if (existing)
-            return { ...mapDownload(existing), requestId: request.id }; const now = new Date().toISOString(); const taskId = downloadTaskId({source,workId,chapterId,variant}); const resourceKey = taskId; db.db.prepare('INSERT INTO download_tasks(task_id,source,work_id,chapter_id,variant,resource_key,idempotency_key,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(taskId, source, workId, chapterId, variant, resourceKey, taskId, 'queued', now, now); const prior=db.db.prepare("SELECT COALESCE(MAX(aggregate_version),0) AS version FROM domain_events WHERE aggregate_type='download' AND aggregate_id=?").get(taskId)!;if(Number(prior.version)>0)db.db.prepare('UPDATE download_tasks SET version=? WHERE task_id=?').run(Number(prior.version)+1,taskId);appendEvent(db, 'download.statusChanged', 'download', taskId, { taskId, resourceKey, source, workId, chapterId, variant }); return { ...mapDownload(db.db.prepare('SELECT * FROM download_tasks WHERE task_id=?').get(taskId) as Row), requestId: request.id }; }); });
+        function videoChapter(source: string, workId: string, chapterId: string) {
+            const work = ensureWork(db,source,workId);
+            const chapter = db.db.prepare('SELECT node_type, node_metadata_json FROM chapters WHERE source=? AND work_id=? AND chapter_id=?').get(source,workId,chapterId);
+            if (!chapter) throw notFound('Chapter not found');
+            if (work.media_kind !== 'video' || work.category === 'live' || (chapter.node_type && chapter.node_type !== 'video')
+                || JSON.parse(String(work.metadata_json ?? '{}')).presentation === 'post'
+                || JSON.parse(String(chapter.node_metadata_json ?? '{}')).postMediaId) {
+                throw bad('Chapter does not support video line selection');
+            }
+        }
+        router.get('/downloads/lines', async request => {
+            const query = queryObject(request);
+            const source = sourceKey(query.source);
+            const workId = stringValue(query.workId, 'workId', 512);
+            const chapterId = stringValue(query.chapterId, 'chapterId', 512);
+            videoChapter(source, workId, chapterId);
+            if (!catalog) throw notFound('Source not available');
+            const items = await catalog.downloadLines(source, workId, chapterId, signal(request));
+            return { items, requestId: request.id };
+        });
+        router.post('/downloads', async (request, reply) => {
+            const body = bodyObject(request.body);
+            const source = sourceKey(body.source);
+            const workId = stringValue(body.workId, 'workId',512);
+            const chapterId = stringValue(body.chapterId, 'chapterId',512);
+            const variant = stringValue(body.variant ?? 'original', 'variant', 128);
+            if (!/^[A-Za-z0-9._-]+$/.test(variant)) throw bad('variant is invalid');
+            assertStableDownloadVariant(variant);
+            const downloadWork = ensureWork(db,source,workId);
+            if (downloadWork.category === 'live') throw new HttpError(422,'UNSUPPORTED','Live media cannot be archived','source');
+            const node = db.db.prepare('SELECT node_type FROM chapters WHERE source=? AND work_id=? AND chapter_id=?').get(source,workId,chapterId);
+            if (!node) throw notFound('Chapter not found');
+            if (node.node_type === 'directory') throw bad('Select individual files inside the directory');
+            const lineKey = body.lineKey === undefined ? undefined : stringValue(body.lineKey,'lineKey',64);
+            const existingTask = () => db.db.prepare('SELECT * FROM download_tasks WHERE source=? AND work_id=? AND chapter_id=? AND variant=?')
+                .get(source,workId,chapterId,variant) as Row | undefined;
+            if (lineKey !== undefined) {
+                if (!/^[0-9a-f]{64}$/.test(lineKey) || variant !== 'original') throw bad('Invalid media choice');
+                videoChapter(source, workId, chapterId);
+                if (!existingTask()) {
+                    if (!catalog) throw notFound('Source not available');
+                    const lines = await catalog.downloadLines(source,workId,chapterId,signal(request));
+                    if (!lines.some(item => item.key === lineKey)) throw conflict('Video line changed');
+                    videoChapter(source,workId,chapterId);
+                }
+            }
+            // A preferred line changes the task plan, never the identity of the downloaded chapter.
+            const input = { source, workId, chapterId, variant, ...(lineKey ? {lineKey} : {}) };
+            return idempotent(db,request,reply,'downloads.create',body,input,() => {
+                const existing = existingTask();
+                if (existing) {
+                    if (lineKey && existing.line_key !== lineKey) throw conflict('Download already exists on another line');
+                    return { ...mapDownload(existing), requestId: request.id };
+                }
+                const now = new Date().toISOString();
+                const taskId = downloadTaskId({source,workId,chapterId,variant});
+                const resourceKey = taskId;
+                db.db.prepare('INSERT INTO download_tasks(task_id,source,work_id,chapter_id,variant,resource_key,idempotency_key,status,created_at,updated_at,line_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+                    .run(taskId, source, workId, chapterId, variant, resourceKey, taskId, 'queued', now, now, lineKey ?? null);
+                const prior = db.db.prepare("SELECT COALESCE(MAX(aggregate_version),0) AS version FROM domain_events WHERE aggregate_type='download' AND aggregate_id=?").get(taskId)!;
+                if (Number(prior.version) > 0) db.db.prepare('UPDATE download_tasks SET version=? WHERE task_id=?').run(Number(prior.version)+1,taskId);
+                appendEvent(db,'download.statusChanged','download',taskId,{taskId, resourceKey, source, workId, chapterId, variant});
+                return { ...mapDownload(db.db.prepare('SELECT * FROM download_tasks WHERE task_id=?').get(taskId) as Row), requestId:request.id };
+            });
+        });
         const downloadTransition = (operation: string, allowed: readonly string[], target: string) => router.post(`/downloads/:id/${operation}`, async (request, reply) => { const taskId = stringValue((request.params as Query).id, 'id', 4096); const body = bodyObject(request.body, true); return idempotent(db, request, reply, `downloads.${operation}`, body, { taskId }, () => { const task = db.db.prepare('SELECT * FROM download_tasks WHERE task_id=?').get(taskId) as Row | undefined; if (!task)
             throw notFound('Download task not found'); const status = String(task.status); if (!allowed.includes(status))
             throw conflict(`Download task cannot ${operation} from ${status}`); if (operation === 'retry' && !Boolean(task.recoverable))

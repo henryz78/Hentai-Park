@@ -160,7 +160,7 @@ internal class VideoGestures(
         held = (held + if (hold) 1 else -1).coerceAtLeast(0)
         if (held > 0) {
             ui.removeCallbacks(hideControls)
-            if (!controllerShown) fadeControlsIn()
+            if (!controllerShown || !controlsWantVisible) fadeControlsIn()
         } else if (controllerShown) scheduleAutoHide()
     }
 
@@ -236,14 +236,6 @@ internal class VideoGestures(
         scheduleAutoHide()
     }
 
-    private fun hideControlsInstant() {
-        val pv = playerView ?: return
-        controlsWantVisible = false
-        ui.removeCallbacks(hideControls)
-        controlsRoot?.let { it.animate().cancel(); it.alpha = 0f }
-        pv.hideController()
-    }
-
     fun attach(pv: PlayerView) {
         gestureView?.let { (it.parent as? ViewGroup)?.removeView(it) }
         playerView = pv
@@ -280,8 +272,10 @@ internal class VideoGestures(
         }
         vertTipView = vertTip
         jumpTip = makePill(pv, Gravity.CENTER, 0)
+        val timeBar = pv.findViewById<androidx.media3.ui.DefaultTimeBar>(R.id.exo_progress)
+        val positionView = pv.findViewById<TextView>(R.id.exo_position)
         // 拖动底部时间轴期间保持控制层可见，避免 3.5 秒后半途消失
-        pv.findViewById<androidx.media3.ui.DefaultTimeBar>(R.id.exo_progress)?.addListener(
+        timeBar?.addListener(
             object : androidx.media3.ui.TimeBar.OnScrubListener {
                 override fun onScrubStart(timeBar: androidx.media3.ui.TimeBar, position: Long) {
                     holdControls(true)
@@ -300,6 +294,7 @@ internal class VideoGestures(
         var seekTarget = 0L
         var lastSeekAt = 0L
         var seekWasPlaying = false
+        var seekControlsWereVisible = false
         var brightnessStart = 0f
         var volumeStart = 0
 
@@ -369,12 +364,12 @@ internal class VideoGestures(
                     }
                     if (dragMode != DRAG_NONE && boosting) resetBoost()
                     if (dragMode == DRAG_SEEK) {
-                        // 拖动期间暂停并改为关键帧跳转，节流预览；松手再精确跳到目标位置。
+                        // 横滑拖进度时同步唤出并保持底部进度条可见，实时跟随手指更新进度，松手再精确跳转。
                         seekWasPlaying = player.playWhenReady
+                        seekControlsWereVisible = controllerShown && controlsWantVisible
                         player.playWhenReady = false
                         player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-                        pv.controllerAutoShow = false
-                        hideControlsInstant()
+                        holdControls(true)
                         onSeekScrub(true)
                     }
                 }
@@ -390,6 +385,9 @@ internal class VideoGestures(
                         val span = dur.toFloat().coerceIn(SEEK_SPAN_MIN, SEEK_SPAN_MAX)
                         val deltaMs = (frac * abs(frac) * span).toLong()
                         seekTarget = (seekStart + deltaMs).coerceIn(0L, dur)
+                        timeBar?.setDuration(dur)
+                        timeBar?.setPosition(seekTarget)
+                        positionView?.text = videoTime(seekTarget)
                         val now = SystemClock.uptimeMillis()
                         if (now - lastSeekAt >= SEEK_PREVIEW_MS) {
                             lastSeekAt = now
@@ -432,11 +430,15 @@ internal class VideoGestures(
 
         fun endSeek(commit: Boolean) {
             if (dragMode != DRAG_SEEK) return
+            val finalPos = if (commit) seekTarget else seekStart
             player.setSeekParameters(SeekParameters.EXACT)
-            player.seekTo(if (commit) seekTarget else seekStart)
+            player.seekTo(finalPos)
+            timeBar?.setPosition(finalPos)
+            positionView?.text = videoTime(finalPos)
             player.playWhenReady = seekWasPlaying
-            pv.controllerAutoShow = true
             onSeekScrub(false)
+            holdControls(false)
+            if (!seekControlsWereVisible) fadeControlsOut()
             seekTip.visibility = View.GONE
         }
 

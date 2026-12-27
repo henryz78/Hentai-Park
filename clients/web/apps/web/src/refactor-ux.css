@@ -74,11 +74,7 @@
   }
   @media (max-width: 839px) {
     .app-shell .content:has(.search-page) { width: calc(100% - 32px); padding-top: 8px; }
-    .search-page { gap: 10px; }
-    .search-page > .page-header { gap: 8px; }
-    .search-page > .search-scope-label { margin: 0; }
-    .search-page > .search-options { margin: 0; padding: 0; }
-    .search-page > .search-options + .filter-row { margin: 0; }
+    .search-page > .page-header .page-header-actions { margin-top: 12px; }
   }
 
   .shelf-management {
@@ -101,6 +97,21 @@
   .page-header:has(+ :is(.discovery-filters, .source-quick-actions)) :is(h1, .page-header-actions) { margin: 0; }
   .page-header:has(+ .source-quick-actions) p { margin: 4px 0 0; }
   .discovery-filters { margin-bottom: 14px; min-width: 0; }
+  .domain-tabs { display: contents; }
+  .app-shell .domain-nav:has(.all-sites-entry) {
+    overflow: visible;
+    align-items: center;
+  }
+  .app-shell .domain-nav:has(.all-sites-entry) .domain-tabs {
+    display: flex;
+    flex: 1;
+    gap: inherit;
+    min-inline-size: 0;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+  }
+  .app-shell .domain-tabs a:focus-visible { outline-offset: -3px; }
   .app-shell .domain-nav .all-sites-entry {
     color: var(--browse-text);
     font-weight: 650;
@@ -652,7 +663,12 @@
   .confirm-dialog {
     padding: 22px 24px;
     max-width: min(420px, calc(100vw - 32px));
+    overflow: auto;
   }
+
+  .confirm-dialog[open] { display: flex; flex-direction: column; }
+  .confirm-dialog :is(h2, .confirm-dialog-actions) { flex-shrink: 0; overflow-wrap: anywhere; }
+  .confirm-dialog-actions button { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 
   .confirm-dialog h2 {
     margin: 0 0 10px;
@@ -661,6 +677,9 @@
   }
 
   .confirm-dialog-desc {
+    min-block-size: min(1.6em, 14dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     margin: 0 0 18px;
     color: var(--browse-muted);
     font-size: 14px;
@@ -1038,10 +1057,16 @@
     .page-header:has(~ .shelf-tools) .page-header-actions { gap: 6px; margin: 0; }
     .shelf-tool-panel[data-expanded="false"] { display: none; }
     .shelf-tool-panel .filter-row > label { min-width: 0; max-width: 100%; }
-    .shelf-lookup { gap: 6px; }
-    .shelf-lookup input[type=search] { width: 0; flex: 1 1 6rem; }
+    .shelf-lookup { gap: 6px; flex-wrap: wrap; }
+    .shelf-lookup input[type=search] { width: 0; flex: 1 1 8rem; }
     .shelf-lookup .chapter-state { margin: 0; }
-    .shelf-lookup .shelf-tool-toggle { padding-inline: 8px; max-width: 42%; overflow-wrap: anywhere; }
+    .shelf-lookup .shelf-tool-toggle {
+      margin-inline-start: auto;
+      padding-inline: 8px;
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
     .shelf-views.action-row { margin: 8px 0; gap: 6px; }
     .shelf-views .segmented-tabs { margin: 0; }
     .shelf-categories.filter-row {
@@ -2169,5 +2194,69 @@
       grid-row: 2;
       max-width: none;
     }
+  }
+
+  /* Dedicated site login sheet & concise account summary row */
+  .source-account-summary-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+  }
+
+  .account-sheet-body {
+    display: grid;
+    gap: 14px;
+  }
+
+  .account-sheet-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--browse-border);
+  }
+
+  .account-sheet-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+  }
+
+  .account-sheet-manual {
+    padding-top: 12px;
+    border-top: 1px solid var(--browse-border);
+  }
+
+  .account-sheet-manual > summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  .account-sheet-manual-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .account-sheet-manual-head p {
+    margin: 0;
+  }
+
+  .account-sheet-form {
+    display: grid;
+    gap: 12px;
+    margin-top: 10px;
+  }
+
+  .account-sheet-form label {
+    display: grid;
+    gap: 6px;
   }
 }

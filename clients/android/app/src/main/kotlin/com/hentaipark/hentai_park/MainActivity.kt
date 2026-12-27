@@ -425,7 +425,7 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         private set
     suspend fun changeTranslateEngine(engine: String) {
         val next = if (engine == "custom") "custom" else "google"
-        save("translateEngine", next)
+        save("translateEngine", JSONObject.quote(next))
         translateEngine = next
     }
     var autoTranslate by mutableStateOf(data.optBoolean("autoTranslateContent"))
@@ -925,6 +925,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 }
+                                if (resumed && !locked && prefs.onboarded) BrowserProgressBanner(prefs)
                                 if (locked) {
                                     androidx.activity.compose.BackHandler(enabled = true) {}
                                     var prompted by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }

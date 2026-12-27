@@ -192,6 +192,8 @@ Android 브라우저 요청은 지원되는 사이트 사용자 지정 헤더를
 
 `filterOptions(request)`는 후보 배열을 반환합니다. 요청에는 `scope: 'feed' | 'search'`, `filter`, `values`가 있으며 목록 요청에는 `feed`, 검색에는 선택적으로 `keyword`가 있습니다. `values`에는 선언된 직접 상위 값만 포함하며 계정, 설정 또는 다른 필터는 전달하지 않습니다. 상위 값이 없거나 비어 있으면 하위를 불러오지 않습니다.
 
+피드는 `feeds[].directory`로 분류 목록을 선언할 수 있습니다. `{option: "category", mode: "page"}`의 `option`은 해당 피드의 `select` 또는 `multi` 필드를 참조해야 합니다. `page`는 목록에서 선택한 후 작품을 불러오고 `shortcut`은 일반 결과 옆에 목록 진입점을 표시합니다. 종속 관계, 후보 및 원래 값은 `options`와 `filterOptions`를 그대로 사용합니다. 검색, 순위, 권한에는 영향이 없습니다. 선언이 없거나 이전 클라이언트를 사용하면 기존 필터가 유지됩니다.
+
 검색어에 따라 후보가 바뀌면 `keywordDependent: true`를 선언합니다. 검색어를 바꾸면 해당 항목과 하위 항목을 초기화하고 다른 필터는 유지합니다. `values`의 상위 값은 문자열, 숫자 또는 불리언이며 다중 선택 배열은 사용할 수 없습니다. 원본 이름은 고정 UI 문구가 아니며 콘텐츠 및 태그 번역 기능을 사용할 수 있습니다.
 
 최대 500개의 `{value, label, color?}` 항목을 반환합니다. value는 고유 문자열 또는 유한 숫자입니다. label은 제어 문자가 없는 256자 이하의 비어 있지 않은 원본 이름이며 color는 6자리 16진수입니다. 큰 목록은 종속 그룹으로 나누며 조용히 잘라내지 않습니다. 원본 후보 이름은 자동 번역하지 않습니다.
@@ -227,7 +229,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### 이미지
 
 - `imageNetwork: { mode: 'browser', origin, domains }`: 이미지 도메인과 하위 도메인은 사이트 Cookie 권한과 독립적입니다. `origin`은 사이트 또는 이미지 도메인에 속합니다. HTTPS 443과 허용 헤더를 사용하고 origin이 선언된 사이트 도메인에 속하면 동일 출처 이미지에 브라우저 사이트 세션을 사용하고, 교차 출처 이미지, 외부 이미지 출처 및 동영상은 인증 정보를 보내지 않으며 허용된 이미지 도메인 간 리디렉션을 지원합니다. 이미지당 20 MiB, 복호화, 형식 검사, 디코딩, 사이트별 캐시는 유지합니다. 미지정 시 네이티브 전송입니다. 브라우저 리디렉션의 플랫폼 제한은 미디어 권한을 참고하세요.
-- `imageDecrypt`는 도메인 목록 없이 세 가지 방식을 지원합니다: 고정 UTF-8 `key`/`iv` AES-CBC(엄격한 PKCS#7), Base64 텍스트 순환 XOR(`type: 'xor'`, 1–256바이트 키), `base:<key>:<mime>:<urlsafe-base64-ct>` 봉투(`type: 'base-envelope'`, SHA-256 파생 AES-256-ECB/PKCS#7). 일반 이미지는 그대로 처리하고 나머지는 복호화 후 이미지 형식을 검증한 뒤 캐시합니다.
+- `imageDecrypt`는 도메인 목록 없이 세 가지 방식을 지원합니다: 고정 UTF-8 `key`/`iv` AES-CBC(엄격한 PKCS#7), 순환 XOR(`type: 'xor'`, UTF-8 키 1–256바이트; `bytes` 생략 시 Base64 텍스트 전체를 순환 XOR하고, `bytes` 지정 시 원시 바이너리 앞 N바이트만 순환 XOR), `base:<key>:<mime>:<urlsafe-base64-ct>` 봉투(`type: 'base-envelope'`, SHA-256 파생 AES-256-ECB/PKCS#7). `bytes`가 있는 경우(`null` 포함) 1–20971520 범위의 정수여야 하며 정수가 아니거나 숫자 타입이 아니거나 범위를 벗어나면 잘못된 설정입니다. 일반 이미지는 그대로 처리하고 나머지는 복호화 후 이미지 형식을 검증한 뒤 캐시합니다.
 
 ```js
 imageDecrypt: {

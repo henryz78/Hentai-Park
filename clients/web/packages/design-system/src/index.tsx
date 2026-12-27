@@ -4,6 +4,9 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
+  type MouseEvent,
+  type RefObject,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -281,7 +284,37 @@ export function EmptyState({ title, detail, action }: { title: string; detail: s
 
 const UILabelsContext = createContext<(text: string) => string>((text) => text);
 
-/** Adaptive modal: bottom sheet with drag-to-close on <840px, centered modal on >=840px. */
+// Clicks in the padding are inside the dialog, even when the dialog itself is the target.
+function isDialogBackdrop(event: MouseEvent<HTMLDialogElement>) {
+  if (event.target !== event.currentTarget) return false;
+  const bounds = event.currentTarget.getBoundingClientRect();
+  return event.clientX < bounds.left || event.clientX >= bounds.right ||
+    event.clientY < bounds.top || event.clientY >= bounds.bottom;
+}
+
+// Conditional dialogs can be removed from the DOM before the native close
+// algorithm restores focus. Keep the opener for that lifetime, including Esc.
+function useModalDialog(ref: RefObject<HTMLDialogElement | null>, open: boolean) {
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!open || !dialog) return;
+    const opener = document.activeElement;
+    if (!dialog.open) {
+      try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
+    }
+    return () => {
+      queueMicrotask(() => {
+        if (dialog.isConnected && dialog.open) return;
+        if (document.activeElement !== document.body && document.activeElement !== null) return;
+        if (opener instanceof HTMLElement && opener.isConnected && !opener.closest('[inert]')) {
+          opener.focus({ preventScroll: true });
+        }
+      });
+    };
+  }, [ref, open]);
+}
+
+/** Small viewports use a bottom sheet. Larger ones can also open a side panel. */
 export function AdaptiveSheet({
   open,
   title,
@@ -306,19 +339,7 @@ export function AdaptiveSheet({
   const dragStartY = useRef<number | null>(null);
   const [dragOffset, setDragOffset] = useState(0);
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      try {
-        dialog.showModal();
-      } catch {
-        dialog.setAttribute('open', '');
-      }
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
+  useModalDialog(dialogRef, open);
 
   if (!open) return null;
 
@@ -340,7 +361,7 @@ export function AdaptiveSheet({
         onClose();
       }}
       onClick={(event) => {
-        if (event.target === dialogRef.current) onClose();
+        if (isDialogBackdrop(event)) onClose();
       }}
     >
       <div
@@ -411,7 +432,9 @@ export function ConfirmProvider({
 }) {
   const [pending, setPending] = useState<{ options: ConfirmOptions; resolve: ConfirmResolver } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const description = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const descriptionId = useId();
 
   const ask = useCallback((options: ConfirmOptions) => {
     return new Promise<boolean>((resolve) => {
@@ -429,18 +452,18 @@ export function ConfirmProvider({
     };
   }, [ask]);
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (pending && !dialog.open) {
-      try {
-        dialog.showModal();
-      } catch {
-        dialog.setAttribute('open', '');
-      }
-    } else if (!pending && dialog.open) {
-      dialog.close();
-    }
+  useModalDialog(dialogRef, !!pending);
+  useLayoutEffect(() => {
+    const body = description.current;
+    if (!body) return;
+    // Only long confirmations need a separate keyboard stop to review the list.
+    const update = () => { body.tabIndex = body.scrollHeight > body.clientHeight ? 0 : -1; };
+    body.scrollTop = 0;
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(body);
+    return () => observer.disconnect();
   }, [pending]);
 
   const settle = (value: boolean) => {
@@ -458,23 +481,26 @@ export function ConfirmProvider({
             ref={dialogRef}
             className="confirm-dialog"
             aria-labelledby={titleId}
+            aria-describedby={pending.options.description ? descriptionId : undefined}
             onCancel={(e) => {
               e.preventDefault();
               settle(false);
             }}
             onClick={(e) => {
-              if (e.target === dialogRef.current) settle(false);
+              if (isDialogBackdrop(e)) settle(false);
             }}
           >
             <h2 id={titleId}>{pending.options.title}</h2>
-            {pending.options.description ? <p className="confirm-dialog-desc">{pending.options.description}</p> : null}
+            {pending.options.description ? (
+              <div className="confirm-dialog-desc" id={descriptionId} ref={description}>{pending.options.description}</div>
+            ) : null}
             <div className="action-row confirm-dialog-actions">
-              <button type="button" className="chip" onClick={() => settle(false)}>
+              <button type="button" className="chip" autoFocus={pending.options.danger === true} onClick={() => settle(false)}>
                 {pending.options.cancelLabel ?? defaultCancelLabel ?? translate('取消')}
               </button>
               <button
                 type="button"
-                autoFocus
+                autoFocus={!pending.options.danger}
                 className={pending.options.danger ? 'button danger-action' : 'primary-link'}
                 onClick={() => settle(true)}
               >

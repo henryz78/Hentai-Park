@@ -312,16 +312,16 @@
     "秀人网": "XiuRen"
   }
 },
-    key: SITE.key, name: SITE.name, version: '0.0.11', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
+    key: SITE.key, name: SITE.name, version: '0.0.12', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
     color: SITE.color, description: SITE.description, homepage: SITE.home, domains: [SITE.domain], language: SITE.language,
     network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: SITE.home + '/'},
     linkPatterns: [SITE.domain.replace(/\./g, '\\.') + '/([^/?#]+)(?:/|[?#]|$)'], idPattern: '^[1-9]\\d{0,14}$',
     defaultFeed: SITE.key === 'pixibb' ? 'recommend' : 'popular',
     feeds: [
-      {key: SITE.key === 'pixibb' ? 'recommend' : 'popular', label: SITE.key === 'pixibb' ? '推荐' : '热门', options: filters},
-      ...(SITE.month ? [{key: 'month', label: '本月热门', options: filters},
-        {key: 'week', label: '本周热门', options: filters}] : []),
-      {key: 'latest', label: '最新', options: filters},
+      {key: SITE.key === 'pixibb' ? 'recommend' : 'popular', label: SITE.key === 'pixibb' ? '推荐' : '热门', directory: {option: 'category', mode: 'shortcut'}, options: filters},
+      ...(SITE.month ? [{key: 'month', label: '本月热门', directory: {option: 'category', mode: 'shortcut'}, options: filters},
+        {key: 'week', label: '本周热门', directory: {option: 'category', mode: 'shortcut'}, options: filters}] : []),
+      {key: 'latest', label: '最新', directory: {option: 'category', mode: 'shortcut'}, options: filters},
     ],
     searchFilters: filters,
     async filterOptions(request) {

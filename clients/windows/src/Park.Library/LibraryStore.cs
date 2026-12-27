@@ -228,6 +228,7 @@ public sealed class LibraryStore
     public async Task EditFavoritesAsync(IReadOnlyList<WorkItem> works, FavoriteEdit action, CancellationToken ct = default)
     {
         await FlushAsync(ct).ConfigureAwait(false);
+        if (action is FavoriteEdit.MarkRead && AppSettings.Instance.Incognito) throw new InvalidOperationException("incognito_read_state");
         var targets = works.Select(work => new FavoriteIdentity(work.Source, work.Id)).ToArray();
         await _db.Progress.EditFavoritesAsync(targets, action, ct).ConfigureAwait(false);
         foreach (var work in works) WorkChanged?.Invoke(work.Uid);

@@ -28,6 +28,19 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
     {
         var layout = new StackPanel { Spacing = 12, Padding = new Thickness(24, 18, 24, 36) };
         var scroll = new ScrollViewer { Content = layout };
+        var page = new Grid();
+        page.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        page.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        var selectionBar = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8, Margin = new Thickness(24, 12, 24, 4), Visibility = Visibility.Collapsed };
+        var selectionHost = new ScrollViewer {
+            Content = selectionBar, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        page.SizeChanged += (_, _) => selectionHost.MaxHeight = Math.Max(72, page.ActualHeight * 0.45);
+        page.Children.Add(selectionHost);
+        Grid.SetRow(scroll, 1);
+        page.Children.Add(scroll);
+        Action? updateSelection = null;
         var toolbar = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var body = new StackPanel { Spacing = 12 };
@@ -41,28 +54,30 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
         var library = AppHost.Instance.Library;
         var heading = ParkKit.SerifHeader(L.Tr(history ? "历史" : "收藏"), 26);
         layout.Children.Add(heading);
+        var translations = new DiscoveryTitles();
+        layout.Children.Add(translations.Controls);
         var shortcuts = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
         if (!history) layout.Children.Add(shortcuts);
         if (!history) shortcuts.Children.Add(ParkKit.TonalButton(L.Tr("角色卡与世界书"),onClick: () =>
-            window.NavigatePrimary(() => TavernCatalogView.Create(window),true,scroll)));
+            window.NavigatePrimary(() => TavernCatalogView.Create(window),true,page)));
         if (!history) shortcuts.Children.Add(ParkKit.TonalButton(L.Tr("播放列表"),onClick: () =>
-            window.NavigatePrimary(() => AuthorPlaylistViews.Shelf(window),true,scroll)));
+            window.NavigatePrimary(() => AuthorPlaylistViews.Shelf(window),true,page)));
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         layout.Children.Add(tabs);
         layout.Children.Add(toolbar);
         layout.Children.Add(status);
         layout.Children.Add(reviewHost);
         layout.Children.Add(body);
-        scroll.KeyDown += (_, e) =>
+        page.KeyDown += (_, e) =>
         {
-            if (history && selecting && !editing && e.Key == Windows.System.VirtualKey.Escape)
+            if (selecting && !editing && e.Key == Windows.System.VirtualKey.Escape)
             {
                 e.Handled = true;
-                EndHistorySelection();
+                EndSelection();
             }
         };
         _ = Refresh();
-        return scroll;
+        return page;
 
         async Task CheckUpdates()
         {
@@ -99,8 +114,9 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
             }
         }
 
-        void EndHistorySelection()
+        void EndSelection()
         {
+            selected.Clear();
             historySelection.Clear();
             selecting = false;
             _ = Refresh();
@@ -109,6 +125,11 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
         async Task Refresh()
         {
             var current = ++revision;
+            updateSelection = null;
+            selectionBar.Children.Clear();
+            selectionBar.Visibility = Visibility.Collapsed;
+            heading.Visibility = translations.Controls.Visibility = shortcuts.Visibility = tabs.Visibility =
+                selecting ? Visibility.Collapsed : Visibility.Visible;
             heading.Text = L.Tr(history ? "历史" : "收藏");
             status.Text = "";
             tabs.Children.Clear();
@@ -147,20 +168,17 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                             ? ParkKit.EmptyState("\uE81C", L.Tr("没有符合条件的作品"), L.Tr("调整搜索或筛选条件试试"))
                             : ParkKit.EmptyState("\uE81C", L.Tr("尚无浏览历史")));
                     }
+                    var pageItems = items.Take(pageSize).ToList();
+                    var visible = pageItems.Select(entry => entry.Item.Uid).ToHashSet(StringComparer.Ordinal);
+                    foreach (var id in historySelection.Keys.Where(key => !visible.Contains(key)).ToArray()) historySelection.Remove(id);
                     if (selecting)
                     {
-                        toolbar.Children.Add(ParkKit.TonalButton(L.Tr("取消选择"), onClick: EndHistorySelection));
-                        var remove = ParkKit.TonalButton(L.Tr("删除"), onClick: () => _ = RemoveSelectedHistory());
-                        remove.IsEnabled = historySelection.Count > 0;
-                        toolbar.Children.Add(remove);
-                        foreach (var item in items.Take(pageSize))
+                        BeginBar(() => historySelection.Count, pageItems.Count, () =>
                         {
-                            var key = item.Item.Uid;
-                            var box = new CheckBox { Content = item.Item.Title, IsChecked = historySelection.ContainsKey(key) };
-                            box.Checked += (_, _) => { historySelection[key] = item; remove.IsEnabled = true; };
-                            box.Unchecked += (_, _) => { historySelection.Remove(key); remove.IsEnabled = historySelection.Count > 0; };
-                            body.Children.Add(box);
-                        }
+                            if (historySelection.Count == pageItems.Count) historySelection.Clear();
+                            else foreach (var entry in pageItems) historySelection[entry.Item.Uid] = entry;
+                            _ = Refresh();
+                        }, [("删除", () => _ = RemoveSelectedHistory())]);
                     }
                     else if (items.Count > 0)
                     {
@@ -171,20 +189,24 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                         }));
                         toolbar.Children.Add(ParkKit.TonalButton(L.Tr("清空历史"), onClick: () => _ = ClearHistoryScope()));
                         toolbar.Children.Add(ParkKit.TonalButton(L.Tr("批量选择"), onClick: () => { selecting = true; _ = Refresh(); }));
-                        if (Settings.HistoryGrid)
-                        {
-                            var cards = CreateCardGrid(Settings.GridColumns);
-                            foreach (var entry in items.Take(pageSize))
-                            {
-                                var work = entry.Item;
-                                var card = WorkCardBuilder.CreateCard(work, navigation, Settings.GridColumns > 0 ? double.NaN : 186);
-                                if (Settings.GridColumns == 0) card.Width = 186;
-                                cards.Items.Add(card);
-                            }
-                            body.Children.Add(cards);
-                        }
-                        else foreach (var item in items.Take(pageSize)) body.Children.Add(WorkCardBuilder.CreateListRow(item.Item, navigation));
                     }
+                    var historyCards = Settings.HistoryGrid ? CreateCardGrid(Settings.GridColumns) : null;
+                    foreach (var entry in pageItems)
+                    {
+                        var work = entry.Item;
+                        var card = historyCards == null
+                            ? WorkCardBuilder.CreateListRow(work, navigation, bindTitle: translations.Bind)
+                            : WorkCardBuilder.CreateCard(work, navigation, Settings.GridColumns > 0 ? double.NaN : 186, bindTitle: translations.Bind);
+                        if (historyCards != null && Settings.GridColumns == 0) card.Width = 186;
+                        FrameworkElement row = selecting ? Selectable(card, work, historySelection.ContainsKey(work.Uid), value =>
+                        {
+                            if (value) historySelection[work.Uid] = entry;
+                            else historySelection.Remove(work.Uid);
+                        }) : card;
+                        if (historyCards == null) body.Children.Add(row);
+                        else historyCards.Items.Add(row);
+                    }
+                    if (historyCards != null) body.Children.Add(historyCards);
                     if (before is not null)
                         toolbar.Children.Add(ParkKit.TonalButton(L.Tr("上一页"), onClick: () =>
                         {
@@ -231,18 +253,14 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                 toolbar.Children.Clear();
                 if (selecting)
                 {
-                    toolbar.Children.Add(ParkKit.TonalButton(L.Tr("取消选择"), onClick: () => { selecting = false; selected.Clear(); _ = Refresh(); }));
-                    var actions = new ComboBox { PlaceholderText = L.Tr("批量选择") };
-                    foreach (var title in new[] { "分类", "标为已读", "取消收藏", "迁移到其他站点" }) actions.Items.Add(L.Tr(title));
-                    toolbar.Children.Add(actions);
-                    toolbar.Children.Add(ParkKit.TonalButton(L.Tr("应用"), onClick: () => _ = Edit(actions.SelectedIndex)));
-                    foreach (var work in targets)
+                    BeginBar(() => selected.Count, targets.Count, () =>
                     {
-                        var check = new CheckBox { Content = work.Title, IsChecked = selected.Contains(work.Uid) };
-                        check.Checked += (_, _) => selected.Add(work.Uid);
-                        check.Unchecked += (_, _) => selected.Remove(work.Uid);
-                        body.Children.Add(check);
-                    }
+                        if (selected.Count == targets.Count) selected.Clear();
+                        else selected.UnionWith(targets.Select(item => item.Uid));
+                        _ = Refresh();
+                    }, [("分类", () => _ = Edit(0)), ("标为已读", () => _ = Edit(1)),
+                        ("迁移到其他站点", () => _ = Edit(3)), ("取消收藏", () => _ = Edit(2))]);
+                    if (Settings.Incognito) status.Text = L.Tr("无痕模式下无法更改已读状态");
                 }
                 else
                 {
@@ -267,24 +285,29 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                         Settings.LibraryGrid = !Settings.LibraryGrid;
                         _ = Refresh();
                     }));
-                    var columns = Settings.GridColumns;
-                    var cards = Settings.LibraryGrid ? CreateCardGrid(columns) : null;
-                    foreach (var work in targets)
-                    {
-                        var labels = new List<string>();
-                        var unreadCount = (long?)stats[work.Uid]?["unread"] ?? 0;
-                        if (Settings.BadgeUnread && unreadCount > 0 && (bool?)stats[work.Uid]?["oneShot"] != true)
-                            labels.Add($"{L.Tr("未读数")} {unreadCount}");
-                        if (Settings.BadgeDownloaded && Downloaded(work)) labels.Add(L.Tr("已下载"));
-                        var summary = string.Join(" · ", labels);
-                        var card = cards is null
-                            ? WorkCardBuilder.CreateListRow(work, navigation, Settings.BadgeSource, summary)
-                            : WorkCardBuilder.CreateCard(work, navigation, columns > 0 ? double.NaN : 186, Settings.BadgeSource, summary);
-                        if (cards is null) body.Children.Add(card);
-                        else cards.Items.Add(card);
-                    }
-                    if (cards is not null) body.Children.Add(cards);
                 }
+                var columns = Settings.GridColumns;
+                var cards = Settings.LibraryGrid ? CreateCardGrid(columns) : null;
+                foreach (var work in targets)
+                {
+                    var labels = new List<string>();
+                    var unreadCount = (long?)stats[work.Uid]?["unread"] ?? 0;
+                    if (Settings.BadgeUnread && unreadCount > 0 && (bool?)stats[work.Uid]?["oneShot"] != true)
+                        labels.Add($"{L.Tr("未读数")} {unreadCount}");
+                    if (Settings.BadgeDownloaded && Downloaded(work)) labels.Add(L.Tr("已下载"));
+                    var summary = string.Join(" · ", labels);
+                    var card = cards is null
+                        ? WorkCardBuilder.CreateListRow(work, navigation, Settings.BadgeSource, summary, bindTitle: translations.Bind)
+                        : WorkCardBuilder.CreateCard(work, navigation, columns > 0 ? double.NaN : 186, Settings.BadgeSource, summary, bindTitle: translations.Bind);
+                    FrameworkElement row = selecting ? Selectable(card, work, selected.Contains(work.Uid), value =>
+                    {
+                        if (value) selected.Add(work.Uid);
+                        else selected.Remove(work.Uid);
+                    }) : card;
+                    if (cards is null) body.Children.Add(row);
+                    else cards.Items.Add(row);
+                }
+                if (cards is not null) body.Children.Add(cards);
                 if (targets.Count == 0) body.Children.Add(ParkKit.EmptyState("\uE8F1", L.Tr("没有符合条件的作品"), L.Tr("调整搜索或筛选条件试试")));
             }
             catch
@@ -297,15 +320,84 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
             }
         }
 
+        void BeginBar(Func<int> count, int total, Action toggleAll, (string Title, Action Run)[] commands)
+        {
+            selectionBar.Visibility = Visibility.Visible;
+            var counter = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+            var cancel = ParkKit.TonalButton(L.Tr("取消选择"), onClick: EndSelection);
+            var all = ParkKit.TonalButton(L.Tr("全选"), onClick: toggleAll);
+            selectionBar.Children.Add(cancel);
+            selectionBar.Children.Add(counter);
+            selectionBar.Children.Add(all);
+            var buttons = commands.Select(command => ParkKit.TonalButton(L.Tr(command.Title), onClick: command.Run)).ToArray();
+            foreach (var button in buttons) selectionBar.Children.Add(button);
+            updateSelection = () =>
+            {
+                var n = count();
+                counter.Text = L.Tr("已选 {count}").Replace("{count}", n.ToString());
+                ParkKit.SetTonalButtonLabel(all, L.Tr(n > 0 && n == total ? "取消全选" : "全选"));
+                all.IsEnabled = total > 0 && !editing;
+                cancel.IsEnabled = !editing;
+                for (int i = 0; i < buttons.Length; i++)
+                    buttons[i].IsEnabled = !editing && n > 0 && (commands[i].Title != "标为已读" || !Settings.Incognito);
+            };
+            updateSelection();
+        }
+
+        FrameworkElement Selectable(Button card, WorkItem work, bool initial, Action<bool> toggle)
+        {
+            // Keep the real card, its badges and title binding. Only the checkbox receives input in selection mode.
+            card.IsHitTestVisible = false;
+            card.IsTabStop = false;
+            card.ContextFlyout = null;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(card, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+            var name = $"{work.Title} · {AppHost.Instance.Sources.GetSource(work.Source)?.Manifest.Name ?? work.Source} · {work.Id}";
+            var check = new CheckBox {
+                IsChecked = initial, MinWidth = 0, Padding = new Thickness(0), Width = 32, Height = 32
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(check, name);
+            ToolTipService.SetToolTip(check, name);
+            var border = new Border {
+                BorderThickness = new Thickness(3), CornerRadius = new CornerRadius(12),
+                Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent)
+            };
+            var indicator = new Border {
+                Background = ParkTheme.Current.Surface, CornerRadius = new CornerRadius(8),
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(6), Child = check
+            };
+            border.Tapped += (_, e) => {
+                if (editing) return;
+                check.IsChecked = check.IsChecked != true;
+                check.Focus(FocusState.Pointer);
+                e.Handled = true;
+            };
+            void Sync()
+            {
+                var value = check.IsChecked == true;
+                border.BorderBrush = value ? ParkTheme.Current.Primary : null;
+                toggle(value);
+                updateSelection?.Invoke();
+            }
+            border.BorderBrush = initial ? ParkTheme.Current.Primary : null;
+            check.Checked += (_, _) => Sync();
+            check.Unchecked += (_, _) => Sync();
+            return new Grid { Children = { card, border, indicator } };
+        }
+
         void EnableToolbar(bool enabled)
         {
             foreach (var control in toolbar.Children.OfType<Control>()) control.IsEnabled = enabled;
+            body.IsHitTestVisible = enabled;
+            foreach (var control in tabs.Children.OfType<Control>()) control.IsEnabled = enabled;
+            updateSelection?.Invoke();
         }
 
         async Task RemoveSelectedHistory()
         {
             if (editing || historySelection.Count == 0) return;
             editing = true;
+            EnableToolbar(false);
             var entries = historySelection.Values.ToArray();
             var current = revision;
             try
@@ -314,10 +406,10 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                 if (await Dialog("删除选中的历史记录？", titles, "删除") != ContentDialogResult.Primary || current != revision) return;
                 await library.RemoveHistoryAsync(entries);
                 historyPages.Clear();
-                EndHistorySelection();
+                EndSelection();
             }
             catch { status.Text = L.Tr("保存失败，请重试"); }
-            finally { editing = false; }
+            finally { editing = false; EnableToolbar(true); }
         }
 
         async Task ClearHistoryScope()
@@ -337,7 +429,10 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                 var domains = historyScope is null ? L.Tr("全部分类") : string.Join(" · ", historyScope.Categories.Select(L.DomainDisplayName));
                 var label = historySource is null ? domains : domains + " · " + (AppHost.Instance.Sources.GetSource(historySource)?.Manifest.Name ?? historySource);
                 var message = L.Tr("仅清空“{scope}”的浏览与阅读位置记录，章节已读状态保留。", new Dictionary<string, object?> { ["scope"] = label });
-                var content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap };
+                var content = new TextBlock {
+                    Text = $"{message} ({positions.Length})" + (historyKeyword.Length > 0 ? "\n" + L.Tr("清空范围不受搜索词限制。") : ""),
+                    TextWrapping = TextWrapping.Wrap
+                };
                 if (await Dialog("清空历史记录？", content, "清空") != ContentDialogResult.Primary || current != revision) return;
                 await library.RemoveHistoryAsync(positions);
                 historyPages.Clear();
@@ -443,13 +538,14 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                 await Refresh();
             }
             catch { status.Text = L.Tr("保存失败，请重试"); }
-            finally { EnableToolbar(true); editing = false; }
+            finally { editing = false; EnableToolbar(true); }
         }
 
         async Task Edit(int operation)
         {
             var works = targets.Where(w => selected.Contains(w.Uid)).ToList();
             if (editing || operation < 0 || works.Count == 0) return;
+            if (operation == 1 && Settings.Incognito) { status.Text = L.Tr("无痕模式下无法更改已读状态"); return; }
             editing = true;
             EnableToolbar(false);
             try
@@ -476,7 +572,12 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                     var group = new ComboBox { Header = L.Tr("分类"), ItemsSource = groups.Select(g => g.Name).ToList() };
                     var name = new TextBox { Header = L.Tr("新建分类") };
                     var fields = new StackPanel { Spacing = 8, Children = { group, name } };
-                    if (await Dialog("分类", fields, "保存") != ContentDialogResult.Primary) return;
+                    var dialog = new ContentDialog { XamlRoot = layout.XamlRoot, Title = L.Tr("分类"), Content = fields,
+                        PrimaryButtonText = L.Tr("保存"), CloseButtonText = L.Tr("取消"), IsPrimaryButtonEnabled = false };
+                    void Validate() => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(name.Text) || group.SelectedIndex >= 0;
+                    name.TextChanged += (_, _) => Validate();
+                    group.SelectionChanged += (_, _) => Validate();
+                    if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
                     if (!string.IsNullOrWhiteSpace(name.Text))
                     {
                         var newName = name.Text.Trim();
@@ -498,8 +599,10 @@ internal sealed class FavoriteShelfView(bool showHistory = false, HistoryDomainS
                 selecting = false;
                 await Refresh();
             }
+            catch (InvalidOperationException error) when (error.Message == "incognito_read_state")
+            { status.Text = L.Tr("无痕模式下无法更改已读状态"); }
             catch { status.Text = L.Tr("保存失败，请重试"); }
-            finally { EnableToolbar(true); editing = false; }
+            finally { editing = false; EnableToolbar(true); }
         }
 
         async Task<string?> Migrate(WorkItem from)

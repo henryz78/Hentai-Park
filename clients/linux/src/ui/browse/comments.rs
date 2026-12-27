@@ -158,6 +158,7 @@ impl Thread {
                 }
                 _ => {
                     let l = label(&string(part, "text"));
+                    translate_visible(&self.shell, &l);
                     l.set_selectable(true);
                     item.append(&l);
                 }

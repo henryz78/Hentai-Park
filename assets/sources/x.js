@@ -39,13 +39,59 @@
     }
   }
 
+  const ROUTES={
+    HomeTimeline:['/home'],
+    SearchByRawQuery:['/search'],
+    TweetDetail:['/$username/status/$id/'],
+    CachedFocalTweetQuery:['/$username/status/$id/'],
+    UserOriginalsTimeline:['/$username/_profile/'],
+    UserPhotoTimeline:['/$username/_profile/media'],
+    UserVideoTimeline:['/$username/_profile/media'],
+    followingQuery:['/$username/_followers/following'],
+    CommunityByRestId:['/i/communities/$communityId/_community'],
+    communityTimelineRankedQuery:['/i/communities/$communityId/_community/'],
+    communitiesMembershipsQuery:['/$username/communities/_communities/memberships']
+  };
+  function addAssetUrl(set,path,base){
+    if(!path||!/^(?:\.\/)?(?:assets\/)?[\w.-]+\.js$/.test(path))return;
+    try{
+      const url=new URL(path,base);
+      if(url.protocol==='https:'&&url.hostname==='abs.twimg.com')set.add(url.href);
+    }catch{}
+  }
+  function staticImports(text,base){
+    const out=new Set();
+    for(const match of text.matchAll(/\bfrom\s*["'\x60]([^"'\x60]+\.js)["'\x60]/g))addAssetUrl(out,match[1],base);
+    return [...out];
+  }
+  function routeAssets(text,base,routePaths,entryUrl){
+    const direct=new Set(),deps=new Set();
+    const manifest=/\.f\s*=\s*(\[[^\]]+\])/.exec(text);
+    let list=[];
+    try{if(manifest)list=JSON.parse(manifest[1]);}catch{}
+    for(const routePath of routePaths){
+      const escaped=routePath.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+      const hit=new RegExp('[\\w$]+\\(\\s*["\'\x60]'+escaped+'["\'\x60]\\s*\\)').exec(text);
+      if(!hit)continue;
+      const before=text.slice(Math.max(0,hit.index-2500),hit.index);
+      const fnIdx=before.lastIndexOf('function ');
+      const block=fnIdx>=0?before.slice(fnIdx):before;
+      for(const m of block.matchAll(/import\(\s*["'\x60]([^"'\x60]+\.js)["'\x60]\s*\)/g))addAssetUrl(direct,m[1],base);
+      for(const m of block.matchAll(/__vite__mapDeps\(\[([\d,\s]+)\]\)/g)){
+        for(const n of m[1].split(',')){
+          const p=list[Number(n.trim())];
+          if(p&&!/startup-vendor-/.test(p))addAssetUrl(deps,p,p.startsWith('assets/')?entryUrl:base);
+        }
+      }
+    }
+    return {direct:[...direct],deps:[...deps].filter(u=>!direct.has(u))};
+  }
+
   function clientAssets(entry,url){
     // Vite records route dependencies by index. Keep those and static imports
     // ahead of unrelated routes, which can exceed the browsing time budget.
     const paths=new Set();
-    function add(path){
-      if(/^(?:\.\/)?(?:assets\/)?[\w.-]+\.js$/.test(path))paths.add(new URL(path,url).href);
-    }
+    const add=path=>addAssetUrl(paths,path,url);
     const manifest=/\.f\s*=\s*(\[[^\]]+\])/.exec(entry);
     const home=/preloadSavedHomeTabFirstPage[\s\S]{0,512}?__vite__mapDeps\(\[([\d,\s]+)\]/.exec(entry);
     if(manifest&&home){
@@ -70,8 +116,8 @@
     if(!client)throw Park.error('PARSE',FAIL);
     const state={
       time:Date.now(), entry:'https:'+entry[0], operations:new Map(), assets:null,
-      bearer:decodeURIComponent(client[1]),
-      screenName:/"screen_name"\s*:\s*"([A-Za-z0-9_]{1,15})"/.exec(text)?.[1]
+      seen:new Set(), entryText:null, staticImports:null, routeScript:null,
+      bearer:decodeURIComponent(client[1])
     };
     registerOperations(state,text);
     const early=/\/graphql\/([\w-]+)\/earlyActiveUserRequestQuery\b/.exec(text);
@@ -82,24 +128,80 @@
 
   async function resolveOperation(source,state,name){
     if(state.operations.has(name))return state.operations.get(name);
-    if(state.loading)await state.loading;
+    while(state.loading)await state.loading;
     if(state.operations.has(name))return state.operations.get(name);
     state.loading=(async()=>{
-      if(!state.assets){
-        const entry=await source.http.text(state.entry);
-        registerOperations(state,entry);
-        state.assets=clientAssets(entry,state.entry);
-      }
-      let budget=15;
-      while(!state.operations.has(name)&&state.assets.length&&budget>0){
-        const batch=state.assets.slice(0,3);
-        const scripts=await Promise.allSettled(batch.map(url=>source.http.text(url)));
-        for(const script of scripts){
-          if(script.status==='fulfilled'&&script.value.length<=4*1024*1024)registerOperations(state,script.value);
+      let remaining=18;
+      const fetchScripts=async(urls,limit=12)=>{
+        const queue=urls.filter(u=>u&&!state.seen.has(u)&&!/\/startup-vendor-[^/]+\.js$/.test(u)).slice(0,Math.min(remaining,limit));
+        const loaded=[];
+        for(let i=0;i<queue.length&&!state.operations.has(name);i+=3){
+          const batch=queue.slice(i,i+3);
+          remaining-=batch.length;
+          const scripts=await Promise.allSettled(batch.map(url=>source.http.text(url)));
+          for(let j=0;j<scripts.length;j++){
+            const script=scripts[j];
+            if(script.status==='rejected'){
+              if(script.reason?.code==='CANCELLED')throw script.reason;
+              continue;
+            }
+            state.seen.add(batch[j]);
+            if(script.value.length<=4*1024*1024){
+              registerOperations(state,script.value);
+              loaded.push({url:batch[j],text:script.value});
+            }
+          }
+          if(scripts.every(script=>script.status==='rejected'))throw scripts[0].reason;
         }
-        if(scripts.every(script=>script.status==='rejected'))throw scripts[0].reason;
-        state.assets.splice(0,batch.length);
-        budget-=batch.length;
+        return loaded;
+      };
+      if(!state.entryText){
+        const entryText=await source.http.text(state.entry);
+        if(entryText.length>4*1024*1024)throw Park.error('PARSE',FAIL);
+        state.entryText=entryText;
+        state.seen.add(state.entry);
+        registerOperations(state,state.entryText);
+        state.staticImports=staticImports(state.entryText,state.entry);
+      }
+      if(!state.operations.has(name)&&ROUTES[name]){
+        if(!state.routeScript){
+          if(/[\w$]+\(\s*["'\x60]\/search["'\x60]\s*\)/.test(state.entryText)){
+            state.routeScript={url:state.entry,text:state.entryText};
+          }else{
+            const dynamic=state.staticImports.filter(u=>/\/startup-dynamic-[^/]+\.js$/.test(u));
+            const loaded=await fetchScripts(dynamic.length?dynamic:state.staticImports,4);
+            state.routeScript=loaded.find(s=>/[\w$]+\(\s*["'\x60]\/(?:search|home)["'\x60]\s*\)/.test(s.text))||loaded[0]||null;
+          }
+        }
+        if(state.routeScript&&!state.operations.has(name)){
+          const {direct,deps}=routeAssets(state.routeScript.text,state.routeScript.url,ROUTES[name],state.entry);
+          const loaded=await fetchScripts(direct,6);
+          if(!state.operations.has(name)){
+            const nested=new Set();
+            for(const s of loaded){
+              for(const imp of staticImports(s.text,s.url)){
+                if(!/\/startup-(?:vendor|dynamic)-/.test(imp))nested.add(imp);
+              }
+            }
+            await fetchScripts([...nested,...deps],12);
+          }
+        }
+      }
+      if(!state.operations.has(name)){
+        const startup=state.staticImports.filter(u=>!/\/startup-(?:vendor|dynamic)-/.test(u));
+        await fetchScripts(startup,4);
+      }
+      if(!state.operations.has(name)){
+        if(!state.assets)state.assets=clientAssets(state.entryText,state.entry);
+        while(!state.operations.has(name)&&state.assets.length&&remaining>0){
+          const batch=[];
+          while(state.assets.length&&batch.length<Math.min(3,remaining)){
+            const u=state.assets.shift();
+            if(!state.seen.has(u)&&!/\/startup-vendor-[^/]+\.js$/.test(u))batch.push(u);
+          }
+          if(!batch.length)break;
+          await fetchScripts(batch,3);
+        }
       }
     })();
     try{await state.loading;}finally{state.loading=null;}
@@ -118,6 +220,10 @@
       if(bootstrap?.entry===client.entry&&Date.now()-bootstrap.time<15*60*1000){
         for(const [name,op] of bootstrap.operations)if(!client.operations.has(name))client.operations.set(name,op);
         client.assets=bootstrap.assets?.slice();
+        client.seen=new Set(bootstrap.seen);
+        client.entryText=bootstrap.entryText;
+        client.staticImports=bootstrap.staticImports?.slice();
+        client.routeScript=bootstrap.routeScript;
         client.time=bootstrap.time;
       }
       bootstrap=client;
@@ -155,13 +261,39 @@
       if(name==='Viewer'){
         name=b.operations.has('earlyActiveUserRequestQuery')?'earlyActiveUserRequestQuery':'viewerQuery';
         variables={};
-      }
-      if(name==='HomeTimeline'){
+      }else if(name==='HomeTimeline'){
         variables={count:variables.count,requestContext:variables.cursor?'navigate':'launch',
           seenTweetIds:[],topicIds:[],tag:null,...(variables.cursor?{cursor:variables.cursor}:{})};
-      }
-      if(name==='UserByScreenName'){
+      }else if(name==='SearchTimeline'){
+        name='SearchByRawQuery';
+        const prod=variables.product==='Photos'||variables.product==='Videos'?'Media':(variables.product||'Top');
+        variables={rawQuery:variables.rawQuery,product:prod,querySource:variables.querySource||'typed_query',
+          count:variables.count||20,cursor:variables.cursor??null,withMediaGridTweet:prod==='Media'};
+      }else if(name==='TweetResultByRestId'){
+        name='CachedFocalTweetQuery';
+        variables={restId:variables.tweetId,withFocalTweet:true,withImmersiveTweet:false};
+      }else if(name==='TweetDetail'){
+        variables={focalTweetId:variables.focalTweetId,referrer:variables.referrer||'tweet',
+          rankingMode:variables.rankingMode||'Relevance',withFocalTweet:true,withRuxInjections:false,
+          controllerData:null,ruxContext:null,cursor:variables.cursor??null};
+      }else if(name==='UserByScreenName'){
         variables={screenName:variables.screen_name,withIdentity:false};
+      }else if(name==='UserTweets'){
+        name='UserOriginalsTimeline';
+        variables={screenName:variables._screenName,count:variables.count||20,cursor:variables.cursor??null,sortByMostLiked:false};
+      }else if(name==='Following'){
+        name='followingQuery';
+        variables={screenName:variables._screenName,count:variables.count||100,cursor:variables.cursor??null};
+      }else if(name==='CommunitiesMembershipsTimeline'){
+        name='communitiesMembershipsQuery';
+        variables={count:20,cursor:variables.cursor??null};
+      }else if(name==='CommunityByRestId'){
+        variables={communityId:variables.communityId};
+      }else if(name==='CommunityTweetsTimeline'){
+        name='communityTimelineRankedQuery';
+        variables={communityId:variables.communityId,count:variables.count||20,
+          displayLocation:variables.displayLocation||'Community',rankingMode:variables.rankingMode||'Relevance',
+          cursor:variables.cursor??null};
       }
       const operation=await resolveOperation(source,b,name);
       for(const flag of operation.flags||[])variables[flag]=flag.endsWith('viewerisloggedinrelayprovider');
@@ -171,6 +303,8 @@
         throw Park.error('PARSE',FAIL);
       payload=write?{queryId:operation.id,variables}:{variables};
     }else{
+      const {_screenName,...cleanVars}=variables||{};
+      variables=cleanVars;
       const pattern=new RegExp('queryId:"([A-Za-z0-9_-]+)",operationName:"'+name+'".{0,200}?featureSwitches:(\\[[^\\]]*\\])(?:,fieldToggles:(\\[[^\\]]*\\]))?');
       let m=pattern.exec(b.js);
       if(!m&&(b.chunks.length||b.chunkLoad)){
@@ -206,20 +340,37 @@
     if(b.entry&&name==='UserByScreenName'&&data.data.user_result_by_screen_name){
       return {...data.data,user:data.data.user_result_by_screen_name};
     }
+    if(b.entry&&data.data.community_results_by_rest_id){
+      return {...data.data,communityResults:data.data.community_results_by_rest_id};
+    }
     return data.data;
   }
   async function currentUser(source){
-    const data=await api(source,'Viewer',{withCommunitiesMemberships:true,withSubscribedTab:true,withCommunitiesMetadata:true});
-    const viewer=data.viewer||data.viewer_v2;
-    const active=viewer?.user_results?.result||viewer?.user||data.activeUser||data.user?.result;
-    if(active?.rest_id)return active;
-    if(bootstrap?.entry&&bootstrap.screenName&&viewer){
-      const profile=await api(source,'UserByScreenName',{screen_name:bootstrap.screenName});
-      if(profile.user?.result?.rest_id)return profile.user.result;
-    }else if(!bootstrap?.entry){
-      const user=walk(data,x=>x.__typename==='User'&&x.rest_id)[0];
-      if(user)return user;
+    const {twid=''}=await source.cookies.get(HOME+'/');
+    const expected=/^"?u(?:=|%3D)([1-9]\d*)"?$/i.exec(twid)?.[1];
+    // 只认当前会话返回的用户。首页还可能包含其他人的资料，不能按出现顺序或昵称猜测。
+    const identify=data=>{
+      const roots=[data.active_user,data.active_user_result,data.activeUser,data.viewer,
+        data.viewer_v2,data.viewerV2,data.current_user,data.currentUser];
+      if(expected)roots.push(data.user,data.user_result);
+      for(const root of roots){
+        if(!root)continue;
+        for(const user of [root.user_results?.result,root.user_result?.result,root.userResult?.result,
+          root.user?.result,root.user,root.result,root.userResult,root.user_results,root]){
+          if(!user||user.__typename&&user.__typename!=='User')continue;
+          const id=String(user.rest_id??user.id_str??user.databaseId??user.id??'');
+          if(!/^[1-9]\d*$/.test(id))continue;
+          if(expected&&id!==expected)return null;
+          return {...user,rest_id:id};
+        }
+      }
+    };
+    let user=identify(await api(source,'Viewer',{withCommunitiesMemberships:true,withSubscribedTab:true,withCommunitiesMetadata:true}));
+    if(user===undefined&&bootstrap?.entry&&bootstrap.operations.has('earlyActiveUserRequestQuery')){
+      user=identify(await api(source,'viewerQuery',{}));
     }
+    if(user)return user;
+    source.store.set('account',null);
     throw Park.error('LOGIN_REQUIRED','登录信息无效，请重新登录');
   }
   async function accountStatus(source){
@@ -234,14 +385,52 @@
     source.store.set('account',{name});
     return {loggedIn:true,name};
   }
-  function isoDate(value){const d=new Date(value);return Number.isNaN(d.getTime())?'':d.toISOString();}
+  function isoDate(value){
+    if(value==null||value==='')return '';
+    const v=typeof value==='number'||/^\d{12,15}$/.test(String(value))?Number(value):value;
+    const d=new Date(v);return Number.isNaN(d.getTime())?'':d.toISOString();
+  }
   async function homeTimeline(source,req){return api(source,'HomeTimeline',{count:20,includePromotedContent:false,latestControlAvailable:true,requestContext:'launch',withCommunity:true,...(req.cursor?{cursor:req.cursor}:{})});}
+  function relayTweet(raw){
+    const t=raw?.tweet||raw;
+    if(!t?.rest_id)return t;
+    const d=t.details||{},old=t.legacy||{};
+    if(!t.details&&!t.media_entities2&&!t.media_entities_results&&!old.retweeted_status_results&&!t.retweeted_status_results&&!t.perspective&&!t.counts&&old.extended_entities?.media?.length)return t;
+    const media=[],seen=new Set();
+    const sources=[t.media_entities2,t.media_entities_results,t.media_entities,t.extended_entities?.media,t.media,d.media_entities2,d.media_entities,old.extended_entities?.media,old.entities?.media];
+    for(const m of walk(sources,v=>typeof v.media_url_https==='string')){
+      const url=m.media_url_https;
+      if(!/^https:\/\/pbs\.twimg\.com\//i.test(url)||seen.has(url))continue;
+      seen.add(url);
+      const variants=walk(m,v=>typeof v.url==='string'&&/^https:\/\/video\.twimg\.com\//.test(v.url)&&(/mp4/i.test(v.content_type||v.contentType)||/\.mp4\b/i.test(v.url)));
+      media.push({...m,type:variants.length?'video':'photo',id_str:String(m.id_str||m.id||m.media_key||media.length),video_info:{variants:variants.map(v=>({...v,content_type:'video/mp4'}))}});
+    }
+    const rt=old.retweeted_status_result||old.retweeted_status_results||d.retweeted_status_results||t.retweeted_status_results;
+    const replyTo=old.in_reply_to_status_id_str||t.reply_to_results?.rest_id||t.reply_to_results?.result?.rest_id||t.reply_to_results?.result?.tweet?.rest_id;
+    const u=t.core?.user_results?.result||t.user_results?.result||t.user_result?.result||t.author?.result||t.author||t.user||{};
+    return {...t,rest_id:String(t.rest_id),
+      legacy:{...old,
+        full_text:d.full_text??old.full_text??t.full_text??'',
+        created_at:old.created_at||d.created_at_ms||d.created_at||t.created_at_ms||t.created_at,
+        retweeted_status_result:rt,
+        in_reply_to_status_id_str:replyTo,
+        conversation_id_str:old.conversation_id_str||d.conversation_id_str||t.conversation_id_str,
+        favorited:old.favorited??t.perspective?.favorited,
+        bookmarked:old.bookmarked??t.perspective?.bookmarked,
+        reply_count:old.reply_count??t.counts?.reply_count,
+        favorite_count:old.favorite_count??t.counts?.favorite_count,
+        entities:{...old.entities,hashtags:old.entities?.hashtags||d.hashtag_entities||[],urls:old.entities?.urls||d.url_entities||[]},
+        extended_entities:{media}
+      },
+      core:{...t.core,user_results:{result:{...u,core:u.core||u.legacy||u}}}
+    };
+  }
   function tweetPost(tweet,userId){
-    let t=tweet?.tweet||tweet;if(!t?.rest_id||!t.legacy)return null;
+    let t=relayTweet(tweet?.tweet||tweet);if(!t?.rest_id||!t.legacy)return null;
     if (t.legacy.retweeted_status_result) {
       if (userId) return null;
       const original=t.legacy.retweeted_status_result.result;
-      t=original?.tweet||original;
+      t=relayTweet(original?.tweet||original);
       if(!t?.rest_id||!t.legacy)return null;
     }
     const author=t.core?.user_results?.result;
@@ -265,11 +454,26 @@
     return {id:t.rest_id,title:name||'@'+handle,uploader:handle,authors:handle?[handle]:[],tags,text:note?.text||t.legacy.full_text||'',date:isoDate(t.legacy.created_at),url:HOME+'/i/status/'+t.rest_id,media};
   }
   function timelinePosts(data,userId){
-    const entries=walk(data,d=>d.entryId&&d.content);
+    const entries=walk(data,d=>(d.entryId||d.entry_id)&&d.content);
     const tweets=[];
-    for(const e of entries){if(/^promoted/.test(e.entryId))continue;
-      const c=e.content;const direct=c.itemContent?.tweet_results?.result;if(direct)tweets.push(direct);
-      for(const i of c.items||[]){const t=i.item?.itemContent?.tweet_results?.result;if(t)tweets.push(t);}
+    for(const e of entries){
+      const eid=e.entryId||e.entry_id||'';
+      if(/^(?:promoted|cursor-|who-to-follow|who-to-subscribe)/.test(eid)||/(?:^|-)promoted-/.test(eid))continue;
+      const c=e.content;
+      if(c.promotedMetadata||c.promoted_metadata)continue;
+      const ic=c.itemContent||c.content;
+      const direct=ic&&!ic.promotedMetadata&&!ic.promoted_metadata?ic.tweet_results?.result:null;
+      if(direct)tweets.push(direct);
+      for(const i of c.items||[]){
+        if(/(?:^|-)promoted-/.test(i.entryId||i.entry_id||''))continue;
+        const mic=i.item?.itemContent||i.item?.content;
+        const t=mic&&!mic.promotedMetadata&&!mic.promoted_metadata?mic.tweet_results?.result:null;
+        if(t)tweets.push(t);
+      }
+    }
+    if(!entries.length)for(const obj of walk(data,v=>v.__typename==='Tweet'||v.tweet_result?.result||v.tweet_results?.result)){
+      const t=obj.tweet_result?.result||obj.tweet_results?.result||obj;
+      tweets.push(t.tweet||t);
     }
     return [...new Map(tweets.map(t=>tweetPost(t,userId)).filter(Boolean).map(p=>[p.id,p])).values()];
   }
@@ -280,8 +484,9 @@
   }
   async function tweet(source,id) {
     const data=await api(source,'TweetResultByRestId',{tweetId:workId(id),withCommunity:true,includePromotedContent:false,withVoice:true});
-    const result=walk(data,v=>v.rest_id===String(id)&&v.legacy)[0];
-    if(!result)throw Park.error('NOT_FOUND','内容不存在或已被删除');
+    const raw=data.tweet_result_by_rest_id?.result||data.tweetResult?.result||walk(data,v=>v.rest_id===String(id)&&(v.legacy||v.__typename==='Tweet'))[0];
+    const result=relayTweet(raw?.tweet||raw);
+    if(result?.rest_id!==String(id)||!result.legacy)throw Park.error('NOT_FOUND','内容不存在或已被删除');
     return result;
   }
   function commentTimeline(data) {
@@ -290,31 +495,34 @@
     const rows=[],cursors=[];
     let terminated=false,cleared=false;
     const add=item=>{
-      if(item?.itemType!=='TimelineTweet'||item.promotedMetadata)return;
+      if(!item||(item.itemType||item.__typename)!=='TimelineTweet'||item.promotedMetadata||item.promoted_metadata)return;
       const result=item.tweet_results?.result;
-      const value=result?.tweet||result;
+      const value=relayTweet(result?.tweet||result);
       if(value?.rest_id&&value.legacy&&!value.legacy.retweeted_status_result)rows.push(value);
     };
     for(const instruction of instructions){
-      if(instruction.type==='TimelineClearCache'){
+      const kind=instruction.type||instruction.__typename;
+      if(kind==='TimelineClearCache'){
         rows.length=0;cursors.length=0;terminated=false;cleared=true;
         continue;
       }
-      if(instruction.type==='TimelineTerminateTimeline'&&instruction.direction==='Bottom')terminated=true;
-      if(instruction.type!=='TimelineAddEntries')continue;
+      if(kind==='TimelineTerminateTimeline'&&instruction.direction==='Bottom')terminated=true;
+      if(kind!=='TimelineAddEntries')continue;
       const entries=instruction.entries;
       if(!Array.isArray(entries))throw Park.error('PARSE','评论数据无效');
       for(const entry of entries){
         const content=entry?.content;
-        if(!content||content.promotedMetadata||/(?:^|-)promoted-/.test(entry.entryId||''))continue;
-        if(content.entryType==='TimelineTimelineCursor'&&content.cursorType==='Bottom'){
+        const eid=entry?.entryId||entry?.entry_id||'';
+        if(!content||content.promotedMetadata||content.promoted_metadata||/(?:^|-)promoted-/.test(eid))continue;
+        const entryType=content.entryType||content.__typename;
+        if(entryType==='TimelineTimelineCursor'&&(content.cursorType||content.cursor_type)==='Bottom'){
           if(typeof content.value!=='string'||content.value.length>32768)throw Park.error('PARSE','评论数据无效');
           if(content.value)cursors.push(content.value);
-        }else if(content.entryType==='TimelineTimelineItem')add(content.itemContent);
-        else if(content.entryType==='TimelineTimelineModule'){
+        }else if(entryType==='TimelineTimelineItem')add(content.itemContent||content.content);
+        else if(entryType==='TimelineTimelineModule'){
           if(!Array.isArray(content.items))throw Park.error('PARSE','评论数据无效');
           for(const child of content.items){
-            if(!/(?:^|-)promoted-/.test(child.entryId||''))add(child.item?.itemContent);
+            if(!/(?:^|-)promoted-/.test(child.entryId||child.entry_id||''))add(child.item?.itemContent||child.item?.content);
           }
         }
       }
@@ -327,22 +535,24 @@
     const byId=new Map(rows.map(value=>[value.rest_id,value]));
     const focus=byId.get(focusId)||await tweet(source,focusId);
     const conversation=root.legacy.conversation_id_str;
-    if(!conversation||focus.legacy.conversation_id_str!==conversation)throw Park.error('NOT_FOUND','内容不存在或已被删除');
-    if(conversation===root.rest_id)return focus;
+    if(conversation){
+      if(focus.legacy.conversation_id_str!==conversation)throw Park.error('NOT_FOUND','内容不存在或已被删除');
+      if(conversation===root.rest_id)return focus;
+    }
     // 作品本身也可能是一条回复；同一 conversation 的旁支不属于其评论。
     const visited=new Set([focusId]);
     let current=focus,lookups=0;
     for(let depth=0;depth<64;depth++){
       const parent=current.legacy.in_reply_to_status_id_str;
       if(parent===root.rest_id)return focus;
-      if(!parent||parent===conversation||visited.has(parent))break;
+      if(!parent||(conversation&&parent===conversation)||visited.has(parent))break;
       visited.add(parent);
       if(!byId.has(parent)){
         if(++lookups>8)throw Park.error('UNSUPPORTED','此内容暂不支持评论');
         byId.set(parent,await tweet(source,parent));
       }
       current=byId.get(parent);
-      if(current.legacy.conversation_id_str!==conversation)break;
+      if(conversation&&current.legacy.conversation_id_str!==conversation)break;
       if(depth===63)throw Park.error('UNSUPPORTED','此内容暂不支持评论');
     }
     throw Park.error('NOT_FOUND','内容不存在或已被删除');
@@ -398,7 +608,7 @@
     const seen=new Set(),items=[];
     for(const row of timeline.rows){
       if(row.rest_id===focus||row.legacy.in_reply_to_status_id_str!==focus||
-          row.legacy.conversation_id_str!==focal.legacy.conversation_id_str||seen.has(row.rest_id))continue;
+          (focal.legacy.conversation_id_str&&row.legacy.conversation_id_str!==focal.legacy.conversation_id_str)||seen.has(row.rest_id))continue;
       seen.add(row.rest_id);
       const item=commentItem(row,parent);
       if(item)items.push(item);
@@ -423,7 +633,7 @@
   }
   function workPage(data,req,mediaType='all'){
     if(!['all','image','video','text','mediaOnly'].includes(mediaType))throw Park.error('CONFIG','媒体类型无效');
-    const cursor=walk(data,x=>x.cursorType==='Bottom'&&x.value).at(-1)?.value;
+    const cursor=walk(data,x=>(x.cursorType||x.cursor_type)==='Bottom'&&x.value).at(-1)?.value;
     const items=timelinePosts(data).map(post=>{
       const media=post.media.filter(m=>mediaType==='all'||mediaType==='mediaOnly'||m.type===mediaType);
       if((mediaType==='text'&&post.media.length)||(mediaType==='mediaOnly'&&!post.media.length)||(['image','video'].includes(mediaType)&&!media.length))return null;
@@ -454,7 +664,7 @@
     const page=workPage(timeline,{cursor});
     return {items:page.items,cursor:page.cursor,hasNext:page.hasNext};
   }
-  Park.register({i18n:{"zh-Hant":{"推特（X）":"推特（X）","匿名访问受限，请登录后重试":"匿名存取受限，請登入後重試","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"可先訂閱；匿名存取可能受限。需要追蹤時請至原站手動操作。","媒体类型":"媒體類型","媒体类型无效":"媒體類型無效","搜索排序无效":"搜尋排序無效","未知推荐列表":"未知推薦列表","登录 X":"登入 X","登录信息无效，请重新登录":"登入資訊無效，請重新登入","访问受限，请在原站检查权限或手动关注、加入":"存取受限，請在原站檢查權限或手動追蹤、加入","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"請使用 auth_token 與 ct0；敏感內容需至原站開啟顯示權限","请先登录 X 后使用推荐和搜索":"請先登入 X 後使用推薦和搜尋","请按顺序加载推荐":"請按順序載入推薦","请按顺序加载搜索":"請按順序載入搜尋","请求过于频繁，请稍后重试":"請求過於頻繁，請稍後重試","公开用户订阅与匿名搜索；登录后可浏览推荐":"公開使用者訂閱與匿名搜尋；登入後可瀏覽推薦","登录后搜索帖子、用户或话题":"登入後搜尋貼文、使用者或話題","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"登入後可貼上社群連結瀏覽貼文；短影片模式只播放目前社群的影片。"},"ja":{"推特（X）":"X / Twitter","匿名访问受限，请登录后重试":"匿名アクセスが制限されています。ログインしてからお試しください","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"先に購読できます。匿名アクセスは制限される場合があります。必要に応じてサイトで手動フォローしてください。","媒体类型":"メディアの種類","媒体类型无效":"メディアの種類が無効です","搜索排序无效":"検索の並び順が無効です","未知推荐列表":"不明なおすすめリストです","登录 X":"Xにログイン","登录信息无效，请重新登录":"ログイン情報が無効です。もう一度ログインしてください","访问受限，请在原站检查权限或手动关注、加入":"アクセスが制限されています。元のサイトで権限を確認するか、フォローや参加を手動で行ってください","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"auth_tokenとct0を使用してください。センシティブな内容の表示はサイトで有効にしてください","请先登录 X 后使用推荐和搜索":"おすすめと検索を使うには X にログインしてください","请按顺序加载推荐":"おすすめは順番に読み込んでください","请按顺序加载搜索":"検索結果は順番に読み込んでください","请求过于频繁，请稍后重试":"リクエストが多すぎます。しばらくしてからお試しください","公开用户订阅与匿名搜索；登录后可浏览推荐":"公開ユーザーの購読と匿名検索。ログイン後におすすめを閲覧できます","登录后搜索帖子、用户或话题":"ログインして投稿、ユーザー、トピックを検索","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"ログイン後にコミュニティのリンクを貼り付けて投稿を閲覧できます。ショート動画モードはそのコミュニティの動画のみ再生します。"},"ko":{"推特（X）":"X / 트위터","匿名访问受限，请登录后重试":"익명 접근이 제한되었습니다. 로그인 후 다시 시도하세요","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"먼저 구독할 수 있습니다. 익명 접근은 제한될 수 있으며, 필요시 사이트에서 직접 팔로우하세요.","媒体类型":"미디어 유형","媒体类型无效":"미디어 형식이 잘못되었습니다","搜索排序无效":"검색 정렬이 잘못되었습니다","未知推荐列表":"알 수 없는 추천 목록입니다","登录 X":"X에 로그인","登录信息无效，请重新登录":"로그인 정보가 잘못되었습니다. 다시 로그인하세요","访问受限，请在原站检查权限或手动关注、加入":"접근이 제한되었습니다. 원래 사이트에서 권한을 확인하거나 직접 팔로우·가입하세요","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"auth_token과 ct0를 사용하세요. 민감한 콘텐츠 표시는 원본 사이트에서 활성화하세요","请先登录 X 后使用推荐和搜索":"추천과 검색을 쓰려면 X에 로그인하세요","请按顺序加载推荐":"추천은 순서대로 불러와 주세요","请按顺序加载搜索":"검색 결과는 순서대로 불러와 주세요","请求过于频繁，请稍后重试":"요청이 너무 많습니다. 잠시 후 다시 시도하세요","公开用户订阅与匿名搜索；登录后可浏览推荐":"공개 사용자 구독과 익명 검색. 로그인하면 추천을 볼 수 있습니다","登录后搜索帖子、用户或话题":"로그인 후 게시물, 사용자 또는 주제 검색","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"로그인 후 커뮤니티 링크를 붙여 넣어 게시물을 볼 수 있습니다. 숏폼 모드는 현재 커뮤니티의 동영상만 재생합니다."},"en":{"推特（X）":"X / Twitter","匿名访问受限，请登录后重试":"Anonymous access is limited. Sign in and try again.","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"Subscribe first; anonymous access may be restricted. Follow manually on the site when needed.","媒体类型":"Media type","媒体类型无效":"Invalid media type","搜索排序无效":"Invalid search order","未知推荐列表":"Unknown recommendation list","登录 X":"Sign in to X","登录信息无效，请重新登录":"Your login is invalid. Sign in again.","访问受限，请在原站检查权限或手动关注、加入":"Access is restricted. Check permissions on the original site, or follow or join there.","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"Use auth_token and ct0; enable sensitive content on the site","请先登录 X 后使用推荐和搜索":"Sign in to X to use recommendations and search","请按顺序加载推荐":"Load recommendations in order","请按顺序加载搜索":"Load search results in order","请求过于频繁，请稍后重试":"Too many requests. Try again later.","公开用户订阅与匿名搜索；登录后可浏览推荐":"Public user subscriptions and anonymous search; sign in for recommendations","登录后搜索帖子、用户或话题":"Sign in to search posts, users or topics","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"Sign in and paste a community link to browse posts. Short video mode plays videos from that community only."},"es":{"推特（X）":"X / Twitter","匿名访问受限，请登录后重试":"El acceso anónimo está limitado. Inicia sesión e inténtalo de nuevo.","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"Puedes suscribirte primero; el acceso anónimo puede estar restringido. Sigue al usuario manualmente si es necesario.","媒体类型":"Tipo de contenido","媒体类型无效":"Tipo de contenido no válido","搜索排序无效":"Orden de búsqueda no válido","未知推荐列表":"Lista de recomendaciones desconocida","登录 X":"Iniciar sesión en X","登录信息无效，请重新登录":"Tu sesión no es válida. Vuelve a iniciar sesión.","访问受限，请在原站检查权限或手动关注、加入":"Acceso restringido. Revisa los permisos en el sitio original o sigue o únete allí.","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"Usa auth_token y ct0; activa el contenido sensible en el sitio","请先登录 X 后使用推荐和搜索":"Inicia sesión en X para usar recomendaciones y búsqueda","请按顺序加载推荐":"Carga las recomendaciones en orden","请按顺序加载搜索":"Carga los resultados en orden","请求过于频繁，请稍后重试":"Demasiadas solicitudes. Inténtalo más tarde.","公开用户订阅与匿名搜索；登录后可浏览推荐":"Suscripciones públicas y búsqueda anónima; inicia sesión para recomendaciones","登录后搜索帖子、用户或话题":"Inicia sesión para buscar publicaciones, usuarios o temas","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"Inicia sesión y pega un enlace de comunidad para ver publicaciones. El modo de vídeos cortos solo reproduce vídeos de esa comunidad."},"ru":{"推特（X）":"X / Твиттер","匿名访问受限，请登录后重试":"Анонимный доступ ограничен. Войдите и повторите попытку.","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"Можно подписаться заранее; анонимный доступ может быть ограничен. При необходимости подпишитесь на сайте вручную.","媒体类型":"Тип медиа","媒体类型无效":"Недопустимый тип медиа","搜索排序无效":"Недопустимый порядок поиска","未知推荐列表":"Неизвестный список рекомендаций","登录 X":"Войти в X","登录信息无效，请重新登录":"Данные входа недействительны. Войдите снова.","访问受限，请在原站检查权限或手动关注、加入":"Доступ ограничен. Проверьте права на исходном сайте или подпишитесь/вступите там вручную.","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"Используйте auth_token и ct0; включите показ чувствительного контента на сайте","请先登录 X 后使用推荐和搜索":"Войдите в X, чтобы пользоваться рекомендациями и поиском","请按顺序加载推荐":"Загружайте рекомендации по порядку","请按顺序加载搜索":"Загружайте результаты поиска по порядку","请求过于频繁，请稍后重试":"Слишком много запросов. Повторите позже.","公开用户订阅与匿名搜索；登录后可浏览推荐":"Открытые подписки и анонимный поиск; рекомендации доступны после входа","登录后搜索帖子、用户或话题":"Войдите для поиска публикаций, пользователей и тем","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"Войдите и вставьте ссылку на сообщество для просмотра публикаций. Режим коротких видео воспроизводит видео только из этого сообщества."},"ar":{"推特（X）":"إكس / تويتر","匿名访问受限，请登录后重试":"الوصول المجهول محدود. سجّل الدخول وحاول مجددًا.","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"يمكن الاشتراك أولاً؛ قد يكون الوصول المجهول مقيداً. تابع يدوياً على الموقع عند الحاجة.","媒体类型":"نوع الوسائط","媒体类型无效":"نوع وسائط غير صالح","搜索排序无效":"ترتيب بحث غير صالح","未知推荐列表":"قائمة توصيات غير معروفة","登录 X":"تسجيل الدخول إلى X","登录信息无效，请重新登录":"بيانات تسجيل الدخول غير صالحة. سجّل الدخول مجددًا.","访问受限，请在原站检查权限或手动关注、加入":"الوصول مقيّد. تحقق من الأذونات في الموقع الأصلي أو تابع أو انضم يدويًا.","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"استخدم auth_token وct0؛ فعّل عرض المحتوى الحساس على الموقع","请先登录 X 后使用推荐和搜索":"سجّل الدخول إلى X لاستخدام التوصيات والبحث","请按顺序加载推荐":"حمّل التوصيات بالترتيب","请按顺序加载搜索":"حمّل نتائج البحث بالترتيب","请求过于频繁，请稍后重试":"طلبات كثيرة جدًا. حاول لاحقًا.","公开用户订阅与匿名搜索；登录后可浏览推荐":"اشتراكات عامة وبحث مجهول؛ سجّل الدخول للتوصيات","登录后搜索帖子、用户或话题":"سجّل الدخول للبحث عن المنشورات أو المستخدمين أو المواضيع","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"سجّل الدخول والصق رابط المجتمع لتصفح المنشورات. يعرض وضع الفيديوهات القصيرة فيديوهات المجتمع الحالي فقط."}},key:'x',name:'推特（X）',version: '0.0.28', minAppVersion: '0.13.6',postShortVideos:true,type:'video',category:'other',homepage:HOME,domains:['x.com','twitter.com','abs.twimg.com','pbs.twimg.com','video.twimg.com','api.fxtwitter.com'],network:{vpnHint:true},media:{mode:'native',scope:'session',origin:HOME},description:'登录后浏览推荐、关注博主与查看已关注列表',idExample:'NASA',
+  Park.register({i18n:{"zh-Hant":{"推特（X）":"推特（X）","匿名访问受限，请登录后重试":"匿名存取受限，請登入後重試","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"可先訂閱；匿名存取可能受限。需要追蹤時請至原站手動操作。","媒体类型":"媒體類型","媒体类型无效":"媒體類型無效","搜索排序无效":"搜尋排序無效","未知推荐列表":"未知推薦列表","登录 X":"登入 X","登录信息无效，请重新登录":"登入資訊無效，請重新登入","访问受限，请在原站检查权限或手动关注、加入":"存取受限，請在原站檢查權限或手動追蹤、加入","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"請使用 auth_token 與 ct0；敏感內容需至原站開啟顯示權限","请先登录 X 后使用推荐和搜索":"請先登入 X 後使用推薦和搜尋","请按顺序加载推荐":"請按順序載入推薦","请按顺序加载搜索":"請按順序載入搜尋","请求过于频繁，请稍后重试":"請求過於頻繁，請稍後重試","公开用户订阅与匿名搜索；登录后可浏览推荐":"公開使用者訂閱與匿名搜尋；登入後可瀏覽推薦","登录后搜索帖子、用户或话题":"登入後搜尋貼文、使用者或話題","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"登入後可貼上社群連結瀏覽貼文；短影片模式只播放目前社群的影片。"},"ja":{"推特（X）":"X / Twitter","匿名访问受限，请登录后重试":"匿名アクセスが制限されています。ログインしてからお試しください","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"先に購読できます。匿名アクセスは制限される場合があります。必要に応じてサイトで手動フォローしてください。","媒体类型":"メディアの種類","媒体类型无效":"メディアの種類が無効です","搜索排序无效":"検索の並び順が無効です","未知推荐列表":"不明なおすすめリストです","登录 X":"Xにログイン","登录信息无效，请重新登录":"ログイン情報が無効です。もう一度ログインしてください","访问受限，请在原站检查权限或手动关注、加入":"アクセスが制限されています。元のサイトで権限を確認するか、フォローや参加を手動で行ってください","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"auth_tokenとct0を使用してください。センシティブな内容の表示はサイトで有効にしてください","请先登录 X 后使用推荐和搜索":"おすすめと検索を使うには X にログインしてください","请按顺序加载推荐":"おすすめは順番に読み込んでください","请按顺序加载搜索":"検索結果は順番に読み込んでください","请求过于频繁，请稍后重试":"リクエストが多すぎます。しばらくしてからお試しください","公开用户订阅与匿名搜索；登录后可浏览推荐":"公開ユーザーの購読と匿名検索。ログイン後におすすめを閲覧できます","登录后搜索帖子、用户或话题":"ログインして投稿、ユーザー、トピックを検索","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"ログイン後にコミュニティのリンクを貼り付けて投稿を閲覧できます。ショート動画モードはそのコミュニティの動画のみ再生します。"},"ko":{"推特（X）":"X / 트위터","匿名访问受限，请登录后重试":"익명 접근이 제한되었습니다. 로그인 후 다시 시도하세요","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"먼저 구독할 수 있습니다. 익명 접근은 제한될 수 있으며, 필요시 사이트에서 직접 팔로우하세요.","媒体类型":"미디어 유형","媒体类型无效":"미디어 형식이 잘못되었습니다","搜索排序无效":"검색 정렬이 잘못되었습니다","未知推荐列表":"알 수 없는 추천 목록입니다","登录 X":"X에 로그인","登录信息无效，请重新登录":"로그인 정보가 잘못되었습니다. 다시 로그인하세요","访问受限，请在原站检查权限或手动关注、加入":"접근이 제한되었습니다. 원래 사이트에서 권한을 확인하거나 직접 팔로우·가입하세요","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"auth_token과 ct0를 사용하세요. 민감한 콘텐츠 표시는 원본 사이트에서 활성화하세요","请先登录 X 后使用推荐和搜索":"추천과 검색을 쓰려면 X에 로그인하세요","请按顺序加载推荐":"추천은 순서대로 불러와 주세요","请按顺序加载搜索":"검색 결과는 순서대로 불러와 주세요","请求过于频繁，请稍后重试":"요청이 너무 많습니다. 잠시 후 다시 시도하세요","公开用户订阅与匿名搜索；登录后可浏览推荐":"공개 사용자 구독과 익명 검색. 로그인하면 추천을 볼 수 있습니다","登录后搜索帖子、用户或话题":"로그인 후 게시물, 사용자 또는 주제 검색","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"로그인 후 커뮤니티 링크를 붙여 넣어 게시물을 볼 수 있습니다. 숏폼 모드는 현재 커뮤니티의 동영상만 재생합니다."},"en":{"推特（X）":"X / Twitter","匿名访问受限，请登录后重试":"Anonymous access is limited. Sign in and try again.","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"Subscribe first; anonymous access may be restricted. Follow manually on the site when needed.","媒体类型":"Media type","媒体类型无效":"Invalid media type","搜索排序无效":"Invalid search order","未知推荐列表":"Unknown recommendation list","登录 X":"Sign in to X","登录信息无效，请重新登录":"Your login is invalid. Sign in again.","访问受限，请在原站检查权限或手动关注、加入":"Access is restricted. Check permissions on the original site, or follow or join there.","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"Use auth_token and ct0; enable sensitive content on the site","请先登录 X 后使用推荐和搜索":"Sign in to X to use recommendations and search","请按顺序加载推荐":"Load recommendations in order","请按顺序加载搜索":"Load search results in order","请求过于频繁，请稍后重试":"Too many requests. Try again later.","公开用户订阅与匿名搜索；登录后可浏览推荐":"Public user subscriptions and anonymous search; sign in for recommendations","登录后搜索帖子、用户或话题":"Sign in to search posts, users or topics","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"Sign in and paste a community link to browse posts. Short video mode plays videos from that community only."},"es":{"推特（X）":"X / Twitter","匿名访问受限，请登录后重试":"El acceso anónimo está limitado. Inicia sesión e inténtalo de nuevo.","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"Puedes suscribirte primero; el acceso anónimo puede estar restringido. Sigue al usuario manualmente si es necesario.","媒体类型":"Tipo de contenido","媒体类型无效":"Tipo de contenido no válido","搜索排序无效":"Orden de búsqueda no válido","未知推荐列表":"Lista de recomendaciones desconocida","登录 X":"Iniciar sesión en X","登录信息无效，请重新登录":"Tu sesión no es válida. Vuelve a iniciar sesión.","访问受限，请在原站检查权限或手动关注、加入":"Acceso restringido. Revisa los permisos en el sitio original o sigue o únete allí.","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"Usa auth_token y ct0; activa el contenido sensible en el sitio","请先登录 X 后使用推荐和搜索":"Inicia sesión en X para usar recomendaciones y búsqueda","请按顺序加载推荐":"Carga las recomendaciones en orden","请按顺序加载搜索":"Carga los resultados en orden","请求过于频繁，请稍后重试":"Demasiadas solicitudes. Inténtalo más tarde.","公开用户订阅与匿名搜索；登录后可浏览推荐":"Suscripciones públicas y búsqueda anónima; inicia sesión para recomendaciones","登录后搜索帖子、用户或话题":"Inicia sesión para buscar publicaciones, usuarios o temas","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"Inicia sesión y pega un enlace de comunidad para ver publicaciones. El modo de vídeos cortos solo reproduce vídeos de esa comunidad."},"ru":{"推特（X）":"X / Твиттер","匿名访问受限，请登录后重试":"Анонимный доступ ограничен. Войдите и повторите попытку.","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"Можно подписаться заранее; анонимный доступ может быть ограничен. При необходимости подпишитесь на сайте вручную.","媒体类型":"Тип медиа","媒体类型无效":"Недопустимый тип медиа","搜索排序无效":"Недопустимый порядок поиска","未知推荐列表":"Неизвестный список рекомендаций","登录 X":"Войти в X","登录信息无效，请重新登录":"Данные входа недействительны. Войдите снова.","访问受限，请在原站检查权限或手动关注、加入":"Доступ ограничен. Проверьте права на исходном сайте или подпишитесь/вступите там вручную.","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"Используйте auth_token и ct0; включите показ чувствительного контента на сайте","请先登录 X 后使用推荐和搜索":"Войдите в X, чтобы пользоваться рекомендациями и поиском","请按顺序加载推荐":"Загружайте рекомендации по порядку","请按顺序加载搜索":"Загружайте результаты поиска по порядку","请求过于频繁，请稍后重试":"Слишком много запросов. Повторите позже.","公开用户订阅与匿名搜索；登录后可浏览推荐":"Открытые подписки и анонимный поиск; рекомендации доступны после входа","登录后搜索帖子、用户或话题":"Войдите для поиска публикаций, пользователей и тем","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"Войдите и вставьте ссылку на сообщество для просмотра публикаций. Режим коротких видео воспроизводит видео только из этого сообщества."},"ar":{"推特（X）":"إكس / تويتر","匿名访问受限，请登录后重试":"الوصول المجهول محدود. سجّل الدخول وحاول مجددًا.","可先订阅；匿名访问可能受限。需要关注时请到原站手动操作。":"يمكن الاشتراك أولاً؛ قد يكون الوصول المجهول مقيداً. تابع يدوياً على الموقع عند الحاجة.","媒体类型":"نوع الوسائط","媒体类型无效":"نوع وسائط غير صالح","搜索排序无效":"ترتيب بحث غير صالح","未知推荐列表":"قائمة توصيات غير معروفة","登录 X":"تسجيل الدخول إلى X","登录信息无效，请重新登录":"بيانات تسجيل الدخول غير صالحة. سجّل الدخول مجددًا.","访问受限，请在原站检查权限或手动关注、加入":"الوصول مقيّد. تحقق من الأذونات في الموقع الأصلي أو تابع أو انضم يدويًا.","请使用 auth_token 和 ct0；敏感内容需在原站开启显示权限":"استخدم auth_token وct0؛ فعّل عرض المحتوى الحساس على الموقع","请先登录 X 后使用推荐和搜索":"سجّل الدخول إلى X لاستخدام التوصيات والبحث","请按顺序加载推荐":"حمّل التوصيات بالترتيب","请按顺序加载搜索":"حمّل نتائج البحث بالترتيب","请求过于频繁，请稍后重试":"طلبات كثيرة جدًا. حاول لاحقًا.","公开用户订阅与匿名搜索；登录后可浏览推荐":"اشتراكات عامة وبحث مجهول؛ سجّل الدخول للتوصيات","登录后搜索帖子、用户或话题":"سجّل الدخول للبحث عن المنشورات أو المستخدمين أو المواضيع","登录后可粘贴社群链接浏览帖子；短视频模式只播放当前社群的视频。":"سجّل الدخول والصق رابط المجتمع لتصفح المنشورات. يعرض وضع الفيديوهات القصيرة فيديوهات المجتمع الحالي فقط."}},key:'x',name:'推特（X）',version: '0.0.29', minAppVersion: '0.13.6',postShortVideos:true,type:'video',category:'other',homepage:HOME,domains:['x.com','twitter.com','abs.twimg.com','pbs.twimg.com','video.twimg.com','api.fxtwitter.com'],network:{vpnHint:true},media:{mode:'native',scope:'session',origin:HOME},description:'登录后浏览推荐、关注博主与查看已关注列表',idExample:'NASA',
     linkPatterns:['(?:x|twitter)\\.com/(?:[A-Za-z0-9_]+/status|i/(?:web/)?status)/(\\d+)(?:[/?#]|$)'],
     idPattern:'^([1-9]\\d{14,24})$',
     defaultFeed:'recommend',feeds:[{key:'recommend',label:'推荐',options:[mediaFilter]},{key:'photos',label:'图集'},{key:'videos',label:'视频集'}],
@@ -558,6 +768,8 @@
         if(!this.store.get('account'))throw Park.error('LOGIN_REQUIRED','请先登录 X');
         const self=await currentUser(this);
         if(!self?.rest_id)throw Park.error('LOGIN_REQUIRED','登录信息无效，请重新登录');
+        const selfName=self.core?.screen_name||self.legacy?.screen_name||self.screen_name;
+        if(bootstrap?.entry&&!selfName)throw Park.error('PARSE',FAIL);
         if(options.mode==='page'){
           const query=String(options.query||'').trim();
           let data,targets;
@@ -568,10 +780,10 @@
             data=await api(this,'SearchTimeline',{rawQuery:query,count:20,querySource:'typed_query',product:'People',withGrokTranslatedBio:false,...(options.cursor?{cursor:options.cursor}:{})});
             targets=walk(data,x=>x.__typename==='User'&&x.rest_id&&(x.relationship_perspectives?.following===true||x.legacy?.following===true)).map(u=>{const id=String(u.core?.screen_name||u.legacy?.screen_name||'').toLowerCase();return id?{id,label:'@'+id,kind:'creator'}:null;}).filter(Boolean);
           }else{
-            data=await api(this,'Following',{userId:self.rest_id,count:100,includePromotedContent:false,withVoice:true,...(options.cursor?{cursor:options.cursor}:{})});
+            data=await api(this,'Following',{userId:self.rest_id,_screenName:selfName,count:100,includePromotedContent:false,withVoice:true,...(options.cursor?{cursor:options.cursor}:{})});
             targets=walk(data,x=>x.__typename==='User'&&x.rest_id).map(u=>{const id=String(u.core?.screen_name||u.legacy?.screen_name||'').toLowerCase();return id?{id,label:'@'+id,kind:'creator'}:null;}).filter(Boolean);
           }
-          const cursor=walk(data,x=>x.cursorType==='Bottom'&&x.value).at(-1)?.value||null;
+          const cursor=walk(data,x=>(x.cursorType||x.cursor_type)==='Bottom'&&x.value).at(-1)?.value||null;
           return {targets,queryApplied:!!query&&options.kind!=='community',cursor,hasNext:!!cursor&&cursor!==options.cursor};
         }
         if(options.kind==='community') {
@@ -583,7 +795,7 @@
               const id='community:'+c.rest_id;
               if(!seen.has(id)){seen.add(id);targets.push({id,label:c.name,kind:'community'});}
             }
-            const next=walk(data,x=>x.cursorType==='Bottom'&&x.value).at(-1)?.value;
+            const next=walk(data,x=>(x.cursorType||x.cursor_type)==='Bottom'&&x.value).at(-1)?.value;
             if(!next)break;
             if(seenCursors.has(next))throw Park.error('PARSE',FAIL);
             seenCursors.add(next);
@@ -593,12 +805,12 @@
         }
         const authors=[],seen=new Set(),cursors=new Set();let cursor;
         do{
-          const data=await api(this,'Following',{userId:self.rest_id,count:100,includePromotedContent:false,withVoice:true,...(cursor?{cursor}:{})});
+          const data=await api(this,'Following',{userId:self.rest_id,_screenName:selfName,count:100,includePromotedContent:false,withVoice:true,...(cursor?{cursor}:{})});
           for(const u of walk(data,x=>x.__typename==='User'&&x.rest_id)){
             const id=String(u.core?.screen_name||u.legacy?.screen_name||'').toLowerCase();
             if(id&&!seen.has(id)){seen.add(id);authors.push({id,label:'@'+id,kind:'creator'});}
           }
-          const next=walk(data,x=>x.cursorType==='Bottom'&&x.value).at(-1)?.value;
+          const next=walk(data,x=>(x.cursorType||x.cursor_type)==='Bottom'&&x.value).at(-1)?.value;
           if(!next)break;
           if(cursors.has(next))throw Park.error('PARSE',FAIL);
           cursors.add(next);
@@ -618,8 +830,8 @@
         }
         const user=await api(this,'UserByScreenName',{screen_name:target.id,withSafetyModeUserFields:true,withGrokTranslatedBio:false});const u=user.user?.result;
         if(!u?.rest_id)throw Park.error('NOT_FOUND','内容不存在或已被删除');
-        const data=await api(this,'UserTweets',{userId:u.rest_id,count:20,includePromotedContent:false,withQuickPromoteEligibilityTweetFields:true,withVoice:true,...(cursor?{cursor}:{})});
-        const bottom=walk(data,x=>x.cursorType==='Bottom'&&x.value).at(-1)?.value;
+        const data=await api(this,'UserTweets',{userId:u.rest_id,_screenName:target.id,count:20,includePromotedContent:false,withQuickPromoteEligibilityTweetFields:true,withVoice:true,...(cursor?{cursor}:{})});
+        const bottom=walk(data,x=>(x.cursorType||x.cursor_type)==='Bottom'&&x.value).at(-1)?.value;
         const items=timelinePosts(data,u.rest_id);
         if(!items.length&&!bottom&&u.privacy?.protected&&!u.relationship_perspectives?.following)throw Park.error('BLOCKED','访问受限，请在原站检查权限或手动关注、加入');
         return {items,cursor:bottom,hasNext:!!bottom&&bottom!==cursor};

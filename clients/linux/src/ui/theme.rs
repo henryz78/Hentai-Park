@@ -186,6 +186,14 @@ button.suggested-action:hover {{
     border-color: {accent_hover};
 }}
 
+button.suggested-action:disabled,
+.park-onboarding button.suggested-action:disabled {{
+    background-color: {high};
+    border-color: {outline};
+    color: {on_variant};
+    box-shadow: none;
+}}
+
 button.park-pill {{
     border-radius: 999px;
     padding: 5px 14px;

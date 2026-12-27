@@ -2,7 +2,56 @@ import { useState } from 'react';
 import { blockPresets, knownAliasesForRule, validateBlockRule } from '@hentai-park/domain-model';
 import { t } from './i18n.js';
 
-const lines = (value: string) => value.split('\n').map((v) => v.trim()).filter(Boolean);
+// Keep the draft exactly as entered. Empty lines are harmless to the matcher and
+// removing them while typing causes cursor jumps and merges pasted rules.
+const lines = (value: string) => value.replace(/\r\n?/g, '\n').split('\n');
+
+const uniqueLines = (value: unknown): string[] => Array.isArray(value)
+  ? [...new Set(value.map(item => String(item).trim()).filter(Boolean))] : [];
+
+function normalizeAliases(entries: Record<string, unknown>) {
+  return Object.fromEntries(Object.entries(entries).map(([key, values]) => [key.trim(), uniqueLines(values)]).filter(([key]) => key));
+}
+
+// Match the server's accepted legacy work identities as well as source:id.
+function checkWorks(works: string[], legacy: boolean) {
+  for (const work of works) {
+    if (/^[^\s:]+:\S.*$/u.test(work)) continue;
+    if (legacy) {
+      try {
+        const id = JSON.parse(work);
+        if (Array.isArray(id) && id.length === 2 && id.every(v => typeof v === 'string' && v.trim())) continue;
+      } catch { /* invalid work identity */ }
+    }
+    throw new Error(t('作品请按每行一个 source:id 填写。'));
+  }
+}
+
+export function normalizeBlockDraft(patch: Record<string, unknown>) {
+  for (const key of ['blockedWords', 'blockedAuthors', 'blockedWorks']) {
+    if (Object.hasOwn(patch, key)) patch[key] = uniqueLines(patch[key]);
+  }
+  for (const word of (patch.blockedWords ?? []) as string[]) {
+    const issue = validateBlockRule(word);
+    if (issue) throw new Error(t(issue));
+  }
+  if (patch.blockedWorks) checkWorks(patch.blockedWorks as string[], true);
+  if (patch.blockedAuthorWorks) {
+    const links = normalizeAliases(patch.blockedAuthorWorks as Record<string, unknown>);
+    for (const works of Object.values(links)) checkWorks(works as string[], false);
+    patch.blockedAuthorWorks = links;
+  }
+  if (patch.blockedTagAliases) patch.blockedTagAliases = normalizeAliases(patch.blockedTagAliases as Record<string, unknown>);
+  if (patch.blockPresets) {
+    patch.blockPresets = Object.fromEntries(Object.entries(patch.blockPresets as Record<string, Record<string, unknown>>)
+      .map(([id, preset]) => [id, {
+        ...preset,
+        ...(preset.entries ? {entries: uniqueLines(preset.entries)} : {}),
+        ...(preset.strongEntries ? {strongEntries: uniqueLines(preset.strongEntries)} : {}),
+        ...(preset.aliases ? {aliases: normalizeAliases(preset.aliases as Record<string, unknown>)} : {}),
+      }]));
+  }
+}
 
 export function BlockPreferences({
   settings,
@@ -12,6 +61,7 @@ export function BlockPreferences({
   onChange: (patch: Record<string, unknown>) => void;
 }) {
   const blockedWords = Array.isArray(settings.blockedWords) ? (settings.blockedWords as string[]) : [];
+  const shownWords = uniqueLines(blockedWords);
   const aliases = (settings.blockedTagAliases ?? {}) as Record<string, string[]>;
   const presets = (settings.blockPresets ?? {}) as Record<string, Record<string, unknown>>;
   const authorWorks = (settings.blockedAuthorWorks ?? {}) as Record<string, string[]>;
@@ -64,7 +114,7 @@ export function BlockPreferences({
                 setRuleError('');
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   addStructuredRule();
                 }
@@ -77,15 +127,15 @@ export function BlockPreferences({
           </button>
         </div>
         {ruleError ? <p role="alert">{ruleError}</p> : null}
-        {blockedWords.length > 0 ? (
+        {shownWords.length > 0 ? (
           <div className="multi-pill-group">
-            {blockedWords.map((word) => (
+            {shownWords.map((word) => (
               <button
                 key={word}
                 type="button"
                 className="chip"
                 title={t('点击移除此屏蔽规则')}
-                onClick={() => onChange({ blockedWords: blockedWords.filter((w) => w !== word) })}
+                onClick={() => onChange({ blockedWords: blockedWords.filter(w => w.trim() !== word) })}
               >
                 {word} ×
               </button>
@@ -96,7 +146,7 @@ export function BlockPreferences({
 
       <details>
         <summary>{t('屏蔽词别名')}</summary>
-        {blockedWords.map((entry) => (
+        {shownWords.map((entry) => (
           <label key={entry}>
             <span>
               {entry}
@@ -129,7 +179,7 @@ export function BlockPreferences({
 
       <details>
         <summary>{t('作者关联作品')}</summary>
-        {((settings.blockedAuthors ?? []) as string[]).map((author) => (
+        {uniqueLines(settings.blockedAuthors).map((author) => (
           <label key={author}>
             {author}
             <textarea
@@ -178,7 +228,7 @@ export function BlockPreferences({
             ))}
             <details>
               <summary>{t('别名')}</summary>
-              {((config.entries ?? preset.entries) as readonly string[]).map((entry) => (
+              {uniqueLines(config.entries ?? preset.entries).map((entry) => (
                 <label key={entry}>
                   {entry}
                   <textarea

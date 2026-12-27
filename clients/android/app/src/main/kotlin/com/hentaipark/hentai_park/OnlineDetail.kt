@@ -224,9 +224,8 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
                     json.optString("singleChapterId") == chapter
                 if (found) withContext(Dispatchers.IO) { store.readSubscriptionEvent(subscriptionRead.key) }
             }
-            if (!prefs.hasBlockRules && !json.optBoolean("coverBlurred") &&
-                json.optString("cover").ifBlank { preview?.optString("cover") } == coverOrigin?.key?.url) {
-                coverOrigin?.awaitArrival()
+            if (coverOrigin != null && !prefs.hasBlockRules && !json.optBoolean("coverBlurred")) {
+                coverOrigin.awaitArrival()
             }
             state.related = DetailPageState()
             state.detail=json
@@ -561,6 +560,9 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
         if (metadata && capabilities?.optBoolean("metadataMagnets")==true) item(key="metadata-magnets") {
             MetadataMagnets(source,id,prefs,siteReader)
         }
+        if (metadata && item.optJSONArray("tags").strings().isNotEmpty()) item {
+            MetadataTags(source, item, prefs, translationOverride.pageOverride)
+        }
         if (!metadata) item {
             DetailTags(store, source, site, item, prefs, translationOverride.pageOverride, navigate)
         }
@@ -624,7 +626,10 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
                     Row(Modifier.fillMaxWidth().combinedClickable(enabled=!updating,onLongClick={toggle(ep.id)},onClick={
                         if(selection.isEmpty())watching=ep.id else toggle(ep.id)
                     }).semantics { semanticsSelected=chosen }.heightIn(min=48.dp).padding(horizontal=12.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(ep.title,Modifier.weight(1f))
+                        Box(Modifier.weight(1f)) {
+                            RemoteText(ep.title, translating && ep.title != ep.id && ep.title.any(Char::isLetter),
+                                prefs, silentFailure = true)
+                        }
                         if(ep.id==lastChapter?.getOrNull()?.chapterId)Text(prefs.tr("上次看到这里"))
                         if(ep.id in readIds?.getOrNull().orEmpty())Text(prefs.tr("已读"))
                     }

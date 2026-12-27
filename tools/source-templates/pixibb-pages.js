@@ -32,7 +32,7 @@
     const origin = qualified?.[1] === 'cosplay' || cosplayID ? pixiCosplayOrigin : pixiContentOrigin;
     const id = idValue(qualified?.[2] || cosplayID?.[1] || workKey);
     const numeric = !qualified && /^[1-9]\d{0,14}$/.test(id);
-    const cached = numeric ? cache.get(workKey) : [...cache.values()].find(entry =>
+    const cached = numeric || cosplayID ? cache.get(workKey) : [...cache.values()].find(entry =>
       entry.post.workSlug === new URL(origin).hostname + '/' + id);
     let post = cached && Date.now() - cached.time < 5 * 60 * 1000 ? cached.post : null;
     if (!post) {
@@ -88,8 +88,11 @@
 
   async function pixiItems(source, slugs, filters, limit = slugs.length) {
     const entries = [];
-    for (let start = 0; start < slugs.length && entries.length < limit; start += 6) {
-      const batch = await Promise.all(slugs.slice(start, start + 6).map(async slug => {
+    // A recommendation page needs six matches and one lookahead. Avoid
+    // downloading another full batch just to establish hasNext.
+    for (let start = 0; start < slugs.length && entries.length < limit;) {
+      const batchSize = Math.min(7, limit - entries.length);
+      const batch = await Promise.all(slugs.slice(start, start + batchSize).map(async slug => {
         try {
           const post = await pixiLoadPost(source, slug);
           const entry = allowed(source, post, filters) && item(post);
@@ -99,6 +102,7 @@
           throw error;
         }
       }));
+      start += batch.length;
       entries.push(...batch.filter(Boolean));
     }
     return entries;
@@ -129,9 +133,15 @@
     if (key === 'latest') return pixiListing(source, req, filters, '');
     if (key !== 'recommend') throw Park.error('CONFIG', '未知图片列表');
     const page = pageNumber(req.page);
-    const {doc, url} = await pixiDocument(source, SITE.home + SITE.popular);
-    const slugs = pixiCardSlugs(doc, url);
-    if (!slugs.length) throw Park.error('PARSE', '未找到图片推荐或热门列表');
+    // Keep page boundaries stable during pagination. Opening page one refreshes the list.
+    const previous = popularCache.get(key);
+    let slugs = page > 1 && previous && Date.now() - previous.time < 5 * 60 * 1000 && previous.slugs;
+    if (!slugs) {
+      const {doc, url} = await pixiDocument(source, SITE.home + SITE.popular);
+      slugs = pixiCardSlugs(doc, url);
+      if (!slugs.length) throw Park.error('PARSE', '未找到图片推荐或热门列表');
+      popularCache.set(key, {slugs, time: Date.now()});
+    }
     const pageSize = 6, start = (page - 1) * pageSize;
     const entries = await pixiItems(source, slugs, filters, start + pageSize + 1);
     return {items: entries.slice(start, start + pageSize), page, hasNext: entries.length > start + pageSize};

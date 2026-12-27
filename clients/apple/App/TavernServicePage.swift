@@ -7,28 +7,61 @@ import SwiftUI
     let tr:(String)->String
     @Environment(\.dismiss) private var dismiss
     @State private var form=TavernServiceSettings()
+    @State private var original=TavernServiceSettings()
+    @State private var discarding=false
     @State private var key=""
     @State private var temperature=""
     @State private var maxTokens=""
     @State private var contextTokens=""
     @State private var clear=false
     @State private var ready=false
+    @State private var loading=false
     @State private var saving=false
     @State private var notice:String?
     @State private var choices:[String]=[]
     @State private var job:Task<Void,Never>?
+    private var changed: Bool {
+        guard ready else { return false }
+        let trimmed: (String) -> String = { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let prompt = trimmed(form.prompt).isEmpty ? "" : form.prompt
+        return trimmed(form.endpoint) != original.endpoint || trimmed(form.model) != original.model
+            || prompt != original.prompt || Double(temperature) != original.temperature
+            || Int(maxTokens) != original.maxTokens || Int(contextTokens) != original.contextTokens
+            || !trimmed(key).isEmpty || clear
+    }
+    private func populate(_ value: TavernServiceSettings) {
+        original = value
+        form = value
+        temperature = String(value.temperature)
+        maxTokens = String(value.maxTokens)
+        contextTokens = String(value.contextTokens)
+        key = ""
+        clear = false
+        ready = true
+    }
+    private func close() {
+        job?.cancel()
+        key = ""
+        choices = []
+        dismiss()
+    }
     private func load() async {
+        guard !ready, !loading else { return }
+        loading = true
+        defer { loading = false }
         do {
-            form=try await session.tavernServiceSettings()
-            temperature=String(form.temperature);maxTokens=String(form.maxTokens);contextTokens=String(form.contextTokens)
-            key="";clear=false;ready=true;notice=nil
+            let settings = try await session.tavernServiceSettings()
+            try Task.checkCancellation()
+            populate(settings)
+            notice = nil
         } catch { if !Task.isCancelled {notice="加载失败"} }
     }
     private func save() async {
+        guard !saving, job == nil, changed else {return}
         guard let t=Double(temperature),let out=Int(maxTokens),let ctx=Int(contextTokens) else {notice="模型配置无效";return}
         saving=true;defer {saving=false}
         var value=form;value.temperature=t;value.maxTokens=out;value.contextTokens=ctx
-        do { form=try await session.saveTavernService(value,key:key,clear:clear);key="";clear=false;notice="已保存" }
+        do { populate(try await session.saveTavernService(value,key:key,clear:clear));notice="已保存" }
         catch { if !Task.isCancelled {notice="保存失败，请重试"} }
     }
     private func models() {
@@ -43,16 +76,26 @@ import SwiftUI
     }
     var body:some View {
         VStack(alignment:.leading) {
-            HStack { Text(tr("AI 服务设置")).font(.headline);Spacer();Button(tr("返回")) {job?.cancel();dismiss()} }
+            HStack {
+                Text(tr("AI 服务设置")).font(.headline)
+                Spacer()
+                if saving { ProgressView() }
+                Button(tr("返回")) {
+                    if changed { discarding = true } else { close() }
+                }.disabled(saving).keyboardShortcut(.cancelAction)
+            }
             if ready {
                 Form {
                     Text(tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。"))
                     TextField(tr("接口地址"),text:$form.endpoint)
                     TextField(tr("模型名称"),text:$form.model)
-                    SecureField("API Key",text:$key)
+                    SecureField(tr("API 密钥"),text:$key)
                     Text(tr("留空保留已保存的密钥；更换服务地址时需重新填写。")).font(.caption)
                     if form.hasKey {Toggle(tr("清除已保存的密钥"),isOn:$clear)}
-                    TextField(tr("系统 Prompt"),text:$form.prompt)
+                    Text(tr("系统 Prompt")).font(.footnote)
+                    TextEditor(text: $form.prompt)
+                        .frame(minHeight: 112)
+                        .accessibilityLabel(Text(tr("系统 Prompt")))
                     TextField(tr("温度"),text:$temperature)
                     TextField(tr("最大输出 Token 数"),text:$maxTokens)
                     TextField(tr("上下文 Token 数"),text:$contextTokens)
@@ -60,13 +103,20 @@ import SwiftUI
                     if !choices.isEmpty { Menu(tr("选择模型")) {
                         ForEach(choices,id:\.self) {name in Button(name) {form.model=name;choices=[]} }
                     } }
-                    Button(tr("保存")) {Task {await save()}}
+                    Button(tr("保存")) {Task {await save()}}.disabled(!changed)
                 }.disabled(saving || job != nil)
-            } else { Button(tr("重试")) {Task {await load()}} }
+            } else if loading { ProgressView() }
+            else { Button(tr("重试")) {Task {await load()}} }
             if job != nil {HStack {ProgressView();Button(tr("取消")) {job?.cancel()}}}
             if let notice {Text(tr(notice)).font(.caption)}
         }.padding().task {await load()}.onDisappear {job?.cancel();key=""}
-        .onChange(of:form.endpoint) {_ in choices=[];notice=nil}
+        .interactiveDismissDisabled(changed || saving)
+        .alert(tr("放弃未保存的更改？"), isPresented: $discarding) {
+            Button(tr("继续编辑"), role: .cancel) {}
+            Button(tr("放弃更改"), role: .destructive) { close() }
+        }
+        .onChange(of: changed) { if $0 { notice = nil } }
+        .onChange(of:form.endpoint) {_ in choices=[]}
         .onChange(of:key) {_ in choices=[]}
         .onChange(of:clear) {_ in choices=[]}
         #if os(macOS)

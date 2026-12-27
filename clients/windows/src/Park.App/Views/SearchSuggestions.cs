@@ -26,17 +26,25 @@ internal static class SearchSuggestions
             .ToList();
     }
 
-    internal static Expander ExclusionControl()
+    internal static Expander ExclusionControl(string? category = null, bool metadataOnly = false, Action<int>? changed = null)
     {
         var panel = new StackPanel { Spacing = 6 };
         var control = new Expander { Header = L.Tr("参与搜索的站点"), Content = panel,
             HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch };
+        void Update()
+        {
+            int active = Targets(category, metadataOnly).Count;
+            int available = Targets(category, metadataOnly, all: true).Count;
+            control.Header = $"{L.Tr("参与搜索的站点")} · {active} / {available}";
+            changed?.Invoke(active);
+        }
+        Update();
         control.Expanding += (_, _) =>
         {
             panel.Children.Clear();
             var settings = AppSettings.Instance;
             var excluded = settings.AggregateExcluded.ToHashSet(StringComparer.Ordinal);
-            foreach (var source in Targets(null, false, all: true))
+            foreach (var source in Targets(category, metadataOnly, all: true))
             {
                 var check = new CheckBox { Content = source.Manifest.Name, IsChecked = !excluded.Contains(source.Key) };
                 check.Click += (_, _) =>
@@ -45,6 +53,7 @@ internal static class SearchSuggestions
                     if (check.IsChecked == true) current.Remove(source.Key);
                     else current.Add(source.Key);
                     settings.AggregateExcluded = current.Order(StringComparer.Ordinal).ToArray();
+                    Update();
                 };
                 panel.Children.Add(check);
             }

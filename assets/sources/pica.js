@@ -17,7 +17,7 @@ Park.register({
   },
   key: 'pica',
   name: '哔咔漫画',
-  version: '0.0.17', minAppVersion: '0.9.2',
+  version: '0.0.18', minAppVersion: '0.9.2',
   type: 'comic',
   category: 'doujin',
   color: '#EC97B6',
@@ -146,7 +146,7 @@ Park.register({
     { key: 'random', label: '随便看看' },
     {
       key: 'category',
-      label: '分区',
+      label: '分区', directory: {option: 'category', mode: 'page'},
       options: [
         {
           key: 'category',

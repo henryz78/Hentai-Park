@@ -1,7 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { StatusMessage, applySeedTheme, confirmAction, hexToSeedColor, seedColorToHex, showToast } from '@hentai-park/design-system';
 import { api } from './api.js';
-import { BlockPreferences } from './block-preferences.js';
+import { BlockPreferences, normalizeBlockDraft } from './block-preferences.js';
 import { CollectionPreferences } from './collection-preferences.js';
 import { BackupControls, useBackupDraft } from './settings-backup.js';
 import { SettingsIndex } from './settings-index.js';
@@ -21,11 +21,32 @@ export { settingsSectionTitles };
 
 const SEED_PRESETS = ['#2f6fae', '#6366f1', '#ec4899', '#10b981', '#f59e0b', '#8b5cf6'];
 
+const settingsKeyGroups: Record<string, string[]> = {
+  appearance: ['theme', 'seedColor', 'language', 'gridColumns', 'previewColumns', 'albumColumns', 'albumCollapsed', 'homeSourceOrder', 'homeHiddenSources'],
+  reading: [...comicKeys, ...novelKeys, 'novelSpeechRate'],
+  playback: ['playbackRate', 'danmakuArea', 'voiceBackgroundPlayback'],
+  shortVideo: ['shortVideoPreloadCount', 'shortVideoRetainedCount'],
+  shelf: ['pdfPagesPerFile', 'askCategoryOnFavorite', 'librarySort', 'librarySortAsc', 'libraryDisplay', 'historyDisplay', 'downloadDisplay', 'libraryFilterKind', 'libraryFilterDownloaded', 'libraryFilterUnread', 'badgeUnread', 'badgeDownloaded', 'badgeSource', 'libraryUpdateHours', 'updateOnlyMultiChapter', 'updateSkipUnread', 'updateSkipNotStarted', 'autoDownloadNew', 'deleteAfterRead', 'siteConcurrency', 'taskConcurrency', 'pageConcurrency'],
+  search: ['autoTranslateContent', 'tagDownloadReminders', 'contentTranslationEnabled', 'translateTargets', 'aggregateExcluded', 'tagDownloadIgnoredSources'],
+  network: ['dataSavingMode', 'imageConcurrency', 'autoSourceUpdates'],
+  privacy: ['incognito', 'onlineSearchSuggestions', 'coverBlur', 'appLockEnabled', 'appLockAfter', 'ageConfirmed'],
+  subscriptions: ['subscriptionsEnabled', 'subscriptionIntervalMs', 'notificationsEnabled'],
+  filter: ['hidePreviews', 'blockedWords', 'blockedAuthors', 'blockedWorks', 'blockedTagAliases', 'blockPresets', 'blockedAuthorWorks'],
+  storage: ['cacheLimitMb'],
+  backup: ['autoBackupHours', 'autoBackupKeep'],
+};
+
+const stableValue = (value: unknown) => JSON.stringify(value, (_key, item) => {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  return Object.fromEntries(Object.entries(item as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)));
+});
+
 export function SettingsPage({ navigate }: { navigate: (url: string) => void }) {
   const backupDraft = useBackupDraft();
   const state = useAsync(() => Promise.all([api.session.get(), api.settings(), api.diagnostics()]), []);
   const [settings, setSettings] = useState<Record<string, unknown>>({});
-  const [version, setVersion] = useState(0);
+  const [savedSettings, setSavedSettings] = useState<Record<string, unknown>>({});
+  const [version, setVersion] = useState<number>();
   const [saveMessage, setSaveMessage] = useState('');
   const [pinDraft, setPinDraft] = useState('');
   const [currentPin, setCurrentPin] = useState('');
@@ -35,12 +56,19 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
   const currentVersion = useRef(version);
   currentVersion.current = version;
 
-  useEffect(() => {
-    if (state.data) {
-      setHasPin(state.data[0].hasPin === true);
-      setSettings(state.data[1].settings);
-      setVersion(state.data[1].version);
+  // Mount inputs with their saved values. A retry of the same revision must
+  // leave the draft alone, including when the first revision was zero.
+  useLayoutEffect(() => {
+    if (!state.data) return;
+    const [session, snapshot] = state.data;
+    setHasPin(session.hasPin === true);
+    if (currentVersion.current !== undefined) {
+      if (currentVersion.current !== snapshot.version) setExternal(true);
+      return;
     }
+    setSettings(snapshot.settings);
+    setSavedSettings(snapshot.settings);
+    setVersion(snapshot.version);
   }, [state.data]);
 
   useEffect(() => {
@@ -50,7 +78,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
       void api
         .settings()
         .then((value) => {
-          if (value.version !== currentVersion.current) setExternal(true);
+          if (currentVersion.current !== undefined && value.version !== currentVersion.current) setExternal(true);
         })
         .catch((error) => setSaveMessage(errorMessage(error)));
     };
@@ -67,6 +95,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
     try {
       const value = await api.settings();
       setSettings(value.settings);
+      setSavedSettings(value.settings);
       setVersion(value.version);
       currentVersion.current = value.version;
       setExternal(false);
@@ -76,7 +105,24 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
     }
   };
 
+  const dirty = (key: string) => stableValue(settings[key]) !== stableValue(savedSettings[key]);
+  const unsaved = Object.keys(settingsKeyGroups).filter(section => settingsKeyGroups[section]!.some(dirty));
+
+  // A write returns the complete server snapshot. Preserve other sections and any edits made in flight.
+  function mergeSaved(latest: Record<string, unknown>, submitted: Record<string, unknown>) {
+    setSavedSettings(latest);
+    setSettings(prior => {
+      const next = { ...latest };
+      for (const [key, value] of Object.entries(prior)) {
+        const baseline = Object.hasOwn(submitted, key) ? settings[key] : savedSettings[key];
+        if (stableValue(value) !== stableValue(baseline)) next[key] = value;
+      }
+      return next;
+    });
+  }
+
   const save = async () => {
+    if (busy || external || version === undefined) return;
     const invalid = document.querySelector<HTMLInputElement>('.settings-section-content input:invalid');
     if (invalid) {
       let ancestor: HTMLElement | null = invalid.parentElement;
@@ -91,13 +137,21 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
     setBusy(true);
     setSaveMessage(t('正在保存…'));
     try {
-      const value = await api.updateSettings(settings, version);
-      setSettings(value.settings);
+      const allowed = new Set(settingsKeyGroups[active] ?? []);
+      const patch = Object.fromEntries(Object.entries(settings).filter(([key, value]) =>
+        allowed.has(key) && stableValue(value) !== stableValue(savedSettings[key])));
+      if (!Object.keys(patch).length) {
+        setSaveMessage(t('没有需要保存的更改'));
+        return;
+      }
+      if (active === 'filter') normalizeBlockDraft(patch);
+      const value = await api.updateSettings(patch, version);
+      mergeSaved(value.settings, patch);
       setVersion(value.version);
       currentVersion.current = value.version;
       setExternal(false);
-      setSaveMessage(t('设置已保存'));
-      if (settings.ageConfirmed !== true) window.dispatchEvent(new Event('hp:recheck-session'));
+      setSaveMessage(t('已保存 {section}', { section: t(titles[active]) }));
+      if (patch.ageConfirmed === false) window.dispatchEvent(new Event('hp:recheck-session'));
     } catch (error) {
       setSaveMessage(errorMessage(error));
     } finally {
@@ -135,7 +189,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
   const layout = useRef<HTMLDivElement>(null);
   const previousSection = useRef(section);
   useLayoutEffect(() => {
-    if (!visible || !state.data) return;
+    if (!visible || !state.data || version === undefined) return;
     const previous = previousSection.current;
     previousSection.current = section;
     if (previous === section || !window.matchMedia('(max-width: 900px)').matches) return;
@@ -145,7 +199,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
     if (!target) return;
     if (section) target.tabIndex = -1;
     target.focus({preventScroll: true});
-  }, [visible, section, state.data]);
+  }, [visible, section, state.data, version]);
   const link = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
@@ -153,8 +207,12 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
     }
   };
 
-  const immediateSetting = async (key: string, value: unknown) => {
-    if (busy || external) return;
+  const immediateLabels: Record<string, string> = {
+    theme: '主题', seedColor: '主题强调色', language: '界面语言', incognito: '无痕模式',
+    homeCategories: '首页内容与顺序', domainOrder: '首页内容与顺序',
+  };
+  const immediateSetting = async (key: string, value: unknown, label = immediateLabels[key] ?? key) => {
+    if (busy || external || version === undefined) return;
     const previousTheme = resolveThemePreference(settings.theme);
     if (key === 'theme') setThemeMode(resolveThemePreference(value));
     if (key === 'seedColor') applySeedTheme(value as number | string | undefined, resolveThemePreference(settings.theme));
@@ -164,10 +222,10 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
       const result = await api.updateSettings({ [key]: value }, currentVersion.current);
       currentVersion.current = result.version;
       setVersion(result.version);
-      setSettings((prior) => ({ ...prior, [key]: value }));
+      mergeSaved(result.settings, { [key]: value });
       if (key === 'theme') setThemeMode(resolveThemePreference(result.settings.theme));
       setExternal(false);
-      setSaveMessage(t('设置已保存'));
+      setSaveMessage(t('已保存 {section}', { section: t(label) }));
     } catch (error) {
       if (key === 'theme') setThemeMode(previousTheme);
       setSaveMessage(errorMessage(error));
@@ -187,16 +245,19 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
         onChange={(event) =>
           key === 'ageConfirmed'
             ? setSettings((prior) => ({ ...prior, [key]: event.target.checked }))
-            : void immediateSetting(key, event.target.checked)
+            : void immediateSetting(key, event.target.checked, label)
         }
       />
     </label>
   );
 
   const saveButton = (
-    <button className="primary-link" disabled={busy || external} onClick={() => void save()}>
-      {t('保存设置')}
-    </button>
+    <div className="action-row">
+      <button className="primary-link" disabled={busy || external || !unsaved.includes(active)} onClick={() => void save()}>
+        {t('保存设置')}
+      </button>
+      {unsaved.includes(active) && <span>{t(titles[active])} · {t('尚未保存')}</span>}
+    </div>
   );
 
   let content: ReactNode;
@@ -568,10 +629,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
               onChange={(event) =>
                 setSettings({
                   ...settings,
-                  blockedWords: event.target.value
-                    .split('\n')
-                    .map((word) => word.trim())
-                    .filter(Boolean),
+                  blockedWords: event.target.value.replace(/\r\n?/g, '\n').split('\n'),
                 })
               }
             />
@@ -641,7 +699,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
   return (
     <div ref={layout} className={'settings-layout ' + (section ? 'settings-detail' : 'settings-root')}>
       <StateView loading={state.loading} error={state.error} empty={false}>
-        {state.data ? (
+        {state.data && version !== undefined ? (
           <>
             {external || saveMessage ? (
               <div className="settings-feedback-region">
@@ -660,7 +718,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
                 ) : null}
               </div>
             ) : null}
-          <SettingsIndex section={section} active={active} settings={settings} link={link} />
+          <SettingsIndex unsaved={unsaved} section={section} active={active} settings={settings} link={link} />
             <div className="settings-section-content">
               {section ? <PageHeader title={t(titles[active])} /> : <h2>{t(titles[active])}</h2>}
               {content}

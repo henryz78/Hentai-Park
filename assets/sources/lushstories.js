@@ -114,7 +114,7 @@
     },
     key: 'lushstories',
     name: 'Lush Stories',
-    version: '0.0.9', minAppVersion: '0.13.6',
+    version: '0.0.10', minAppVersion: '0.13.6',
     type: 'novel',
     category: 'novel',
     language: 'en',
@@ -129,7 +129,7 @@
     feeds: [
       { key: 'recommend', label: '推荐' },
       { key: 'latest', label: '最新' },
-      {key: 'categories', label: '分类', options: [{key: 'category', label: '分类', type: 'select', default: '', dynamic: true, values: []}]},
+      {key: 'categories', label: '分类', directory: {option: 'category', mode: 'page'}, options: [{key: 'category', label: '分类', type: 'select', default: '', dynamic: true, values: []}]},
     ],
     async filterOptions(req) {
       if (req.scope !== 'feed' || req.feed !== 'categories' || req.filter !== 'category') return [];

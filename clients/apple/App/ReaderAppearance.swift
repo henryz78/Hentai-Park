@@ -258,7 +258,7 @@ struct ReaderArtwork: View {
                         Text(tr("页间距") + " · " + String(Int(draft.gap))).font(.caption)
                     } else {
                         Picker(tr("双页显示"), selection: $draft.dual) {
-                            Text(tr("关闭")).tag("off")
+                            Text(tr("关")).tag("off")
                             Text(tr("横屏时")).tag("landscape")
                             Text(tr("总是")).tag("always")
                         }

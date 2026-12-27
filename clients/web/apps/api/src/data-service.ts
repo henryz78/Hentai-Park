@@ -1,7 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  createReadStream,
   existsSync,
   mkdirSync,
   lstatSync,
@@ -300,34 +299,6 @@ export function registerDataRoutes(router: FastifyInstance, options: {
       verifiedPaths.push({ path: actual, meta: JSON.parse(String(file.metadata_json ?? '{}')), bytesCount: stat.size, dev:stat.dev, ino:stat.ino });
     }
 
-    const single = verifiedPaths.find((f) => ['video', 'audio', 'novel', 'script', 'attachment'].includes(String(f.meta.kind))) ?? verifiedPaths[0]!;
-    if (verifiedPaths.length === 1) {
-      const ext =
-        single.meta.kind === 'video'
-          ? 'mp4'
-          : single.meta.kind === 'audio'
-            ? String(single.meta.format ?? 'mp3')
-            : single.meta.kind === 'novel'
-              ? 'txt'
-              : 'bin';
-      if (single.meta.kind === 'novel') {
-        const parsed = JSON.parse(readFileSync(single.path, 'utf8')) as { title?: string; paragraphs?: string[] };
-        const plain = [parsed.title ?? '', ...(parsed.paragraphs ?? [])].filter(Boolean).join('\n\n');
-        return reply
-          .type('text/plain; charset=utf-8')
-          .header('content-disposition', attachmentName(baseName + '.txt'))
-          .send(plain);
-      }
-      return reply
-        .type('application/octet-stream')
-        .header('content-length', single.bytesCount)
-        .header('content-disposition', attachmentName(baseName + '.' + ext))
-        .send(createReadStream(single.path));
-    }
-    // Multiple raw files (e.g. HLS or image folder) -> archive as .zip
-    const manifest = verifiedPaths.find(file => file.meta.kind === 'manifest');
-    const names = new Set<string>();
-    checkRawZipBudget(verifiedPaths.map(f => f.bytesCount));
     async function openVerified(f: typeof verifiedPaths[number]) {
       const fd = await open(f.path, 'r');
       try {
@@ -337,21 +308,60 @@ export function registerDataRoutes(router: FastifyInstance, options: {
         return fd;
       } catch (error) { await fd.close(); throw error; }
     }
-    const entries = [];
-    for (const [idx, f] of verifiedPaths.entries()) {
-      let name: string;
-      if (manifest) name = relative(dirname(manifest.path), f.path).split(sep).join('/');
-      else {
-        let ext = 'bin';
-        if (f.meta.kind === 'image') {
+    async function extension(f: typeof verifiedPaths[number]) {
+      const format = String(f.meta.format ?? '').toLowerCase();
+      switch (f.meta.kind) {
+        case 'image': {
           const fd = await openVerified(f);
           try {
             const head = Buffer.alloc(12);
             const { bytesRead } = await fd.read(head, 0, head.length, 0);
-            ext = imageExtension(head.subarray(0, bytesRead));
+            try { return imageExtension(head.subarray(0, bytesRead)); } catch { return 'bin'; }
           } finally { await fd.close(); }
         }
-        name = String(idx + 1).padStart(6, '0') + '.' + ext;
+        case 'script': return format === 'json' ? 'json' : 'txt';
+        case 'subtitle': return ['srt', 'ass', 'vtt', 'lrc'].includes(format) ? format : 'txt';
+        case 'video': return ['webm', 'mkv', 'mov', 'm4v'].includes(format) ? format : 'mp4';
+        case 'audio': return ['m4a', 'wav', 'flac', 'aac', 'ogg', 'opus', 'webm'].includes(format) ? format : 'mp3';
+        default: return 'bin';
+      }
+    }
+    if (verifiedPaths.length === 1) {
+      const single = verifiedPaths[0]!;
+      if (single.meta.kind === 'novel') {
+        const fd = await openVerified(single);
+        const body = await fd.readFile('utf8').finally(() => fd.close());
+        const parsed = JSON.parse(body) as { title?: string; paragraphs?: string[] };
+        const plain = [parsed.title ?? '', ...(parsed.paragraphs ?? [])].filter(Boolean).join('\n\n');
+        return reply
+          .type('text/plain; charset=utf-8')
+          .header('content-disposition', attachmentName(baseName + '.txt'))
+          .send(plain);
+      }
+      const ext = await extension(single);
+      const fd = await openVerified(single);
+      return reply
+        .type('application/octet-stream')
+        .header('content-length', single.bytesCount)
+        .header('content-disposition', attachmentName(baseName + '.' + ext))
+        .send(fd.createReadStream());
+    }
+    // Multiple raw files (e.g. HLS or image folder) -> archive as .zip
+    const manifest = verifiedPaths.find(file => file.meta.kind === 'manifest');
+    const names = new Set<string>();
+    checkRawZipBudget(verifiedPaths.map(f => f.bytesCount));
+    const entries = [];
+    for (const [idx, f] of verifiedPaths.entries()) {
+      let name: string;
+      // HLS playlists reference the worker's original relative filenames.
+      const block = f.meta.blockIndex;
+      if (manifest && (block == null || f.meta.kind === 'manifest')) {
+        name = relative(dirname(manifest.path), f.path).split(sep).join('/');
+      } else {
+        const index = typeof block === 'number' && Number.isSafeInteger(block) && block >= 0 ? block : idx;
+        const ext = await extension(f);
+        const prefix = manifest && ext === 'bin' ? 'block-' : '';
+        name = prefix + String(index + 1).padStart(6, '0') + '.' + ext;
       }
       if (!name.split('/').every(part => /^[a-z0-9][a-z0-9._-]*$/i.test(part)) || names.has(name.toLowerCase()))
         throw fail('OFFLINE_FILE_CHANGED', 409);
@@ -636,6 +646,26 @@ export function registerDataRoutes(router: FastifyInstance, options: {
     '/history',
     mutate((request) => {
       const body = request.body as Row;
+      // Check inside the mutation savepoint, including changes made by another tab while confirming.
+      const clear = (where = '', values: string[] = []) => {
+        if (body.expectedCount !== undefined || body.expectedLatest !== undefined) {
+          const current = db.prepare('SELECT COUNT(*) AS total, MAX(updated_at) AS latest FROM history' + where).get(...values);
+          if (!current?.total || body.expectedCount !== current.total || body.expectedLatest !== current.latest) {
+            throw fail('CONFLICT', 409);
+          }
+        }
+        if (body.expectedDigest !== undefined || body.expectedEntries !== undefined) {
+          const rows = db.prepare('SELECT scope_key, updated_at FROM history' + where).all(...values);
+          const snapshot = JSON.stringify(rows
+            .map(row => [String(row.scope_key), row.updated_at] as const)
+            .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+          if (!rows.length || (body.expectedEntries !== undefined && body.expectedEntries !== snapshot) ||
+              (body.expectedDigest !== undefined && body.expectedDigest !== createHash('sha256').update(snapshot).digest('hex'))) {
+            throw fail('CONFLICT', 409);
+          }
+        }
+        db.prepare('DELETE FROM history' + where).run(...values);
+      };
       if (body?.scope !== undefined) {
         const scope = body.scope as Row;
         if (!scope || typeof scope !== 'object' || Array.isArray(scope) ||
@@ -654,18 +684,24 @@ export function registerDataRoutes(router: FastifyInstance, options: {
           filters.push('EXISTS (SELECT 1 FROM works w WHERE w.source=history.source AND w.work_id=history.work_id AND w.category IN (SELECT value FROM json_each(?)))');
           values.push(JSON.stringify(categories));
         }
-        db.prepare('DELETE FROM history WHERE ' + filters.join(' AND ')).run(...values);
+        clear(' WHERE ' + filters.join(' AND '), values);
         return { deleted: true };
       }
       if (!body || (!Array.isArray(body.scopeKeys) && body.before === undefined && body.all !== true)) throw fail();
       if (Array.isArray(body.scopeKeys)) {
-        if (body.scopeKeys.length > 1000) throw fail();
-        for (const id of body.scopeKeys) db.prepare('DELETE FROM history WHERE scope_key=?').run(text(id, 4096));
+        if (!body.scopeKeys.length || body.scopeKeys.length > 1000) throw fail();
+        const times = body.expectedTimes;
+        if (times !== undefined && (!Array.isArray(times) || times.length !== body.scopeKeys.length)) throw fail();
+        const remove = db.prepare('DELETE FROM history WHERE scope_key=?' + (times ? ' AND updated_at=?' : ''));
+        for (const [i, id] of body.scopeKeys.entries()) {
+          const result = remove.run(text(id, 4096), ...(times ? [text(times[i], 128)] : []));
+          if (times && result.changes !== 1) throw fail('CONFLICT', 409);
+        }
       } else if (body.before !== undefined) {
         const before = text(body.before);
         if (!Number.isFinite(Date.parse(before))) throw fail();
         db.prepare('DELETE FROM history WHERE updated_at<?').run(before);
-      } else db.prepare('DELETE FROM history').run();
+      } else clear();
       return { deleted: true };
     }),
   );

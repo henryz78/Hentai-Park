@@ -725,7 +725,7 @@ export function MediaSurface({
                 })
               }
             >
-              <option value="-1">{t('关闭')}</option>
+              <option value="-1">{t('关')}</option>
               {Array.from(media.textTracks).map((track, index) => (
                 <option key={index} value={index}>
                   {track.label || track.language || String(index + 1)}

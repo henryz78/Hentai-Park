@@ -679,7 +679,13 @@ fn render(shell: &Rc<Shell>, group: &gtk::Box, items: &Value) {
         let text = label(&string(item, "title"));
         text.set_selectable(true);
         text.add_css_class("heading");
+        browse::translate_visible(shell, &text);
         group.append(&text);
+        if let Some(description) = item["description"].as_str().filter(|v| !v.trim().is_empty()) {
+            let body = label(description);
+            browse::translate_visible(shell, &body);
+            group.append(&body);
+        }
         if let Some(score) = item["similarity"].as_f64() {
             group.append(&dim_label(
                 &shell
@@ -693,7 +699,7 @@ fn render(shell: &Rc<Shell>, group: &gtk::Box, items: &Value) {
         let word = item["keyword"]
             .as_str()
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or(&text.text())
+            .unwrap_or_else(|| item["title"].as_str().unwrap_or_default())
             .to_owned();
         let s = shell.clone();
         group.append(&button(&s.tr("搜索资源"), move || {

@@ -215,7 +215,8 @@ internal fun SiteOrderPage(prefs: ReaderPreferences, review: (List<uniffi.park_f
             }
             updateNotice?.let { Text(prefs.tr(it)) }
         }
-    } else SettingsLayout(prefs, prefs.tr("站点管理"), ::closePage, backEnabled = !batchBusy, actions = {
+    } else SettingsLayout(prefs, prefs.tr("站点管理"), ::closePage, backEnabled = !batchBusy,
+        showHeader = !compactSearchIme(), actions = {
         IconButton(onClick = { adding = true }, enabled = canEdit && !managing) {
             Icon(painterResource(R.drawable.add_action), prefs.tr("添加站点"))
         }
@@ -227,7 +228,7 @@ internal fun SiteOrderPage(prefs: ReaderPreferences, review: (List<uniffi.park_f
                 batchFailures = emptyList()
                 scope.launch { list.scrollToItem(0) }
             }
-        }, prefs.tr("搜索站点"), Modifier.pageGutter())
+        }, prefs.tr("搜索站点"), Modifier.pageSearchPadding())
         Row(Modifier.fillMaxWidth().pageGutter().horizontalScroll(filters),
             horizontalArrangement = Arrangement.spacedBy(ParkGap.s), verticalAlignment = Alignment.CenterVertically) {
             fun filter(next: String?) {

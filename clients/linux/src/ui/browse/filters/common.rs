@@ -4,15 +4,15 @@ fn allowed(v: &Value, side: &str) -> bool {
     v == true || rows(v).iter().any(|entry| entry == side)
 }
 
-pub(super) fn fields(c: &Catalog, body: &gtk::Box) -> impl Fn() -> UiResult<Value> {
-    let caps = if c.query.borrow().is_empty() {
-        rows(&c.manifest["feeds"])
-            .iter()
-            .find(|v| v["key"] == c.feed.borrow().as_str())
-            .map(|v| &v["commonFilters"])
-            .unwrap_or(&Value::Null)
-    } else {
+pub(super) fn fields(
+    c: &Catalog,
+    body: &gtk::Box,
+    reset: &gtk::Button,
+) -> impl Fn() -> UiResult<Value> {
+    let caps = if c.searching() {
         &c.manifest["searchCommonFilters"]
+    } else {
+        &c.channel()["commonFilters"]
     };
     let mut bounds = vec![];
     let mut order = vec![("", "")];
@@ -63,6 +63,14 @@ pub(super) fn fields(c: &Catalog, body: &gtk::Box) -> impl Fn() -> UiResult<Valu
         choice.set_selected(active as u32);
         body.append(&choice);
     }
+    let controls = bounds.clone();
+    let dropdown = choice.clone();
+    reset.connect_clicked(move |_| {
+        for (_, _, field) in &controls {
+            field.set_text("");
+        }
+        dropdown.set_selected(0);
+    });
     move || {
         let mut value = json!({});
         for (key, side, input) in &bounds {

@@ -12,11 +12,14 @@ type Feed = {
   cursor?: string | null;
   visited: Set<string>;
   seen: Set<string>;
+  lastPage: number;
+  cardPages: Map<string, number>;
   empty: number;
 };
 
 export function appendPage(previous: Feed | undefined, page: Page, cursor: string | undefined,
-  matches: (work: ApiWork) => boolean, manual: boolean): Feed {
+  matches: (work: ApiWork) => boolean, manual: boolean, number = (previous?.lastPage ?? 0) + 1): Feed {
+  const cardPages = new Map(previous?.cardPages);
   const visited = new Set(previous?.visited);
   if (cursor) visited.add(cursor);
   if (page.page.nextCursor && visited.has(page.page.nextCursor)) throw new Error(t('分页链接重复，请重试重新加载。'));
@@ -26,6 +29,7 @@ export function appendPage(previous: Feed | undefined, page: Page, cursor: strin
     const id = JSON.stringify([work.source, work.workId]);
     if (seen.has(id) || !matches(work)) return false;
     seen.add(id);
+    cardPages.set(id, number);
     if (!work.blocked) visible.push(work);
     return true;
   };
@@ -38,7 +42,7 @@ export function appendPage(previous: Feed | undefined, page: Page, cursor: strin
     else sections[i] = {...sections[i], items: [...sections[i].items, ...items]};
   }
   const items = [...(previous?.items ?? []), ...page.items.filter(accept)];
-  return { items, sections, visited, seen, cursor: page.page.nextCursor,
+  return { items, sections, visited, seen, cardPages, lastPage: number, cursor: page.page.nextCursor,
     aspect: previous?.aspect ?? (visible.length ? computeBatchAspect(visible) : undefined),
     empty: visible.length ? 0 : 1 + (manual ? 0 : previous?.empty ?? 0) };
 }
@@ -67,14 +71,28 @@ export function useSourceFeed(query: Query, enabled: boolean, automatic: boolean
     const prior = more ? entry.data : undefined;
     let cursor = more ? prior?.cursor : target ? undefined : query.cursor;
     if (!enabled || entry.request || (more && !cursor)) return;
+    const loaded = entry.data;
+    if (target && loaded && !query.cursor && !entry.error) {
+      const cards = document.querySelectorAll<HTMLElement>('#page-content [data-site-card]');
+      const card = Array.from(cards).find(node => loaded.cardPages.get(node.dataset.siteCard!) === target);
+      if (card) {
+        if (target === 1) window.scrollTo(0, 0);
+        else card.scrollIntoView({block: 'center', inline: 'nearest'});
+        return;
+      }
+    }
+    const resume = target && loaded?.cursor && !query.cursor && !entry.error && !entry.moreError &&
+      target > loaded.lastPage ? loaded : undefined;
+    if (resume) cursor = resume.cursor;
     const request = entry.request = new AbortController();
     entry.jump = target;
     entry.retryTarget = undefined;
     entry.error = entry.moreError = undefined;
     redraw();
     try {
-      const traversed = new Set<string>();
-      for (let number = 1; ; number++) {
+      const traversed = new Set(resume?.visited);
+      if (resume?.cursor) traversed.add(resume.cursor);
+      for (let number = (resume?.lastPage ?? prior?.lastPage ?? 0) + 1; ; number++) {
         const page = await api.works({...query, cursor: cursor ?? undefined}, request.signal);
         if (request.signal.aborted) return;
         const next = page.page.nextCursor;
@@ -84,7 +102,7 @@ export function useSourceFeed(query: Query, enabled: boolean, automatic: boolean
           cursor = next;
           continue;
         }
-        const data = appendPage(prior, page, cursor ?? undefined, matches, manual);
+        const data = appendPage(prior, page, cursor ?? undefined, matches, manual, number);
         if (target) {
           data.visited = traversed;
           window.scrollTo(0, 0);

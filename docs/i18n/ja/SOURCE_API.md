@@ -203,6 +203,8 @@ searchCommonFilters: { pages: { range: ['min', 'max'] } },
 
 `filterOptions(request)` は候補配列を返します。要求には `scope: 'feed' | 'search'`、`filter`、`values` を含め、一覧には `feed`、検索には任意で `keyword` を渡します。`values` は宣言した直接の親のみで、アカウント情報、設定、他の条件は含めません。親が未選択または空なら子を読み込みません。
 
+フィードは `feeds[].directory` で分類一覧を指定できます。`{option: "category", mode: "page"}` の `option` は同じフィードの `select` または `multi` 項目を参照します。`page` では一覧で選択した後に作品を読み込み、`shortcut` では通常の作品一覧に分類への入口を追加します。依存関係、候補、元の値には引き続き `options` と `filterOptions` を使います。検索、ランキング、権限は変わりません。未指定の場合と旧クライアントでは従来のフィルターを使います。
+
 検索語に依存する候補は `keywordDependent: true` を宣言します。検索語の変更でその項目と子孫をリセットし、他の条件は保持します。`values` の親の値は文字列・数値・真偽値のみで、複数選択の配列は渡せません。取得した名称は固定UI文言ではなく、コンテンツやタグの翻訳機能を利用できます。
 
 候補は最大500件の `{value, label, color?}` です。value は一意の文字列または有限数、label は空でなく制御文字を含まない256文字以内の原サイト名、color は6桁の16進数です。大きな目録は分割して連動させ、黙って切り捨てません。取得した候補名は自動翻訳しません。
@@ -238,7 +240,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### 画像
 
 - `imageNetwork: { mode: 'browser', origin, domains }`：画像ドメインとサブドメインはサイトの Cookie 権限から独立しています。`origin` はサイトまたは画像ドメインに属します。HTTPS 443 と許可ヘッダーを使い、origin がサイトの宣言ドメインに属する場合、同一オリジンの画像でブラウザーのサイトセッションを使用し、別オリジンの画像、外部画像オリジン、動画では認証情報を送らず、許可された画像ドメイン間のリダイレクトに対応します。上限 20 MiB、復号、形式検査、デコード、サイト別キャッシュを維持します。未指定ならネイティブ転送です。 ブラウザーのリダイレクト対応のプラットフォーム制限はメディア権限を参照してください。
-- `imageDecrypt` はドメイン一覧を使わず、固定 UTF-8 `key`/`iv` の AES-CBC（厳密な PKCS#7）、Base64 テキストの巡回 XOR（`type: 'xor'`、1〜256 バイト鍵）、および `base:<key>:<mime>:<urlsafe-base64-ct>` エンベロープ（`type: 'base-envelope'`、SHA-256 導出 AES-256-ECB/PKCS#7）に対応します。通常の画像はそのまま扱い、それ以外は復号後に画像形式を検証してからキャッシュします。
+- `imageDecrypt` はドメイン一覧を使わず、固定 UTF-8 `key`/`iv` の AES-CBC（厳密な PKCS#7）、巡回 XOR（`type: 'xor'`、1〜256 バイトの UTF-8 鍵。`bytes` 省略時は Base64 テキスト全体を巡回 XOR、`bytes` 指定時は生バイナリの先頭 N バイトのみ巡回 XOR）、および `base:<key>:<mime>:<urlsafe-base64-ct>` エンベロープ（`type: 'base-envelope'`、SHA-256 導出 AES-256-ECB/PKCS#7）に対応します。`bytes` を指定する場合（`null` を含む）は 1〜20971520 の整数である必要があり、非整数・数値以外の型・範囲外は無効な設定です。通常の画像はそのまま扱い、それ以外は復号後に画像形式を検証してからキャッシュします。
 
 ```js
 imageDecrypt: {

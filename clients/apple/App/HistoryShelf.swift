@@ -490,12 +490,15 @@ enum HistoryVisible {
                             Button(tr(complete ? "取消全选" : "全选")) {
                                 selected = HistoryVisible.toggleAll(ids, selected: selected)
                             }.buttonStyle(ParkGlassPillButtonStyle()).disabled(ids.isEmpty)
-                            Button(tr("删除"), role: .destructive) { propose(scoped.filter { selected.contains($0.libraryID) }) }
-                                .buttonStyle(ParkGlassPillButtonStyle())
-                                .disabled(selected.isEmpty)
+                            let count = selected.intersection(ids).count
+                            Button(tr("删除") + " · " + String(count), role: .destructive) {
+                                propose(visible.filter { selected.contains($0.libraryID) })
+                            }
+                            .buttonStyle(ParkGlassPillButtonStyle())
+                            .disabled(count == 0)
                         } else {
                             Menu {
-                                Button(tr("批量选择")) { selecting = true }
+                                Button(tr("批量选择")) { selecting = true }.disabled(visible.isEmpty)
                                 Button(tr(grid ? "切换为列表" : "切换为网格")) {
                                     busy = true
                                     Task {
@@ -508,12 +511,12 @@ enum HistoryVisible {
                             } label: {
                                 Image(systemName: "ellipsis")
                             }
+                            .accessibilityLabel(Text(tr("更多")))
                             .buttonStyle(ParkCircleGlassButtonStyle())
                         }
                     }
                     .padding(.horizontal, -16)
-                    ParkSearchCapsule(text: $query, placeholder: tr("搜索历史")) {}
-                        .onChange(of: query) { _ in clearSelection() }
+                    ParkSearchCapsule(text: $query, placeholder: tr("搜索历史"), clearLabel: tr("清空")) {}
                     HStack(spacing: 10) {
                         Picker(tr("内容范围"), selection: $scope) {
                             Text(tr("全部域")).tag(Scope.all)
@@ -557,6 +560,7 @@ enum HistoryVisible {
         #endif
         .disabled(busy)
         .interactiveDismissDisabled(selecting || busy || target != nil)
+        .onChange(of: visible.map(\.libraryID)) { ids in selected.formIntersection(ids) }
         .task(id: [model.historyRevision, revision]) {
             do {
                 let rows = works
@@ -576,6 +580,12 @@ enum HistoryVisible {
             Button(tr("取消"), role: .cancel) { removal.removeAll() }
             Button(tr("删除"), role: .destructive) {
                 let snapshot = removal
+                let valid = selecting ? visible.filter { selected.contains($0.libraryID) } : scoped
+                guard !snapshot.isEmpty, Set(valid.map(\.libraryID)) == Set(snapshot.map(\.libraryID)) else {
+                    removal.removeAll()
+                    failed = true
+                    return
+                }
                 busy = true
                 Task {
                     defer { busy = false; removal.removeAll() }
@@ -584,7 +594,9 @@ enum HistoryVisible {
                 }
             }
         } message: {
-            Text(tr("从继续阅读与历史中移除，章节的已读状态会保留。") + "\n" + String(removal.count))
+            let count = tr("{value0} 部作品").replacingOccurrences(of: "{value0}", with: String(removal.count))
+            let hint = !selecting && !query.isEmpty ? tr("清空范围不受搜索词限制。") + "\n" : ""
+            Text(count + "\n" + hint + tr("从继续阅读与历史中移除，章节的已读状态会保留。"))
         }
     }
 
@@ -607,7 +619,7 @@ enum HistoryVisible {
                                     .padding(6)
                             }
                         }
-                        Text(work.title).font(.subheadline.weight(.medium)).lineLimit(textSize.isAccessibilityCategory ? nil : 2).foregroundStyle(.primary)
+                        LibraryTitle(work: work, session: session, locale: locale).font(.subheadline.weight(.medium)).lineLimit(textSize.isAccessibilityCategory ? nil : 2).foregroundStyle(.primary)
                         Text(work.source).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -621,7 +633,7 @@ enum HistoryVisible {
                         DownloadArtwork(session: session, work: work, aspect: aspect)
                             .frame(width: aspect > 1 ? 88 : 54)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(work.title).font(.subheadline.weight(.medium)).lineLimit(textSize.isAccessibilityCategory ? nil : 2).foregroundStyle(.primary)
+                            LibraryTitle(work: work, session: session, locale: locale).font(.subheadline.weight(.medium)).lineLimit(textSize.isAccessibilityCategory ? nil : 2).foregroundStyle(.primary)
                             Text(work.source).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)

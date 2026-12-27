@@ -339,7 +339,7 @@ internal fun ComicSettings(
                     if (mode != 0) {
                         ChoicesRow(
                             "双页显示",
-                            listOf("off" to "关闭", "landscape" to "横屏时", "always" to "总是"),
+                            listOf("off" to "关", "landscape" to "横屏时", "always" to "总是"),
                             prefs.readerDual,
                         ) { prefs.dualMode(it) }
                         FlagRow(

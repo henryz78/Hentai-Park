@@ -10,7 +10,7 @@ Park.register({
     "ru": {"站点年龄确认未自动完成，请重试":"Автоматическое подтверждение возраста не завершено. Повторите попытку.","演员":"Исполнители","综合成人视频搜索，常见来源优先原生播放，其他来源使用网页播放":"Поиск видео для взрослых: нативное воспроизведение популярных поддерживаемых источников, веб-плеер для остальных","站点搜索表单无效":"Форма поиска на сайте недействительна","高清":"Высокое качество","标清":"Стандартное качество"},
     "ar": {"站点年龄确认未自动完成，请重试":"لم يكتمل تأكيد العمر تلقائيًا. يرجى إعادة المحاولة.","演员":"المؤدون","综合成人视频搜索，常见来源优先原生播放，其他来源使用网页播放":"بحث فيديوهات للبالغين؛ تشغيل أصلي للمصادر الشائعة المدعومة وتشغيل ويب للمصادر الأخرى","站点搜索表单无效":"نموذج البحث في الموقع غير صالح","高清":"جودة عالية","标清":"جودة قياسية"},
   },
-  key: 'ixxx', name: 'iXXX', version: '0.0.21', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#F97316',
+  key: 'ixxx', name: 'iXXX', version: '0.0.22', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#F97316',
   description: '综合成人视频搜索，常见来源优先原生播放，其他来源使用网页播放',
   homepage: 'https://www.ixxx.com', domains: ['ixxx.com'], language: 'en',
   media: {mode: 'native', scope: 'session', origin: 'https://www.ixxx.com', referrerDomains: ['abxxx.com', 'xmilf.com', 'txxx.me', 'pornl.com', 'porntop.com', 'xozilla.xxx', 'pornid.xxx', 'theyarehuge.com', 'inxxx.com', 'dafreeporn.com', 'xhand.net', 'amateur8.com', 'maturetubehere.com', 'sortporn.com', 'lesbian8.com', 'ok.xxx']},
@@ -20,7 +20,7 @@ Park.register({
     message: '站点年龄确认未自动完成，请重试',
   }}, imageHeaders: {Referer: 'https://www.ixxx.com/'},
   defaultFeed: 'ranking', feeds: [{key: 'ranking', label: '排行榜'},
-    {key: 'categories', label: '分类', options: [
+    {key: 'categories', label: '分类', directory: {option: 'category', mode: 'page'}, options: [
       {key: 'range', label: '范围', type: 'select', default: '0', dynamic: true, values: []},
       {key: 'category', label: '分类', type: 'select', default: '', dynamic: true, dependsOn: ['range'], values: []}]}], searchHint: '搜索作品名或标签',
   // __CATALOG_START__：由 tools/build_catalog_sources.mjs 生成。

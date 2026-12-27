@@ -13,7 +13,7 @@ import { TranslatedTag } from '../language-tools.js';
 import { useBackDismissable, useSharedSelector } from '../native.js';
 import { PreferenceSettingsContext } from '../preferences.js';
 import { BookJacket, workAuthors } from './book-jacket.js';
-import { DiscoveryTitle } from '../discovery-translation.js';
+import { DiscoveryTitle, isRemoteSource } from '../discovery-translation.js';
 import { HistoryCardActions } from './history-card-actions.js';
 
 function formatCompactMeta(work: ApiWork): string {
@@ -43,7 +43,7 @@ export const WorkCard = memo(function WorkCard({
   navigate: (to: string) => void;
   manageCollections?: boolean;
   cacheScope?: 'cards' | 'transient';
-  selection?: { selected: boolean; toggle: () => void };
+  selection?: { selected: boolean; toggle: () => void; disabled?: boolean };
   openHref?: string;
   compact?: boolean;
   progressLabel?: string;
@@ -72,6 +72,7 @@ export const WorkCard = memo(function WorkCard({
 
   const frameAspect = layout === 'list' ? workCoverAspect(work) : coverAspect ?? workCoverAspect(work);
   const actionHref = openHref ?? href;
+  const remote = isRemoteSource(work.source);
   const blur = useSharedSelector((state) => state.coverBlur);
   const book = layout === 'grid' && work.mediaKind === 'novel' && !work.coverAuthorization && !work.coverBlurred && !blur;
   const audio = layout === 'grid' && work.mediaKind === 'voice' && !work.coverAuthorization;
@@ -124,7 +125,7 @@ export const WorkCard = memo(function WorkCard({
     >
       {selection ? (
         <label className="work-select">
-          <input type="checkbox" checked={selection.selected} onChange={selection.toggle} />
+          <input type="checkbox" checked={selection.selected} disabled={selection.disabled} onChange={selection.toggle} />
           <span className="sr-only">
             {t('选择作品')} {work.title}
           </span>
@@ -208,7 +209,7 @@ export const WorkCard = memo(function WorkCard({
         {!book && (
           <h3 className="browse-card-title">
             <a title={work.title} href={actionHref} onClick={(event) => navigateClick(event, navigate, actionHref)}>
-              <DiscoveryTitle text={work.title} />
+              {remote ? <DiscoveryTitle text={work.title} /> : work.title}
             </a>
           </h3>
         )}
@@ -230,7 +231,7 @@ export const WorkCard = memo(function WorkCard({
         {audio && scrimMeta ? <span className="audio-info">{scrimMeta}</span> : null}
         {book && sourceLabel ? <p className="card-source browse-card-subtitle">{sourceLabel}</p> : null}
         {book && scrimMeta ? <p className="browse-card-subtitle">{scrimMeta}</p> : null}
-        {work.summary?.trim() ? <p className="work-excerpt">{work.summary}</p> : null}
+        {work.summary?.trim() ? <p className="work-excerpt">{remote ? <DiscoveryTitle text={work.summary} /> : work.summary}</p> : null}
         {categories.length ? (
           <div className="collection-tags" role="group" aria-label={t('分类')}>
             {categories.map((category) => (
@@ -328,11 +329,12 @@ export function WorkGrid({
   navigate: (to: string) => void;
   manageCollections?: boolean;
   cacheScope?: 'cards' | 'transient';
-  selection?: { keys: string[]; toggle: (key: string) => void };
+  selection?: { keys: string[]; toggle: (key: string) => void; disabled?: boolean; showBlocked?: boolean; setShowBlocked?: (show: boolean) => void };
   editorial?: boolean;
 }) {
   const settings = useContext(PreferenceSettingsContext);
-  const [showBlocked, setShowBlocked] = useState(false);
+  const [reveal, setReveal] = useState(false);
+  const showBlocked = selection?.showBlocked ?? reveal;
   const visible = useMemo(() => (showBlocked ? items : items.filter((work) => !work.blocked)), [items, showBlocked]);
   const selectedSet = useMemo(() => (selection ? new Set(selection.keys) : undefined), [selection?.keys]);
   const hasBlocked = useMemo(() => items.some((work) => work.blocked), [items]);
@@ -342,7 +344,7 @@ export function WorkGrid({
   return (
     <>
       {hasBlocked ? (
-        <button className="chip" aria-pressed={showBlocked} onClick={() => setShowBlocked((value) => !value)}>
+        <button className="chip" aria-pressed={showBlocked} onClick={() => (selection?.setShowBlocked ?? setReveal)(!showBlocked)}>
           {showBlocked ? t('应用屏蔽规则') : t('临时显示原始结果')}
         </button>
       ) : null}
@@ -379,6 +381,7 @@ export function WorkGrid({
                 selection
                   ? {
                       selected: selectedSet!.has(key),
+                      disabled: selection.disabled,
                       toggle: () => selection.toggle(key),
                     }
                   : undefined

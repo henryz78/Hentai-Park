@@ -6,7 +6,7 @@ Web 仍处于 Beta 阶段。一个实例供一人使用，知道实例凭据的�
 
 ## 选择镜像
 
-Compose 默认从 Docker Hub 拉取稳定版 `drdon1234/hentai-park:latest`。也可以把 `image` 设为 `ghcr.io/twobirdsfly/hentai-park:latest`，或通过 `WEB_IMAGE` 指定完整地址。要固定版本，可用 `drdon1234/hentai-park:0.18.2` 或 `ghcr.io/twobirdsfly/hentai-park:0.18.2`。版本标签不带 `v`。体验版不更新 `latest`。
+Compose 默认从 Docker Hub 拉取稳定版 `drdon1234/hentai-park:latest`。也可以把 `image` 设为 `ghcr.io/twobirdsfly/hentai-park:latest`，或通过 `WEB_IMAGE` 指定完整地址。要固定版本，可用 `drdon1234/hentai-park:0.18.4` 或 `ghcr.io/twobirdsfly/hentai-park:0.18.4`。版本标签不带 `v`。体验版不更新 `latest`。
 
 ## 用一份 Compose 文件启动
 
@@ -72,7 +72,7 @@ docker compose stop
 docker compose start
 ```
 
-**更新镜像不会自动升级已安装的插件。** 启动时只安装数据卷里还没有的内置插件，已有的保持原版本；新版插件在对应站点页的“账号与站点设置”里点“更新”，安装的是镜像自带版本。站点管理里的“检查三个官方频道更新”装的是官方版本，会覆盖本分支对插件的修改。更新会改动数据卷里的插件文件，先备份数据卷。
+**更新镜像不会自动升级已安装的插件。** 启动时只安装数据卷里还没有的内置插件，已有的保持原版本；新版插件在对应站点页的“站点设置”里点“更新”，安装的是镜像自带版本。站点管理里的“检查三个官方频道更新”装的是官方版本，会覆盖本分支对插件的修改。更新会改动数据卷里的插件文件，先备份数据卷。
 
 重启会清除内存中的浏览器登录会话，需要重新输入实例凭据。更换协议、主机或端口会切换浏览器存储空间，先处理旧地址下尚未保存的草稿。
 

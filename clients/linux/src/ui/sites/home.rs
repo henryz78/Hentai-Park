@@ -252,6 +252,7 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
         }));
         translator.toggle(&s, enabled);
     });
+    translate.set_active(shell.app.pref_bool("autoTranslateContent"));
     controls.append(&translate);
     let (s, p, token) = (shell.clone(), page.clone(), page.scope.token());
     let mut filter_revision = app.filter_revision();
@@ -419,7 +420,7 @@ impl Titles {
                         t.cache.borrow_mut().insert(original, text);
                     }
                     _ => {
-                        if !t.warned.replace(true) {
+                        if !s.app.pref_bool("autoTranslateContent") && !t.warned.replace(true) {
                             s.toast(&s.tr("翻译失败，请重试"));
                         }
                     }

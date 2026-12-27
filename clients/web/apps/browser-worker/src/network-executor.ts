@@ -575,7 +575,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
           waitUntil: 'domcontentloaded',
           timeout: Math.max(1, deadline - Date.now()),
         });
-        await waitForChallenge(guarded.page, () => documentResponse, signal, 'bootstrap', deadline, request.challengeDeadlineAt);
+        await waitForChallenge(guarded.page, () => documentResponse, signal, 'bootstrap', deadline, request.challengeDeadlineAt, request.reportStage);
       }
 
       const confirmDocument = async () => {
@@ -587,12 +587,13 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
           const required = confirmation.requiredCookies ?? [];
           for (;;) {
             signal.throwIfAborted();
-            await waitForChallenge(guarded!.page, () => documentResponse, signal, 'confirmation', deadline, request.challengeDeadlineAt);
+            await waitForChallenge(guarded!.page, () => documentResponse, signal, 'confirmation', deadline, request.challengeDeadlineAt, request.reportStage);
             const state = await confirmPage(guarded!.page, confirmation, origin.href,
               !acted && (!confirmation.auto?.birthDate || this.options.adultConfirmed?.() === true),
               Math.max(1, deadline - Date.now()));
             if (!state.valid) throw failure('VERIFICATION_REQUIRED');
             if (state.gate) observedUntil ??= Date.now() + 4000;
+            if (state.gate) request.reportStage?.('confirmation');
             gateSeen = gateSeen || state.gate;
             // 与挑战页相同，仅在确实能看到确认层时提前回传给业务调用。
             if (state.gate && request.challengeDeadlineAt && Date.now() >= request.challengeDeadlineAt - 1000) {
@@ -619,6 +620,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
               }
             }
             if (!state.gate) {
+              if (gateSeen && state.ready) request.reportStage?.('resuming');
               if (documentContext) {
                 const html = await guarded!.page.evaluate(() => document.contentType === 'text/html');
                 if (state.ready || confirmedOrigin || !html || (documentResponse?.status() ?? 200) >= 400) break;
@@ -641,7 +643,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
                     timeout: Math.max(1, deadline - Date.now()),
                   });
                 }
-                await waitForChallenge(guarded!.page, () => documentResponse, signal, 'target-document', deadline, request.challengeDeadlineAt);
+                await waitForChallenge(guarded!.page, () => documentResponse, signal, 'target-document', deadline, request.challengeDeadlineAt, request.reportStage);
                 continue;
               }
             }
@@ -666,7 +668,7 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
             timeout: Math.max(1, deadline - Date.now()),
           });
         }
-        await waitForChallenge(guarded.page, () => documentResponse, signal, 'target-document', deadline, request.challengeDeadlineAt);
+        await waitForChallenge(guarded.page, () => documentResponse, signal, 'target-document', deadline, request.challengeDeadlineAt, request.reportStage);
       }
       if (!reuseDocument) await confirmDocument();
 
@@ -749,14 +751,16 @@ export class BrowserNetworkExecutor implements SourceBrowserExecutor {
             if (reuseDocument) throw fetchRejected;
           }
           if (challenge === 'BLOCKED' || !safe) throw challengeFailure(challenge ?? 'VERIFICATION_REQUIRED', 'target-response');
+          request.reportStage?.(challenge ? 'challenge' : 'confirmation');
           await guarded.page.goto(target.href, {
             waitUntil: 'domcontentloaded',
             timeout: Math.max(1, deadline - Date.now()),
           });
-          await waitForChallenge(guarded.page, () => documentResponse, signal, 'target-recovery', deadline, request.challengeDeadlineAt);
+          await waitForChallenge(guarded.page, () => documentResponse, signal, 'target-recovery', deadline, request.challengeDeadlineAt, request.reportStage);
           documentContext = true;
           await confirmDocument();
           if (signal.aborted) throw toAbortError(signal);
+          request.reportStage?.('resuming');
           response = documentRequest ? await readDocument() : await fetchTarget();
           const repeated = classify();
           if (repeated) throw challengeFailure(repeated, 'target-replay');

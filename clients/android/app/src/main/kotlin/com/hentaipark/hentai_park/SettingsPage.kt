@@ -67,7 +67,7 @@ internal fun ReaderPreferences.sectionSummary(section: String): String = when(se
     "搜索与翻译" -> tr("多语言搜索、内容翻译")
     "内容过滤" -> if (hasBlockRules) tr("已启用") else tr("未屏蔽标签")
     "AI 服务设置" -> tr("酒馆")
-    "网络" -> tr("省流量模式") + " · " + tr(when (dataSavingMode) { "standard" -> "普通省流"; "super" -> "超级省流"; else -> "关闭" })
+    "网络" -> tr("省流量模式") + " · " + tr(when (dataSavingMode) { "standard" -> "普通省流"; "super" -> "超级省流"; else -> "关" })
     "隐私与安全" -> listOfNotNull("无痕模式".takeIf {incognito}, "应用锁".takeIf {locked}, "模糊封面".takeIf {blurCovers}, "防截屏".takeIf {secure}).joinToString(" · ", transform=::tr)
     "订阅与通知" -> tr(if(subscriptionHours>0) "自动检查" else "已关闭")
     "存储" -> tr("缓存、下载、数据库占用与清理")
@@ -82,12 +82,13 @@ internal fun SettingsLayout(
     back: () -> Unit,
     backEnabled: Boolean = true,
     notices: SnackbarHostState? = null,
+    showHeader: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = ParkGap.iconEdge),
+            if (showHeader) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = ParkGap.iconEdge),
                 verticalAlignment = Alignment.CenterVertically) {
                 ParkBackButton(prefs, backEnabled, back)
                 ParkBarTitle(title)
@@ -647,7 +648,7 @@ internal fun NetworkSettingsFields(prefs:ReaderPreferences,enabled:Boolean,save:
     }
     SettingsDivider()
     SettingChoice(prefs.tr("省流量模式"),prefs.dataSavingMode,
-        mapOf("off" to prefs.tr("关闭"),"standard" to prefs.tr("普通省流"),"super" to prefs.tr("超级省流")),enabled) {
+        mapOf("off" to prefs.tr("关"),"standard" to prefs.tr("普通省流"),"super" to prefs.tr("超级省流")),enabled) {
         save { prefs.setDataSavingMode(it) }
     }
     SettingsDivider()

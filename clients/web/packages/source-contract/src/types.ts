@@ -99,6 +99,7 @@ export interface CommonFilter {
 }
 export type CommonFilters = Partial<Record<FilterDimension, CommonFilter>>;
 export interface PluginFeed {
+  directory?: { option: string; mode: 'page' | 'shortcut' };
   key: string;
   label: string;
   options?: PluginSetting[];
@@ -142,7 +143,7 @@ export interface ImageNetworkPermissions {
 }
 export type ImageDecrypt =
   | { type: 'aes-cbc'; key: string; iv: string }
-  | { type: 'xor'; key: string }
+  | { type: 'xor'; key: string; bytes?: number }
   | { type: 'base-envelope' };
 export interface AccountField {
   key: string;

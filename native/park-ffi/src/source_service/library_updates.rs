@@ -38,11 +38,7 @@ pub(super) fn now_ms() -> Result<i64> {
         .ok_or(SourceFailure::Storage)
 }
 pub(super) fn settings(store: &ProgressStore) -> Result<Value> {
-    match std::fs::read(store.root.join("settings.json")) {
-        Ok(data) => serde_json::from_slice(&data).map_err(|_| SourceFailure::Storage),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(_) => Err(SourceFailure::Storage),
-    }
+    store.saved_settings().map_err(|_| SourceFailure::Storage)
 }
 
 #[uniffi::export]

@@ -84,7 +84,9 @@ public sealed record FilterOptionDef(
     double? Maximum = null,
     bool KeywordDependent = false)
 {
+    public bool Sensitive { get; init; }
     public JsonArray? DefaultSelections { get; init; }
+    public JsonValue? DefaultChoice { get; init; }
 
     public void RestoreSelection(JsonObject filters)
     {
@@ -97,7 +99,9 @@ public sealed record FilterOptionDef(
 public sealed record FeedDefinition(
     string Key,
     string Label,
-    IReadOnlyList<FilterOptionDef> Options);
+    IReadOnlyList<FilterOptionDef> Options,
+    string? DirectoryOption = null,
+    bool DirectoryFirst = false);
 
 public sealed record SourceCapabilities(
     bool Feed = false,
@@ -131,7 +135,7 @@ public sealed record SourceCapabilities(
 
 public sealed record SiteInteraction(string Type, bool? Enabled, double? Rating, bool CanUnset);
 
-public sealed record ImageDecryptSpec(string Type, string Key, string Iv);
+public sealed record ImageDecryptSpec(string Type, string Key, string Iv, int? Bytes = null);
 
 public sealed record SourceManifest(
     string Key,
@@ -215,9 +219,17 @@ public sealed record SourceManifest(
             var dt = decObj["type"]?.GetValue<string>() ?? string.Empty;
             var dk = decObj["key"]?.GetValue<string>() ?? string.Empty;
             var div = decObj["iv"]?.GetValue<string>() ?? string.Empty;
+            int? dbytes = null;
+            if (string.Equals(dt, "xor", StringComparison.OrdinalIgnoreCase) && decObj.TryGetPropertyValue("bytes", out var bytesNode))
+            {
+                if (bytesNode is JsonValue bytesValue && bytesValue.TryGetValue<int>(out var parsedBytes) && parsedBytes is >= 1 and <= 20971520)
+                    dbytes = parsedBytes;
+                else
+                    throw new JsonException("Invalid imageDecrypt.bytes");
+            }
             if (string.Equals(dt, "base-envelope", StringComparison.OrdinalIgnoreCase)
                 || (!string.IsNullOrEmpty(dt) && !string.IsNullOrEmpty(dk)))
-                decrypt = new ImageDecryptSpec(dt, dk, div);
+                decrypt = new ImageDecryptSpec(dt, dk, div, dbytes);
         }
 
         var feeds = new List<FeedDefinition>();
@@ -225,10 +237,14 @@ public sealed record SourceManifest(
         {
             foreach (var node in feedsArr.OfType<JsonObject>())
             {
+                var directory = node["directory"] as JsonObject;
+                var mode = directory?["mode"]?.ToString();
                 feeds.Add(new FeedDefinition(
                     node["key"]?.GetValue<string>() ?? string.Empty,
                     node["label"]?.GetValue<string>() ?? string.Empty,
-                    ReadFilterOptions(node["options"] as JsonArray)));
+                    ReadFilterOptions(node["options"] as JsonArray),
+                    mode is "page" or "shortcut" ? directory?["option"]?.ToString() : null,
+                    mode == "page"));
             }
         }
 
@@ -328,7 +344,10 @@ public sealed record SourceManifest(
                 ReadStringList(item["dependsOn"]), item["step"]?.GetValue<double>() ?? 1,
                 item["min"]?.GetValue<double>(), item["max"]?.GetValue<double>(),
                 item["keywordDependent"]?.GetValue<bool>() ?? false)
-                { DefaultSelections = item["default"] as JsonArray });
+                {
+                    Sensitive = item["type"]?.ToString() == "password" || item["secret"]?.ToString() == "true",
+                    DefaultSelections = item["default"] as JsonArray, DefaultChoice = item["default"] as JsonValue,
+                });
         }
         return result;
     }

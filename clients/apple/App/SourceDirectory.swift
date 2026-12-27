@@ -201,6 +201,7 @@ enum InstalledSources {
   let tr: (String) -> String
   let back: () -> Void
   @StateObject private var prompt = SitePrompt()
+  @StateObject private var translationPage = TranslationPage()
   @State private var reference: ChartReference?
   @State private var failure: String?
   @State private var attempt = 0
@@ -209,10 +210,10 @@ enum InstalledSources {
     List {
       Button(tr("返回"), action: back)
       if let reference {
-        Text(reference.title).font(.headline)
+        RemoteText(original: reference.title, dictionary: nil, session: session, library: library, locale: locale, page: translationPage).font(.headline)
         ReferenceCodeActions(session:session,code:reference.code,domain:domain,locale:locale,incognito:incognito,tr:tr)
-        if let description = reference.description { Text(description) }
-        ReferenceResources(session:session,library:library,site:site,item:reference,tr:tr).id([site.key,reference.id])
+        if let description = reference.description { RemoteText(original: description, dictionary: nil, session: session, library: library, locale: locale, page: translationPage) }
+        ReferenceResources(session:session,library:library,site:site,item:reference,locale:locale,translationPage:translationPage,tr:tr).id([site.key,reference.id])
       } else if let failure {
         Text(tr(failure)); Button(tr("重试")) { attempt += 1 }
       }
@@ -262,6 +263,9 @@ enum InstalledSources {
   let library:SourceLibrary
   let site:InstalledSite
   let item:ChartReference
+  let locale: String
+  @ObservedObject var translationPage: TranslationPage
+  @StateObject private var labels = TagLabels()
   let tr:(String)->String
   @Environment(\.openURL) private var openURL
   @State private var expanded=false
@@ -276,6 +280,18 @@ enum InstalledSources {
 
   var body:some View {
     Group {
+      if !item.tags.isEmpty {
+        VStack(alignment: .leading) {
+          Text(tr("标签")).font(.headline)
+          ForEach(item.tags.indices, id: \.self) { index in
+            let name = item.tags[index]
+            if labels.key == TagPackKey(source: site.key, locale: locale) {
+              RemoteText(original: name, dictionary: labels.lookup(name, namespace: ""), session: session,
+                         library: library, locale: locale, page: translationPage)
+            } else { Text(name) }
+          }
+        }.loadTagLabels(labels, session: session, source: site.key, locale: locale)
+      }
       if let url=item.originalURL {
         Button(tr("打开原站")){
           notice=nil
@@ -958,6 +974,18 @@ enum SourceResultsMerge {
   }
 }
 
+/// Keep the same work in view when changing the number of columns.
+private struct FirstSiteWork: PreferenceKey {
+  struct Anchor: Equatable {
+    let id: String
+    let top: CGFloat
+  }
+  static var defaultValue: Anchor? { nil }
+  static func reduce(value: inout Anchor?, nextValue: () -> Anchor?) {
+    if let next = nextValue(), next.top < (value?.top ?? .greatestFiniteMagnitude) { value = next }
+  }
+}
+
 @MainActor struct SourceResults: View {
   @Environment(\.dataSavingMode) private var savingMode
   @Environment(\.onlineSearchSuggestions) private var suggestionsEnabled
@@ -984,6 +1012,33 @@ enum SourceResultsMerge {
   @State private var replacingResults = false
   @State private var voiceForm = "all"
   @State private var voiceLanguage = "all"
+  private enum DirectoryStage { case closed, choosing, results }
+  @State private var directoryStage = DirectoryStage.closed
+  @State private var showDirectorySearch = false
+  @State private var directoryTitle = ""
+  private struct DirectoryOrigin {
+    let feed: String
+    var works: [SiteWork]
+    let statuses: [String: WorkCardStatus]
+    let values: [String: PluginOptionValue]
+    let limits: [String: [String: String]]
+    let dates: ClosedRange<Date>?
+    let local: SiteResultFilters
+    let page: Int
+    let cursor: String?
+    let visited: Set<String>
+    let next: Bool
+    let paused: Bool
+    let emptyPages: Int
+    let anchor: String?
+    let revealBlocked: Bool
+  }
+  @State private var directoryOrigin: DirectoryOrigin?
+  @State private var restoredScope: String?
+  @State private var firstWorkID: String?
+  @State private var rejectedPreset: [String: [String: PluginOptionValue]] = [:]
+  @StateObject private var directoryPrompt = SitePrompt()
+  @State private var returnWorkID: String?
   @State private var selected: SiteWork?
   @State private var randomTarget: String?
   @State private var randomRequest: UUID?
@@ -991,6 +1046,7 @@ enum SourceResultsMerge {
   @StateObject private var randomPrompt = SitePrompt()
   @State private var page = 1
   @State private var cursor: String?
+  @State private var visitedCursors = Set<String>()
   @State private var next = false
   @State private var emptyPages = 0
   @State private var paused = false
@@ -1008,13 +1064,14 @@ enum SourceResultsMerge {
   @State private var albumScope: Data?
   @State private var showShorts = false
   @State private var shortStart: String?
+  @StateObject private var filterLabels = TagLabels()
   @Environment(\.autoTranslateContent) private var automaticTranslation
   @StateObject private var translationPage = TranslationPage()
   @State private var listMode = false
   @Environment(\.sizeCategory) private var textSize
   @State private var confirmReveal = false
   private var allowsGrid: Bool {
-    referenceDomain == nil && site.browseLayout != "list" && site.mediaType != "novel" && site.mediaType != "article"
+    referenceDomain == nil && site.mediaType != "article"
   }
   @State private var scrollToTopToken = 0
   @State private var showPageJump = false
@@ -1039,9 +1096,11 @@ enum SourceResultsMerge {
     VStack(spacing: ParkGap.xs) {
       ParkSearchCapsule(text: $input,
         placeholder: tr("在 {source} 中搜索").replacingOccurrences(of: "{source}", with: site.name ?? site.key),
-        accessibilityID: "site-keyword", onSubmit: submit)
-        .focused($inputFocused)
+        clearLabel: tr("清空"), accessibilityID: "site-keyword", focus: $inputFocused, onSubmit: submit)
         .modifier(SearchComposition(focused: inputFocused, marked: $composing))
+        .onChange(of: input) { value in
+          if !composing && value.isEmpty && !keyword.isEmpty { submit() }
+        }
         .submitLabel(.search)
       if !suggestions.isEmpty, !suggestionKey.isEmpty, suggestionKey == suggestedFor {
         ScrollView {
@@ -1083,6 +1142,7 @@ enum SourceResultsMerge {
   private var searching: Bool { searchOnly || !keyword.isEmpty || filterSearch || startingLink != nil }
   private var scope: String { !searching ? "feed:" + (feed ?? "") : "search" }
   private var commonRules: [String: SiteCommonRule] {
+    if startingLink != nil { return [:] }
     if searching { return catalog?.searchCommonFilters ?? [:] }
     return catalog?.feeds.first { $0.key == feed }?.commonFilters ?? [:]
   }
@@ -1093,52 +1153,146 @@ enum SourceResultsMerge {
     })
   }
   private var definitions: [PluginOption] {
+    if startingLink != nil { return [] }
     if searching { return catalog?.searchFilters ?? [] }
     return catalog?.feeds.first { $0.key == feed }?.options ?? []
   }
 
+  private var channel: SiteBrowseOptions.Feed? {
+    guard !searching, referenceDomain == nil else { return nil }
+    return catalog?.feeds.first { $0.key == feed }
+  }
+
+  private var localFilters: SiteResultFilters {
+    SiteResultFilters(voice: site.mediaType == "voice" && referenceDomain == nil,
+                      previews: site.previewContent, form: voiceForm, language: voiceLanguage,
+                      hidePreviews: hidePreviewItems)
+  }
+
+  private var activeFilterCount: Int {
+    let hidden = channel?.directoryKeys ?? []
+    let values = filters[scope] ?? rejectedPreset[scope] ?? SiteBrowseOptions.defaults(definitions)
+    let fields = definitions.filter { !hidden.contains($0.key) && values[$0.key] != $0.defaultValue }
+    let boundaries = limits[scope]?.values.filter { $0.values.contains { !$0.isEmpty } }.count ?? 0
+    return localFilters.count + fields.count + boundaries + (dateRanges[scope] == nil ? 0 : 1)
+  }
+
+  private func captureDirectoryOrigin() {
+    guard directoryStage == .closed, !loading, problem == nil, let feed, let values = filters[scope] else { return }
+    directoryOrigin = DirectoryOrigin(feed: feed, works: works, statuses: statuses, values: values,
+      limits: limits[scope] ?? [:], dates: dateRanges[scope], local: localFilters, page: page, cursor: cursor, visited: visitedCursors,
+      next: next, paused: paused, emptyPages: emptyPages, anchor: firstWorkID, revealBlocked: revealBlocked)
+  }
+
+  private func leaveDirectory(restore: Bool = false) {
+    directoryStage = .closed
+    directoryTitle = ""
+    guard let previous = directoryOrigin else { return }
+    directoryOrigin = nil
+    let originalScope = "feed:" + previous.feed
+    filters[originalScope] = previous.values
+    limits[originalScope] = previous.limits
+    dateRanges[originalScope] = previous.dates
+    guard restore else { return }
+    if scope != originalScope { restoredScope = originalScope }
+    chosenFeed = previous.feed
+    works = previous.works
+    statuses = previous.statuses
+    page = previous.page
+    cursor = previous.cursor
+    visitedCursors = previous.visited
+    next = previous.next
+    paused = previous.paused
+    emptyPages = previous.emptyPages
+    returnWorkID = previous.anchor
+    voiceForm = previous.local.form
+    voiceLanguage = previous.local.language
+    hidePreviewItems = previous.local.hidePreviews
+    revealBlocked = previous.revealBlocked
+    replacingResults = false
+    cancelJump()
+  }
+
+  private func goBack() {
+    if directoryStage == .results {
+      cancelJump()
+      directoryStage = .choosing
+      return
+    }
+    if directoryStage == .choosing && (directoryOrigin != nil || channel?.directory?.mode == "shortcut") {
+      leaveDirectory(restore: true)
+      return
+    }
+    if !keyword.isEmpty && !searchOnly && startingTag == nil && feed != nil {
+      input = ""
+      submit()
+      return
+    }
+    close()
+  }
+
   @ViewBuilder private var headerBar: some View {
     HStack(spacing: 10) {
-      Button(action: close) {
+      Button(action: goBack) {
         Image(systemName: "arrow.left")
       }
       .buttonStyle(ParkCircleGlassButtonStyle())
       .accessibilityLabel(Text(tr("返回")))
 
-      Text(site.name ?? site.key)
-        .font(.title3.bold())
-        .lineLimit(1)
-
-      Spacer()
-
-      Button { refreshResults() } label: {
-        Image(systemName: "arrow.clockwise")
+      VStack(alignment: .leading, spacing: 2) {
+        Text(site.name ?? site.key).font(.title3.bold()).lineLimit(1)
+        if !keyword.isEmpty {
+          Text(tr("搜索") + " · " + keyword).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        } else if directoryStage == .results && !directoryTitle.isEmpty {
+          Text(directoryTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
       }
-      .buttonStyle(ParkCircleGlassButtonStyle())
-      .accessibilityLabel(Text(tr("刷新")))
-      .accessibilityIdentifier("site-results-refresh")
-      .disabled(loading || awaitingSearch || (keyword.isEmpty && !filterSearch && startingLink == nil && feed == nil))
+      Spacer(minLength: 0)
 
-      if allowsGrid {
-        Button {
-          ParkHaptics.selection()
-          listMode.toggle()
-        } label: {
-          Image(systemName: listMode ? "square.grid.2x2" : "list.bullet")
+      if directoryStage == .choosing && site.search == true && startingLink == nil {
+        Button { showDirectorySearch = true } label: {
+          Image(systemName: "magnifyingglass")
         }
         .buttonStyle(ParkCircleGlassButtonStyle())
-        .accessibilityLabel(Text(tr(listMode ? "网格" : "列表")))
+        .accessibilityLabel(Text(tr("在此站点搜索")))
+        .accessibilityIdentifier("directory-search-works")
+        .sheet(isPresented: $showDirectorySearch) {
+          // 独立站内搜索保留背后的目录、勾选和滚动位置。
+          AnyView(SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
+            tr: tr, startInSearch: true, close: { showDirectorySearch = false }))
+            #if os(macOS)
+            .frame(minWidth: 420, idealWidth: 660, minHeight: 320, idealHeight: 560)
+            #endif
+        }
+      }
+      if directoryStage != .choosing {
+        Button { refreshResults() } label: {
+          Image(systemName: "arrow.clockwise")
+        }
+        .buttonStyle(ParkCircleGlassButtonStyle())
+        .accessibilityLabel(Text(tr("刷新")))
+        .accessibilityIdentifier("site-results-refresh")
+        .disabled(loading || awaitingSearch || (keyword.isEmpty && !filterSearch && startingLink == nil && feed == nil))
+
+        if allowsGrid {
+          Button {
+            ParkHaptics.selection()
+            returnWorkID = firstWorkID
+            listMode.toggle()
+          } label: {
+            Image(systemName: listMode ? "square.grid.2x2" : "list.bullet")
+          }
+          .buttonStyle(ParkCircleGlassButtonStyle())
+          .accessibilityLabel(Text(tr(listMode ? "切换为网格" : "切换为列表")))
+        }
       }
 
       Menu {
-        if referenceDomain == nil && !awaitingSearch {
+        if directoryStage != .choosing && referenceDomain == nil && !awaitingSearch && rejectedPreset[scope] == nil {
           Button(tr("跳转指定页")) {
             pageInput = String(page)
             showPageJump = true
           }.disabled(loading)
-          if site.previewContent {
-            Button(tr(hidePreviewItems ? "显示预览内容" : "隐藏预览内容")) { hidePreviewItems.toggle() }
-          }
           Button {
             if revealBlocked {
               revealBlocked = false
@@ -1155,22 +1309,22 @@ enum SourceResultsMerge {
           Label(tr((translationPage.override ?? automaticTranslation) ? "显示原文（仅当前页面）" : "内容翻译"),
                 systemImage: "character.book.closed")
         }
-        Button {
-          scrollToTopToken += 1
-        } label: {
-          Label(tr("回到顶部"), systemImage: "arrow.up.to.line")
+        if directoryStage != .choosing {
+          Button { scrollToTopToken += 1 } label: {
+            Label(tr("回到顶部"), systemImage: "arrow.up.to.line")
+          }
         }
         if catalog?.hasSettings == true {
           Button { showLogin = true } label: {
             Label(tr("站点设置"), systemImage: "gearshape")
           }
         }
-        if site.album, catalog != nil, startingLink == nil, !awaitingSearch, searching || feed != nil {
+        if directoryStage != .choosing, rejectedPreset[scope] == nil, site.album, catalog != nil, startingLink == nil, !awaitingSearch, searching || feed != nil {
           Button { openAlbum() } label: {
             Label(tr("相册"), systemImage: "photo.on.rectangle")
           }
         }
-        if site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
+        if directoryStage != .choosing, rejectedPreset[scope] == nil, site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
           Button { shortStart = nil; showShorts = true } label: {
             Label(tr("短视频模式"), systemImage: "play.square.stack")
           }
@@ -1220,7 +1374,8 @@ enum SourceResultsMerge {
 
   @ViewBuilder private var controlsBar: some View {
     let hasFeeds = !searching && (catalog?.feeds.count ?? 0) > 1
-    let hasFilter = startingLink == nil && (!searchOnly || site.search == true) && (searching || feed != nil)
+    let hasFilter = directoryStage != .choosing && (!searchOnly || site.search == true) &&
+      (startingLink == nil && (searching || feed != nil) || localFilters.voice || localFilters.previews)
     if hasFeeds || hasFilter {
       HStack(spacing: 12) {
         if hasFeeds, let catalog {
@@ -1231,6 +1386,12 @@ enum SourceResultsMerge {
                 Button {
                   guard !active else { return }
                   ParkHaptics.selection()
+                  if directoryStage == .closed && channel.directoryOption != nil && channel.directory?.mode == "page" {
+                    captureDirectoryOrigin()
+                  } else {
+                    leaveDirectory()
+                  }
+                  input = ""
                   chosenFeed = channel.key
                   restartResults()
                 } label: {
@@ -1253,13 +1414,24 @@ enum SourceResultsMerge {
           Spacer()
         }
         if hasFilter {
+          if channel?.directoryOption != nil {
+            Button {
+              inputFocused = false
+              captureDirectoryOrigin()
+              directoryStage = .choosing
+            } label: {
+              Label(tr("目录"), systemImage: "square.grid.2x2")
+                .font(.subheadline.weight(.medium)).lineLimit(1)
+            }.buttonStyle(.plain).disabled(loading || filters[scope] == nil)
+          }
           Button {
-            if filters[scope] == nil {
+            if filters[scope] == nil && rejectedPreset[scope] == nil && startingLink == nil {
               preparingFilters = true
               attempt += 1
             } else { showFilters = true }
           } label: {
-            Label(tr("筛选"), systemImage: "slider.horizontal.3")
+            let count = activeFilterCount
+            Label(tr("筛选") + (count == 0 ? "" : " · " + String(count)), systemImage: "slider.horizontal.3")
               .font(.subheadline.weight(.medium))
               .foregroundStyle(.secondary)
           }
@@ -1272,6 +1444,19 @@ enum SourceResultsMerge {
     }
   }
 
+  private func positionMarker(_ id: String) -> some View {
+    GeometryReader { geometry in
+      let frame = geometry.frame(in: .named("site-results"))
+      Color.clear.preference(key: FirstSiteWork.self,
+        value: frame.maxY > 0 ? FirstSiteWork.Anchor(id: id, top: frame.minY) : nil)
+    }
+  }
+
+  private func removeBlocked(_ id: String) {
+    works.removeAll { $0.id == id }
+    directoryOrigin?.works.removeAll { $0.id == id }
+  }
+
   @ViewBuilder private func resultsList(width: CGFloat) -> some View {
     let filterVoice = site.mediaType == "voice" && referenceDomain == nil && !awaitingSearch && (searching || feed != nil)
     let visible = works.filter { item in
@@ -1282,20 +1467,11 @@ enum SourceResultsMerge {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12) {
           Color.clear.frame(height: 0).id("results-top")
-          if filterVoice {
-            HStack(spacing: 10) {
-              Picker(tr("媒体类型"), selection: $voiceForm) {
-                ForEach(["all", "audioOnly", "videoOnly", "mixed", "unknown"], id: \.self) { key in
-                  Text(tr(["audioOnly": "纯音频", "videoOnly": "带视频", "mixed": "音画混合", "unknown": "未标注"][key] ?? "全部")).tag(key)
-                }
-              }.pickerStyle(.menu)
-              Picker(tr("语言"), selection: $voiceLanguage) {
-                ForEach(["all", "chineseSpoken", "chineseSubtitled", "foreignOriginal", "unknown"], id: \.self) { key in
-                  Text(tr(["chineseSpoken": "中文配音", "chineseSubtitled": "中文字幕", "foreignOriginal": "外语原版", "unknown": "未标注"][key] ?? "全部")).tag(key)
-                }
-              }.pickerStyle(.menu)
-              Spacer()
-            }
+          if visible.isEmpty && !works.isEmpty && localFilters.count > 0 && !loading {
+            Text(tr("已加载的作品中没有符合条件的结果。")).foregroundStyle(.secondary)
+            Button(tr("清除筛选") + " · " + tr("当前结果")) {
+              voiceForm = "all"; voiceLanguage = "all"; hidePreviewItems = false
+            }.buttonStyle(ParkGlassPillButtonStyle())
           }
           if !visible.isEmpty {
             if listMode || !allowsGrid {
@@ -1303,8 +1479,9 @@ enum SourceResultsMerge {
                 ParkWorkRow(session: session, library: library, site: site, work: item, locale: locale, tr: tr,
                   translationPage: translationPage,
                   status: statuses[item.id],
-                  onOpen: { selected = item },
-                  onBlocked: { works.removeAll { $0.id == item.id } })
+                  onOpen: { returnWorkID = item.id; selected = item },
+                  onBlocked: { removeBlocked(item.id) })
+                  .background(positionMarker(item.id))
               }
             } else {
               let aspect = ParkAspect.batchAspect(for: visible, mediaType: site.mediaType, category: site.category)
@@ -1315,8 +1492,9 @@ enum SourceResultsMerge {
                     locale: locale, tr: tr, translationPage: translationPage,
                     status: statuses[item.id],
                     isLive: site.category == "live",
-                    onOpen: { selected = item },
-                    onBlocked: { works.removeAll { $0.id == item.id } })
+                    onOpen: { returnWorkID = item.id; selected = item },
+                    onBlocked: { removeBlocked(item.id) })
+                    .background(positionMarker(item.id))
                 }
               }
             }
@@ -1327,6 +1505,9 @@ enum SourceResultsMerge {
               if problem == "这个站点需要登录后才能浏览" {
                 Button(tr("去登录")) { showLogin = true }.buttonStyle(ParkPrimaryPillButtonStyle())
               }
+              if rejectedPreset[scope] != nil {
+                Button(tr("筛选")) { showFilters = true }.buttonStyle(ParkPrimaryPillButtonStyle())
+              }
               Button(tr("重试")) { attempt += 1 }.buttonStyle(ParkGlassPillButtonStyle())
               if jumpTarget != nil { Button(tr("取消")) { cancelJump() } }
             }
@@ -1336,18 +1517,20 @@ enum SourceResultsMerge {
             if !visible.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24) }
             if jumpTarget != nil { Button(tr("取消")) { cancelJump() } }
           } else if awaitingSearch {
-            ParkEmptyStateView(icon: "magnifyingglass", title: tr(site.search == true ? "请先输入搜索关键词" : "此站点不支持搜索"))
+            if site.search != true || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              ParkEmptyStateView(icon: "magnifyingglass", title: tr(site.search == true ? "请先输入搜索关键词" : "此站点不支持搜索"))
+            }
           } else if next {
-            ParkAutoLoadFooter(hasNext: true, loading: loading, paused: paused, error: nil, totalLoaded: visible.count, tr: tr) {
+            ParkAutoLoadFooter(hasNext: true, loading: loading, paused: paused || localFilters.count > 0, error: nil, totalLoaded: visible.count, tr: tr) {
               loading = true
               paused = false
               emptyPages = 0
               page += 1
               attempt += 1
             }
-          } else if visible.isEmpty {
+          } else if works.isEmpty {
             ParkEmptyStateView(icon: "tray", title: tr("暂无内容"))
-          } else {
+          } else if !visible.isEmpty {
             Text(tr("共 {count} 部").replacingOccurrences(of: "{count}", with: String(visible.count)))
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -1358,7 +1541,22 @@ enum SourceResultsMerge {
         .padding(.horizontal, ParkGap.page)
         .padding(.vertical, ParkGap.s)
       }
+      .coordinateSpace(name: "site-results")
+      .onPreferenceChange(FirstSiteWork.self) { anchor in
+        if let anchor, firstWorkID != anchor.id { firstWorkID = anchor.id }
+      }
       .parkPageLoading(loading && visible.isEmpty && problem == nil)
+      .onChange(of: listMode) { _ in
+        guard let id = returnWorkID else { return }
+        returnWorkID = nil
+        if visible.contains(where: { $0.id == id }) { proxy.scrollTo(id, anchor: .top) }
+      }
+      .onAppear {
+        if let id = returnWorkID, visible.contains(where: { $0.id == id }) {
+          proxy.scrollTo(id, anchor: .center)
+          returnWorkID = nil
+        }
+      }
       .onChange(of: scrollToTopToken) { _ in
         withAnimation { proxy.scrollTo("results-top", anchor: .top) }
       }
@@ -1377,14 +1575,27 @@ enum SourceResultsMerge {
           preview: selected, locale: locale, incognito: incognito, tr: tr
         ) { selected = nil; randomTarget = nil }.id(target) }
       } else {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: ParkGap.s) {
           headerBar
-          if (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
-            searchField
+          if directoryStage != .choosing && (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
+            searchField.onAppear {
+              if startInSearch && input.isEmpty && !filterSearch { inputFocused = true }
+            }
           }
           controlsBar
           if let randomError { Text(tr(randomError)).font(.caption).foregroundStyle(.secondary).padding(.horizontal) }
-          GeometryReader { proxy in resultsList(width: proxy.size.width) }
+          ZStack {
+            if directoryStage != .choosing {
+              GeometryReader { proxy in resultsList(width: proxy.size.width) }
+            }
+            if directoryStage != .closed, let catalog, let channel, let option = channel.directoryOption {
+              categoryDirectory(catalog, feed: channel, option: option)
+                .id(channel.key)
+                .opacity(directoryStage == .choosing ? 1 : 0)
+                .allowsHitTesting(directoryStage == .choosing)
+                .accessibilityHidden(directoryStage != .choosing)
+            }
+          }
         }
         .parkPageSurface()
       }
@@ -1406,7 +1617,12 @@ enum SourceResultsMerge {
         }
       }.padding(ParkGap.page)
     }
-    .onChange(of:scope){_ in voiceForm="all";voiceLanguage="all"}
+    .onChange(of: scope) { value in
+      if restoredScope == value { restoredScope = nil; return }
+      voiceForm = "all"
+      voiceLanguage = "all"
+      hidePreviewItems = false
+    }
     .task(id: attempt) { [attempt] in
       if delivered == attempt { return }
       loading = true
@@ -1419,6 +1635,8 @@ enum SourceResultsMerge {
           let options = try await session.browseOptions(library, site: site.key, locale: locale)
           try Task.checkCancellation()
           catalog = options
+          let layout = options.browseLayout ?? site.browseLayout
+          listMode = layout == "list" || (layout != "grid" && site.mediaType == "novel")
           if let startingTag {
             requestKeyword = startingTag.keyword
             requestFilterSearch = !startingTag.filters.isEmpty
@@ -1443,21 +1661,42 @@ enum SourceResultsMerge {
           try Task.checkCancellation()
           guard self.attempt == attempt, scope == requestedScope else { return }
           if let preset {
-            requestValues = try await preset.restored(source: site.key, feed: savedFeed, keyword: requestKeyword,
-                                                      definitions: definitions) { query in
-              try await prompt.perform { ticket in
-                try await session.filterChoices(library, query: query, confirmation: ticket)
-              }
-            }
-            try Task.checkCancellation()
-            guard self.attempt == attempt, scope == requestedScope else { return }
+            let excluded = channel?.directoryKeys ?? []
             limits[requestedScope] = preset.boundaries(commonRules)
             dateRanges[requestedScope] = preset.dates
             remembered.insert(requestedScope)
+            do {
+              requestValues = try await preset.restored(source: site.key, feed: savedFeed, keyword: requestKeyword,
+                                                        definitions: definitions, excluding: excluded) { query in
+                try await prompt.perform { ticket in
+                  try await session.filterChoices(library, query: query, confirmation: ticket)
+                }
+              }
+            } catch {
+              try Task.checkCancellation()
+              guard self.attempt == attempt, scope == requestedScope else { return }
+              rejectedPreset[requestedScope] = preset.draft(definitions: definitions, excluding: excluded)
+              problem = error is SiteFilterPreset.RestoreError ? "已失效的选项" : siteMessage(error)
+              if preparingFilters { showFilters = true }
+              preparingFilters = false
+              loading = false
+              delivered = attempt
+              return
+            }
+            try Task.checkCancellation()
+            guard self.attempt == attempt, scope == requestedScope else { return }
           } else {
             requestValues = SiteBrowseOptions.defaults(definitions)
           }
+          rejectedPreset[requestedScope] = nil
           filters[requestedScope] = requestValues
+        }
+        if channel?.directoryOption != nil && channel?.directory?.mode == "page" && directoryStage != .results {
+          directoryStage = .choosing
+          preparingFilters = false
+          loading = false
+          delivered = attempt
+          return
         }
         if preparingFilters {
           preparingFilters = false
@@ -1468,9 +1707,10 @@ enum SourceResultsMerge {
         }
         // Stage pagination locally. Cancellation must leave the last successful cursor usable.
         let target = jumpTarget
-        var requestedPage = target == nil ? page : 1
-        var requestedCursor = target == nil ? cursor : nil
-        var jumpCursors = Set<String>()
+        let forward = next && !replacingResults && (target ?? 0) > page && delivered == attempt - 1
+        var requestedPage = target == nil ? page : (forward ? page + 1 : 1)
+        var requestedCursor = target == nil || forward ? cursor : nil
+        var jumpCursors = target == nil || forward ? visitedCursors : Set<String>()
         var result: SiteWorkPage
         while true {
           result = try await prompt.perform { ticket in
@@ -1482,13 +1722,13 @@ enum SourceResultsMerge {
           }
           try Task.checkCancellation()
           guard self.attempt == attempt, scope == requestedScope else { return }
-          guard let target, result.hasNext else { break }
+          guard result.hasNext else { break }
           if let token = result.cursor, !token.isEmpty, !jumpCursors.insert(token).inserted {
             problem = "分页链接重复，请重试重新加载。"
             loading = false
             return
           }
-          guard requestedPage < target else { break }
+          guard let target, requestedPage < target else { break }
           requestedCursor = result.cursor
           requestedPage += 1
         }
@@ -1519,6 +1759,7 @@ enum SourceResultsMerge {
         }
         replacingResults = false
         cursor = result.cursor
+        visitedCursors = jumpCursors
         next = result.hasNext
         if next && emptyPages >= 4 { paused = true }
         delivered = attempt
@@ -1535,13 +1776,17 @@ enum SourceResultsMerge {
             confirmation: ticket, revealBlocked: reveal)
         }
     }
+    .loadTagLabels(filterLabels, session: session, source: site.key, locale: locale)
     .sheet(isPresented: $showFilters) {
       if let catalog {
         let target = scope
         let targetFeed = searching ? nil : feed
         PluginFilterForm(localize: catalog.localized, definitions: definitions,
-                         values: filters[scope] ?? SiteBrowseOptions.defaults(definitions), tr: tr,
-                         query: { option, values in
+                         values: filters[target] ?? rejectedPreset[target] ?? SiteBrowseOptions.defaults(definitions), tr: tr,
+                         choiceLabel: { key, name in
+                           guard translationPage.override != false, filterLabels.key == TagPackKey(source: site.key, locale: locale) else { return nil }
+                           return filterLabels.choice(name, key: key)
+                         }, query: { option, values in
                            SiteFilterQuery(source: site.key, feed: !searching ? feed : nil,
                                            keyword: keyword, option: option, values: values, definitions: definitions)
                          }, load: { query in
@@ -1549,11 +1794,13 @@ enum SourceResultsMerge {
                              try await session.filterChoices(library, query: query, confirmation: ticket)
                            }
                          }, commonRules: commonRules, sharedDimensions: sharedDimensions,
-                         limits: limits[target] ?? [:], allowsDates: true, dates: dateRanges[target],
-                         remember: incognito ? nil : remembered.contains(target)) { values, boundaries, dates, remember in
+                         limits: limits[target] ?? [:], allowsDates: startingLink == nil, dates: dateRanges[target],
+                         remember: incognito || startingLink != nil ? nil : remembered.contains(target),
+                         directoryKeys: channel?.directoryKeys ?? [], resultFilters: localFilters) { values, boundaries, dates, remember, local in
           guard target == scope else { throw CancellationError() }
           if let remember, !incognito {
-            let safe = Set(definitions.filter { $0.secret != true && $0.type != "password" }.map(\.key))
+            let excluded = channel?.directoryKeys ?? []
+            let safe = Set(definitions.filter { $0.secret != true && $0.type != "password" && !excluded.contains($0.key) }.map(\.key))
             let selected = values.filter { safe.contains($0.key) }
             let common = try SiteCommonRule.validated(boundaries, rules: commonRules)
             let usePreset = remember && (selected != SiteBrowseOptions.defaults(definitions).filter { safe.contains($0.key) }
@@ -1565,11 +1812,21 @@ enum SourceResultsMerge {
             if usePreset { remembered.insert(target) } else { remembered.remove(target) }
           }
           guard target == scope else { throw CancellationError() }
+          let remoteChanged = rejectedPreset[target] != nil || values != (filters[target] ?? SiteBrowseOptions.defaults(definitions))
+            || boundaries != (limits[target] ?? [:]) || dates != dateRanges[target]
+          if let local {
+            voiceForm = local.form
+            voiceLanguage = local.language
+            hidePreviewItems = local.hidePreviews
+          }
+          rejectedPreset[target] = nil
           filters[target] = values
           limits[target] = boundaries
           dateRanges[target] = dates
-          if searchOnly { filterSearch = true }
-          restartResults()
+          if remoteChanged || awaitingSearch {
+            if searchOnly { filterSearch = true }
+            restartResults()
+          }
         }.siteConfirmation(filterPrompt, tr: tr)
       }
     }
@@ -1581,6 +1838,10 @@ enum SourceResultsMerge {
         limits = [:]
         dateRanges = [:]
         remembered = []
+        rejectedPreset = [:]
+        directoryOrigin = nil
+        directoryStage = .closed
+        directoryTitle = ""
         restartResults()
       }
     }) {
@@ -1593,6 +1854,34 @@ enum SourceResultsMerge {
                       incognito: incognito, tr: tr, close: { self.albumScope = nil })
       }
     }
+  }
+
+  private func categoryDirectory(_ catalog: SiteBrowseOptions, feed: SiteBrowseOptions.Feed, option: PluginOption) -> some View {
+    let target = scope
+    let fields = feed.options ?? []
+    let keys = feed.directoryKeys
+    return PluginFilterForm(localize: catalog.localized, definitions: fields,
+      values: filters[target] ?? SiteBrowseOptions.defaults(fields), tr: tr,
+      choiceLabel: { key, name in
+        guard translationPage.override != false, filterLabels.key == TagPackKey(source: site.key, locale: locale) else { return nil }
+        return filterLabels.choice(name, key: key)
+      }, query: { field, values in
+        SiteFilterQuery(source: site.key, feed: feed.key, keyword: "", option: field, values: values, definitions: fields)
+      }, load: { query in
+        try await directoryPrompt.perform { ticket in
+          try await session.filterChoices(library, query: query, confirmation: ticket)
+        }
+      }, directory: option, directoryKeys: keys, presented: directoryStage == .choosing, directoryLabel: { directoryTitle = $0 }) { next, _, _, _, _ in
+        guard scope == target && directoryStage == .choosing else { throw CancellationError() }
+        var values = filters[target] ?? SiteBrowseOptions.defaults(fields)
+        let changed = keys.filter { next[$0] != values[$0] }
+        SiteBrowseOptions.reset(Set(changed), in: fields, values: &values)
+        for key in keys { values[key] = next[key] }
+        filters[target] = values
+        directoryStage = .results
+        restartResults()
+      }
+      .siteConfirmation(directoryPrompt, tr: tr)
   }
 
   private func openAlbum() {
@@ -1609,7 +1898,8 @@ enum SourceResultsMerge {
 
   private func submit() {
     let next = input.trimmingCharacters(in: .whitespacesAndNewlines)
-    if searchOnly && next.isEmpty { return }
+    guard !composing else { return }
+    leaveDirectory()
     inputFocused = false
     suggestions = []
     if next != keyword, let catalog, var values = filters["search"] {
@@ -1623,6 +1913,8 @@ enum SourceResultsMerge {
   }
 
   private func restartResults() {
+    returnWorkID = nil
+    firstWorkID = nil
     works = []
     replacingResults = false
     requestFirstPage()
@@ -1645,6 +1937,7 @@ enum SourceResultsMerge {
   private func requestFirstPage() {
     jumpTarget = nil
     preparingFilters = false
+    visitedCursors.removeAll()
     cursor = nil
     next = false
     emptyPages = 0
@@ -1807,8 +2100,7 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var selectedBlock: Int?
   @State private var relatedWork: SiteWork?
   @State private var destination: DetailDestination?
-  @State private var dictionary: SearchDictionary?
-  @State private var dictionaryRevision = 0
+  @StateObject private var tagLabels = TagLabels()
   @State private var selectingTags = false
   @State private var chosenTags: [DetailSearchTag] = []
   @State private var tagWidth: CGFloat = 0
@@ -1908,8 +2200,8 @@ private enum DetailDestination: Hashable, Identifiable {
 
   private func tagRow(_ tag: DetailSearchTag, link: String? = nil, isAuthor: Bool = false) -> some View {
     DetailTagRow(session: session, library: library, site: site, tag: tag, locale: locale,
-      localText: dictionary?.translation(name: tag.name, namespace: tag.namespace), tr: tr, translationPage: translationPage,
-      isAuthor: isAuthor, canOpen: link != nil || site.search == true) {
+      localText: tagLabels.key == TagPackKey(source: site.key, locale: locale) ? tagLabels.lookup(tag.name, namespace: tag.namespace) : nil, tr: tr, translationPage: translationPage,
+      ready: tagLabels.key == TagPackKey(source: site.key, locale: locale), isAuthor: isAuthor, canOpen: link != nil || site.search == true) {
         if let link { destination = .author(link, tag.name) } else { searchDetail(tag) }
       }
   }
@@ -1956,7 +2248,8 @@ private enum DetailDestination: Hashable, Identifiable {
           Button { chosenTags = next } label: {
             HStack(spacing: 4) {
               if active { Image(systemName: "checkmark") }
-              Text(dictionary?.translation(name: tag.name, namespace: tag.namespace) ?? tag.name)
+              Text(translationPage.override != false && tagLabels.key == TagPackKey(source: site.key, locale: locale)
+                   ? tagLabels.lookup(tag.name, namespace: tag.namespace) ?? tag.name : tag.name)
             }
             .font(.caption.weight(.medium)).padding(.horizontal, 8).frame(minHeight: 28)
             .background(active ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12), in: Capsule())
@@ -2053,6 +2346,7 @@ private enum DetailDestination: Hashable, Identifiable {
   }
 
   @ViewBuilder private func detailHeader(_ detail: SiteWork, width: CGFloat) -> some View {
+    let obscure = blurCovers || detail.coverBlurred == true || preview?.coverBlurred == true
     let isLandscape = (detail.coverAspect ?? preview?.coverAspect).map { $0 > 1.0 }
       ?? (cover.map { Double($0.width) > Double($0.height) } ?? (site.mediaType == "video"))
     if isLandscape || detailTextSize.isAccessibilityCategory || width < 300 {
@@ -2061,7 +2355,7 @@ private enum DetailDestination: Hashable, Identifiable {
           .resizable()
           .scaledToFit()
           .frame(maxHeight: 300)
-          .blur(radius: blurCovers ? 18 : 0)
+          .blur(radius: obscure ? 18 : 0)
           .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
           .frame(maxWidth: .infinity)
       } else if imageFailed {
@@ -2075,7 +2369,7 @@ private enum DetailDestination: Hashable, Identifiable {
             .resizable()
             .scaledToFit()
             .frame(width: min(184, width * 0.30))
-            .blur(radius: blurCovers ? 18 : 0)
+            .blur(radius: obscure ? 18 : 0)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         } else if imageFailed {
           Button(tr("重试")) { imageAttempt += 1 }.buttonStyle(ParkGlassPillButtonStyle())
@@ -2133,7 +2427,7 @@ private enum DetailDestination: Hashable, Identifiable {
             detailTags(detail)
             if !article.isEmpty {
               ArticleBody(session: session, library: library, site: site.key, title: detail.title,
-                blocks: article, tr: tr, select: { selectedBlock = $0 })
+                locale: locale, translationPage: translationPage, blocks: article, tr: tr, select: { selectedBlock = $0 })
             }
             if let work {
               ScrollView(.horizontal, showsIndicators: false) {
@@ -2313,7 +2607,7 @@ private enum DetailDestination: Hashable, Identifiable {
             }
             if site.comments && detail.allowsComments {
               DetailEntriesPanel(session: session, library: library, site: site, work: detail, kind: .comments,
-                locale: locale, incognito: incognito, tr: tr, select: { relatedWork = $0 })
+                locale: locale, incognito: incognito, tr: tr, select: { relatedWork = $0 }, translationPage: translationPage)
             }
             if !detail.series.isEmpty {
               Text(tr("同系列")).font(.headline)
@@ -2335,22 +2629,21 @@ private enum DetailDestination: Hashable, Identifiable {
           .padding(ParkGap.page)
           .frame(maxWidth: .infinity)
         }
-        .task(id: "\(site.key)/\(locale)/\(dictionaryRevision)") {
-          let result = try? await session.tagDictionary(source: site.key, locale: locale)
-          if !Task.isCancelled { dictionary = result }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .tagPackChanged)) { notification in
-          if notification.object as? TagPackKey == TagPackKey(source: site.key, locale: locale) { dictionaryRevision += 1 }
-        }
+        .loadTagLabels(tagLabels, session: session, source: site.key, locale: locale)
         .task(id: imageAttempt) {
-          guard let url = detail.cover ?? preview?.cover, !url.isEmpty else { return }
+          let urls = [preview?.cover, detail.cover].compactMap { $0 }.filter { !$0.isEmpty }
           imageFailed = false
-          do {
-            let asset = try await session.siteImage(library, site: site.key, address: url)
-            let pixels = try await decodedPage(asset, maxSize: 1200)
-            try Task.checkCancellation()
-            cover = pixels
-          } catch { if !Task.isCancelled { imageFailed = true } }
+          for (index, url) in urls.enumerated() {
+            if index > 0 && url == urls.first { continue }
+            do {
+              let asset = try await session.siteImage(library, site: site.key, address: url)
+              let pixels = try await decodedPage(asset, maxSize: 1200)
+              try Task.checkCancellation()
+              cover = pixels
+              return
+            } catch { if Task.isCancelled { return } }
+          }
+          imageFailed = !urls.isEmpty
         }
       } else if let problem {
         VStack(spacing: 12) {
@@ -2460,6 +2753,7 @@ private enum DetailDestination: Hashable, Identifiable {
   let localText: String?
   let tr: (String) -> String
   @ObservedObject var translationPage: TranslationPage
+  let ready: Bool
   let isAuthor: Bool
   let canOpen: Bool
   let open: () -> Void
@@ -2476,7 +2770,10 @@ private enum DetailDestination: Hashable, Identifiable {
     VStack(alignment: .leading) {
       HStack(spacing: 4) {
         let label = Group {
-          if isAuthor { Text(tag.name) }
+          if !ready || isAuthor || !["", "tag", "tags", "genre", "category", "categories", "标签",
+            "female", "male", "mixed", "other", "language", "reclass"].contains(tag.namespace.lowercased()) {
+            Text(translationPage.override == false ? tag.name : localText ?? tag.name)
+          }
           else { RemoteText(original: tag.name, dictionary: localText, session: session, library: library, locale: locale, page: translationPage) }
         }
         if canOpen { Button(action: open) { label } }
@@ -2527,7 +2824,7 @@ private enum DetailDestination: Hashable, Identifiable {
       copy(tag.name)
       status = tr("已复制「{label}」").replacingOccurrences(of: "{label}", with: tag.name)
     }
-    Button(tr("翻译")) { result = nil; failed = false; translating = true }
+    Button(tr("翻译")) { result = nil; failed = false; translating = true }.disabled(!ready)
     if site.subscriptionUpdates {
       Button(tr("订阅此标签更新")) {
         save {
@@ -2909,6 +3206,7 @@ private struct AuthorPlayRequest: Identifiable {
 
 @MainActor private struct SiteCommentBody: View {
   let row: SiteComment
+  let translationPage: TranslationPage?
   let session: ProgressSession
   let library: SourceLibrary
   let site: InstalledSite
@@ -2943,7 +3241,12 @@ private struct AuthorPlayRequest: Identifiable {
               title: element.text, maximum: 1000, tr: tr, openFailedImage: { link = address })
           } else if part.type == "link", let address = part.url {
             Button(element.text.isEmpty ? address : element.text) { link = address }
-          } else if !element.text.isEmpty { Text(element.text) }
+          } else if !element.text.isEmpty {
+            if let translationPage {
+              RemoteText(original: element.text, dictionary: nil, session: session, library: library,
+                         locale: locale, page: translationPage)
+            } else { Text(element.text) }
+          }
         }
         if long { Button(tr(expanded ? "收起" : "展开全文")) { expanded.toggle() } }
       }
@@ -3064,7 +3367,7 @@ private struct AuthorPlayRequest: Identifiable {
                 if let name = row.author?.name, !name.isEmpty {
                   Text(name).font(.subheadline.weight(.semibold))
                 }
-                SiteCommentBody(row: row, session: session, library: library, site: site, locale: locale, incognito: incognito, tr: tr)
+                SiteCommentBody(row: row, translationPage: translationPage, session: session, library: library, site: site, locale: locale, incognito: incognito, tr: tr)
                   .lineSpacing(3)
                 if row.repliesAvailable == true || row.replies?.isEmpty == false {
                   Button(tr("查看回复")) { selectedReply = row }
@@ -3110,7 +3413,7 @@ private struct AuthorPlayRequest: Identifiable {
         Button(tr("返回")) { selectedReply = nil }
         ScrollView {
           DetailEntriesPanel(session: session, library: library, site: site, work: work, kind: .comments,
-            locale: locale, incognito: incognito, tr: tr, select: select, parent: row)
+            locale: locale, incognito: incognito, tr: tr, select: select, parent: row, translationPage: translationPage)
         }
       }.padding()
     }

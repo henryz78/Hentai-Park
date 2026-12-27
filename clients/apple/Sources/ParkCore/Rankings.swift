@@ -202,10 +202,11 @@ extension SiteWork {
 public struct ChartReference: Decodable, Sendable, Identifiable {
   public let id, title: String
   public let code, description: String?
+  public let tags: [String]
   public fileprivate(set) var originalURL:URL?
   public let imageURLs:[URL]
   fileprivate let requestedURL:URL?
-  private enum Keys:String,CodingKey{case id,title,code,description,url,images}
+  private enum Keys:String,CodingKey{case id,title,code,description,url,images,tags}
   private struct Image:Decodable{
     let value:String
     private enum Keys:String,CodingKey{case url}
@@ -225,6 +226,7 @@ public struct ChartReference: Decodable, Sendable, Identifiable {
     let c=try decoder.container(keyedBy:Keys.self)
     id=try c.decode(String.self,forKey:.id);title=try c.decode(String.self,forKey:.title)
     code=try c.decodeIfPresent(String.self,forKey:.code);description=try c.decodeIfPresent(String.self,forKey:.description)
+    tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
     let origin=try c.decodeIfPresent(String.self,forKey:.url) ?? ""
     requestedURL=origin.isEmpty ? nil : try Self.web(origin);originalURL=nil
     let rows=try c.decodeIfPresent([Image].self,forKey:.images) ?? []

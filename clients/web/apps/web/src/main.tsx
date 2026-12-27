@@ -21,6 +21,7 @@ import './controls.css';
 import './desktop.css';
 import './refactor-ux.css';
 import './mobile-browse.css';
+import './interaction.css';
 import appIcon from './app-icon.png';
 import { allPages, api, request, subscribeEvents, type DomainEvent, type Session } from './api.js';
 import {
@@ -39,6 +40,7 @@ import {
   type Route,
 } from './app/app-context.js';
 import { AppLockGate } from './app-lock.js';
+import { forgetLastSearch } from './shared/recent-search.js';
 import { clearBrowseSessions, handleBrowseSessionEvent } from './browse-session-cache.js';
 import { NavigationIcon, categoryLabels, domainHref, domainOrder } from './browse-ui.js';
 import { configureCoverCache } from './cover-image.js';
@@ -129,7 +131,10 @@ function SessionGate() {
   const priorSession = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!session) return;
-    if (!session.authenticated || (priorSession.current && priorSession.current !== session.sessionId)) clearBrowseSessions();
+    if (!session.authenticated || (priorSession.current && priorSession.current !== session.sessionId)) {
+      clearBrowseSessions();
+      forgetLastSearch();
+    }
     priorSession.current = session.sessionId;
   }, [session?.sessionId, session?.authenticated]);
 
@@ -434,6 +439,18 @@ function WebOnboarding({ initial, session, onComplete }: { initial: Record<strin
       </section>
     </main>
   );
+}
+
+function BrowserProgress() {
+  const [stage, setStage] = useState('');
+  useEffect(() => {
+    const update = (event: Event) => setStage((event as CustomEvent).detail ?? '');
+    window.addEventListener('hp:browser-progress', update);
+    return () => window.removeEventListener('hp:browser-progress', update);
+  }, []);
+  const label = stage === 'challenge' ? t('正在自动处理人机验证')
+    : stage === 'confirmation' ? t('正在处理站点确认') : stage === 'resuming' ? t('正在重新请求内容') : '';
+  return label ? <div className="browser-progress chip" role="status">{label}</div> : null;
 }
 
 function App({ mode: _mode }: { mode: Session['mode'] }) {
@@ -791,7 +808,9 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
       // 弹层已经占了一次历史记录。进入目标后，后退应直接抵达打开弹层的页面。
       window.history.replaceState({ hpFrom: currentRoute() }, '', to);
     } else if (replace) {
-      window.history.replaceState({}, '', to);
+      const previous = window.history.state?.hpFrom;
+      const samePath = to.split(/[?#]/, 1)[0] === window.location.pathname;
+      window.history.replaceState(samePath && previous ? { hpFrom: previous } : {}, '', to);
     } else {
       recordInternalPush();
       window.history.pushState({ hpFrom: currentRoute() }, '', to);
@@ -986,6 +1005,7 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
                     <DesktopBack location={location} navigate={navigate} />
                     <RouterSwitch location={location} navigate={navigate} incognito={shared.incognito} />
                     <DesktopScrollTop location={location} />
+                    <BrowserProgress />
                   </div>
                 </main>
               </div>
@@ -1273,15 +1293,6 @@ function RouterSwitch({
               initialSource={params.get('source') ?? ''}
               initialCursor={params.get('cursor') ?? ''}
               initialLimit={Number(params.get('limit') ?? '24')}
-              initialView={
-                params.get('view') === 'grouped'
-                  ? 'grouped'
-                  : params.get('view') === 'grid'
-                    ? 'grid'
-                    : params.get('view') === 'list'
-                      ? 'list'
-                      : 'grouped'
-              }
               navigate={navigate}
             />
           ) : path.startsWith('/album/') ? (

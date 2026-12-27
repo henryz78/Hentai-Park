@@ -9,14 +9,14 @@ Park.register({
     "ru": {"综合成人视频搜索，常见来源优先原生播放，其他来源使用网页播放": "Поиск видео для взрослых: нативное воспроизведение популярных поддерживаемых источников, веб-плеер для остальных", "高清": "Высокое качество", "标清": "Стандартное качество"},
     "ar": {"综合成人视频搜索，常见来源优先原生播放，其他来源使用网页播放": "بحث فيديوهات للبالغين؛ تشغيل أصلي للمصادر الشائعة المدعومة وتشغيل ويب للمصادر الأخرى", "高清": "جودة عالية", "标清": "جودة قياسية"},
   },
-  key: 'tubesafari', name: 'TubeSafari', version: '0.0.11', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#21B7B5',
+  key: 'tubesafari', name: 'TubeSafari', version: '0.0.12', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#21B7B5',
   description: '综合成人视频搜索，常见来源优先原生播放，其他来源使用网页播放', homepage: 'https://tubesafari.com', language: 'en',
   domains: ['tubesafari.com', 'xhcdn.com', 'nv7s.com', 'others-cdn.com', 'txxx.tube', 'phncdn.com'],
   network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: 'https://tubesafari.com/'},
   media: {mode: 'native', scope: 'session', origin: 'https://tubesafari.com', referrerDomains: ['pornhub.com', 'txxx.me', 'pornl.com']},
   linkPatterns: ['tubesafari\\.com/video\\?(?:[^#\\s]*&)?id=([a-zA-Z0-9_-]+)(?:[&#]|$)'],
   idPattern: '^([a-zA-Z0-9_-]{1,128})$',
-  defaultFeed: 'popular', feeds: [{key: 'popular', label: '热门'}, {key: 'categories', label: '分类', options: [
+  defaultFeed: 'popular', feeds: [{key: 'popular', label: '热门'}, {key: 'categories', label: '分类', directory: {option: 'category', mode: 'page'}, options: [
     {key: 'category', label: '分类', default: '', dynamic: true, values: []},
   ]}], searchHint: '搜索作品名或标签',
   BASE: 'https://tubesafari.com',

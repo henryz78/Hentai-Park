@@ -16,7 +16,7 @@ On E-Hentai, nhentai, JM and WNACG, choose **Select tags** in the work details, 
 
 On the JM Categories page you can combine tags and sort the results. Ordinary tags search the tag field. Adding a popular keyword or special category searches all fields, including titles and authors.
 
-On Android, expand or collapse the original tags on an MRDS article and tap a tag to see related articles. Comments and replies are read-only.
+On Android, expand or collapse the original tags on an MRDS article. Tap a tag to see related articles, or long-press it to copy, translate, subscribe to updates, or block it. Comments and replies are read-only.
 
 On Apple devices, sign in and open Site favorites in the library to browse saved works on E-Hentai, JM and PicACG. E-Hentai and JM support filtering by folder. PicACG lists the most recently saved works first. JM can save works to the default location or an existing custom folder. Local favorites are stored separately. To sign back in automatically when a JM session expires, enable the option in JM site settings and sign in again. Your username and password are saved on this device and cleared when you sign out.
 

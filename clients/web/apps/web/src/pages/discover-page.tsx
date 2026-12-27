@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, StatusMessage, confirmAction, showToast } from '@hentai-park/design-system';
-import { api, historyScopeKey, type ApiWork, type Source } from '../api.js';
+import { api, historyScopeKey, type ApiWork, type HistoryEntry, type Source } from '../api.js';
 import { SourceCatalog, navigateClick } from '../app/app-context.js';
 import { FeatureIcon, NavigationIcon, categoryInScope, categoryLabels, domainHref, domainOrder } from '../browse-ui.js';
 import { refreshBrowseSessions } from '../browse-session-cache.js';
@@ -9,6 +9,7 @@ import { HomeSourcePicker, useHomePreferences } from '../home-preferences.js';
 import { siteResponseTimes } from '../site-speed.js';
 import { HomeSource } from '../home-source.js';
 import { t } from '../i18n.js';
+import { searchable as searchCandidates } from '../search-scope.js';
 import { PageHeader, PageLoading, errorMessage, useAsync, useServerVersion } from '../page-ui.js';
 import { usePreferences } from '../preferences.js';
 import { SearchBox } from '../shared/search-combobox.js';
@@ -160,8 +161,9 @@ export function DiscoverPage({
     !hiddenHistory.includes(historyScopeKey(entry)) && !(work && isWorkBlocked(work, prefs.settings)),
   );
 
-  const removeHistory = async (key: string, title: string) => {
+  const removeHistory = async (entry: HistoryEntry, title: string) => {
     if (removingHistory) return;
+    const key = historyScopeKey(entry);
     setRemovingHistory(key);
     try {
       if (!await confirmAction({
@@ -170,7 +172,7 @@ export function DiscoverPage({
         confirmLabel: t('删除'),
         danger: true,
       })) return;
-      await api.deleteHistoryEntries([key]);
+      await api.deleteHistoryEntries([entry]);
       setHiddenHistory((value) => [...value, key]);
       window.dispatchEvent(new Event('hp:invalidate'));
     } catch (error) {
@@ -269,19 +271,14 @@ export function DiscoverPage({
     () => selectedSources.filter((item) => item.manifest?.rankingOnly === true || item.manifest?.reverseSearchOnly === true),
     [selectedSources],
   );
-  const searchable = useMemo(
-    () =>
-      selectedSources.filter((item) => {
-        const cap = item.manifest?.capabilities as Record<string, unknown> | undefined;
-        return !item.manifest?.metadataOnly && cap?.search === true;
-      }),
-    [selectedSources],
-  );
-
-  const search = (query: string) => {
+  const searchable = useMemo(() => searchCandidates(selectedSources, 'all'), [selectedSources]);
+  const excluded = Array.isArray(prefs.settings.aggregateExcluded) ? prefs.settings.aggregateExcluded : [];
+  const participants = searchable.filter(site => !excluded.includes(site.source));
+  const search = (query: string, keywords?: string[]) => {
     const next = new URLSearchParams({ q: query });
-    if (category) next.set('category', category);
-    if (dimension !== 'all' || media !== 'all') {
+    if (keywords) next.set('keywords', JSON.stringify(keywords));
+    // Home groups can override a site's native category. Preserve the displayed scope by identity.
+    if (category || selected.length || dimension !== 'all' || media !== 'all') {
       for (const item of searchable) next.append('sources', item.source);
     }
     navigate('/search?' + next);
@@ -313,10 +310,37 @@ export function DiscoverPage({
   const domainStrip = useRef<HTMLElement>(null);
   const domainNav = (
     <nav ref={domainStrip} className="domain-nav" aria-label={t('内容领域')}>
-      {!category && !sitesOnly ? (
-        <a className="mobile-browse-only active" aria-current="page" href={destination()}
-          onClick={(event) => navigateClick(event, navigate, destination())}>{t('全部')}</a>
-      ) : null}
+      <div className="domain-tabs">
+        {!category && !sitesOnly ? (
+          <a className="mobile-browse-only active" aria-current="page" href={destination()}
+            onClick={(event) => navigateClick(event, navigate, destination())}>{t('全部')}</a>
+        ) : null}
+        {!category ? (
+          <a href="/subscriptions" onClick={(event) => navigateClick(event, navigate, '/subscriptions')}>
+            {t('订阅')}
+          </a>
+        ) : (
+          <a href={destination()} onClick={(event) => navigateClick(event, navigate, destination())}>
+            {t('全部')}
+          </a>
+        )}
+        {categories.map((value) => (
+          <a
+            key={value}
+            className={category === value ? 'active' : ''}
+            aria-current={category === value ? 'page' : undefined}
+            href={destination(value)}
+            onClick={(event) => navigateClick(event, navigate, destination(value))}
+          >
+            {t(categoryLabels[value] ?? value)}
+          </a>
+        ))}
+        {category ? (
+          <a href="/subscriptions" onClick={(event) => navigateClick(event, navigate, '/subscriptions')}>
+            {t('订阅')}
+          </a>
+        ) : null}
+      </div>
       {!category && !sitesOnly ? (
         <a
           className="all-sites-entry"
@@ -324,31 +348,6 @@ export function DiscoverPage({
           onClick={(event) => navigateClick(event, navigate, destination(undefined, true))}
         >
           {t('全部站点')} <span>{selectedSources.length} {t('个站点')}</span>
-        </a>
-      ) : null}
-      {!category ? (
-        <a href="/subscriptions" onClick={(event) => navigateClick(event, navigate, '/subscriptions')}>
-          {t('订阅')}
-        </a>
-      ) : (
-        <a href={destination()} onClick={(event) => navigateClick(event, navigate, destination())}>
-          {t('全部')}
-        </a>
-      )}
-      {categories.map((value) => (
-        <a
-          key={value}
-          className={category === value ? 'active' : ''}
-          aria-current={category === value ? 'page' : undefined}
-          href={destination(value)}
-          onClick={(event) => navigateClick(event, navigate, destination(value))}
-        >
-          {t(categoryLabels[value] ?? value)}
-        </a>
-      ))}
-      {category ? (
-        <a href="/subscriptions" onClick={(event) => navigateClick(event, navigate, '/subscriptions')}>
-          {t('订阅')}
         </a>
       ) : null}
     </nav>
@@ -435,7 +434,7 @@ export function DiscoverPage({
         ) : null}
       </PageHeader>
 
-      <div ref={filters} data-panel={mobilePanel} className="filter-row discovery-filters" role="toolbar" aria-label={t('内容范围与媒体筛选')}>
+      <div ref={filters} data-panel={mobilePanel} className="filter-row discovery-filters" role="group" aria-label={t('内容范围与媒体筛选')}>
         {(dimension !== 'all' || media !== 'all') && (
           <button type="button" className="chip" onClick={() => {
             void prefs.save({ homeDimension: 'all', homeMedia: 'all' });
@@ -500,7 +499,7 @@ export function DiscoverPage({
       {!sitesOnly && searchable.length ? (
         <div className="discovery-search" data-expanded={mobilePanel === 'search'}>
           <SearchBox navigate={navigate} historyCategory={category} onSearch={search}
-            suggestionSources={searchable.map(item => item.source)} />
+            suggestionSources={participants.map(item => item.source)} />
           <p className="muted">
             {category
               ? t(categoryLabels[category] ?? category)
@@ -517,7 +516,7 @@ export function DiscoverPage({
                       ? '音声'
                       : '其他',
             )}{' '}
-            · {searchable.length} {t('个站点')}
+            · {t('参与搜索的站点')} {participants.length} / {searchable.length}
           </p>
         </div>
       ) : null}
@@ -538,11 +537,15 @@ export function DiscoverPage({
             <h2>{t('继续看')}</h2>
             {visibleHistory.length > 1 ? (
               <div className="shelf-actions history-header-arrows">
-                <button className="chip" onClick={() => moveHistory(-1)} aria-label={t('向前浏览')}>
-                  {t('上一页')}
+                <button className="chip" onClick={() => moveHistory(-1)} aria-label={t('向前浏览')} disabled={historyEdges.start}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <path d="M20 12H4m7-7-7 7 7 7" />
+                  </svg>
                 </button>
-                <button className="chip" onClick={() => moveHistory(1)} aria-label={t('向后浏览')}>
-                  {t('下一页')}
+                <button className="chip" onClick={() => moveHistory(1)} aria-label={t('向后浏览')} disabled={historyEdges.end}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <path d="M4 12h16m-7-7 7 7-7 7" />
+                  </svg>
                 </button>
               </div>
             ) : null}
@@ -608,7 +611,7 @@ export function DiscoverPage({
                     openHref={href}
                     compact
                     progressLabel={progressLabel}
-                    onRemove={() => void removeHistory(historyKey, work.title)}
+                    onRemove={() => void removeHistory(entry, work.title)}
                   />
                 ) : (
                   <article className="continue-card" key={historyKey}>
@@ -619,7 +622,7 @@ export function DiscoverPage({
                       <button
                         className="chip continue-card-remove"
                         type="button"
-                        onClick={() => void removeHistory(historyKey, entry.workTitle ?? entry.workId)}
+                        onClick={() => void removeHistory(entry, entry.workTitle ?? entry.workId)}
                       >
                         {t('移除')}
                       </button>
@@ -637,7 +640,7 @@ export function DiscoverPage({
               onClick={() => moveHistory(1)}
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                <path d="M4 12h16m-7-7 7 7 7-7" />
+                <path d="M4 12h16m-7-7 7 7-7 7" />
               </svg>
             </button>
           </div>

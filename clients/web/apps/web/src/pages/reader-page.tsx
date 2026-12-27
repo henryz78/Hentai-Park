@@ -11,7 +11,8 @@ import { CoverImage } from '../cover-image.js';
 import { t } from '../i18n.js';
 import { ImageReaderLayout } from '../image-reader-layout.js';
 import { cropComicMargins, restoreImage } from '../image-transform.js';
-import { SelectedTextTranslation, TranslateText } from '../language-tools.js';
+import { DiscoveryTitle } from '../discovery-translation.js';
+import { SelectedTextTranslation, TranslateText, TranslatedTag } from '../language-tools.js';
 import { LiveChat } from '../live-chat.js';
 import { loadHls, playerModuleError } from '../load-hls.js';
 import { useMediaGrant } from '../media-grant.js';
@@ -22,6 +23,8 @@ import { StateView, errorMessage, useAsync } from '../page-ui.js';
 import { usePreferences } from '../preferences.js';
 import { ReadingChrome } from '../reading-chrome.js';
 import { RecordingControls } from '../recording-controls.js';
+import { FavoriteButton } from '../shared/favorite-button.js';
+import { MediaDownloadButton } from '../shared/media-download-button.js';
 import { MediaLightboxModal, type LightboxMediaItem } from '../shared/media-lightbox.js';
 import { ControlledWebPlayer } from '../web-player.js';
 
@@ -437,7 +440,7 @@ function ArticleContent({
 
   return (
     <article className="article-reader" aria-label={t('文章正文')}>
-      <h1>{reader.workTitle}</h1>
+      <h1>{visible && reader.workTitle ? <DiscoveryTitle source={reader.source} text={reader.workTitle} /> : reader.workTitle}</h1>
       {blocks.map((block, index) => (
         <div
           key={index}
@@ -448,7 +451,7 @@ function ArticleContent({
           }}
         >
           {block.type === 'text' ? (
-            <p className="article-text">{block.text}</p>
+            <p className="article-text">{visible && block.text ? <DiscoveryTitle source={reader.source} text={block.text} /> : block.text}</p>
           ) : block.type === 'image' ? (
             <button
               className="article-media-open"
@@ -505,7 +508,7 @@ function ArticleContent({
           const href = '/source/' + encodeURIComponent(reader.source) + '?link=' + encodeURIComponent(tag.url);
           return (
             <a className="chip" key={tag.url} href={href} onClick={(event) => navigateClick(event, navigate, href)}>
-              {tag.name}
+              {visible ? <TranslatedTag source={reader.source} label={tag.name} /> : tag.name}
             </a>
           );
         })}
@@ -530,6 +533,7 @@ export function ReaderContent({
   playbackOptions,
   episodes,
   navigate,
+  embedded = false,
   token,
   mediaError,
   initialPage,
@@ -546,6 +550,7 @@ export function ReaderContent({
   playbackOptions?: ReactNode;
   episodes?: ReactNode;
   navigate?:(to:string)=>void;
+  embedded?: boolean;
   token?: string;
   mediaError?: string;
   initialPage: number;
@@ -849,9 +854,25 @@ export function ReaderContent({
         </MediaSurface>
 
         <div className="media-caption" hidden={audio}>
-          <h1>{reader.workTitle || (audio ? t('音声播放器') : t('视频播放器'))}</h1>
+          <h1>{reader.workTitle ? <DiscoveryTitle source={reader.source} text={reader.workTitle} /> : (audio ? t('音声播放器') : t('视频播放器'))}</h1>
           {reader.title && reader.title.trim() !== reader.workTitle?.trim() ? <p>{reader.title}</p> : null}
         </div>
+        {!embedded && navigate && !reader.webPlayer && reader.category !== 'live' ? (
+          <div className="action-row">
+            <FavoriteButton
+              work={{ source: reader.source, workId: reader.workId, title: reader.workTitle || reader.title || reader.workId }}
+              navigate={navigate}
+              className="chip"
+            />
+            <MediaDownloadButton
+              source={reader.source}
+              workId={reader.workId}
+              chapterId={reader.chapterId}
+              mediaKind={audio ? 'voice' : 'video'}
+              navigate={navigate}
+            />
+          </div>
+        ) : null}
 
         {subtitleErrors.length ? (
           <StatusMessage tone="warning" title={t('部分字幕不可用')}>
@@ -1236,6 +1257,23 @@ export function ReaderPage({
             {t('作品详情')}
           </a>
           <div className="action-row" style={{ margin: 0 }}>
+            {reader && (reader.mediaKind === 'article' || reader.blocks || reader.offlineContent?.blocks) ? (
+              <>
+                <FavoriteButton
+                  key={progressKey}
+                  work={{ source, workId, title: reader.workTitle || reader.title || workId }}
+                  navigate={navigate}
+                  className="chip"
+                />
+                <MediaDownloadButton
+                  source={source}
+                  workId={workId}
+                  chapterId={chapterId}
+                  mediaKind="article"
+                  navigate={navigate}
+                />
+              </>
+            ) : null}
             {reader?.offlineContent ? (
               <span className="chip">{t('本地离线')}</span>
             ) : offlineHref ? (
@@ -1291,7 +1329,7 @@ export function ReaderPage({
       ) : null}
 
       <StateView loading={state.loading} error={state.error} empty={false}>
-        {reader && !reader.webPlayer && !['video', 'voice'].includes(reader.mediaKind) && !embedded ? (
+        {reader && !reader.webPlayer && !['video', 'voice', 'article'].includes(reader.mediaKind) && !(reader.blocks || reader.offlineContent?.blocks) && !embedded ? (
           <ReaderNavigation source={source} workId={workId} chapterId={chapterId}
             onAdjacent={reader.mediaKind==='novel' ? setAdjacent : undefined} />
         ) : null}
@@ -1317,6 +1355,7 @@ export function ReaderPage({
           ) : reader ? (
             <ReaderContent
               navigate={navigate}
+              embedded={embedded}
               key={chapterIdentityKey({ source, workId, chapterId })}
               reader={reader}
               mediaKind={reader.mediaKind}

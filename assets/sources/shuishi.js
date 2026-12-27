@@ -43,7 +43,7 @@
     ['该资源不属于游戏资源区', '該資源不屬於遊戲資源區', 'このリソースはゲームではありません', '이 자료는 게임 자료가 아닙니다', 'This resource is not a game', 'Este recurso no es un juego', 'Этот ресурс не является игрой', 'هذا المورد ليس لعبة'],
   ];
   Park.register({
-    key: 'shuishi', name: '睡时游戏站', version: '0.0.2', minAppVersion: '0.13.6',
+    key: 'shuishi', name: '睡时游戏站', version: '0.0.3', minAppVersion: '0.13.6',
     type: 'game', category: 'game', color: '#527966', language: 'chinese',
     description: '游戏资源推荐、更新与搜索；下载需在原站完成验证',
     homepage: BASE, domains: ['shuangkan.top'],
@@ -56,7 +56,7 @@
     i18n: Object.fromEntries(['zh-Hant', 'ja', 'ko', 'en', 'es', 'ru', 'ar'].map((locale, index) =>
       [locale, Object.fromEntries(words.map(row => [row[0], row[index + 1]]))])),
     defaultFeed: 'recommended',
-    feeds: [{key: 'recommended', label: '站长推荐'}, {key: 'latest', label: '资源更新', options: [categoryFilter]}],
+    feeds: [{key: 'recommended', label: '站长推荐'}, {key: 'latest', label: '资源更新', directory: {option: 'category', mode: 'shortcut'}, options: [categoryFilter]}],
     searchFilters: [categoryFilter],
     async categoryData() {
       const data = await this.http.json(BASE + '/api/games', {params: {page: 1, limit: 1}});

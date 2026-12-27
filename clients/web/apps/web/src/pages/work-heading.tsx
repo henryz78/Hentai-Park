@@ -1,7 +1,8 @@
 import { useEffect, useRef, type ReactNode } from 'react';
+import { DiscoveryTitle } from '../discovery-translation.js';
 import { t } from '../i18n.js';
 
-export function WorkHeading({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
+export function WorkHeading({ source, title, subtitle, children }: { source: string; title: string; subtitle?: string; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const origin = useRef({ x: 0, y: 0 });
@@ -25,7 +26,7 @@ export function WorkHeading({ title, subtitle, children }: { title: string; subt
           if (Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y) > 10) cancel();
         }}
         onPointerCancel={cancel} onPointerUp={cancel} onPointerLeave={cancel}>
-        <h1>{title}</h1>
+        <h1><DiscoveryTitle source={source} text={title} /></h1>
         {subtitle && subtitle !== title && <p className="chapter-state">{subtitle}</p>}
       </div>
       {children}

@@ -7,7 +7,7 @@ import {clickChallengeCheckbox} from './challenge-input.js';
 export const challengeFailure=(code:string,stage:string)=>Object.assign(new Error('Site verification did not complete'),{code,retryable:false,details:{reason:code==='BLOCKED'?'FIREWALL_BLOCKED':'SITE_CHALLENGE',stage}});
 
 /** Poll observable page state; navigation/context replacement is not proof of completion. */
-export async function waitForChallenge(page:Page,response:()=>Response|undefined,signal:AbortSignal,stage:string,deadline:number,challengeDeadlineAt?:number):Promise<void>{
+export async function waitForChallenge(page:Page,response:()=>Response|undefined,signal:AbortSignal,stage:string,deadline:number,challengeDeadlineAt?:number,report?:(stage:'challenge'|'resuming')=>void):Promise<void>{
   let challenged=false,navigations=0,lastUrl='',stable='',stableSince=0,attempts=0,lastInput=0,lastScan=0,embeddedSince=0;
   for(;;){
     if(signal.aborted)throw toAbortError(signal);
@@ -42,6 +42,7 @@ export async function waitForChallenge(page:Page,response:()=>Response|undefined
         // 普通页面和已完成验证的页面沿用原时限。
         if(code && challengeDeadlineAt!==undefined && Date.now()>=challengeDeadlineAt-1000)throw challengeFailure(code,stage);
         if(code){
+          if(!challenged)report?.('challenge');
           challenged=true;
           if(current.embeddedTurnstile&&!baseCode){
             if(!embeddedSince)embeddedSince=Date.now();
@@ -52,7 +53,7 @@ export async function waitForChallenge(page:Page,response:()=>Response|undefined
         }
         else if(!challenged)return;
         else if(navigation.status()>=400)throw challengeFailure('HTTP',stage);
-        else if(current.ready!=='loading'&&current.body.length>0){const key=current.url+':'+current.generation+':'+current.body;if(key!==stable){stable=key;stableSince=Date.now();}else if(Date.now()-stableSince>=500)return;}
+        else if(current.ready!=='loading'&&current.body.length>0){const key=current.url+':'+current.generation+':'+current.body;if(key!==stable){stable=key;stableSince=Date.now();}else if(Date.now()-stableSince>=500){report?.('resuming');return;}}
       }
     }catch(error){if(error&&typeof error==='object'&&'code'in error)throw error;if(!(error instanceof Error)||!/Execution context was destroyed|Cannot find context/i.test(error.message))throw error;}
     await new Promise<void>((resolve,reject)=>{const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',cancel);resolve();},cancel=()=>{clearTimeout(timer);signal.removeEventListener('abort',cancel);reject(toAbortError(signal));},timer=setTimeout(done,100);signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();});

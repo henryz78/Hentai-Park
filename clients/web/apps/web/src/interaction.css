@@ -1,0 +1,311 @@
+/* Keep selected items and their commands in the same scrolling context. */
+.app-shell .selection-toolbar {
+  position: sticky;
+  inset-block-start: var(--safe-top);
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-block-size: 36dvh;
+  overflow: auto;
+  padding: 8px;
+  margin-block: 8px;
+  border: 1px solid var(--browse-border);
+  border-radius: 16px;
+  background: var(--browse-surface);
+  box-shadow: var(--glass-shadow);
+}
+.selection-toolbar strong { margin-inline: 6px auto; font-variant-numeric: tabular-nums; }
+/* A keyboard user can reach links and menus between the checkboxes as well. */
+.selection-toolbar ~ * :is(a, button, input, select, summary, textarea):not(dialog *) {
+  scroll-margin-block-start: calc(36dvh + 12px + var(--safe-top));
+}
+.source-manager-list :is(.remember-filters, .action-row, .chapter-state),
+.source-selection :is(strong, label),
+.source-batch-options :is(button, label, select), .confirm-dialog-desc {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.source-manager-list .remember-filters, .source-selection .select-visible-sources {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 44px;
+  cursor: pointer;
+}
+.source-manager-list input, .select-visible-sources input {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+}
+.source-manager-list .remember-filters { flex: 1 1 14rem; }
+.source-manager-list li { scroll-margin-block: 8px calc(8px + var(--safe-bottom, 0px)); }
+.source-manager-list .chapter-state { flex: 1 1 auto; }
+.source-batch-options .reader-control-group { flex-wrap: wrap; }
+.source-selection .source-selection-actions { display: contents; }
+.source-selection .select-visible-sources { margin-inline-end: auto; }
+.select-visible-sources > span { display: flex; align-items: baseline; gap: 2px 10px; flex-wrap: wrap; }
+.select-visible-sources > span > span { font-size: .875rem; color: var(--browse-muted); }
+.select-visible-sources strong { margin: 0; }
+.selection-exit svg { display: none; }
+@media (max-width: 479px) {
+  .app-shell .selection-toolbar.action-row > .chip { padding-inline: 10px; }
+  .app-shell .selection-toolbar .chip.selection-exit { width: 44px; height: 44px; padding: 0; }
+  .selection-exit svg { display: block; }
+  .selection-exit span { display: none; }
+}
+.app-shell :is(.source-manager-list, .source-batch-options) button { white-space: normal; overflow-wrap: anywhere; }
+.app-shell .search-combobox-wrap .applied-search { margin: 8px 0 0; font-size: .875rem; color: var(--browse-muted); }
+@media (max-width: 839px) {
+  .app-shell .source-selection {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .app-shell .content:has(.source-manager-list) { width: calc(100% - 32px); }
+  .source-selection strong { font-size: .9375rem; }
+  .source-selection .source-selection-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: stretch;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .app-shell .source-selection-actions button { flex: 1 1 auto; padding-inline: 8px; }
+  .app-shell .source-selection-actions button[aria-haspopup] { flex: 0 0 auto; max-width: 30%; }
+  .adaptive-sheet:has(.source-batch-options) {
+    height: fit-content;
+    inset-block-start: auto;
+    inset-block-end: 0;
+  }
+  .adaptive-sheet-body:has(.source-batch-options) { flex: 0 1 auto; }
+}
+
+/* Long translated labels must wrap inside their own region instead of widening the page. */
+.app-shell :is(.page-header, .page-header > div, .page-header-actions, .search-page, .search-scope-label, .continue-card, .continue-card-heading, .source-toolbar, .source-quick-actions) {
+  min-width: 0;
+}
+.app-shell :is(.page-header h1, .page-header p, .search-scope-label, .continue-card-heading, .source-toolbar h1) {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* One gap between adjacent search controls, even when a disclosure is closed. */
+.app-shell .search-page .filter-row { max-width: 100%; }
+.search-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-inline-size: 0;
+}
+.app-shell .search-controls > * { min-inline-size: 0; max-inline-size: 100%; }
+.app-shell .search-controls > :is(.search-options, .search-scope, .filter-row) { margin: 0; }
+.app-shell .search-controls > :is(.search-options, .search-scope), .search-controls .search-filter-summary > details {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.search-controls > :is(.search-scope, .search-scope-label) { flex: 1 1 auto; }
+.app-shell .search-controls > .filter-row { margin-inline-start: auto; gap: 8px; }
+.search-controls > :is(details[open], .search-filter-summary:has(> details[open]), [role="status"], .status) {
+  flex: 1 0 100%;
+}
+.app-shell .search-controls > details > summary, .app-shell .search-filter-summary > details > summary {
+  padding: 8px 12px;
+  min-block-size: 44px;
+  gap: 8px;
+}
+/* Include the disclosure marker in intrinsic width so a short label stays on one line. */
+.search-controls :is(.search-options, .search-filter-summary > details) > summary::after {
+  flex: none;
+  inline-size: 24px;
+}
+.app-shell .search-controls details[open] > summary { margin-block-end: 12px; }
+@media (max-width: 839px) {
+  .search-controls { gap: 12px 8px; }
+  .search-controls > :is(.search-scope, .search-scope-label) { flex-basis: 100%; }
+  .app-shell .search-controls :is(.search-options, .search-filter-summary > details) > summary {
+    padding-inline: 8px;
+    gap: 4px;
+  }
+  .search-controls :is(.search-options, .search-filter-summary > details) > summary::after { inline-size: 20px; }
+}
+.app-shell .search-page .page-header .search-box {
+  width: 100%;
+  margin: 0;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--browse-surface);
+  color: var(--browse-text);
+  box-shadow: none;
+  border: 1px solid var(--browse-border);
+}
+.app-shell .search-page .page-header .search-box:focus-within { border-color: var(--control-accent); }
+.app-shell .search-page .search-box > input {
+  min-block-size: 44px;
+  min-inline-size: min(7ch, 100%);
+  background: transparent;
+  border: 0;
+  padding-inline: 4px;
+}
+.app-shell .search-page .search-box > button { white-space: normal; overflow-wrap: anywhere; max-inline-size: 100%; }
+.app-shell .search-page .search-box > .ghost-button {
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding-inline: 0;
+}
+.app-shell .search-box .search-tools-toggle[aria-expanded="true"] {
+  background: var(--control-soft);
+  color: var(--control-accent);
+}
+.app-shell .search-combobox-wrap > .search-tools:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-block-start: 12px;
+  overflow-wrap: anywhere;
+}
+.search-combobox-wrap > .search-tools :is(fieldset, .action-row, ul, p, .tag-row) { margin: 0; }
+.search-combobox-wrap > .search-tools fieldset { padding: 12px; }
+.app-shell .search-tools .tag-row > button { border-radius: 16px; }
+.search-combobox-wrap > .search-tools label { display: inline-flex; align-items: center; gap: 8px; min-block-size: 44px; }
+.search-combobox-wrap > .search-tools :is(button, label, legend) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 479px) {
+  .app-shell .search-page .page-header .search-box { gap: 4px; padding: 6px 8px; }
+  .app-shell .search-page .search-box > svg { display: none; }
+}
+.app-shell .source-quick-actions a[href*='directory=1'] { white-space: normal; overflow-wrap: anywhere; min-inline-size: 0; }
+
+.app-shell :is(.section-header, .search-filter-summary, .source-quick-actions, .result-filters) {
+  min-inline-size: 0;
+  flex-wrap: wrap;
+}
+.app-shell :is(.section-header, .search-filter-summary, .search-options, .search-scope, .site-directory, .result-filters, .download-line-row, .selection-toolbar)
+  :is(h2, a, label, button, select, fieldset, input, legend, summary, .reader-control-group) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.app-shell :is(.section-header, .selection-toolbar, .search-filter-summary, .directory-grid) :is(a, button) {
+  white-space: normal;
+}
+.app-shell .search-page :is(.page-header-actions, .search-combobox-wrap, .search-box, .search-tools, .action-row, .browse-tools, .source-search-form) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.app-shell .result-filters, .app-shell .search-scope fieldset {
+  min-inline-size: 0;
+  margin-block: 12px;
+  border: 1px solid var(--browse-border);
+  border-radius: 12px;
+  padding: 12px;
+}
+/* Keep a long site name beside its checkbox, including in narrow settings panels. */
+.app-shell .search-scope .action-row { margin-block: 0; gap: 8px; }
+.app-shell .search-scope .directory-grid { margin-block-start: 12px; }
+.app-shell .search-scope .directory-grid > label {
+  flex-wrap: nowrap;
+  cursor: pointer;
+  gap: 8px;
+}
+.search-scope .directory-grid bdi { min-inline-size: 0; overflow-wrap: anywhere; }
+.app-shell :is(.search-scope, .search-combobox-wrap > .search-tools) input[type="checkbox"] {
+  width: 24px;
+  height: 24px;
+}
+.site-directory {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-block: 24px;
+}
+.site-directory > :is(h2, .action-row) { margin-block: 0; }
+.site-directory .source-choices label, .directory-choices > label { display: grid; gap: 8px; }
+.directory-lookup-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.directory-lookup-label [role=status] { flex: none; font-variant-numeric: tabular-nums; }
+.site-directory .source-choices { max-inline-size: 100%; }
+.site-directory :is(input, select) { min-inline-size: 0; max-inline-size: 100%; }
+.directory-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.directory-choices > * + .directory-grid:not(:empty) { margin-block-start: 12px; }
+.source-search-form .source-choices:has(> .source-group-trigger) { align-self: center; }
+.app-shell .source-choices .source-group-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 44px;
+  border-radius: 10px;
+  padding-inline: 12px;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.source-group-trigger span:first-child { min-inline-size: 0; }
+.source-group-trigger span + span {
+  margin-inline-start: auto;
+  flex: none;
+  max-inline-size: 45%;
+  text-align: end;
+}
+.source-group-trigger svg, .multi-pill-group svg { flex: none; }
+.multi-pill-group svg { margin-inline-end: 4px; vertical-align: middle; }
+.adaptive-sheet:has(.source-group-choices) {
+  height: var(--choice-height, fit-content);
+  max-height: min(85dvh, 760px, var(--choice-available, 100dvh));
+}
+@media (max-width: 839px), (pointer: coarse) {
+  .adaptive-sheet:has(.source-group-choices) {
+    inset-block-start: auto;
+    inset-block-end: var(--choice-inset, 0px);
+    margin-block: 0;
+    max-height: min(88dvh, var(--choice-available, 100dvh));
+  }
+}
+.adaptive-sheet-body:has(.source-group-choices) { flex: 0 1 auto; }
+.source-group-choices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.source-group-choices :is(input, button) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.source-group-choices .multi-pill-group { padding-block: 0; }
+.source-group-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.directory-grid :is(button, label), .download-line-row label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 44px;
+}
+.download-line-row label { display: grid; gap: 6px; }
+.directory-actions { position: sticky; bottom: var(--safe-bottom, 0px); padding: 8px; background: var(--browse-surface); }
+.unavailable-options { display: grid; gap: 6px; margin-block: 6px; overflow-wrap: anywhere; }
+.download-line-row { margin-block: 14px; }
+.download-line-row select { width: 100%; }
+@media (forced-colors: active) {
+  .app-shell .backup-group .backup-count { color: CanvasText; }
+  .directory-grid [aria-pressed=true] { outline: 2px solid Highlight; }
+}
+
+.history-header-arrows .chip { inline-size: 44px; block-size: 44px; padding: 0; display: grid; place-items: center; }
+[dir='rtl'] .history-header-arrows svg { transform: scaleX(-1); }

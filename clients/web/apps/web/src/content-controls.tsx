@@ -1,3 +1,4 @@
+import { DiscoveryTitle } from './discovery-translation.js';
 import {PageLoading} from './page-ui.js';
 import {restoreAlbum} from './voice-timeline.js';
 import {PreviewGrid,ThumbnailPanel} from './thumbnail-panel.js';
@@ -103,7 +104,7 @@ function VariantEntries({value,source,navigate}:{value:unknown;source:string;nav
    if(typeof id==='string'){
      const href='/work/'+[typeof row.source==='string'?row.source:source,id].map(enc).join('/');
      const editions=Array.isArray(row.editions)?row.editions.filter((label):label is string=>typeof label==='string'&&Boolean(label.trim())):[];
-     return <a href={href} onClick={event=>{if(navigate&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey&&event.button===0){event.preventDefault();navigate(href);}}}>{editions.length?editions.map(label=>t(label)).join(' · '):String(row.title??id)}</a>;
+     return <a href={href} onClick={event=>{if(navigate&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey&&event.button===0){event.preventDefault();navigate(href);}}}>{editions.length?editions.map(label=>t(label)).join(' · '):typeof row.title === 'string' ? <DiscoveryTitle text={row.title} /> : id}</a>;
    }
  }
  return <PublicFacts value={value}/>;
@@ -156,7 +157,7 @@ function CommentLink({source,address,children}:{source:string;address:string;chi
   return <><a href={address} target="_blank" rel="noreferrer" onClick={open} onAuxClick={open}>{children}</a>{error?<span role="alert">{error}</span>:null}</>;
 }
 
-function CommentBody({blocks,source}:{blocks:Row[];source:string}){return <>{blocks.map((block,index)=>block.type==='image'?<ContentImage key={index} openOnError authorization={block.mediaAuthorization as MediaTokenRequest} alt={t("评论图片")}/>:block.type==='link'?<CommentLink key={index} source={source} address={String(block.url)}>{String(block.text)}</CommentLink>:block.type==='quote'?<blockquote key={index}>{String(block.text)}</blockquote>:<span key={index} style={{whiteSpace:'pre-wrap'}}>{String(block.text??'')}</span>)}</>;}
+function CommentBody({blocks,source}:{blocks:Row[];source:string}){return <>{blocks.map((block,index)=>block.type==='image'?<ContentImage key={index} openOnError authorization={block.mediaAuthorization as MediaTokenRequest} alt={t("评论图片")}/>:block.type==='link'?<CommentLink key={index} source={source} address={String(block.url)}>{String(block.text)}</CommentLink>:block.type==='quote'?<blockquote key={index}><DiscoveryTitle text={String(block.text ?? '')} /></blockquote>:<span key={index} style={{whiteSpace:'pre-wrap'}}><DiscoveryTitle text={String(block.text??'')} /></span>)}</>;}
 function CommentText({blocks,source}:{blocks:Row[];source:string}) {
  const [expanded,setExpanded]=useState(false);
  let remaining=800;

@@ -5,7 +5,8 @@ import { PageHeader } from './page-ui.js';
 
 type Section = keyof typeof titles;
 
-export function SettingsIndex({section, active, settings, link}: {
+export function SettingsIndex({section, active, settings, link, unsaved}: {
+  unsaved: string[];
   section?: Section;
   active: Section;
   settings: Record<string, unknown>;
@@ -76,7 +77,8 @@ export function SettingsIndex({section, active, settings, link}: {
             >
               <span>
                 <strong>{t(item.title)}</strong>
-                {summary[item.key] ? <small>{summary[item.key]}</small> : null}
+                {unsaved.includes(item.key) ? <small>{t('尚未保存')}</small>
+                  : summary[item.key] ? <small>{summary[item.key]}</small> : null}
               </span>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
                 <path d="m9 5 7 7-7 7" />

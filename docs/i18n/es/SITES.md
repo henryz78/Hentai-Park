@@ -16,7 +16,7 @@ En la ficha de una obra de E-Hentai, nhentai, JM o WNACG, pulsa **Seleccionar et
 
 En Categorías de JM puedes combinar varias etiquetas y ordenar los resultados. Las etiquetas normales se buscan en el campo de etiquetas. Al añadir una palabra popular o una categoría especial se busca en todos los campos, incluidos el título y el autor.
 
-En Android, puedes expandir o contraer las etiquetas originales de un artículo de MRDS y tocar una para ver artículos relacionados. Los comentarios y las respuestas son de solo lectura.
+En Android, puedes expandir o contraer las etiquetas originales de un artículo de MRDS. Toca una etiqueta para ver artículos relacionados o mantenla pulsada para copiarla, traducirla, suscribirte a sus actualizaciones o bloquearla. Los comentarios y las respuestas son de solo lectura.
 
 En dispositivos Apple, inicia sesión y abre los favoritos del sitio en la biblioteca para consultar los favoritos de E-Hentai, JM y PicACG. E-Hentai y JM permiten filtrar por carpeta. PicACG muestra primero las obras añadidas más recientemente. JM permite guardar obras en la ubicación predeterminada o en una carpeta personalizada existente. Los favoritos locales se guardan por separado. Para volver a iniciar sesión automáticamente cuando caduque la sesión de JM, activa esta opción en los ajustes del sitio y vuelve a iniciar sesión. El usuario y la contraseña se guardan en este dispositivo y se borran al cerrar sesión.
 

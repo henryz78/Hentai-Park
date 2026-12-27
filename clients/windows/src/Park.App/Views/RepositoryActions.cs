@@ -285,25 +285,48 @@ public static partial class LibraryAndSettingsViews
             operation.SelectedIndex = 0;
             var domains = AppSettings.Instance.DomainOrder.ToArray();
             var picker = new ComboBox {
-                ItemsSource = domains.Select(x => L.DomainDisplayName(x)).ToArray(), SelectedIndex = 0,
-                Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Stretch
+                ItemsSource = new[] { L.Tr("使用站点默认") }.Concat(domains.Select(x => L.DomainDisplayName(x))).ToArray(),
+                SelectedIndex = 0, Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Stretch
             };
-            operation.SelectionChanged += (_, _) =>
-                picker.Visibility = operation.SelectedIndex == 4 ? Visibility.Visible : Visibility.Collapsed;
             var all = new CheckBox { Content = L.Tr("全选") };
-            var count = new TextBlock { Text = $"0 / {available.Count}", VerticalAlignment = VerticalAlignment.Center };
-            all.Click += (_, _) => {
-                if (all.IsChecked == true) list.SelectAll();
-                else list.SelectedItems.Clear();
-            };
-            list.SelectionChanged += (_, _) => {
-                all.IsChecked = list.SelectedItems.Count == available.Count;
-                count.Text = $"{list.SelectedItems.Count} / {available.Count}";
-            };
+            var count = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
             var selection = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { all, count } };
             var content = new StackPanel { Spacing = 8, Children = { operation, picker, selection, list } };
-            if (!await Confirm("批量操作", content, "确定") || list.SelectedItems.Count == 0) return;
-            var keys = list.SelectedItems.Select(row => available[list.Items.IndexOf(row)].Key).ToHashSet();
+            var confirm = new ContentDialog {
+                XamlRoot = tools.XamlRoot, Title = L.Tr("批量操作"), Content = content,
+                PrimaryButtonText = L.Tr("确定"), CloseButtonText = L.Tr("取消"), IsPrimaryButtonEnabled = false
+            };
+            string? Override() => picker.SelectedIndex > 0 ? domains[picker.SelectedIndex - 1] : null;
+            HashSet<string> Targets() => list.SelectedItems.Select(row => available[list.Items.IndexOf(row)])
+                .Where(site => operation.SelectedIndex switch {
+                    0 => !site.Enabled, 1 => site.Enabled, 4 => picker.SelectedIndex >= 0 && site.CategoryOverride != Override(),
+                    5 => !site.IsBuiltIn, _ => true
+                }).Select(site => site.Key).ToHashSet(StringComparer.Ordinal);
+            List<string> Reordered(HashSet<string> keys) => manager.ManualOrder
+                .OrderBy(s => keys.Contains(s.Key) == (operation.SelectedIndex == 3)).Select(s => s.Key).ToList();
+            void UpdateSelection()
+            {
+                picker.Visibility = operation.SelectedIndex == 4 ? Visibility.Visible : Visibility.Collapsed;
+                var n = list.SelectedItems.Count;
+                all.IsChecked = n == 0 ? false : n == available.Count ? true : null;
+                count.Text = $"{n} / {available.Count}";
+                var targets = Targets();
+                confirm.IsPrimaryButtonEnabled = targets.Count > 0 && (operation.SelectedIndex is not (2 or 3) ||
+                    !Reordered(targets).SequenceEqual(manager.ManualOrder.Select(site => site.Key)));
+                confirm.PrimaryButtonText = confirm.IsPrimaryButtonEnabled ? $"{L.Tr("确定")} ({targets.Count})" : L.Tr("确定");
+            }
+            all.Click += (_, _) => {
+                if (list.SelectedItems.Count < available.Count) list.SelectAll();
+                else list.SelectedItems.Clear();
+                UpdateSelection();
+            };
+            list.SelectionChanged += (_, _) => UpdateSelection();
+            picker.SelectionChanged += (_, _) => UpdateSelection();
+            operation.SelectionChanged += (_, _) => UpdateSelection();
+            UpdateSelection();
+            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+            var keys = Targets();
+            if (keys.Count == 0) return;
             switch (operation.SelectedIndex)
             {
                 case 0:
@@ -312,12 +335,10 @@ public static partial class LibraryAndSettingsViews
                     break;
                 case 2:
                 case 3:
-                    manager.ResetLatencyOrder();
-                    await manager.SaveOrderAsync(manager.AllSources.OrderBy(s => keys.Contains(s.Key) == (operation.SelectedIndex == 3))
-                        .Select(s => s.Key).ToList());
+                    await manager.SaveOrderAsync(Reordered(keys));
                     break;
                 case 4 when picker.SelectedIndex >= 0:
-                    foreach (var key in keys) await manager.SetCategoryAsync(key, domains[picker.SelectedIndex]);
+                    foreach (var key in keys) await manager.SetCategoryAsync(key, Override());
                     break;
                 case 5:
                     var uninstall = available.Where(s => !s.IsBuiltIn && keys.Contains(s.Key)).ToList();

@@ -109,6 +109,7 @@ final class LibraryModel: ObservableObject {
     @Published var stats: [String: FavoriteCardInfo] = [:]
     @Published var categories: [LibraryCategory] = []
     @Published var selected = Set<LibraryWorkID>()
+    @Published var editingSelection = false
     @Published var selecting = false
     @Published var failed = false
 
@@ -168,6 +169,7 @@ final class LibraryModel: ObservableObject {
     }
 
     func setSelected(_ id: LibraryWorkID, to value: Bool) {
+        guard !editingSelection else { return }
         selecting = true
         if value { selected.insert(id) } else { selected.remove(id) }
     }

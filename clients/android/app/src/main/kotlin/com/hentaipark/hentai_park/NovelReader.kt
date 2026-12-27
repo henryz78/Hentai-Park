@@ -1510,7 +1510,7 @@ private fun NovelContentsSheet(
                 Text(prefs.tr(if (descending) "正序" else "倒序"))
             }
         }
-        Box(Modifier.padding(horizontal = ParkGap.page, vertical = ParkGap.s)) {
+        Box(Modifier.pageSearchPadding()) {
             ParkSearchInput(query, { query = it }, prefs.tr("搜索章节"))
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1608,7 +1608,7 @@ private fun ChapterSearchSheet(
                 Icon(painterResource(R.drawable.close_action), prefs.tr("关闭"))
             }
         }
-        Box(Modifier.padding(horizontal = ParkGap.page, vertical = ParkGap.s)) {
+        Box(Modifier.pageSearchPadding()) {
             ParkSearchInput(
                 value = query,
                 onValueChange = { query = it },

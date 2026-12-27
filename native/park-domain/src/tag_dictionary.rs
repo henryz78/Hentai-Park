@@ -115,7 +115,20 @@ impl TagDictionary {
         let name = name.trim().to_lowercase();
         let namespace = namespace.trim().to_lowercase();
         let lookup = |scope: &str| self.names.get(scope)?.get(&name);
-        let index = lookup(&namespace).or_else(|| lookup(""))?;
+        // Metadata and some feeds return flat string tags. Only infer a generic
+        // classification when its translations agree. Never infer identity scopes.
+        let index = lookup(&namespace).or_else(|| lookup("")).or_else(|| {
+            if !namespace.is_empty() {
+                return None;
+            }
+            let mut matches = ["tag", "tags", "genre", "categories", "标签"]
+                .into_iter()
+                .filter_map(lookup);
+            let first = matches.next()?;
+            matches
+                .all(|i| self.entries[*i].translation == self.entries[*first].translation)
+                .then_some(first)
+        })?;
         Some(&self.entries[*index].translation)
     }
 

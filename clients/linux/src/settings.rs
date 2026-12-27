@@ -369,7 +369,7 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     let search_sites = search_choices(&search, &app);
     let network = group("网络");
     let data_modes = ["off", "standard", "super"];
-    let data_labels = [app.tr("关闭"), app.tr("普通省流"), app.tr("超级省流")];
+    let data_labels = [app.tr("关"), app.tr("普通省流"), app.tr("超级省流")];
     let data_saving =
         gtk::DropDown::from_strings(&data_labels.iter().map(String::as_str).collect::<Vec<_>>());
     let cur_data = app.pref_str("dataSavingMode");
@@ -473,6 +473,9 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     ));
     note.set_wrap(true);
     network.append(&note);
+    let auto_translate = gtk::CheckButton::with_label(&app.tr("自动翻译可见内容"));
+    auto_translate.set_active(app.pref_bool("autoTranslateContent"));
+    network.append(&auto_translate);
     let translation_note = gtk::Label::new(Some(&app.tr("内置翻译会将所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词发送至 Google 翻译。若遇限流或连接故障，相关文字会发送至微软翻译。命中当前语言词包的内容、账号凭据、Cookie 和阅读记录不会发送。")));
     translation_note.set_wrap(true);
     network.append(&translation_note);
@@ -570,6 +573,7 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 ),
                 ("autoDownloadNew".into(), json!(auto_new.is_active())),
                 ("siteDnsFallback".into(), json!(dns.is_active())),
+                ("autoTranslateContent".into(), json!(auto_translate.is_active())),
             ];
             if categories
                 .iter()

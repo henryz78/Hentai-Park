@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, SegmentedTabs, StatusMessage, confirmAction } from '@hentai-park/design-system';
 import { workIdentityKey } from '@hentai-park/domain-model';
 import { allPages, api, historyScopeKey, request, type ApiWork, type LibraryEntry } from '../api.js';
@@ -16,7 +16,7 @@ import { PageHeader, StateView, errorMessage, useAsync, useServerVersion } from 
 import { PreferenceFields } from '../preference-fields.js';
 import { usePreferences } from '../preferences.js';
 import { useHistoryRead } from '../progress-index.js';
-import { ShelfTools } from '../shared/shelf-tools.js';
+import { SelectionExit, ShelfTools, useSelectionCancel } from '../shared/shelf-tools.js';
 import { WorkGrid } from '../shared/work-card.js';
 
 export function LibraryPage({
@@ -24,7 +24,7 @@ export function LibraryPage({
   view,
   category,
 }: {
-  navigate: (to: string) => void;
+  navigate: (to: string, replace?: boolean) => void;
   view: 'favorites' | 'history' | 'continue' | 'recent';
   category: string;
 }) {
@@ -50,7 +50,8 @@ export function LibraryPage({
     };
   }, [category, view]);
 
-  const takeHistory = useHistoryRead(useContext(ActiveRoot) && historyCategories === undefined);
+  const active = useContext(ActiveRoot);
+  const takeHistory = useHistoryRead(active && historyCategories === undefined);
   const reading = useAsync(
     async signal => {
       const [history, works] = await Promise.all([
@@ -105,7 +106,6 @@ export function LibraryPage({
   const filter = params.get('q') ?? '';
   const historySource = params.get('source') ?? '';
   const requestedPage = Number(params.get('page'));
-  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const pageSize = 24;
 
   const url = (patch: Record<string, string>) => {
@@ -209,23 +209,6 @@ export function LibraryPage({
     ascending,
   ]);
 
-  const rows = useMemo(() => allRows.slice((page - 1) * pageSize, page * pageSize), [allRows, page, pageSize]);
-  const works = useMemo(
-    () =>
-      rows
-        .map((item) => byKey.get(workIdentityKey({ source: item.source, id: item.workId })))
-        .filter((item): item is ApiWork => Boolean(item)),
-    [rows, byKey],
-  );
-  const unavailable = useMemo(
-    () => rows.filter((item) => !byKey.has(workIdentityKey({ source: item.source, id: item.workId }))),
-    [rows, byKey],
-  );
-  const categories = useMemo(
-    () => [...new Set((data?.library ?? []).flatMap((item) => item.categoryIds))].sort(),
-    [data?.library],
-  );
-
   const history = useMemo(() => {
     if (!historyMode) return [];
     return (data?.history ?? [])
@@ -244,30 +227,89 @@ export function LibraryPage({
 
   const total = historyMode ? history.length : view === 'recent' ? updatesFeed.data?.items.length ?? 0 : allRows.length;
 
-  const [selected, setSelected] = useState<string[]>([]);
+  // A deletion or a filter may remove the last page. Clamp before deriving the
+  // selected rows, then correct the active URL once the data has settled.
+  const last = Math.max(1, Math.ceil(total / pageSize));
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? Math.min(last, requestedPage) : 1;
+  const correctedPage = active && view !== 'recent' && requestedPage > page && data && prefs.ready &&
+    !collection.loading && !collection.error && !reading.refreshing && !reading.error
+    ? url({ page: page > 1 ? String(page) : '' }) + window.location.hash : undefined;
+  useEffect(() => {
+    if (correctedPage) navigate(correctedPage, true);
+  }, [correctedPage, navigate]);
+
+  const rows = useMemo(() => allRows.slice((page - 1) * pageSize, page * pageSize), [allRows, page, pageSize]);
+  const works = useMemo(
+    () =>
+      rows
+        .map((item) => byKey.get(workIdentityKey({ source: item.source, id: item.workId })))
+        .filter((item): item is ApiWork => Boolean(item)),
+    [rows, byKey],
+  );
+  const unavailable = useMemo(
+    () => rows.filter((item) => !byKey.has(workIdentityKey({ source: item.source, id: item.workId }))),
+    [rows, byKey],
+  );
+  const categories = useMemo(
+    () => [...new Set((data?.library ?? []).flatMap((item) => item.categoryIds))].sort(),
+    [data?.library],
+  );
+
+  const [checked, setSelected] = useState<string[]>([]);
+  const [showBlocked, setShowBlocked] = useState(false);
+  const visibleHistory = useMemo(() => history.slice((page - 1) * pageSize, page * pageSize), [history, page]);
+  const selectable = useMemo(() => {
+    if (historyMode) return new Set(visibleHistory.map(historyScopeKey));
+    return new Set(works.filter(work => showBlocked || !work.blocked)
+      .map(work => workIdentityKey({ source: work.source, id: work.workId })));
+  }, [historyMode, visibleHistory, works, showBlocked]);
+  // A preference change can hide rows before an effect has pruned old checkmarks.
+  const selected = checked.filter(key => selectable.has(key));
+  const selectedRows = rows.filter(item => selected.includes(workIdentityKey({ source: item.source, id: item.workId })));
+  const selectedHistory = visibleHistory.filter(row => selected.includes(historyScopeKey(row)));
+  const selectionVersion = JSON.stringify(historyMode
+    ? selectedHistory.map(row => [historyScopeKey(row), row.updatedAt])
+    : selectedRows.map(row => [row.source, row.workId, row.version]));
+  const liveSelection = useRef('');
+  useLayoutEffect(() => {
+    liveSelection.current = selectionVersion;
+    return () => { liveSelection.current = ''; };
+  }, [selectionVersion]);
+  useEffect(() => {
+    setSelected(keys => keys.every(key => selectable.has(key)) ? keys : keys.filter(key => selectable.has(key)));
+  }, [selectable]);
   const [selectionBusy, setSelectionBusy] = useState(false);
   const [selectionError, setSelectionError] = useState('');
-  const toggleSelected = (key: string) =>
-    setSelected((value) => (value.includes(key) ? value.filter((item) => item !== key) : [...value, key]));
+  const { origin, cancelSelection } = useSelectionCancel(active && selected.length > 0 && !selectionBusy, setSelected);
+  const toggleSelected = (key: string) => {
+    if (selectionBusy || !selectable.has(key)) return;
+    if (document.activeElement instanceof HTMLInputElement) origin.current = document.activeElement;
+    setSelected(value => value.includes(key) ? value.filter(item => item !== key) : [...value, key]);
+  };
 
   const removeSelected = async () => {
-    if (!selected.length) return;
+    if (!selected.length || selectionBusy) return;
     const ok = await confirmAction({
       title: t(historyMode ? '删除选中的历史记录？' : '取消收藏选中的作品？'),
+      description: t('已选 {value0}', { value0: selected.length }),
       confirmLabel: historyMode ? t('删除历史') : t('移除收藏'),
       danger: true,
     });
     if (!ok) return;
+    if (liveSelection.current !== selectionVersion) {
+      setSelectionError(t('内容已发生变化，请刷新后重试。'));
+      return;
+    }
     setSelectionBusy(true);
     setSelectionError('');
     try {
       if (historyMode) {
-        await api.deleteHistoryEntries(selected);
+        await api.deleteHistoryEntries(selectedHistory);
         setSelected([]);
       } else {
         const results = await Promise.allSettled(
           selected.map((key) => {
-            const item = (data?.library ?? []).find((row) => workIdentityKey({ source: row.source, id: row.workId }) === key);
+            const item = selectedRows.find((row) => workIdentityKey({ source: row.source, id: row.workId }) === key);
             return item
               ? api.setLibrary({
                   source: item.source,
@@ -292,35 +334,29 @@ export function LibraryPage({
 
   useEffect(() => {
     setSelected([]);
-    setSelectionError('');
-  }, [view, historySource, historyCategories, category, filter]);
-
-  const historySelectionActive = historyMode && selected.length > 0 && !selectionBusy;
+  }, [view, page, active]);
   useEffect(() => {
-    if (!historySelectionActive) return;
-    const cancelSelection = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return;
-      event.preventDefault();
-      setSelected([]);
-    };
-    window.addEventListener('keydown', cancelSelection);
-    return () => window.removeEventListener('keydown', cancelSelection);
-  }, [historySelectionActive]);
+    setSelectionError('');
+    setShowBlocked(false);
+  }, [view, historySource, historyCategories, category, filter, page]);
 
+  const clearRows = data?.history.filter(row => !historySource || row.source === historySource) ?? [];
+  const clearCount = clearRows.length;
   const clearHistoryScope = async () => {
+    if (!clearCount || selectionBusy) return;
     const scope = [historySource && (sourceNames[historySource] ?? historySource),
       historyCategories?.split(',').map(key => t(categoryLabels[key] ?? key)).join(' / ')]
       .filter(Boolean).join(' · ');
     if (!await confirmAction({
       title: scope ? t('清空此范围的访问历史？') : t('清空全部访问历史？此操作不删除收藏或下载。'),
-      description: scope || undefined,
+      description: [scope, t('将清空 {count} 条访问历史，不受文字搜索或未读筛选限制。', { count: clearCount })].filter(Boolean).join(' · '),
       confirmLabel: t('清空历史'),
       danger: true,
     })) return;
     setSelectionBusy(true);
     setSelectionError('');
     try {
-      await api.clearHistoryScope(historySource || undefined, historyCategories);
+      await api.clearHistoryScope(clearRows, historySource || undefined, historyCategories);
       setSelected([]);
     } catch (error) {
       setSelectionError(errorMessage(error));
@@ -336,6 +372,10 @@ export function LibraryPage({
       {selectionError ? (
         <StatusMessage tone="danger" title={t('操作未完成，请重试。')}>
           {selectionError}
+          <button className="chip" disabled={selectionBusy} onClick={() => {
+            setSelectionError('');
+            window.dispatchEvent(new Event('hp:retry-read'));
+          }}>{t('刷新')}</button>
         </StatusMessage>
       ) : null}
       {prefs.busy ? <p role="status">{t('正在保存…')}</p> : null}
@@ -357,7 +397,7 @@ export function LibraryPage({
           {t('酒馆')}
         </a>
         {historyMode ? (
-          <button className="chip danger-action" disabled={selectionBusy || !data?.history.some((row) => !historySource || row.source === historySource)}
+          <button className="chip danger-action" disabled={selectionBusy || !clearCount || !!selected.length}
             onClick={() => void clearHistoryScope()}>
             {t('清空历史')}
           </button>
@@ -365,21 +405,18 @@ export function LibraryPage({
       </PageHeader>
 
       {selected.length ? (
-        <div className="selection-toolbar action-row" role="toolbar">
-          <strong>{t('已选 {value0}', { value0: selected.length })}</strong>
+        <div className="selection-toolbar action-row" role="group" aria-label={t('批量选择')} aria-busy={selectionBusy}>
+          <strong aria-live="polite">{t('已选 {value0}', { value0: selected.length })}</strong>
           {!historyMode ? (
             <>
               <LibraryBatch
-                items={(data?.library ?? []).filter((item) =>
-                  selected.includes(workIdentityKey({ source: item.source, id: item.workId })),
-                )}
-                categories={categoryNames}
+                items={selectedRows}
+                incognito={p.incognito === true || !prefs.ready}
+                busy={selectionBusy} setBusy={setSelectionBusy}
                 onComplete={(failed) => setSelected(failed.map((item) => workIdentityKey({ source: item.source, id: item.workId })))}
               />
               <LibraryMigration
-                items={(data?.library ?? []).filter((item) =>
-                  selected.includes(workIdentityKey({ source: item.source, id: item.workId })),
-                )}
+                disabled={selectionBusy} items={selectedRows}
                 works={data?.works ?? []}
                 sources={sourceState.data ?? []}
                 incognito={p.incognito === true}
@@ -390,9 +427,7 @@ export function LibraryPage({
           <button className="chip danger-action" disabled={selectionBusy} onClick={() => void removeSelected()}>
             {historyMode ? t('删除历史') : t('移除收藏')}
           </button>
-          <button className="chip" onClick={() => setSelected([])}>
-            {t('取消选择')}
-          </button>
+          <SelectionExit busy={selectionBusy} cancel={cancelSelection} />
         </div>
       ) : null}
 
@@ -433,7 +468,7 @@ export function LibraryPage({
       {checkMessage ? <p role="status">{checkMessage}</p> : null}
 
       <ShelfTools title={t(historyMode ? '搜索' : '查找收藏')} value={filter}
-        onChange={value => navigate(url({ q: value, page: '' }))} total={total}
+        onChange={value => navigate(url({ q: value, page: '' }), true)} total={total}
         lookup={!emptyShelf && !emptyHistory && view !== 'recent'}
         filtered={historyMode ? Boolean(historySource || historyCategories) :
           !!(sourceFilter.length || p.libraryFilterKind !== 'all' || p.libraryFilterDownloaded || p.libraryFilterUnread)}>
@@ -568,7 +603,7 @@ export function LibraryPage({
         {historyMode ? (
           history.length ? (
             <ul className={'chapter-list ' + (display === 'grid' ? 'history-grid' : '')}>
-              {history.slice((page - 1) * pageSize, page * pageSize).map((entry) => {
+              {visibleHistory.map((entry) => {
                 const work = byKey.get(workIdentityKey({ source: entry.source, id: entry.workId }));
                 const workHref = '/work/' + [entry.source, entry.workId].map(encodeURIComponent).join('/');
                 const play = entry.nodeType
@@ -581,7 +616,7 @@ export function LibraryPage({
                 return (
                   <li key={rowKey}>
                     <label>
-                      <input type="checkbox" checked={selected.includes(rowKey)} onChange={() => toggleSelected(rowKey)} />
+                      <input type="checkbox" disabled={selectionBusy} checked={selected.includes(rowKey)} onChange={() => toggleSelected(rowKey)} />
                       <span>
                         <a href={workHref} onClick={(event) => navigateClick(event, navigate, workHref)}>
                           {entry.workTitle ?? work?.title ?? entry.workId}
@@ -647,7 +682,7 @@ export function LibraryPage({
           <>
             {works.length ? (
               <WorkGrid
-                selection={{ keys: selected, toggle: toggleSelected }}
+                selection={{ keys: selected, toggle: toggleSelected, disabled: selectionBusy, showBlocked, setShowBlocked }}
                 items={works}
                 view={display === 'list' ? 'list' : 'grid'}
                 navigate={navigate}
@@ -683,7 +718,7 @@ export function LibraryPage({
       </StateView>
 
       {view !== 'recent' && total > 0 ? (
-        <nav className="action-row" aria-label={t('收藏分页')}>
+        <nav className="action-row" aria-label={t(historyMode ? '列表分页' : '收藏分页')}>
           <span>
             {total}
             {t(' 项 · 第 ')}

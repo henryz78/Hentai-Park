@@ -141,7 +141,7 @@ internal fun SiteInstallFlow(
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (entries.isNotEmpty()) item(key = "controls") {
                     Text(prefs.tr("新站点默认全选，安装后启用。"), style = MaterialTheme.typography.bodySmall)
-                    ParkSearchInput(query, { query = it }, prefs.tr("搜索站点"))
+                    ParkSearchInput(query, { query = it }, prefs.tr("搜索站点"), Modifier.padding(vertical = ParkGap.s))
                     if (domains.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(ParkGap.s)) {
                         ParkTab(prefs.tr("全部分类"), category == null) { category = null }

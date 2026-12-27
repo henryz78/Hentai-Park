@@ -53,7 +53,7 @@ private struct RuntimeText: FileDocument {
                 HStack {
                     Button(tr("仅本次开启")) { Task { await reload(.currentLaunch) } }
                     Button(tr("仅下次开启")) { Task { await reload(.nextLaunch) } }
-                    Button(tr("关闭")) { Task { await reload(.off) } }
+                    Button(tr("停用")) { Task { await reload(.off) } }
                 }
                 ScrollView { Text(r.presentedText).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }
                 Button(tr("导出诊断日志")) { document=RuntimeText(r.presentedText);exporting=true }

@@ -29,7 +29,7 @@ function usePreferenceState(){
   };
   const changed=(event:Event)=>{
    const detail=(event as CustomEvent<{eventTypes?:string[];path?:string}>).detail;
-   if(event.type==='hp:committed'&&detail?.path!=='/api/v1/settings')return;
+   if(event.type==='hp:committed'&&detail?.path!=='/api/v1/settings'&&detail?.path!=='/api/v1/search/history/edit')return;
    const types=detail?.eventTypes;
    if(event.type==='hp:server-update'&&Array.isArray(types)&&!types.some(type=>type==='account.updated'||type==='sync.required'))return;
    void reload();

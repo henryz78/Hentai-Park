@@ -27,6 +27,8 @@ internal class DecodedCovers {
     private val memory = object : LruCache<CoverKey, Entry>(limit) {
         override fun sizeOf(key: CoverKey, value: Entry) = value.bitmap.allocationByteCount.coerceAtLeast(256 * 1024)
     }
+    // 同图的两个授权读取可能同时完成。不同图片仍可在两个解码线程上并行。
+    private val decodeLocks = Array(32) { Any() }
     private var generation = 0L
 
     @Synchronized
@@ -56,15 +58,17 @@ internal class DecodedCovers {
             }
         }
         val fingerprint = hash.digest()
-        val hit = memory.get(key)?.takeIf {
-            !it.bitmap.isRecycled && it.fingerprint.contentEquals(fingerprint)
-        }?.bitmap
-        val image = hit ?: decode()
-        synchronized(this) {
-            if (generation == version && image.allocationByteCount <= limit / 2) {
-                memory.put(key, Entry(image, fingerprint, WeakReference(loader), WeakReference(row)))
+        return synchronized(decodeLocks[key.hashCode() and (decodeLocks.size - 1)]) {
+            val hit = memory.get(key)?.takeIf {
+                !it.bitmap.isRecycled && it.fingerprint.contentEquals(fingerprint)
+            }?.bitmap
+            val image = hit ?: decode()
+            synchronized(this) {
+                if (generation == version && image.allocationByteCount <= limit / 2) {
+                    memory.put(key, Entry(image, fingerprint, WeakReference(loader), WeakReference(row)))
+                }
             }
+            CoverLoad(image, hit != null)
         }
-        return CoverLoad(image, hit != null)
     }
 }

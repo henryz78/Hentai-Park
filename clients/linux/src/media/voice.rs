@@ -32,7 +32,7 @@ impl Captions {
         caption.label.set_wrap(true);
         caption.label.set_selectable(true);
         body.append(&caption.label);
-        let off = app.tr("关闭");
+        let off = app.tr("关");
         let labels: Vec<_> = std::iter::once(off.as_str())
             .chain(tracks.iter().map(|(_, s)| s.as_str()))
             .collect();

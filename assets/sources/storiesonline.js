@@ -110,7 +110,7 @@
     },
     key: 'storiesonline',
     name: 'StoriesOnline',
-    version: '0.0.9', minAppVersion: '0.9.2',
+    version: '0.0.10', minAppVersion: '0.9.2',
     type: 'novel',
     category: 'novel',
     language: 'en',
@@ -136,7 +136,7 @@
     feeds: [
       { key: 'recommend', label: '推荐' },
       { key: 'rank', label: '排行' },
-      {key: 'categories', label: '分类', options: [{key: 'category', label: '分类', default: '', dynamic: true, values: []}]},
+      {key: 'categories', label: '分类', directory: {option: 'category', mode: 'page'}, options: [{key: 'category', label: '分类', default: '', dynamic: true, values: []}]},
     ],
     async filterOptions(req) {
       if (req.scope !== 'feed' || req.feed !== 'categories' || req.filter !== 'category') return [];

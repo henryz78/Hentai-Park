@@ -2,12 +2,12 @@ use super::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub(super) fn batch(shell: Rc<Shell>, entries: &[(Value, String)]) {
+pub(super) fn batch(shell: Rc<Shell>, entries: &[(Value, String)], installed: &[Value]) {
     let page = shell.page(&shell.tr("批量操作"), false);
     let actions = row(6);
     page.body.append(&actions);
     let domains = park_ffi::discovery_domains(Vec::new(), "all".into(), "all".into());
-    let mut labels = vec![shell.tr("默认")];
+    let mut labels = vec![shell.tr("使用站点默认")];
     labels.extend(
         domains
             .iter()
@@ -31,6 +31,7 @@ pub(super) fn batch(shell: Rc<Shell>, entries: &[(Value, String)]) {
         }
         choices.push((key, check));
     }
+    let mut uninstall = None;
     if !personal.is_empty() {
         let (s, p) = (shell.clone(), page.clone());
         let remove = button(&shell.tr("卸载"), move || {
@@ -97,8 +98,8 @@ pub(super) fn batch(shell: Rc<Shell>, entries: &[(Value, String)]) {
                             Ok((_, None)) => manage(s),
                             Ok((completed, Some(error))) => {
                                 for (_, check, _) in items.iter().take(completed) {
-                                    check.set_active(false);
                                     check.set_sensitive(false);
+                                    check.set_active(false);
                                 }
                                 p.body.prepend(&label(&format!(
                                     "{} / {} · {} · {}",
@@ -116,19 +117,31 @@ pub(super) fn batch(shell: Rc<Shell>, entries: &[(Value, String)]) {
         });
         remove.add_css_class("destructive-action");
         grouping.append(&remove);
+        uninstall = Some(remove.downgrade());
     }
     let choices = Rc::new(choices);
-    let checks = choices.clone();
-    all.connect_toggled(move |all| {
-        for (_, item) in checks.iter() {
-            item.set_active(item.is_sensitive() && all.is_active())
-        }
-    });
+    let changing = Rc::new(Cell::new(false));
+    let order = installed
+        .iter()
+        .map(|e| string(e, "key"))
+        .collect::<Vec<_>>();
+    let metadata = entries
+        .iter()
+        .map(|(e, _)| {
+            (
+                e["enabled"] != false,
+                e["categoryOverride"].as_str().map(String::from),
+                !park_storage::plugins::is_official(e),
+            )
+        })
+        .collect::<Vec<_>>();
+    let dropdown = category.clone();
+    let domain_names = domains.clone();
     let (s, p, selected) = (shell.clone(), page.clone(), choices.clone());
-    grouping.append(&button(&shell.tr("选择分类"), move || {
+    let apply = button(&shell.tr("选择分类"), move || {
         let keys: Vec<_> = selected
             .iter()
-            .filter(|(_, c)| c.is_active())
+            .filter(|(_, c)| c.is_sensitive() && c.is_active())
             .map(|(k, _)| k.clone())
             .collect();
         if keys.is_empty() {
@@ -143,7 +156,9 @@ pub(super) fn batch(shell: Rc<Shell>, entries: &[(Value, String)]) {
         act(s.clone(), p.clone(), move |request| {
             service.edit_plugins(keys, "category".into(), domain, request)
         });
-    }));
+    });
+    grouping.append(&apply);
+    let mut commands = Vec::new();
     for (name, action) in [
         ("启用", "enable"),
         ("停用", "disable"),
@@ -151,10 +166,10 @@ pub(super) fn batch(shell: Rc<Shell>, entries: &[(Value, String)]) {
         ("置底", "last"),
     ] {
         let (shell, page, choices) = (shell.clone(), page.clone(), choices.clone());
-        actions.append(&button(&shell.tr(name), move || {
+        let action_button = button(&shell.tr(name), move || {
             let keys: Vec<_> = choices
                 .iter()
-                .filter(|(_, check)| check.is_active())
+                .filter(|(_, check)| check.is_sensitive() && check.is_active())
                 .map(|(key, _)| key.clone())
                 .collect();
             if keys.is_empty() {
@@ -164,8 +179,95 @@ pub(super) fn batch(shell: Rc<Shell>, entries: &[(Value, String)]) {
             act(shell.clone(), page.clone(), move |r| {
                 service.edit_plugins(keys, action.into(), None, r)
             });
-        }));
+        });
+        actions.append(&action_button);
+        commands.push((action, action_button.downgrade()));
     }
+    let checks = choices
+        .iter()
+        .map(|(key, b)| (key.clone(), b.downgrade()))
+        .collect::<Vec<_>>();
+    let master = all.downgrade();
+    let group = dropdown.downgrade();
+    let set_category = apply.downgrade();
+    let title = shell.tr("全选");
+    let flag = changing.clone();
+    let refresh = Rc::new(move || {
+        if flag.replace(true) {
+            return;
+        }
+        let target = group
+            .upgrade()
+            .and_then(|b| b.selected().checked_sub(1))
+            .and_then(|i| domain_names.get(i as usize));
+        let mut selected = HashSet::new();
+        let (mut enable, mut disable, mut category, mut remove) = (false, false, false, false);
+        let mut total = 0;
+        for ((key, check), (enabled, domain, third_party)) in checks.iter().zip(&metadata) {
+            let Some(b) = check.upgrade().filter(|b| b.is_sensitive()) else {
+                continue;
+            };
+            total += 1;
+            if !b.is_active() {
+                continue;
+            }
+            selected.insert(key.as_str());
+            enable |= !enabled;
+            disable |= enabled;
+            category |= domain.as_ref() != target;
+            remove |= third_party;
+        }
+        let n = selected.len();
+        if let Some(b) = master.upgrade() {
+            b.set_sensitive(total > 0);
+            b.set_active(n > 0 && n == total);
+            b.set_inconsistent(n > 0 && n < total);
+            b.set_label(Some(&format!("{title} · {n}/{total}")));
+        }
+        if let Some(b) = set_category.upgrade() {
+            b.set_sensitive(category);
+        }
+        if let Some(b) = uninstall.as_ref().and_then(|w| w.upgrade()) {
+            b.set_sensitive(remove);
+        }
+        for &(action, ref weak) in &commands {
+            let Some(button) = weak.upgrade() else {
+                continue;
+            };
+            let changed = match action {
+                "enable" => enable,
+                "disable" => disable,
+                "first" => order.iter().take(n).any(|k| !selected.contains(k.as_str())),
+                "last" => order
+                    .iter()
+                    .rev()
+                    .take(n)
+                    .any(|k| !selected.contains(k.as_str())),
+                _ => false,
+            };
+            button.set_sensitive(changed);
+        }
+        flag.set(false);
+    });
+    for (_, item) in choices.iter() {
+        let sync = refresh.clone();
+        item.connect_toggled(move |_| sync());
+    }
+    let sync = refresh.clone();
+    dropdown.connect_selected_notify(move |_| sync());
+    refresh();
+    all.connect_toggled(move |all| {
+        if changing.replace(true) {
+            return;
+        }
+        for (_, item) in choices.iter() {
+            if item.is_sensitive() {
+                item.set_active(all.is_active());
+            }
+        }
+        changing.set(false);
+        refresh();
+    });
 }
 
 pub(super) fn installed(shell: Rc<Shell>, entry: Value, title: &str) {

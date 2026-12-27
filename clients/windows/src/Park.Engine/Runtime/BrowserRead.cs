@@ -13,6 +13,12 @@ using Park.Engine.Access;
 
 namespace Park.Engine.Runtime;
 
+public static class BrowserProgress
+{
+    public static event Action<Guid, string?>? Changed;
+    internal static void Report(Guid request, string? stage) => Changed?.Invoke(request, stage);
+}
+
 internal static class BrowserRead
 {
     // 一屏封面同时加载时限制无痕控制器数量，避免为每张图片同时创建一个浏览器进程。
@@ -87,6 +93,12 @@ internal static class BrowserRead
         CoreWebView2Controller? controller = null;
         CoreWebView2CompositionController? compositionController = null;
         bool entered = false;
+        var progress = Guid.Empty;
+        void Report(string stage)
+        {
+            if (progress == Guid.Empty) progress = Guid.NewGuid();
+            BrowserProgress.Report(progress, stage);
+        }
         try
         {
             var image = imageHeaders != null;
@@ -152,6 +164,7 @@ internal static class BrowserRead
             }
             if (passive != null)
             {
+                Report("正在处理站点确认");
                 await ObserveDocumentAsync(web, env, target, passive, source.Domains, token);
                 var address = web.Source;
                 using var stable = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -311,6 +324,7 @@ internal static class BrowserRead
                 !SiteVerification.IsFirewallBlocked(response.Status, response.Body) &&
                 AccessChallengeEngine.IsCloudflareChallenge(response.Status, response.Headers, response.Body))
             {
+                Report("正在自动处理人机验证");
                 // 保留原始验证响应，等待超时或再次遇到验证时仍可打开原站。
                 web.Settings.IsWebMessageEnabled = false;
                 web.Settings.AreDefaultScriptDialogsEnabled = false;
@@ -352,6 +366,7 @@ internal static class BrowserRead
                 result = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 sent = 0;
                 web.Settings.IsWebMessageEnabled = true;
+                Report("正在重新请求内容");
                 response = await ReadOnceAsync();
             }
             return await FinishAsync(response);
@@ -362,6 +377,7 @@ internal static class BrowserRead
         }
         finally
         {
+            if (progress != Guid.Empty) BrowserProgress.Report(progress, null);
             try { controller?.Close(); }
             finally { if (entered) Slots.Release(); }
         }

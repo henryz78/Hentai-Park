@@ -11,7 +11,7 @@ Park.register({
   },
   key: 'missav',
   name: 'MissAV',
-  version: '0.0.16', minAppVersion: '0.13.6',
+  version: '0.0.17', minAppVersion: '0.13.6',
   type: 'video',
   category: 'jav',
   color: '#EF4444',
@@ -33,7 +33,7 @@ Park.register({
   defaultFeed: 'today-hot',
   feeds: [{key: 'new', label: '最近更新'}, {key: 'release', label: '最新上市'},
     {key: 'today-hot', label: '今日热门'}, {key: 'weekly-hot', label: '本周热门'},
-    {key: 'categories', label: '分类', options: [{key: 'category', label: '分类', default: '', dynamic: true, values: []}]}],
+    {key: 'categories', label: '分类', directory: {option: 'category', mode: 'page'}, options: [{key: 'category', label: '分类', default: '', dynamic: true, values: []}]}],
   searchHint: '搜索番号、作品名或演员',
   searchFilters: [{key: 'sort', label: '排序', default: 'released_at', values: [
     {value: 'released_at', label: '发行日期'}, {value: 'published_at', label: '最近更新'},

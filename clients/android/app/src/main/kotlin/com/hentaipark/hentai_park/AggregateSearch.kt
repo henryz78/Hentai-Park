@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -223,7 +225,7 @@ internal fun AggregateSearch(
         }
         if (domain !in compatible) domain = ""
     }
-    if (showModeSwitch) {
+    if (showModeSwitch && !compactSearchIme()) {
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -256,7 +258,10 @@ internal fun AggregateSearch(
     }
     SearchField(
         value = input,
-        change = { input = it },
+        change = { next ->
+            input = next
+            if (next.composition == null && next.text.isEmpty() && term.isNotEmpty()) clearResults()
+        },
         sites = suggestions,
         prefs = prefs,
         showSource = !metadataMode,
@@ -297,8 +302,12 @@ internal fun AggregateSearch(
         }
         if (!metadataMode) {
             SearchVisibilityOptions(prefs, showBlocked, hidePreviews, { showBlocked = it }, { hidePreviews = it })
-            ParkTool(prefs.tr("站点"), R.drawable.tune) { settings = true }
             if (term.isNotBlank()) PageTranslationAction(prefs, translation, true) { translation = it }
+        }
+        val included = if (term.isBlank()) sites.count { it.optString("key") !in prefs.aggregateExcluded } else targets.size
+        ParkTool(prefs.tr("站点") + " · $included/${sites.size}", R.drawable.tune, sites.isNotEmpty()) { settings = true }
+        if (term.isNotBlank() && input.text.trim() != term) {
+            Text(prefs.tr("搜索") + " · " + term, style = MaterialTheme.typography.bodySmall)
         }
     }
     HorizontalDivider(Modifier.padding(horizontal = ParkGap.page), color = MaterialTheme.colorScheme.outlineVariant)
@@ -374,7 +383,14 @@ internal fun AggregateSearch(
             }
         }
         if (term.isNotBlank() && targets.isEmpty()) item {
-            Text(prefs.tr("还没有启用的站点"), Modifier.padding(ParkGap.page))
+            Column(Modifier.fillMaxWidth().padding(ParkGap.page)) {
+                Text(prefs.tr(when {
+                    sites.isNotEmpty() -> "没有可参与本次聚合搜索的站点，请重新选择范围。"
+                    referenceSites.isEmpty() -> "还没有启用的站点"
+                    else -> "这个范围没有可搜索的站点"
+                }))
+                if (sites.isNotEmpty()) TextButton(onClick = { settings = true }) { Text(prefs.tr("参与搜索的站点")) }
+            }
         }
         val sharedFailures = active.keys.groupBy { active[it]?.value?.error }
             .filter { (reason, keys) -> keys.size > 1 && reason in setOf("无法解析站点域名", "网络连接失败") }
@@ -515,7 +531,7 @@ internal fun SearchSiteDialog(prefs: ReaderPreferences, sites: List<JSONObject>,
                 if (sites.isEmpty()) item { Text(prefs.tr("这个范围没有可搜索的站点")) }
                 items(sites) { site ->
                     val key = site.getString("key")
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !saving) {
+                    Row(Modifier.fillMaxWidth().toggleable(key !in draft, enabled = !saving, role = Role.Checkbox) {
                         draft = if (key in draft) draft - key else draft + key
                     }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(key !in draft, null)

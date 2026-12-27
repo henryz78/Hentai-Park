@@ -2,7 +2,7 @@
   "schema": 1,
   "source": "catalog-fanza",
   "locale": "zh-Hans",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "tags": {
     "genre:ハイビジョン": "高清",
     "genre:単体作品": "单体作品",
@@ -28,7 +28,7 @@
     "genre:ナンパ": "搭讪",
     "genre:vr専用": "虚拟现实专用",
     "genre:オナニー": "自慰",
-    "genre:ハメ撮り": "自拍",
+    "genre:ハメ撮り": "第一视角自拍",
     "genre:ドラマ": "剧情",
     "genre:ドキュメンタリー": "纪实",
     "genre:辱め": "羞辱",
@@ -196,7 +196,7 @@
     "genre:ポルチオ": "子宫颈刺激",
     "genre:妊婦": "孕妇",
     "genre:飲み会・合コン": "聚会・联谊",
-    "genre:ニーソックス": "过膝袜",
+    "genre:ニーソックス": "及膝袜",
     "genre:アスリート": "运动员",
     "genre:ノーブラ": "无胸罩",
     "genre:ツンデレ": "傲娇",
@@ -243,7 +243,7 @@
     "genre:ダーク系": "黑暗系",
     "genre:くノ一": "女忍者",
     "genre:ママ友": "妈妈朋友",
-    "genre:バスガイド": "导游",
+    "genre:バスガイド": "巴士导游",
     "genre:チアガール": "啦啦队",
     "genre:ギャグ・コメディ": "搞笑・喜剧",
     "genre:オタク": "御宅族",
@@ -267,7 +267,8 @@
     "genre:av open 2015 マニア/フェチ部門": "AV OPEN 2015 特殊偏好组",
     "genre:av open 2015 熟女部門": "AV OPEN 2015 熟女组",
     "genre:av open 2015 sm/ハード部門": "AV OPEN 2015 施虐受虐与激烈内容组",
-    "genre:av open 2017 マニア部門": "AV OPEN 2017 特殊偏好组",
+    "genre:av open 2017 マニア部門": "AV OPEN 2017 狂热爱好者组",
+    "genre:av open 2017 フェチ部門": "AV OPEN 2017 特殊偏好组",
     "genre:av open 2015 乙女部門": "AV OPEN 2015 女性向组",
     "genre:av open 2016 ドラマ・ドキュメンタリー部門": "AV OPEN 2016 剧情与纪录片组",
     "genre:av open 2016 マニア・フェチ部門": "AV OPEN 2016 特殊偏好组",
@@ -285,9 +286,9 @@
     "genre:av open 2018 企画部門": "AV OPEN 2018 企划组",
     "genre:イメージビデオ（男性）": "写真视频（男性）",
     "genre:av open 2014 スーパーヘビー級": "AV OPEN 2014 超重量级",
-    "genre:av open 2015 女優部門": "AV OPEN 2015 女优组",
-    "genre:av open 2016 乙女部門": "AV OPEN 2016 少女组",
-    "genre:av open 2018 人妻・熟女部門": "AV OPEN 2018 人妻・熟女组",
+    "genre:av open 2015 女優部門": "AV OPEN 2015 女演员组",
+    "genre:av open 2016 乙女部門": "AV OPEN 2016 女性向组",
+    "genre:av open 2018 人妻・熟女部門": "AV OPEN 2018 人妻与熟女组",
     "genre:vシネマ": "V电影",
     "genre:アニメ": "动画",
     "genre:極道・任侠": "黑道・任侠",
@@ -295,10 +296,10 @@
     "genre:av open 2018 ハード部門": "AV OPEN 2018 重口组"
   },
   "coverage": {
-    "scope": "本次genres接口返回的300个分类；不代表全部动态分类",
+    "scope": "历次 genres 接口返回的分类样本，每次最多 300 项，不代表全部动态分类",
     "complete": false,
-    "observed": 313,
-    "translated": 289,
+    "observed": 314,
+    "translated": 290,
     "preserved": 0,
     "unchanged": 24,
     "unreviewed": 0
@@ -307,7 +308,7 @@
     {
       "name": "HentaiPark",
       "license": "AGPL-3.0-only",
-      "scope": "本次genres接口返回的300个分类；不代表全部动态分类",
+      "scope": "历次 genres 接口返回的分类样本，每次最多 300 项，不代表全部动态分类",
       "homepage": "https://video.dmm.co.jp/"
     }
   ]

@@ -161,7 +161,7 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
                 }
             }
             if (active!=null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            val intervals=mapOf(0 to "关闭",12 to "每 12 小时",24 to "每天",72 to "每 3 天",168 to "每周")
+            val intervals=mapOf(0 to "关",12 to "每 12 小时",24 to "每天",72 to "每 3 天",168 to "每周")
             SettingsGroup(footer = prefs.tr("新自动备份使用本机密钥加密，仅可在本机恢复。")) {
             SettingChoice(prefs.tr("自动备份"), prefs.backupHours, intervals.mapValues { prefs.tr(it.value) }, enabled = true) {
                 scope.launch { if(runCatching { prefs.backupInterval(it) }.isFailure) error="保存失败，请重试" }

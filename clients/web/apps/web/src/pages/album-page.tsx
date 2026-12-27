@@ -1,3 +1,4 @@
+import { DiscoveryTitle } from '../discovery-translation.js';
 import { useEffect, useRef, useState } from 'react';
 import { EmptyState, StatusMessage } from '@hentai-park/design-system';
 import { api, type AlbumItem } from '../api.js';
@@ -280,7 +281,7 @@ export function AlbumPage({
                     <div className="section-header" style={{ marginBottom: 8 }}>
                       <h2 style={{ margin: 0, fontSize: 16 }}>
                           <a href={href} onClick={(event) => navigateClick(event, navigate, href)}>
-                            {row.title}
+                            <DiscoveryTitle text={row.title} />
                           </a>
                       </h2>
                       <button
@@ -299,7 +300,7 @@ export function AlbumPage({
                     </p>
                     {open ? (
                       <>
-                        {row.text ? <p className="article-text">{row.text}</p> : null}
+                        {row.text ? <p className="article-text"><DiscoveryTitle text={row.text} /></p> : null}
                         <div
                           className="album-media-grid"
                           style={{

@@ -30,7 +30,8 @@
 | GET | `/api/v1/discovery` | 全局、域或站点的真实推荐货架；支持 `source`、`category`、`categories`、`limit` |
 | GET | `/api/v1/sources` | 站点列表和健康状态 |
 | GET | `/api/v1/sources/:key` | 站点 manifest 摘要、能力和目录状态 |
-| POST | `/api/v1/sources/:key/enable` | 启用或停用站点，body `{enabled}` |
+| POST | `/api/v1/sources/:key/enable` | 启用或停用站点，提交 `{enabled, requestKey}` |
+| DELETE | `/api/v1/sources/:key` | 卸载第三方站点，Web 提交 `{expectedSha256, requestKey}`。已装摘要不匹配或带摘要请求删除内置站点时返回 409。内置站点在界面走停用操作 |
 | POST | `/api/v1/sources/:key/update` | 安装、更新或回滚站点；操作由服务端任务化 |
 | POST | `/api/v1/sources/:key/login` | 启动站点登录流程，不返回 Cookie |
 | POST | `/api/v1/sources/:key/verify` | 执行站点声明的访问确认 |
@@ -76,7 +77,7 @@
 
 插件当次 `videos().headers` 中经 manifest `media.requestHeaders` 声明的 `playback-origin` 专用头，绑定该次返回节点的独立内存 `mediaContext`。该内部上下文不下发网页、不写数据库、checkpoint、备份或普通日志，也不以来源加 URL 的全局槽位共享凭据。API 的授权闭包和 worker 持有各自上下文，HLS 主/子清单、分片、MAP 与密钥仅在与初始媒体相同 origin 时继承专用头，跨 origin 不传；新播放或刷新返回新上下文，不能覆盖并发播放的凭据。未声明头被过滤，未声明域仍然拒绝，即使 URL 出现在插件结果中也不扩大域权限；停用来源、释放宿主或上下文过期后撤销该授权。无专用头的字符串图片页不需要额外上下文授权，仍受相同域名和公网边界约束。
 
-图片统一在宿主校验格式与 20 MiB 上限；声明 `imageDecrypt` 时先识别明文，否则按声明执行固定 UTF-8 密钥 AES-CBC（严格 PKCS7）、Base64 文本循环 XOR（`type: 'xor'`），或 `base:<key>:<mime>:<urlsafe-base64-ct>` 文本信封解密（`type: 'base-envelope'`，SHA-256 派生 AES-256-ECB/PKCS7 密钥）。解密失败不能作为有效图片返回。原生视频、音声和 HLS 使用媒体代理；只声明 `webVideo` 的站点使用独立受限网页播放器，不伪装原生媒体或下载能力。`reader` 在该分支返回 `webPlayer:{playerId,frameUrl,audioUrl,controlUrl,statusUrl,expiresAt}`，地址全部是当前实例下不透明播放器资源，不下发原站脚本或远程控制对象。
+图片统一在宿主校验格式与 20 MiB 上限；声明 `imageDecrypt` 时先识别明文，否则按声明执行固定 UTF-8 密钥 AES-CBC（严格 PKCS7）、循环 XOR（`type: 'xor'`：省略 `bytes` 时对 Base64 文本整段循环异或，出现 `bytes` 时对原始二进制前 N 字节循环异或；`bytes` 出现时包括 `null` 必须是 1–20971520 的整数，否则视为无效配置），或 `base:<key>:<mime>:<urlsafe-base64-ct>` 文本信封解密（`type: 'base-envelope'`，SHA-256 派生 AES-256-ECB/PKCS7 密钥）。解密失败不能作为有效图片返回。原生视频、音声和 HLS 使用媒体代理；媒体代理仅对 HLS 清单授权的 `.ts` 分片兼容已确认的 CDN 误报类型 `text/vnd.trolltech.linguist`（归一化为二进制），其余未知类型与 HTML 错误页继续拦截；只声明 `webVideo` 的站点使用独立受限网页播放器，不伪装原生媒体或下载能力。`reader` 在该分支返回 `webPlayer:{playerId,frameUrl,audioUrl,controlUrl,statusUrl,expiresAt}`，地址全部是当前实例下不透明播放器资源，不下发原站脚本或远程控制对象。
 
 受限播放器使用 `/api/v1/web-player/:id/status`、`/frames`、`/audio` 和 POST `/control`。控制 action 仅为 `play | pause | seek | rate | click | key | close`，请求携带 requestKey 并检查会话身份。导航与 frame 域须是 manifest 已声明集合的子集；空闲过期、源停用/版本变化、会话撤销、关闭或连接中断释放浏览器资源。普通 worker 导航测试仍不能单独作为这条实际播放、音轨、交互与释放路径的验收证据；真实站点挑战与凭据条件须另行说明。
 
@@ -91,6 +92,7 @@
 | POST | `/api/v1/library/migrate` | 跨站迁移收藏、分类、章节进度、历史和小说笔记；未匹配进度时保留原收藏 |
 | GET | `/api/v1/maintenance/storage` | 服务端数据库、已完成下载和自动备份占用统计 |
 | POST | `/api/v1/maintenance/delete-read-downloads` | 将已读章节的服务端下载加入删除队列 |
+| POST | `/api/v1/works/:source/:workId/chapters/read-state` | 提交 `{chapters, readState, requestKey}`。每批 1–200 个不重复的 `{chapterId, version}`，目标状态为 `read` 或 `unread`。无痕或章节版本冲突返回 409 |
 | GET | `/api/v1/history` | 历史和继续阅读列表 |
 | DELETE | `/api/v1/history` | 携带 `requestKey`，可按 `scopeKeys` 删除所选记录，或用 `scope: {source?, categories?}` 清空指定范围 |
 | PATCH | `/api/v1/history/:source/:workId/:chapterId` | 写入漫画页码、视频/音声时间点和有效进度 |
@@ -106,12 +108,20 @@
 
 范围清理取站点和内容分区的交集。省略其中一个条件表示该维度不限，空分区数组匹配零条。清空所有历史需显式发送 `all: true`。清理历史保留章节进度、收藏和下载。
 
+Web 确认删除时带上用户看到的历史快照。服务端在同一写事务中校验，任一项变化均返回 409 并回滚，重新读取后再确认。未提供快照字段的旧客户端继续沿用原有校验。
+
+- 删除所选记录时，`scopeKeys` 包含 1–1,000 个键。`expectedTimes` 按相同顺序给出每条记录的 `updatedAt`。
+- 按范围清空时，`expectedCount` 和 `expectedLatest` 分别为整个范围的记录数和最新更新时间。将所有 `[scopeKey, updatedAt]` 按键的 JavaScript 字符串顺序升序排列，使用 `JSON.stringify` 序列化数组。`expectedDigest` 是该字符串的 UTF-8 字节的 SHA-256 小写十六进制值。浏览器缺少 Web Crypto 时改传原序列化字符串 `expectedEntries`。
+
 ## 5. 下载任务
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/downloads` | 任务列表、进度、错误和分页。作品卡片可带会话授权的封面；章节的 `lastReadAt`、`chapterSort` 用于在可读下载中定位续读入口。 |
-| POST | `/api/v1/downloads` | 创建任务；body `{source, workId, chapterId, variant?, requestKey}` |
+| GET | `/api/v1/downloads/lines` | 创建前按查询参数 `source`、`workId` 和 `chapterId` 读取视频线路，返回 `{items, requestId}`。每条为 `{key, label, format?, quality?}` |
+| POST | `/api/v1/downloads` | 创建任务，提交 `{source, workId, chapterId, variant?, lineKey?, requestKey}` |
+| GET | `/api/v1/downloads/:id/lines` | 读取暂停或失败的视频任务可用线路、当前选择和版本 |
+| POST | `/api/v1/downloads/:id/line` | 提交 `{key, version, requestKey}` 更新可编辑任务的线路并重新排队 |
 | POST | `/api/v1/downloads/:id/pause` | 暂停等待中或下载中的任务 |
 | POST | `/api/v1/downloads/:id/resume` | 恢复暂停任务 |
 | POST | `/api/v1/downloads/:id/retry` | 对可重试失败创建新的请求尝试 |
@@ -119,6 +129,8 @@
 | DELETE | `/api/v1/downloads/:id` | 创建删除意图并删除任务/文件 |
 
 下载资源身份是 `source + workId + chapterId + variant`，请求级 `requestKey` 只用于 `operation + requestKey` 幂等，不作为资源或 taskId。variant 必须是稳定业务标识，禁止 URL、控制字符和 URI scheme。
+
+分集视频下载可省略 `lineKey` 让服务端自动选择。显式线路使用该集候选的 64 位小写十六进制键，限 `original` 变体。直播、帖子内媒体和非视频章节不能使用此接口选线。新任务入队前复核线路，失效返回 409。同一资源已有任务时，省略线路或指定相同线路会复用任务，显式改为另一条线路返回 409 并保留原计划。
 
 规范资源键由领域函数生成：收藏为 `collection:` 加作品 JSON tuple，订阅为 `subscription:` 加来源、维度、目标 JSON tuple，下载为 `download:` 加来源、作品、章节、变体 JSON tuple。新建下载的 taskId 使用规范下载键；已有持久化 taskId 保持稳定，按资源 tuple 去重。下载控制请求在 path 中编码整个 taskId，不能按冒号拆分身份。
 

@@ -26,7 +26,7 @@ import uniffi.park_ffi.ProgressStore
 @Composable
 internal fun UpdateInterval(prefs:ReaderPreferences,label:String,current:Int,choices:List<Int>,change:(Int)->Unit) {
     var menu by remember { mutableStateOf(false) }
-    fun format(hours:Int)=if(hours==0)prefs.tr("关闭") else prefs.copy.text("每 {hours} 小时",mapOf("hours" to hours.toString()))
+    fun format(hours:Int)=if(hours==0)prefs.tr("关") else prefs.copy.text("每 {hours} 小时",mapOf("hours" to hours.toString()))
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
         Text(prefs.tr(label), Modifier.weight(1f))
         Box {

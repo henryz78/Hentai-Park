@@ -3,6 +3,8 @@ package com.hentaipark.hentai_park
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -81,7 +83,7 @@ internal fun HistoryPage(store: ProgressStore, prefs: ReaderPreferences, works: 
         selected = ArrayList(if (id(p) in selected) selected - id(p) else selected + id(p))
     }
     fun remove(targets: List<HistoryPosition>) {
-        if (saving) return
+        if (saving || targets.isEmpty()) return
         saving = true
         scope.launch {
             try {
@@ -99,7 +101,8 @@ internal fun HistoryPage(store: ProgressStore, prefs: ReaderPreferences, works: 
     val locale = remember(prefs.language) { prefs.language.takeIf { it.isNotBlank() }?.let(Locale::forLanguageTag) ?: Locale.getDefault() }
     val dates = remember(locale) { DateFormat.getDateInstance(DateFormat.MEDIUM, locale) }
     val times = remember(locale) { java.text.SimpleDateFormat("HH:mm", locale) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = ParkGap.iconEdge), verticalAlignment = Alignment.CenterVertically) {
+    if (selecting || !compactSearchIme()) Row(Modifier.fillMaxWidth().padding(horizontal = ParkGap.iconEdge),
+        verticalAlignment = Alignment.CenterVertically) {
         if (selecting) {
             val all = visible.isNotEmpty() && chosen.size == visible.size
             IconButton(onClick=::cancelSelection) { Icon(painterResource(R.drawable.close_action), prefs.tr("取消选择")) }
@@ -115,10 +118,10 @@ internal fun HistoryPage(store: ProgressStore, prefs: ReaderPreferences, works: 
             IconButton(onClick = { scope.launch { prefs.setHistoryGridDisplay(!prefs.historyGrid) } }) {
                 Icon(painterResource(if (prefs.historyGrid) R.drawable.list_action else R.drawable.grid_action), prefs.tr(if (prefs.historyGrid) "切换为列表" else "切换为网格"))
             }
-            IconButton(onClick = { clearing = true; saveFailed = false; confirming = visibleScope.map { it.second } }) { Icon(painterResource(R.drawable.delete_action), prefs.tr("清空历史")) }
+            IconButton(enabled = visibleScope.isNotEmpty() && !saving, onClick = { clearing = true; saveFailed = false; confirming = visibleScope.map { it.second } }) { Icon(painterResource(R.drawable.delete_action), prefs.tr("清空历史")) }
         }
     }
-    if (!selecting) ParkSearchInput(query, { query=it }, prefs.tr("搜索历史"), Modifier.fillMaxWidth().padding(horizontal=16.dp, vertical=6.dp))
+    if (!selecting) ParkSearchInput(query, { query=it }, prefs.tr("搜索历史"), Modifier.pageSearchPadding())
     val domains = remember(prefs.domainOrder) { uniffi.park_ffi.discoveryDomains(prefs.domainOrder, "all", "all") }
     val sources = remember(works, manifests, domain) {
         (works.filter { domain.isEmpty() || category(it) == domain }.map { it.source } +
@@ -162,13 +165,13 @@ internal fun HistoryPage(store: ProgressStore, prefs: ReaderPreferences, works: 
                         val group = visible.subList(start, minOf(start + columns, visible.size))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             for ((row, p) in group) key(id(p)) {
-                                Column(Modifier.weight(1f).combinedClickable(
-                                    onClick = { if (selecting) toggle(p) else read(row, p) },
-                                    onLongClick = { toggle(p) },
-                                )) {
+                                val action = if (selecting) Modifier.toggleable(id(p) in selectedIds, role = Role.Checkbox) { toggle(p) }
+                                    else Modifier.combinedClickable(onClick = { read(row, p) },
+                                        onLongClickLabel = prefs.tr("选择记录"), onLongClick = { toggle(p) })
+                                Column(Modifier.weight(1f).then(action)) {
                                     Box {
                                         LibraryCover(store, row, prefs, Modifier.fillMaxWidth().aspectRatio(PORTRAIT_COVER_ASPECT))
-                                        if (selecting) Checkbox(id(p) in selectedIds, { toggle(p) })
+                                        if (selecting) Checkbox(id(p) in selectedIds, null)
                                     }
                                     RemoteText(row.title, translating && row.source != "local", prefs, MaterialTheme.typography.bodyMedium)
                                     Text(name(row.source), style = MaterialTheme.typography.labelSmall)
@@ -196,7 +199,7 @@ internal fun HistoryPage(store: ProgressStore, prefs: ReaderPreferences, works: 
                             ListItem(headlineContent = { RemoteText(row.title,translating && row.source != "local",prefs,MaterialTheme.typography.bodyMedium) },
                                 leadingContent = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (selecting) Checkbox(id(p) in selectedIds,{ toggle(p) })
+                                        if (selecting) Checkbox(id(p) in selectedIds, null)
                                         if (row.media != "novel") LibraryCover(store,row,prefs,Modifier.size(48.dp,66.dp))
                                     }
                                 }, supportingContent = {
@@ -208,7 +211,8 @@ internal fun HistoryPage(store: ProgressStore, prefs: ReaderPreferences, works: 
                                     if (fraction>0) LinearProgressIndicator(progress={fraction}, modifier=Modifier.fillMaxWidth())
                                 }, trailingContent = {
                                     if (!selecting) IconButton(onClick = { read(row,p) }) { Icon(painterResource(R.drawable.play_action),prefs.tr("继续")) }
-                                }, modifier = Modifier.combinedClickable(onClick={ if(selecting) toggle(p) else details(row) },onLongClick={toggle(p)}))
+                                }, modifier = if (selecting) Modifier.toggleable(id(p) in selectedIds, role = Role.Checkbox) { toggle(p) }
+                                    else Modifier.combinedClickable(onClick = { details(row) }, onLongClickLabel = prefs.tr("选择记录"), onLongClick = { toggle(p) }))
                         }
                     }
                 }
@@ -221,8 +225,9 @@ internal fun HistoryPage(store: ProgressStore, prefs: ReaderPreferences, works: 
     confirming?.let { targets ->
         val label = if (site.isNotEmpty()) name(site) else prefs.tr(domainNames[domain] ?: "全部域")
         AlertDialog(onDismissRequest = { if (!saving) confirming = null },
-            title = { Text(if (clearing) prefs.tr("清空历史记录？") else prefs.tr("移除 {value0} 项？",mapOf("value0" to targets.size.toString()))) },
-            text = { Text(if (saveFailed) prefs.tr("保存失败，请重试") else if (clearing) prefs.tr("仅清空“{scope}”的浏览与阅读位置记录，章节已读状态保留。",mapOf("scope" to label))
+            title = { Text(if (clearing) prefs.tr("清空历史记录？") + " · " + targets.size else prefs.tr("移除 {value0} 项？",mapOf("value0" to targets.size.toString()))) },
+            text = { Text(if (saveFailed) prefs.tr("保存失败，请重试") else if (clearing) prefs.tr("仅清空“{scope}”的浏览与阅读位置记录，章节已读状态保留。",mapOf("scope" to label)) +
+                if (term.isNotBlank()) " " + prefs.tr("清空范围不受搜索词限制。") else ""
                 else prefs.tr("从继续阅读与历史中移除，章节的已读状态会保留。")) },
             confirmButton = { TextButton(enabled = !saving, onClick = { remove(targets) }) { Text(prefs.tr(if (saveFailed) "重试" else if (clearing) "清空" else "移除")) } },
             dismissButton = { TextButton(enabled = !saving, onClick = { confirming = null }) { Text(prefs.tr("取消")) } })

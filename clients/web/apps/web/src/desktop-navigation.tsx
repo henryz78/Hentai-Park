@@ -88,9 +88,11 @@ export function DesktopScrollTop({ location = '' }: { location?: string }) {
       type="button"
       aria-label={t('回到顶部')}
       title={t('回到顶部')}
-      onClick={() =>
-        window.scrollTo({ top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
-      }
+      onClick={() => {
+        // The floating button unmounts as we reach the start of the page.
+        document.getElementById('page-content')?.focus({ preventScroll: true });
+        window.scrollTo({ top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      }}
     >
       {t('回到顶部')}
     </button>

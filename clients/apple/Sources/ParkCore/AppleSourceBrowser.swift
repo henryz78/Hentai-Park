@@ -1,9 +1,22 @@
 import Foundation
+import Combine
 import CFNetwork
 import WebKit
 #if canImport(UIKit)
 import UIKit
 #endif
+
+@MainActor public final class SiteBrowserProgress: ObservableObject {
+  public static let shared = SiteBrowserProgress()
+  @Published public private(set) var label: String?
+  private var stages = [String: String]()
+
+  fileprivate func update(_ id: String, _ stage: String?) {
+    guard stages[id] != stage else { return }
+    stages[id] = stage
+    label = stage ?? stages.values.first
+  }
+}
 
 public enum SiteWindowCookies {
   public static func headers(_ cookies: [HTTPCookie], host: String, url: URL) -> [String] {
@@ -242,6 +255,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       return perform(source: source, id: id, input: input, payload: payload, origin: origin,
                      url: url, domains: domains, clock: clock, deadline: end)
     }
+    defer { DispatchQueue.main.async { SiteBrowserProgress.shared.update(id, nil) } }
     let raw = run(until: deadline)
     guard foreground, input["foregroundRecovery"] as? Bool == true, input["mediaSession"] == nil,
           let failure = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
@@ -479,6 +493,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     guard ready, !closed, current == nil, !queue.isEmpty else { return }
     let job = queue.removeFirst()
     current = job
+    if recovering || challengeRetried {
+      SiteBrowserProgress.shared.update(job.id, "正在重新请求内容")
+    }
     view.callAsyncJavaScript(Self.script, arguments: ["payload": job.payload],
                              in: nil, in: .defaultClient) { [weak self] result in
       guard let self, self.current?.id == job.id else { return }
@@ -510,6 +527,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
          target.scheme == "https", target.host?.lowercased() == host, (target.port ?? 443) == 443,
          target.user == nil, target.password == nil,
          targetDeadline > self.clock.now() + 3 {
+        SiteBrowserProgress.shared.update(id, "正在自动处理人机验证")
         challengeRetried = true
         reusable = false
         ready = false
@@ -541,6 +559,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       // Only watch the original document. A persistent gate needs the visible site window.
       recovering = true
       reusable = false
+      SiteBrowserProgress.shared.update(id, "正在处理站点确认")
       confirmationDeadline = targetDeadline
       confirmationFailure = raw
       ready = false
@@ -780,6 +799,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           return
         }
         if raw == "CONFIRM" || raw == "TURNSTILE" {
+          SiteBrowserProgress.shared.update(job.id,
+            raw == "TURNSTILE" ? "正在自动处理人机验证" : "正在处理站点确认")
           let firstSeen = raw == "TURNSTILE" ? (turnstileSince ?? self.clock.now()) : turnstileSince
           let waitLimit = raw == "TURNSTILE" ? min(self.documentDeadline, (firstSeen ?? self.clock.now()) + 10) : self.documentDeadline
           if self.clock.now() < waitLimit {

@@ -10,7 +10,7 @@ const sites = [
     release: 'https://www.heiliao88.com/', releaseSelector: '.tz-lines a.tz-line[href], a.line-long[href]', hostPattern: '^(?:www\\.)?heiliao[0-9]*\\.com$', linkPattern: '(?:www\\.)?heiliao[0-9]*\\.com'},
   {key: 'feedmrds', name: '每日大赛', names: {"zh-Hant":"每日大賽","en":"MRDS","ja":"毎日大賽","ko":"매일대회","es":"MRDS","ru":"MRDS","ar":"MRDS"}, homepage: 'https://mrdsk.com', home: 'https://www.mrds66.com', domain: 'mrds66.com',
     release: 'https://mrdsk.com/', encodedRelease: true, releaseSelector: 'a[href]', hostPattern: '^(?:www\\.)?mrds[0-9]+\\.com$', linkPattern: '(?:www\\.)?mrds[0-9]+\\.com',
-    articleTags: true},
+    articleTags: true, tagSubscriptions: true},
 ];
 for (const site of sites) {
   const file = new URL('assets/sources/' + site.key + '.js', root);

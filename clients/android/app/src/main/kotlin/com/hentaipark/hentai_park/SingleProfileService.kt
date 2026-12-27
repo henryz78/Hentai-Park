@@ -39,19 +39,22 @@ internal fun WebView.sourceCookieManager(): CookieManager =
 
 private const val READ = 1
 private const val VISIBLE = 2
+private const val STAGE = 3
 private const val NETWORK = "{\"error\":\"NETWORK\"}"
 private const val CANCELLED = "{\"error\":\"CANCELLED\"}"
 private const val UNSUPPORTED = "{\"error\":\"UNSUPPORTED\"}"
 private const val PREFIX = "park_single_"
 
-internal fun Context.isSiteBrowserProcess(): Boolean {
+internal fun Context.isSiteBrowserProcess() = inBrowserProcess("site_browser")
+
+internal fun Context.inBrowserProcess(process: String): Boolean {
     val name = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName()
         else getSystemService(ActivityManager::class.java).runningAppProcesses
             ?.firstOrNull { it.pid == android.os.Process.myPid() }?.processName
-    return name == "$packageName:site_browser"
+    return name == "$packageName:$process"
 }
 
-private fun Context.profileDirs(suffix: String) = listOf(
+internal fun Context.profileDirs(suffix: String) = listOf(
     File(dataDir, "app_webview_$suffix"), File(cacheDir, "webview_$suffix"),
 )
 
@@ -125,13 +128,18 @@ class SingleProfileService : Service() {
         when (message.what) {
             VISIBLE -> visibility(message.arg1 != 0, message.data.getBinder("window"))
             READ -> {
+                val receiver = message.replyTo
                 val socket = message.obj as ParcelFileDescriptor
                 val source = message.data.getString("source").orEmpty()
                 io.execute {
                     runCatching {
                         socket.use {
                             val payload = it.readTextFrame()
-                            it.writeTextFrame(browser?.request(source, payload) ?: UNSUPPORTED)
+                            AndroidSources.observer = { _, stage ->
+                                runCatching { receiver?.send(Message.obtain(null, STAGE, stage.ordinal, 0)) }
+                            }
+                            try { it.writeTextFrame(browser?.request(source, payload) ?: UNSUPPORTED) }
+                            finally { AndroidSources.observer = null }
                         }
                     }
                 }
@@ -239,7 +247,17 @@ internal class SingleProfileClient(
                 val (local, remote) = ParcelFileDescriptor.createSocketPair()
                 local.use {
                     remote.use {
-                        endpoint.send(Message.obtain(null, READ, it).apply { data.putString("source", next.source) })
+                        endpoint.send(Message.obtain(null, READ, it).apply {
+                            data.putString("source", next.source)
+                            replyTo = Messenger(Handler(main.looper) { message ->
+                                if (message.what == STAGE && current === next) {
+                                    AndroidSources.Event.entries.getOrNull(message.arg1)?.let { stage ->
+                                        BrowserProgress.update(next.result, next.source, stage)
+                                    }
+                                }
+                                true
+                            })
+                        })
                     }
                     local.writeTextFrame(next.input.toString())
                     local.readTextFrame()

@@ -9,7 +9,7 @@ Park.register({
     "ru": {"JAV 视频，支持推荐、热门、搜索与 HLS 播放": "Видео JAV с рекомендациями, популярными списками, поиском и воспроизведением HLS", "推荐列表暂不可用": "Рекомендации временно недоступны", "推荐配置暂不可用": "Настройки рекомендаций временно недоступны", "播放线路暂不可用": "Воспроизведение временно недоступно", "请刷新推荐列表后重试": "Обновите рекомендации и повторите попытку", "分类范围": "Диапазон категорий"},
     "ar": {"JAV 视频，支持推荐、热门、搜索与 HLS 播放": "مقاطع JAV مع توصيات وقوائم شائعة وبحث وتشغيل HLS", "推荐列表暂不可用": "التوصيات غير متاحة مؤقتًا", "推荐配置暂不可用": "إعدادات التوصيات غير متاحة مؤقتًا", "播放线路暂不可用": "التشغيل غير متاح مؤقتًا", "请刷新推荐列表后重试": "حدّث التوصيات وحاول مرة أخرى", "分类范围": "نطاق الفئات"},
   },
-  key: 'av123', name: '123AV', version: '0.0.16', minAppVersion: '0.13.6', type: 'video', category: 'jav', color: '#EF4444',
+  key: 'av123', name: '123AV', version: '0.0.17', minAppVersion: '0.13.6', type: 'video', category: 'jav', color: '#EF4444',
   description: 'JAV 视频，支持推荐、热门、搜索与 HLS 播放',
   homepage: 'https://123av.com', domains: ['123av.com', 'sadie-shop.site'], language: 'zh-Hans',
   network: {mode: 'browser', origin: 'https://123av.com', vpnHint: true},
@@ -19,7 +19,7 @@ Park.register({
   idPattern: '^[a-z0-9][a-z0-9_-]{1,120}$', idExample: 'ipzz-964',
   defaultFeed: 'recommended', feeds: [{key: 'recommended', label: '推荐'}, {key: 'hot', label: '热门'},
     {key: 'new', label: '最新上市'}, {key: 'recent', label: '最近更新'},
-    {key: 'categories', label: '分类', options: [
+    {key: 'categories', label: '分类', directory: {option: 'category', mode: 'page'}, options: [
       {key: 'range', label: '分类范围', type: 'select', default: '0', dynamic: true, values: []},
       {key: 'category', label: '分类', type: 'select', default: '', dynamic: true, dependsOn: ['range'], values: []}]}],
   searchHint: '搜索番号、作品名或演员',

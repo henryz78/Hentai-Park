@@ -189,6 +189,8 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
   let saved: (ChartSettings) -> Void
 
   @StateObject private var prompt = SitePrompt()
+  @StateObject private var translationPage = TranslationPage()
+  @StateObject private var labels = TagLabels()
   @State private var definitions: [PluginOption]?
   @State private var values: [String: PluginOptionValue] = [:]
   @State private var rows = [SiteWork]()
@@ -214,6 +216,13 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
 
   private func sectionName(_ id: String) -> String { tr(id == "market" ? "市场排行榜" : "站点排行榜") }
   private func kindName(_ id: String) -> String { tr(["work":"作品榜","seller":"卖家榜","actress":"女优榜","genre":"分类榜"][id] ?? id) }
+  private func filterChoiceLabel(_ key: String, _ name: String) -> String? {
+    guard translationPage.override != false, labels.key == TagPackKey(source: chart.site.key, locale: locale) else { return nil }
+    return labels.choice(name, key: key)
+  }
+  private func choiceLabel(_ option: PluginOption, _ name: String) -> String {
+    filterChoiceLabel(option.key, name) ?? chart.localized(name)
+  }
   private func boardLabel(_ board: SiteChart) -> String { (board.site.name ?? board.site.key) + " · " + board.label }
 
   private var sectionOptions: [(id: String, label: String)] {
@@ -270,6 +279,7 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
       } else {
         VStack(spacing: 0) {
           ParkSubpageHeader(title: tr("排行榜"), backLabel: tr("返回"), back: back) {
+            TranslationControls(page: translationPage, tr: tr)
             Button {
               if revealBlocked {
                 setReveal(false)
@@ -322,7 +332,7 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
               }
               ForEach(rows) { row in
                 ChartRankingRow(
-                  session: session,
+                  session: session, library: library, locale: locale, translationPage: translationPage,
                   chart: chart,
                   row: row,
                   expanded: expanded.contains(row.id),
@@ -388,6 +398,7 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
         }
       }
     }
+    .loadTagLabels(labels, session: session, source: chart.site.key, locale: locale)
     .task(id: revision) {
       loading = true
       error = nil
@@ -441,7 +452,8 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
       }
     }
     .sheet(isPresented: $filters) {
-      PluginFilterForm(localize: chart.localized, definitions: definitions ?? [], values: values, tr: tr) { next, _, _, _ in
+      PluginFilterForm(localize: chart.localized, definitions: definitions ?? [], values: values, tr: tr,
+                       choiceLabel: filterChoiceLabel) { next, _, _, _, _ in
         let state = try await session.rememberChart(chart, values: next)
         saved(state)
         applyOptionChange(next)
@@ -505,7 +517,7 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
                 }()
                 ForEach(choices, id: \.value) { choice in
                   let isSelected = selectedList.contains(choice.value)
-                  ParkFilterPill(label: chart.localized(choice.label), selected: isSelected) {
+                  ParkFilterPill(label: choiceLabel(option, choice.label), selected: isSelected) {
                     var next = values
                     let updated = isSelected
                       ? selectedList.filter { $0 != choice.value }
@@ -521,8 +533,8 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
             let selectedIdx = choices.firstIndex { $0.value == currentValue } ?? 0
             ChartDropdownField(
               label: optionLabel,
-              value: chart.localized(choices[selectedIdx].label),
-              options: choices.enumerated().map { (String($0.offset), chart.localized($0.element.label)) },
+              value: choiceLabel(option, choices[selectedIdx].label),
+              options: choices.enumerated().map { (String($0.offset), choiceLabel(option, $0.element.label)) },
               selectedID: String(selectedIdx),
               enabled: !busy
             ) { idxStr in
@@ -606,6 +618,9 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
   @Environment(\.colorScheme) private var scheme
   @Environment(\.dynamicTypeSize) private var dynamicType
   let session: ProgressSession
+  let library: SourceLibrary
+  let locale: String
+  @ObservedObject var translationPage: TranslationPage
   let chart: SiteChart
   let row: SiteWork
   let expanded: Bool
@@ -655,7 +670,12 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
               HStack(alignment: .top, spacing: ParkGap.s) {
                 Button(action: onToggleExpand) {
                   VStack(alignment: .leading, spacing: 3) {
-                    Text(row.title)
+                    Group {
+                      if ["work", "genre"].contains(row.rankingKind ?? chart.kind) {
+                        RemoteText(original: row.title, dictionary: nil, session: session, library: library,
+                                   locale: locale, page: translationPage)
+                      } else { Text(row.title) }
+                    }
                       .font(.subheadline.weight(.semibold))
                       .foregroundColor(ParkPalette.onSurface(scheme))
                       .lineLimit(expanded ? nil : 3)
@@ -916,11 +936,22 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
   }
 }
 
+struct SiteResultFilters: Equatable {
+  let voice: Bool
+  let previews: Bool
+  var form = "all"
+  var language = "all"
+  var hidePreviews = false
+
+  var count: Int { (form == "all" ? 0 : 1) + (language == "all" ? 0 : 1) + (hidePreviews ? 1 : 0) }
+}
+
 @MainActor struct PluginFilterForm: View {
   let localize: (String) -> String
   let definitions: [PluginOption]
   @State var values: [String: PluginOptionValue]
   let tr: (String) -> String
+  var choiceLabel: ((String, String) -> String?)? = nil
   var query: ((PluginOption, [String: PluginOptionValue]) -> SiteFilterQuery?)? = nil
   var load: ((SiteFilterQuery) async throws -> [PluginOption.Choice])? = nil
   var commonRules: [String: SiteCommonRule] = [:]
@@ -929,34 +960,273 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
   var allowsDates = false
   @State var dates: ClosedRange<Date>? = nil
   @State var remember: Bool? = nil
-  let apply: ([String: PluginOptionValue], [String: [String: String]], ClosedRange<Date>?, Bool?) async throws -> Void
+  var directory: PluginOption? = nil
+  var directoryKeys: Set<String> = []
+  var presented = true
+  var directoryLabel: ((String) -> Void)? = nil
+  @State var resultFilters: SiteResultFilters? = nil
+  let apply: ([String: PluginOptionValue], [String: [String: String]], ClosedRange<Date>?, Bool?, SiteResultFilters?) async throws -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var active: String?
   @State private var choices: [SiteFilterQuery: [PluginOption.Choice]] = [:]
   @State private var searches: [String: String] = [:]
+  @State private var choiceLookup: PluginOption?
   @State private var expiry: [SiteFilterQuery: Date] = [:]
+  @State private var failures = Set<SiteFilterQuery>()
+  @State private var retry = 0
   @State private var busy = false
   @State private var failed = false
 
-  private func change(_ option: PluginOption, _ value: PluginOptionValue) {
-    guard values[option.key] != value else { return }
-    SiteBrowseOptions.reset([option.key], in: definitions, values: &values)
-    values[option.key] = value
+  private var fields: [PluginOption] {
+    definitions.filter { directoryKeys.contains($0.key) == (directory != nil) }
   }
 
-  private func pick(_ option: PluginOption, _ choice: PluginOption.Choice, remote: Bool) -> some View {
-    let selected = values[option.key]
-    let members: [PluginOptionValue] = { if case .list(let group) = selected { return group }; return [] }()
-    return Button {
-      if option.type == "multi" {
-        change(option, .list(members.contains(choice.value) ? members.filter { $0 != choice.value } : members + [choice.value]))
-      } else { change(option, choice.value) }
-    } label: {
-      HStack {
-        Text(remote ? choice.label : localize(choice.label)); Spacer()
-        if selected == choice.value || members.contains(choice.value) { Image(systemName: "checkmark") }
+  private func selected(_ option: PluginOption) -> [PluginOptionValue] {
+    guard let value = values[option.key] else { return [] }
+    switch value {
+    case .list(let items): return items
+    case .none, .text(""): return []
+    default: return [value]
+    }
+  }
+
+  private func request(for option: PluginOption) -> SiteFilterQuery? {
+    guard presented else { return nil }
+    for key in option.dependsOn ?? [] {
+      guard let parent = definitions.first(where: { $0.key == key }) else { return nil }
+      if parent.dynamic == true {
+        guard let request = query?(parent, values), let items = choices[request],
+              !failures.contains(request), items.contains(where: { $0.value == values[key] }) else { return nil }
       }
     }
+    return query?(option, values)
+  }
+
+  private func offered(_ option: PluginOption) -> [PluginOption.Choice]? {
+    if option.dynamic == true, let request = request(for: option) { return choices[request] }
+    if option.dynamic == true, query != nil { return nil }
+    return option.values
+  }
+
+  private func stale(_ option: PluginOption) -> [PluginOptionValue] {
+    guard ["select", "multi"].contains(option.type ?? "select"), let items = offered(option) else { return [] }
+    let valid = Set(items.map(\.value))
+    return selected(option).filter { !valid.contains($0) }
+  }
+
+  private var canApply: Bool {
+    for option in fields {
+      if !stale(option).isEmpty { return false }
+      if option.dynamic == true, query != nil, !selected(option).isEmpty || directory?.key == option.key {
+        guard let request = request(for: option), choices[request] != nil, !failures.contains(request) else { return false }
+      }
+    }
+    if let directory { return offered(directory)?.isEmpty == false }
+    return true
+  }
+
+  private struct Lookup: Equatable {
+    var requests: [SiteFilterQuery]
+    var retry: Int
+  }
+
+  private var lookup: Lookup {
+    let requests: [SiteFilterQuery] = fields.compactMap { option in
+      guard option.dynamic == true,
+            directory != nil || active == option.key || !selected(option).isEmpty else { return nil }
+      return request(for: option)
+    }
+    return Lookup(requests: requests, retry: retry)
+  }
+
+  private func fetchChoices(_ lookup: Lookup) async {
+    guard let load else { return }
+    for request in lookup.requests {
+      guard !Task.isCancelled, self.lookup == lookup else { return }
+      if choices[request] != nil, let end = expiry[request], end > Date() { continue }
+      failures.remove(request)
+      choices[request] = nil
+      do {
+        let rows = try await load(request)
+        guard !Task.isCancelled, self.lookup == lookup else { return }
+        choices[request] = rows
+        expiry[request] = Date().addingTimeInterval(120)
+      } catch {
+        if !Task.isCancelled && self.lookup == lookup { failures.insert(request) }
+      }
+    }
+  }
+
+  private func change(_ option: PluginOption, _ value: PluginOptionValue?) {
+    guard values[option.key] != value else { return }
+    let previous = values
+    if let directory, directory.key != option.key { searches[directory.key] = nil }
+    SiteBrowseOptions.reset([option.key], in: definitions, values: &values)
+    values[option.key] = value
+    for field in definitions where field.key != option.key && values[field.key] != previous[field.key] {
+      searches[field.key] = nil
+    }
+  }
+
+  private func display(_ value: PluginOptionValue) -> String {
+    switch value {
+    case .text(let text): return text
+    case .number(let number): return NSDecimalNumber(decimal: number).stringValue
+    case .flag(let flag): return String(flag)
+    case .list(let items): return items.map(display).joined(separator: " · ")
+    case .none: return ""
+    }
+  }
+
+  @ViewBuilder private func invalidChoices(_ option: PluginOption) -> some View {
+    let invalid = stale(option)
+    if !invalid.isEmpty {
+      Text(tr("已失效的选项") + " · " + invalid.map(display).joined(separator: " · ")).foregroundStyle(.red)
+      Button(tr("移除")) {
+        change(option, option.type == "multi" ? .list(selected(option).filter { !invalid.contains($0) }) : nil)
+      }.buttonStyle(.borderless)
+    }
+  }
+
+  private func pick(_ option: PluginOption, _ choice: PluginOption.Choice) -> some View {
+    let members = selected(option)
+    let checked = values[option.key] == choice.value || members.contains(choice.value)
+    let title = choiceLabel?(option.key, choice.label) ?? (option.dynamic == true ? choice.label : localize(choice.label))
+    return Button {
+      if option.type == "multi" {
+        change(option, .list(checked ? members.filter { $0 != choice.value } : members + [choice.value]))
+      } else {
+        change(option, choice.value)
+        if directory?.key == option.key { commit() }
+        else if choiceLookup?.key == option.key { choiceLookup = nil }
+      }
+    } label: {
+      HStack {
+        Text(title)
+        Spacer()
+        if checked { Image(systemName: "checkmark") }
+        if directory?.key == option.key && option.type != "multi" {
+          Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+        }
+      }.contentShape(Rectangle())
+    }
+    .accessibilityAddTraits(checked ? [.isSelected] : [])
+  }
+
+  @ViewBuilder private func choiceList(_ option: PluginOption, _ rows: [PluginOption.Choice]) -> some View {
+    if directory?.key != option.key && rows.count > 8 {
+      let selected = rows.first { $0.value == values[option.key] }
+      let count = self.selected(option).count
+      Button {
+        searches[option.key] = nil
+        choiceLookup = option
+      } label: {
+        HStack {
+          if option.type == "multi" {
+            Text(count > 0 ? tr("已选 {count}").replacingOccurrences(of: "{count}", with: String(count)) : tr("全部"))
+          } else if let selected {
+            Text(choiceLabel?(option.key, selected.label) ?? (option.dynamic == true ? selected.label : localize(selected.label)))
+          } else {
+            Text(tr("展开"))
+          }
+          Spacer()
+          Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+      }
+      .accessibilityHint(Text(tr("在{category}中搜索").replacingOccurrences(of: "{category}", with: localize(option.label ?? option.key))))
+    } else {
+      searchableChoices(option, rows)
+    }
+  }
+
+  @ViewBuilder private func searchableChoices(_ option: PluginOption, _ rows: [PluginOption.Choice]) -> some View {
+    let term = (searches[option.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if rows.count > 8 || !term.isEmpty {
+      let hint = tr("在{category}中搜索").replacingOccurrences(of: "{category}", with: localize(option.label ?? option.key))
+      ParkSearchCapsule(text: Binding(get: { searches[option.key] ?? "" }, set: { searches[option.key] = $0 }),
+                        placeholder: hint, clearLabel: tr("清空"), accessibilityID: "choices-" + option.key, onSubmit: {})
+    }
+    let visible = rows.filter {
+      term.isEmpty || $0.label.localizedCaseInsensitiveContains(term)
+        || (choiceLabel?(option.key, $0.label) ?? localize($0.label)).localizedCaseInsensitiveContains(term)
+    }
+    if visible.isEmpty { Text(tr(rows.isEmpty ? "暂无内容" : "没有匹配的记录")).foregroundStyle(.secondary) }
+    ForEach(visible, id: \.value) { pick(option, $0) }
+  }
+
+  @ViewBuilder private func remoteField(_ option: PluginOption, label: String) -> some View {
+    if let request = request(for: option) {
+      let expanded = directory != nil || active == option.key
+      if directory == nil {
+        Button {
+          active = expanded ? nil : option.key
+        } label: {
+          HStack {
+            Text(label)
+            Spacer()
+            if let rows = choices[request] {
+              let selectedLabels = rows.filter { selected(option).contains($0.value) }.map(\.label)
+              Text(selectedLabels.joined(separator: " · ")).lineLimit(2).foregroundStyle(.secondary)
+            }
+            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+          }
+        }
+      }
+      if failures.contains(request) {
+        Text(tr("加载失败")).foregroundStyle(.secondary)
+        if !selected(option).isEmpty {
+          Text(selected(option).map(display).joined(separator: " · ")).foregroundStyle(.secondary)
+          Button(tr("移除")) { change(option, nil) }
+        }
+        Button(tr("重试")) { retry += 1 }
+      } else if let rows = choices[request] {
+        invalidChoices(option)
+        if expanded { choiceList(option, rows) }
+      } else if expanded || !selected(option).isEmpty { ProgressView() }
+    } else {
+      Text(tr("请先选择上级条件或输入关键词")).foregroundStyle(.secondary)
+      if !selected(option).isEmpty {
+        Text(selected(option).map(display).joined(separator: " · ")).foregroundStyle(.secondary)
+        Button(tr("移除")) { change(option, nil) }
+      }
+    }
+  }
+
+  @ViewBuilder private var localFields: some View {
+    if let local = resultFilters, local.voice || local.previews {
+      Section(header: Text(tr("当前结果"))) {
+        if local.voice {
+          Picker(tr("媒体类型"), selection: Binding(get: { resultFilters?.form ?? "all" }, set: { resultFilters?.form = $0 })) {
+            ForEach(["all", "audioOnly", "videoOnly", "mixed", "unknown"], id: \.self) { key in
+              Text(tr(["audioOnly": "纯音频", "videoOnly": "带视频", "mixed": "音画混合", "unknown": "未标注"][key] ?? "全部")).tag(key)
+            }
+          }.pickerStyle(.menu)
+          Picker(tr("语言"), selection: Binding(get: { resultFilters?.language ?? "all" }, set: { resultFilters?.language = $0 })) {
+            ForEach(["all", "chineseSpoken", "chineseSubtitled", "foreignOriginal", "unknown"], id: \.self) { key in
+              Text(tr(["chineseSpoken": "中文配音", "chineseSubtitled": "中文字幕", "foreignOriginal": "外语原版", "unknown": "未标注"][key] ?? "全部")).tag(key)
+            }
+          }.pickerStyle(.menu)
+        }
+        if local.previews {
+          Toggle(tr("隐藏预览内容"), isOn: Binding(get: { resultFilters?.hidePreviews ?? false }, set: { resultFilters?.hidePreviews = $0 }))
+        }
+        Button(tr("清除本组")) { clearLocal() }.disabled(local.count == 0)
+      }
+    }
+  }
+
+  private func clearLocal() {
+    if let local = resultFilters { resultFilters = SiteResultFilters(voice: local.voice, previews: local.previews) }
+  }
+
+  private func clearSite() {
+    active = nil
+    searches = [:]
+    for option in fields { values[option.key] = option.defaultValue }
+    dates = nil
+    limits = [:]
+    failed = false
   }
 
   @ViewBuilder private func commonFields(_ dimensions: [String]) -> some View {
@@ -990,6 +1260,12 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
   var body: some View {
     VStack {
       List {
+        localFields
+        if resultFilters != nil && (!fields.isEmpty || allowsDates || !commonRules.isEmpty) {
+          Section(header: Text(tr("站点条件"))) {
+            Button(tr("清除本组")) { clearSite() }
+          }
+        }
         if allowsDates {
           if let dates {
             DatePicker(tr("开始日期"), selection: Binding(get: { dates.lowerBound }, set: {
@@ -1006,30 +1282,14 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
             }
           }
         }
-        ForEach(definitions) { option in
+        ForEach(fields) { option in
           let label = localize(option.label ?? option.key)
           Section(header: Text(label)) {
-            if option.dynamic == true, let query, let load {
-              let request = query(option, values)
-              Button(label) { active = active == option.key ? nil : option.key }.disabled(request == nil)
-              if active == option.key, let request {
-                RemoteFilterChoices(load: {
-                  if let cached = choices[request], let end = expiry[request], end > Date() { return cached }
-                  let rows = try await load(request)
-                  try Task.checkCancellation()
-                  choices[request] = rows
-                  expiry[request] = Date().addingTimeInterval(120)
-                  return rows
-                }, tr: tr) { row in pick(option, row, remote: true) }.id(request)
-              }
-            } else if let options = option.values, !options.isEmpty {
-              if options.count > 8 {
-                TextField(tr("搜索"), text: Binding(get: { searches[option.key] ?? "" },
-                  set: { searches[option.key] = $0 }))
-              }
-              let term = searches[option.key] ?? ""
-              ForEach(options.filter { term.isEmpty || localize($0.label).localizedCaseInsensitiveContains(term) },
-                      id: \.value) { pick(option, $0, remote: false) }
+            if option.dynamic == true, query != nil, load != nil {
+              remoteField(option, label: label)
+            } else if let options = option.values, !options.isEmpty || option.type == "select" || option.type == "multi" {
+              invalidChoices(option)
+              choiceList(option, options)
             } else if option.type == "switch" {
               Toggle(label, isOn: Binding(get: { values[option.key] == .flag(true) }, set: { change(option, .flag($0)) }))
             } else if option.type != "select" && option.type != "multi" {
@@ -1055,64 +1315,81 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
       }
       if failed { Text(tr("保存失败，请重试")) }
       HStack {
-        Button(tr("取消")) { dismiss() }
-        Button(tr("重置")) {
-          active = nil
-          values = SiteBrowseOptions.defaults(definitions)
-          dates = nil
-          limits = [:]
-          if remember != nil { remember = false }
-          failed = false
-        }
-        Button(tr("应用")) {
-          busy = true
-          Task {
-            defer { busy = false }
-            do {
-              var next = values
-              for option in definitions where option.type == "number" {
-                if case .text(let input) = next[option.key] {
-                  if input.isEmpty { next[option.key] = option.defaultValue; continue }
-                  let n = try SiteCommonRule.number(input)
-                  guard option.min.map({ n >= $0 }) ?? true,
-                        option.max.map({ n <= $0 }) ?? true else { throw SiteReadError.malformed }
-                  next[option.key] = .number(n)
-                }
-              }
-              _ = try SiteCommonRule.validated(limits, rules: commonRules)
-              try await apply(next, limits, dates, remember); dismiss()
-            } catch { failed = true }
+        if directory == nil {
+          Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+          Button(tr("重置")) {
+            clearSite()
+            clearLocal()
+            if remember != nil { remember = false }
           }
+          Spacer()
+          Button(tr("应用")) { commit() }.disabled(!canApply)
+        } else if let directory, directory.type == "multi" {
+          Button(tr("清除本组")) { change(directory, .list([])) }.disabled(selected(directory).isEmpty)
+          Spacer()
+          let count = selected(directory).count
+          Button(tr("查看结果") + " · " + (count == 0 ? tr("全部") : String(count))) { commit() }
+            .buttonStyle(ParkPrimaryPillButtonStyle()).disabled(!canApply)
         }
       }
-    }.padding().disabled(busy).interactiveDismissDisabled(busy)
+    }
+    .padding(directory == nil ? ParkGap.page : ParkGap.s)
+    .sheet(item: $choiceLookup) { option in
+      VStack(spacing: ParkGap.m) {
+        HStack {
+          Text(localize(option.label ?? option.key)).font(.headline)
+          Spacer()
+          Button(tr(option.type == "multi" ? "完成" : "取消")) { choiceLookup = nil }.keyboardShortcut(.cancelAction)
+        }
+        if option.type == "multi" {
+          HStack {
+            Text(tr("已选 {count}").replacingOccurrences(of: "{count}", with: String(selected(option).count)))
+            Spacer()
+            Button(tr("清除本组")) { change(option, .list([])) }.disabled(selected(option).isEmpty)
+          }
+        }
+        List { searchableChoices(option, offered(option) ?? []) }
+      }
+      .padding(ParkGap.page)
+      #if os(macOS)
+      .frame(minWidth: 360, idealWidth: 440, minHeight: 300, idealHeight: 420)
+      #endif
+    }
+    .disabled(busy || !presented)
+    .interactiveDismissDisabled(busy)
+    .task(id: lookup) { await fetchChoices(lookup) }
   }
-}
 
-@MainActor private struct RemoteFilterChoices<Choice: View>: View {
-  let load: () async throws -> [PluginOption.Choice]
-  let tr: (String) -> String
-  @ViewBuilder let choice: (PluginOption.Choice) -> Choice
-  @State private var rows: [PluginOption.Choice]?
-  @State private var search = ""
-  @State private var failed = false
-  @State private var attempt = 0
-
-  var body: some View {
-    Group {
-      if let rows {
-        if rows.isEmpty { Text(tr("暂无内容")) }
-        if rows.count > 8 { TextField(tr("搜索"), text: $search) }
-        ForEach(rows.filter { search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) },
-                id: \.value) { choice($0) }
-      } else if failed { Button(tr("重试")) { attempt += 1 } }
-      else { ProgressView() }
-    }.task(id: attempt) {
-      failed = false
+  private func commit() {
+    guard presented, !busy, canApply else { return }
+    busy = true
+    Task {
+      defer { busy = false }
       do {
-        let found = try await load()
-        try Task.checkCancellation()
-        rows = found
+        let current = lookup
+        if current.requests.contains(where: { (expiry[$0] ?? .distantFuture) <= Date() }) {
+          await fetchChoices(current)
+          guard presented, current == lookup, canApply else { return }
+        }
+        var next = values
+        for option in fields where option.type == "number" {
+          if case .text(let input) = next[option.key] {
+            if input.isEmpty { next[option.key] = option.defaultValue; continue }
+            let n = try SiteCommonRule.number(input)
+            guard option.min.map({ n >= $0 }) ?? true,
+                  option.max.map({ n <= $0 }) ?? true else { throw SiteReadError.malformed }
+            next[option.key] = .number(n)
+          }
+        }
+        _ = try SiteCommonRule.validated(limits, rules: commonRules)
+        if let directory {
+          let labels = (offered(directory) ?? []).filter { selected(directory).contains($0.value) }.map { row in
+            choiceLabel?(directory.key, row.label) ?? (directory.dynamic == true ? row.label : localize(row.label))
+          }
+          directoryLabel?(labels.isEmpty ? tr("全部") : labels.joined(separator: " · "))
+        }
+        try await apply(next, limits, dates, remember, resultFilters)
+        if directory == nil { dismiss() }
       } catch { if !Task.isCancelled { failed = true } }
     }
   }
@@ -1132,6 +1409,7 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
   let back: () -> Void
   @StateObject private var prompt = SitePrompt()
   @State private var choice: String?
+  @StateObject private var translationPage = TranslationPage()
   @State private var references = [ChartReference]()
   @State private var works = [SiteWork]()
   @State private var detail: ChartReference?
@@ -1165,22 +1443,22 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
           ScrollView {
             VStack(alignment: .leading, spacing: ParkGap.m) {
               if let detail {
-                Text(detail.title)
+                RemoteText(original: detail.title, dictionary: nil, session: session, library: library, locale: locale, page: translationPage)
                   .font(.system(.title3, design: .serif).weight(.semibold))
                   .foregroundColor(ParkPalette.onSurface(scheme))
                 ReferenceCodeActions(session: session, code: detail.code, domain: chart.category,
                                      locale: locale, incognito: incognito, tr: tr)
                 if let description = detail.description, !description.isEmpty {
-                  Text(description)
+                  RemoteText(original: description, dictionary: nil, session: session, library: library, locale: locale, page: translationPage)
                     .font(.body)
                     .foregroundColor(ParkPalette.onSurface(scheme))
                 }
                 if let site {
-                  ReferenceResources(session: session, library: library, site: site, item: detail, tr: tr)
+                  ReferenceResources(session: session, library: library, site: site, item: detail, locale: locale, translationPage: translationPage, tr: tr)
                     .id([site.key, detail.id])
                 }
               } else {
-                Text(row.title)
+                RemoteText(original: row.title, dictionary: nil, session: session, library: library, locale: locale, page: translationPage)
                   .font(.system(.title3, design: .serif).weight(.semibold))
                   .foregroundColor(ParkPalette.onSurface(scheme))
                 if let error {
@@ -1200,7 +1478,9 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
                     .font(.headline)
                     .foregroundColor(ParkPalette.onSurface(scheme))
                   ForEach(references) { item in
-                    ParkResultLink(title: item.title, subtitle: item.code, icon: "doc.text") {
+                    ParkResultLink(title: item.title, subtitle: item.code, icon: "doc.text",
+                      translatedTitle: RemoteText(original: item.title, dictionary: nil, session: session,
+                                                  library: library, locale: locale, page: translationPage)) {
                       automatic = false; selectedID = item.id; attempt += 1
                     }
                   }
@@ -1208,7 +1488,7 @@ private func chartCategoryLabel(_ id: String, tr: (String) -> String) -> String 
                     ForEach(works) { item in
                       Button { automatic = false; work = item.id } label: {
                         ParkResultPreview(session: session, site: site, item: item, tr: tr) {
-                          Text(item.title)
+                          RemoteText(original: item.title, dictionary: nil, session: session, library: library, locale: locale, page: translationPage)
                         }.contentShape(Rectangle())
                       }.buttonStyle(.plain)
                     }

@@ -1042,7 +1042,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
       </div>
 
       {activeSelection ? (
-        <div className="novel-selection-bar" role="toolbar" aria-label={t('选区操作')}>
+        <div className="novel-selection-bar" role="group" aria-label={t('选区操作')}>
           <button type="button" disabled={busy} onClick={() => void add(false, activeSelection)}>
             {t('高亮标注')}
           </button>

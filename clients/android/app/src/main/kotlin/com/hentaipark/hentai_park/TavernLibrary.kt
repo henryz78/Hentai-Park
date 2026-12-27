@@ -219,7 +219,7 @@ internal fun TavernLibrary(store:ProgressStore,prefs:ReaderPreferences,initialSe
         val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
         LazyColumn {
             item {
-                ParkSearchInput(query, { query = it }, prefs.tr("搜索"), Modifier.fillMaxWidth())
+                ParkSearchInput(query, { query = it }, prefs.tr("搜索"), Modifier.padding(vertical = ParkGap.s))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(ParkGap.xs)) {
                     ParkTool(prefs.tr("导入"), R.drawable.folder_action) {
                         choose.launch(arrayOf("application/json","image/png","text/plain","application/octet-stream"))

@@ -12,8 +12,8 @@ import java.net.URI
 class ParkApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        // 浏览器子进程只运行临时 WebView，不重复初始化书库、日志和播放器。
-        if (isSiteBrowserProcess()) return
+        // 浏览器子进程只运行隔离的 WebView，不重复初始化书库、日志和播放器。
+        if (isSiteBrowserProcess() || inBrowserProcess("interactive_browser")) return
         bypassLoopbackProxy()
         NativeCrashLog.install(this)
         RuntimeJournal.start(this)

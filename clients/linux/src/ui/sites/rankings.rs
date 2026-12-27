@@ -648,6 +648,28 @@ impl RankingsState {
     }
 
     fn apply_option_defs(self: &Rc<Self>, defs: Vec<Value>) {
+        if !defs.iter().any(|o| matches!(o["key"].as_str(), Some("genre" | "category" | "categories" | "tag" | "tags"))) {
+            self.render_options(defs, None);
+            return;
+        }
+        let source = self.active.borrow().source.clone();
+        let locale = self.shell.app.locale();
+        let store = self.shell.app.store.clone();
+        let state = self.clone();
+        let generation = self.generation.get();
+        self.page.scope.run(
+            move |_| Ok(store.installed_dictionary(source.clone(), locale.clone())
+                .ok().flatten()
+                .and_then(|bytes| park_ffi::SearchDictionary::new(bytes, source, locale).ok())),
+            move |result| {
+                if generation == state.generation.get() {
+                    state.render_options(defs, result.ok().flatten());
+                }
+            },
+        );
+    }
+
+    fn render_options(self: &Rc<Self>, defs: Vec<Value>, dictionary: Option<Arc<park_ffi::SearchDictionary>>) {
         clear(&self.option_box);
         *self.option_defs.borrow_mut() = defs.clone();
         let board = self.active.borrow().clone();
@@ -673,6 +695,15 @@ impl RankingsState {
                 opt["label"].as_str().unwrap_or(&key).to_owned(),
                 Default::default(),
             );
+            let choice_label = |choice: &Value| {
+                let name = string(choice, "label");
+                if matches!(key.as_str(), "genre" | "category" | "categories" | "tag" | "tags") {
+                    if let Some(text) = dictionary.as_ref().and_then(|pack| pack.translation(name.clone(), key.clone())) {
+                        return text;
+                    }
+                }
+                board.copy.text(name, Default::default())
+            };
             if opt["type"] == "multi" {
                 let prior = rows(&saved_opts[&key]);
                 let defaults: Vec<Value> = if !prior.is_empty()
@@ -696,7 +727,7 @@ impl RankingsState {
                     .build();
                 pills.add_css_class("park-tags");
                 for choice in &values {
-                    let lbl = board.copy.text(string(choice, "label"), Default::default());
+                    let lbl = choice_label(choice);
                     let btn = gtk::ToggleButton::with_label(&lbl);
                     btn.add_css_class("park-action-tag");
                     let value = choice["value"].clone();
@@ -727,7 +758,7 @@ impl RankingsState {
             initial[&key] = values[chosen_idx]["value"].clone();
             let labels: Vec<String> = values
                 .iter()
-                .map(|v| board.copy.text(string(v, "label"), Default::default()))
+                .map(choice_label)
                 .collect();
             let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
             let dd = gtk::DropDown::from_strings(&refs);
@@ -988,6 +1019,9 @@ impl RankingsState {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         title_lbl.add_css_class("park-ranking-title");
+        if matches!(item_kind, "work" | "genre") {
+            browse::translate_visible(&self.shell, &title_lbl);
+        }
         text_col.append(&title_lbl);
 
         let sub_lbl = if !subtitle.is_empty() {
@@ -1552,8 +1586,21 @@ pub(super) fn resources(shell: Rc<Shell>, word: String, category: String) {
                 })
                 .cloned()
                 .collect::<std::collections::VecDeque<_>>();
+            page.body.append(&label(&format!(
+                "{} · {}",
+                shell.tr("参与搜索的站点"),
+                selected.len()
+            )));
             if selected.is_empty() {
-                return page.body.append(&label(&shell.tr("暂无内容")));
+                page.body.append(&label(
+                    &shell.tr("没有可参与本次聚合搜索的站点，请重新选择范围。"),
+                ));
+                let s = shell.clone();
+                return page
+                    .body
+                    .append(&button(&shell.tr("参与搜索的站点"), move || {
+                        s.switch_tab(Tab::More)
+                    }));
             }
             let queue = Rc::new(RefCell::new(selected));
             for _ in 0..3 {

@@ -16,10 +16,21 @@ namespace Park.App.Views;
 
 internal static class DetailTagMenu
 {
-    public static async Task<Dictionary<(string, string), string>> ReadLabelsAsync(WorkDetail work, CancellationToken ct = default)
+    public static Task<Dictionary<(string, string), string>> ReadLabelsAsync(WorkDetail work, CancellationToken ct = default) =>
+        ReadLabelsAsync(work.Item.Source, work.TagGroups.SelectMany(group => group.Tags
+            .Select(tag => new DictionaryTerm(tag.Name, group.Namespace))), ct);
+
+    internal static Task<Dictionary<(string, string), string>> ReadChoicesAsync(string source,
+        IEnumerable<(string Key, string Label)> choices, CancellationToken ct) =>
+        ReadLabelsAsync(source, choices.Where(row => row.Key is "genre" or "category" or "categories" or "tag" or "tags")
+            .Select(row => new DictionaryTerm(row.Label, row.Key)), ct);
+
+    internal static async Task<Dictionary<(string, string), string>> ReadLabelsAsync(string source,
+        IEnumerable<DictionaryTerm> input, CancellationToken ct)
     {
         var result = new Dictionary<(string, string), string>();
-        var source = work.Item.Source;
+        var terms = input.Distinct().ToArray();
+        if (terms.Length == 0) return result;
         var locale = L.CurrentLocale;
         try
         {
@@ -27,9 +38,6 @@ internal static class DetailTagMenu
             if (bytes == null) return result;
             await Task.Run(() =>
             {
-                var terms = work.TagGroups.SelectMany(group => group.Tags
-                    .Select(tag => new DictionaryTerm(tag.Name, group.Namespace))).Distinct().ToArray();
-                if (terms.Length == 0) return;
                 using var pack = new SearchDictionary(bytes, source, locale);
                 ct.ThrowIfCancellationRequested();
                 var translated = pack.Translations(terms);

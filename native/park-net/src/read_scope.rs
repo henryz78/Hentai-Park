@@ -145,6 +145,12 @@ mod tests {
             Some("sample")
         );
         assert_eq!(session.verified_agent(&url).unwrap().unwrap(), "Demo-UA");
+        assert_eq!(session.browser_user_agent(&url).unwrap().as_deref(), Some("Demo-UA"));
+        let foreign = Url::parse("https://other.example.org/").unwrap();
+        assert!(session.browser_user_agent(&foreign).unwrap().is_none());
+        assert!(other.browser_user_agent(&url).unwrap().is_none());
+        let custom = session.clone().with_user_agent("Custom".parse().unwrap());
+        assert_eq!(custom.browser_user_agent(&url).unwrap().as_deref(), Some("Custom"));
         assert!(!other.cookies(&url, &domains).unwrap().contains_key("demo"));
         assert!(other.verified_agent(&url).unwrap().is_none());
         replay

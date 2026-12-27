@@ -192,6 +192,8 @@ Android 瀏覽器請求會套用支援的站點自訂請求標頭，並拒絕自
 
 `filterOptions(request)` 回傳候選陣列。請求含 `scope: 'feed' | 'search'`、`filter`、`values`；瀏覽另傳 `feed`，搜尋可傳 `keyword`。`values` 只包含宣告的直接上級，不傳帳號、設定或其他篩選項。上級未選擇或為空時不載入子項。
 
+頻道可用 `feeds[].directory` 宣告現有分類目錄。例如 `{option: "category", mode: "page"}` 中的 `option` 必須參照同一頻道的 `select` 或 `multi` 欄位。`page` 先開啟目錄，選擇後再載入作品。`shortcut` 在一般作品清單旁提供目錄入口。相依關係、候選和原始值沿用 `options` 與 `filterOptions`。搜尋、排行榜及權限不變。未宣告時及舊版用戶端沿用原篩選。
+
 搜尋候選依賴關鍵字時宣告 `keywordDependent: true`；關鍵字變化會重設該項及其後代，其他篩選保持選擇。`values` 的上級值只能是字串、數值或布林值，不能是多選陣列。遠端候選名稱不作為固定介面文案翻譯，可使用應用的內容與標籤翻譯功能。
 
 候選最多 500 項，每項為 `{value, label, color?}`；value 為唯一字串或有限數字，label 為非空、無控制字元且不超過 256 字元的原站名稱，color 為六位十六進位顏色。大型目錄應分組後級聯載入，不靜默截斷。原站候選名稱不自動翻譯。
@@ -227,7 +229,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### 圖片
 
 - `imageNetwork: { mode: 'browser', origin, domains }`：圖片域及子域獨立於站點 Cookie 權限，`origin` 可屬於站點域或圖片域。使用 HTTPS 443 和允許的標頭，當 origin 屬於站點宣告域時，同源圖片沿用瀏覽器站點工作階段，跨域請求不帶憑據；外部圖片域與影片請求始終省略憑據，允許授權圖片域之間的重新導向。保留單圖 20 MiB 上限、解密、格式檢查、解碼及站點分區快取；未宣告時使用原生傳輸。 瀏覽器重新導向的平台限制見媒體權限。
-- `imageDecrypt` 不維護網域名單，目前支援三種方式：固定 UTF-8 `key`/`iv` 的 AES-CBC（嚴格 PKCS#7 填充）、Base64 文字逐位元組循環 XOR（`type: 'xor'`，UTF-8 `key` 1–256 位元組），以及 `base:<key>:<mime>:<urlsafe-base64-ct>` 文字信封（`type: 'base-envelope'`，以 `SHA-256(<key>)` 作 AES-256-ECB/PKCS#7 金鑰）。明文圖片直接通過，其他內容解密後必須通過圖片格式驗證才快取。
+- `imageDecrypt` 不維護網域名單，目前支援三種方式：固定 UTF-8 `key`/`iv` 的 AES-CBC（嚴格 PKCS#7 填充）、循環 XOR（`type: 'xor'`，UTF-8 `key` 1–256 位元組；省略 `bytes` 時對 Base64 文字整段循環異或，出現 `bytes` 時對原始二進位前 N 位元組循環異或），以及 `base:<key>:<mime>:<urlsafe-base64-ct>` 文字信封（`type: 'base-envelope'`，以 `SHA-256(<key>)` 作 AES-256-ECB/PKCS#7 金鑰）。`bytes` 出現時（包括 `null`）必須是 1–20971520 的整數，非整數、非數字類型或越界視為無效設定。明文圖片直接通過，其他內容解密後必須通過圖片格式驗證才快取。
 
 ```js
 imageDecrypt: {

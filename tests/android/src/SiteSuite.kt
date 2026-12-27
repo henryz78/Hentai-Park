@@ -55,8 +55,8 @@ class SiteSuite : Instrumentation() {
                         checkNotNull(activity.preferences).also { it.confirm() }
                     }
                 }
-                check(prefs.confirmed && prefs.proxy.isEmpty())
-                val service = AndroidSources.get(activity, prefs.proxy)
+                check(prefs.confirmed)
+                val service = AndroidSources.get(activity)
                 val index = activity.assets.open("sources/index.json").bufferedReader().use {
                     JSONObject(it.readText()).getJSONArray("sources")
                 }
@@ -301,16 +301,16 @@ private class Probe(
     private fun browserResult(query: ReverseQuery, picture: SearchPicture, request: Request) =
         runBlocking {
             overlayMutex.withLock {
-                val (url, html) = withContext(Dispatchers.Main) {
-                    val deferred = CompletableDeferred<Pair<String, String>>()
+                val (result, initial) = withContext(Dispatchers.Main) {
+                    val deferred = CompletableDeferred<Pair<ReverseDocument, ReverseDocument?>>()
                     val host = activity.findViewById<ViewGroup>(android.R.id.content)
                     val view = ComposeView(activity)
                     val pending = BrowserReversePending(key, query, picture)
                     try {
                         view.setContent {
-                            BrowserReversePage(pending, prefs, { deferred.cancel() }) { u, h ->
-                                deferred.complete(u to h)
-                            }
+                            BrowserReversePage(pending, prefs, cancel = { deferred.cancel() },
+                                onFailure = { deferred.completeExceptionally(Outcome("UNAVAILABLE")) },
+                            ) { document, previous -> deferred.complete(document to previous) }
                         }
                         host.addView(view)
                         withTimeoutOrNull(55_000) { deferred.await() } ?: throw Outcome("TIMEOUT")
@@ -321,7 +321,7 @@ private class Probe(
                         }
                     }
                 }
-                withContext(Dispatchers.IO) { query.browserResult(url, html, request) }
+                withContext(Dispatchers.IO) { parseReverseDocuments(query, result, initial, request).first }
             }
         }
 

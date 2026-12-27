@@ -42,7 +42,7 @@
   .desktop-back a, .desktop-scroll-top { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 8px 12px; border: 1px solid var(--desktop-rim); border-radius: 10px; color: var(--browse-text); background: var(--desktop-fill); box-shadow: var(--desktop-shadow); text-decoration: none; }
   .desktop-back a:hover { color: var(--browse-text); background: var(--desktop-selected); }
   .desktop-back ~ .back-link { display: none; }
-  html .app-shell .desktop-scroll-top { position: fixed; inset: auto 20px 20px auto; z-index: 50; display: inline-flex; cursor: pointer; }
+  html .app-shell .desktop-scroll-top { position: fixed; inset-inline-end: 20px; inset-block-end: 20px; z-index: 50; display: inline-flex; cursor: pointer; }
   .desktop-scroll-top:hover { background: var(--desktop-selected); }
   /* Keep the reading actions clear of the desktop back-to-top button. */
   .novel-autoscroll-stop { inset-inline-end: 50%; transform: translateX(50%); }

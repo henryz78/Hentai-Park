@@ -40,6 +40,7 @@ public partial class App : Application
             Exit();
             return;
         }
+        AppHost.Instance.JsEngine.BrowserStatus += MainWindow.ReportBrowserStatus;
         _window = new MainWindow();
         _window.Activate();
     }

@@ -25,7 +25,7 @@ export function TavernConnectionEditor({
 }: {
   settings?: { temperature: number; maxTokens: number; contextTokens: number };
   disabled?: boolean;
-  onSelect?: (value: TavernConnection | undefined) => void;
+  onSelect?: (value: TavernConnection | undefined, initial: boolean) => void;
 }) {
   const [items, setItems] = useState<TavernConnection[]>([]);
   const [selected, setSelected] = useState<TavernConnection>();
@@ -41,7 +41,7 @@ export function TavernConnectionEditor({
   const callback = useRef(onSelect);
   callback.current = onSelect;
 
-  const choose = (value: TavernConnection | undefined) => {
+  const choose = (value: TavernConnection | undefined, initial = false) => {
     setSelected(value);
     setEndpoint(value?.endpoint ?? '');
     setModel(value?.model ?? '');
@@ -50,7 +50,7 @@ export function TavernConnectionEditor({
     setClearKey(false);
     setAvailableModels([]);
     setDirty(false);
-    callback.current(value);
+    callback.current(value, initial);
   };
 
   const load = async () => {
@@ -65,7 +65,7 @@ export function TavernConnectionEditor({
       .then((value) => {
         if (!c.signal.aborted) {
           setItems(value.items);
-          choose(value.items[0]);
+          choose(value.items[0], true);
         }
       })
       .catch((error) => {
@@ -76,7 +76,7 @@ export function TavernConnectionEditor({
 
   const changed = () => {
     setDirty(true);
-    callback.current(undefined);
+    callback.current(undefined, false);
   };
 
   const fetchModels = async () => {

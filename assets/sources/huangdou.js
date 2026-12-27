@@ -9,7 +9,7 @@ Park.register({
     "ru": {"高分推荐": "С высоким рейтингом", "黄豆短剧": "Короткие сериалы Huangdou"},
     "ar": {"高分推荐": "الأعلى تقييمًا", "黄豆短剧": "مسلسلات Huangdou القصيرة"},
   },
-  key: 'huangdou', name: '黄豆短剧', version: '0.0.13', minAppVersion: '0.13.6',
+  key: 'huangdou', name: '黄豆短剧', version: '0.0.14', minAppVersion: '0.13.6',
   type: 'video', category: 'aiDrama', color: '#FFC857',
   description: 'AI短剧与漫剧，支持分类、排行、搜索和分集播放',
   homepage: 'https://aihuangdou.com', domains: ['aihuangdou.com'], language: 'zh',
@@ -31,7 +31,7 @@ Park.register({
         { value: 'rising', label: '潜力榜' },
       ] },
     ] },
-    { key: 'category', label: '分类', options: [
+    { key: 'category', label: '分类', directory: {option: 'category', mode: 'page'}, options: [
       { key: 'category', label: '类型', type: 'select', default: 'duanju', values: [
         { value: 'duanju', label: 'AI短剧' }, { value: 'manju', label: 'AI 漫剧' },
         { value: 'mogai', label: 'AI 魔改' },

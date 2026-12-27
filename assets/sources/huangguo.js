@@ -15,7 +15,7 @@ Park.register({
   },
   key: 'huangguo',
   name: '黄果短剧',
-  version: '0.0.16', minAppVersion: '0.13.6',
+  version: '0.0.17', minAppVersion: '0.13.6',
   type: 'video',
   category: 'aiDrama',
   color: '#F2AD24',
@@ -37,7 +37,7 @@ Park.register({
     { key: 'recommend', label: '推荐' },
     { key: 'latest', label: '最新' },
     {
-      key: 'category', label: '分类', options: [
+      key: 'category', label: '分类', directory: {option: 'category', mode: 'page'}, options: [
         {
           key: 'category', label: '类型', type: 'select', default: 'ai-duanju',
           values: [

@@ -37,6 +37,10 @@ public sealed class WebViewJsEngine : IAsyncDisposable
     private readonly Func<string, JsonObject, bool, Task>? _onPersist;
     private readonly SemaphoreSlim _envLock = new(1, 1);
     private CoreWebView2Environment? _environment;
+    private bool _environmentFailed;
+    /// <summary>Raised on the UI thread with the failure reason and whether the runtime is not installed.
+    /// The reason is null once the environment works again.</summary>
+    public event Action<string?, bool>? BrowserStatus;
     private string? _runtimeJs;
     private string? _runtimeSha256;
     private bool _suspended;
@@ -178,14 +182,36 @@ public sealed class WebViewJsEngine : IAsyncDisposable
         {
             if (_environment is not null) return _environment;
             AppPaths.EnsureDirectories();
-            var opts = new CoreWebView2EnvironmentOptions
+            try
             {
-                AreBrowserExtensionsEnabled = false,
-            };
-            _environment = await CoreWebView2Environment.CreateAsync(
-                browserExecutableFolder: null,
-                userDataFolder: AppPaths.WebViewProfilesDir,
-                options: opts);
+                var opts = new CoreWebView2EnvironmentOptions
+                {
+                    AreBrowserExtensionsEnabled = false,
+                };
+                _environment = await CoreWebView2Environment.CreateAsync(
+                    browserExecutableFolder: null,
+                    userDataFolder: AppPaths.WebViewProfilesDir,
+                    options: opts);
+            }
+            catch (Exception error)
+            {
+                // 所有插件都依赖这个环境。不缓存失败，用户装好组件后重试即可恢复。
+                var missing = error is WebView2RuntimeNotFoundException;
+                var message = missing
+                    ? "电脑缺少 Microsoft Edge WebView2 组件，所有站点都无法加载。安装后点“重试”即可"
+                    : "Microsoft Edge WebView2 组件启动失败，所有站点都无法加载。请重启电脑后再试";
+                // 界面提示不含异常类型，权限或磁盘错误另记一条便于排查。
+                if (!missing) AppLog.Instance.Error(error);
+                _environmentFailed = true;
+                BrowserStatus?.Invoke(message, missing);
+                throw new SourceError("CONFIG", message,
+                    diagnostics: new Dictionary<string, string> { ["reason"] = "INITIALIZATION_FAILURE" });
+            }
+            if (_environmentFailed)
+            {
+                _environmentFailed = false;
+                BrowserStatus?.Invoke(null, false);
+            }
             return _environment;
         }
         finally

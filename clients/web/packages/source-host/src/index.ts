@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 // 管理插件、会话与网络代理。用调用编号关联受阻的公开读取，只有实际访问过的地址能进入验证流程。
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -529,6 +530,8 @@ export class IsolatedStore {
 }
 
 // 仅在进程内传递失败读取对应的地址。Symbol 不会进入 JSON、插件错误详情或持久化结果。
+export type BrowserStage = 'challenge' | 'confirmation' | 'resuming';
+export const browserProgress = new AsyncLocalStorage<(stage: BrowserStage) => void>();
 export const verificationPage = Symbol('verificationPage');
 export interface VerificationPage { source: string; url: string; artifact: string }
 
@@ -537,6 +540,7 @@ let sandboxReported = false;
 interface Pending {
   background?: boolean;
   browserIdle?: boolean;
+  report?: (stage: BrowserStage) => void;
   searchDeadlineAt?: number;
   challengeDeadlineAt?: number;
   challengeUrl?: string;
@@ -728,6 +732,7 @@ export class SourceRunnerClient {
             signal: controller.signal,
             searchDeadlineAt: pending?.searchDeadlineAt,
             challengeDeadlineAt: pending?.challengeDeadlineAt,
+            reportStage: pending?.report,
           });
           void (pending?.background ? backgroundRead.run(true, send) : backgroundRead.exit(send))
             .then(
@@ -807,7 +812,7 @@ export class SourceRunnerClient {
       const budgetMs = Math.min(Math.max(Number.isFinite(timeoutMs) ? timeoutMs : 45000, 1), 300000);
       const deadlineAt = Date.now() + Math.ceil(budgetMs);
       const timer = setTimeout(() => stop('TIMEOUT'), budgetMs);
-      this.pending.set(id, { resolve: done, reject, timer, signal, cancel, searchDeadlineAt, challengeDeadlineAt: searchDeadlineAt ?? deadlineAt, background: backgroundRead.getStore() === true });
+      this.pending.set(id, { report: browserProgress.getStore(), resolve: done, reject, timer, signal, cancel, searchDeadlineAt, challengeDeadlineAt: searchDeadlineAt ?? deadlineAt, background: backgroundRead.getStore() === true });
       signal?.addEventListener('abort', cancel, { once: true });
       this.write(child, JSON.stringify({ id, method, params, deadlineAt }) + '\n');
     });
@@ -1404,7 +1409,7 @@ export class SourceHost {
 
   constructor(
     private readonly runnerPath: string,
-    private readonly appVersion = '0.18.2',
+    private readonly appVersion = '0.18.4',
     private readonly options: SourceHostOptions = {},
   ) {
     this.browserExecutor = options.browserExecutor;

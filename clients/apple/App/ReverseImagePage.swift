@@ -133,6 +133,7 @@ private struct ReverseCropView:View {
   let tr:(String)->String
   let back:()->Void
   @Environment(\.openURL) private var openURL
+  @StateObject private var translationPage = TranslationPage()
   @State private var engines:[InstalledSite]=[]
   @State private var selected=Set<String>()
   @State private var input:SearchInputPicture?
@@ -346,7 +347,9 @@ private struct ReverseCropView:View {
           ForEach(Array(matches.enumerated()), id: \.offset) { _, row in
             ParkResultLink(title: row.title, subtitle: row.similarity.map { score in
               tr("相似度 {score}%").replacingOccurrences(of: "{score}", with: String(score))
-            }, icon: row.uncertain == true ? "questionmark.circle" : "photo") {
+            }, icon: row.uncertain == true ? "questionmark.circle" : "photo",
+               translatedTitle: RemoteText(original: row.title, dictionary: nil, session: session,
+                                           library: library, locale: locale, page: translationPage)) {
               detail = .init(row: row)
             }
           }
@@ -372,8 +375,10 @@ private struct ReverseCropView:View {
   private func matchView(_ row:AppleReverseResult)->some View {
     List {
       Button(tr("返回")){detail=nil}
-      Text(row.title).font(.headline)
-      if let d=row.description {Text(d)}
+      RemoteText(original: row.title, dictionary: nil, session: session, library: library, locale: locale, page: translationPage).font(.headline)
+      if let d=row.description {
+        RemoteText(original: d, dictionary: nil, session: session, library: library, locale: locale, page: translationPage)
+      }
       if row.uncertain==true {Text(tr("服务标记为低可信候选，请核对"))}
       if let rank=row.similarity {Text(tr("相似度 {score}%").replacingOccurrences(of:"{score}",with:String(rank)))}
       if let episode=row.episode {Text(tr("第 {episode} 集").replacingOccurrences(of:"{episode}",with:episode))}

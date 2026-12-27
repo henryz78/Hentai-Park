@@ -157,6 +157,7 @@ public static class DiscoverAndSearchViews
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 MaxWidth = 640,
             };
+            rootScroll.Tag = MainWindow.LocalSearchPage;
             SearchSuggestions.Attach(search, category: activeDomain);
             search.QuerySubmitted += (_, query) =>
             {
@@ -345,7 +346,8 @@ public static class DiscoverAndSearchViews
         WorkNavigationCallbacks callbacks,
         MainWindow window,
         JsonObject? initialFilters = null, string? link = null, WorkPage? initialPage = null, string? category = null,
-        bool focusSearch = false)
+        bool focusSearch = false, string? initialFeed = null, JsonObject? directoryPreset = null,
+        bool? initialListLayout = null, bool forceDirectory = false, string? directoryLabel = null)
     {
         var c = ParkTheme.Current;
         var rec = AppHost.Instance.Sources.GetSource(sourceKey);
@@ -399,17 +401,26 @@ public static class DiscoverAndSearchViews
                 Foreground = c.OnSurfaceVariant,
             });
         }
+        var directoryTitle = new TextBlock
+        {
+            Foreground = c.OnSurfaceVariant, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1,
+        };
+        nameCol.Children.Add(directoryTitle);
         Grid.SetColumn(nameCol, 1);
         brandStack.Children.Add(nameCol);
         topGrid.Children.Add(brandStack);
 
-        var isListLayout = rec.Manifest.BrowseLayout == "list" || rec.Manifest.Type is "novel" or "article";
+        var isListLayout = initialListLayout ?? (rec.Manifest.BrowseLayout == "list" ||
+            rec.Manifest.BrowseLayout != "grid" && rec.Manifest.Type is "novel" or "article");
         var reference = rec.Manifest.Capabilities.MetadataOnly || rec.Manifest.Capabilities.RankingOnly && rec.Manifest.Capabilities.MetadataDetail;
         var currentKeyword = initialKeyword ?? string.Empty;
-        var currentFeed = rec.Manifest.DefaultFeed ?? rec.Manifest.Feeds.FirstOrDefault()?.Key;
+        var currentFeed = initialFeed ?? rec.Manifest.DefaultFeed ?? rec.Manifest.Feeds.FirstOrDefault()?.Key;
         var currentPage = 0;
-        var searching = link is not null || !string.IsNullOrWhiteSpace(currentKeyword) || initialFilters?.Count > 0;
+        var searching = focusSearch || link is not null || !string.IsNullOrWhiteSpace(currentKeyword) || initialFilters?.Count > 0;
         string? currentCursor = null;
+        FeedDefinition? ActiveFeed() => searching ? null : rec.Manifest.Feeds.FirstOrDefault(feed => feed.Key == currentFeed);
+        bool HasDirectory() => SourceDirectoryView.Fields(ActiveFeed()).Count > 0;
+        var directoryOpen = HasDirectory() && (forceDirectory || directoryPreset == null && ActiveFeed()?.DirectoryFirst == true);
 
         string FilterScope() => new JsonArray(sourceKey, searching ? null : currentFeed).ToJsonString();
         IReadOnlyList<CommonDimension> Dimensions() =>
@@ -417,15 +428,28 @@ public static class DiscoverAndSearchViews
         IReadOnlyList<FilterOptionDef>? FilterDefinitions() => searching ? rec.Manifest.SearchFilters
             : rec.Manifest.Feeds.FirstOrDefault(f => f.Key == currentFeed)?.Options;
         var settings = AppSettings.Instance;
+        // Do not replay a previously saved category as an invisible condition, or persist a password.
+        void RetainPreferences(JsonObject values)
+        {
+            var allowed = (FilterDefinitions() ?? []).Where(f => !f.Sensitive).Select(f => f.Key).ToHashSet();
+            allowed.ExceptWith(SourceDirectoryView.Fields(ActiveFeed()).Select(f => f.Key));
+            foreach (var key in values.Select(pair => pair.Key).Where(key => !allowed.Contains(key)).ToArray())
+                values.Remove(key);
+        }
+        bool verifyPreset = directoryPreset != null;
         JsonObject LoadPreset()
         {
             var saved = settings.RememberedFilters(FilterScope())?.DeepClone() as JsonObject ?? new JsonObject();
             if (saved["filters"] is JsonObject values)
+            {
+                RetainPreferences(values);
                 foreach (var option in FilterDefinitions() ?? []) option.RestoreSelection(values);
+            }
+            verifyPreset = saved["filters"] is JsonObject { Count: > 0 };
             saved["common"] = CommonDimension.Restore(Dimensions(), saved["common"] as JsonObject);
             return saved;
         }
-        var preset = initialPage == null ? LoadPreset() : new JsonObject();
+        var preset = directoryPreset?.DeepClone() as JsonObject ?? (initialPage == null ? LoadPreset() : new JsonObject());
         if (initialFilters is { Count: > 0 })
         {
             preset = (JsonObject)preset.DeepClone();
@@ -443,14 +467,34 @@ public static class DiscoverAndSearchViews
         var searchBox = new AutoSuggestBox
         {
             Text = currentKeyword,
-            PlaceholderText = L.Tr("搜索"),
+            PlaceholderText = L.Tr("在此站点搜索"),
             DisplayMemberPath = "Label",
             QueryIcon = new SymbolIcon(Symbol.Find),
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = link is null && (rec.Manifest.Capabilities.Search || reference && rec.Manifest.Capabilities.MetadataSearch) ? Visibility.Visible : Visibility.Collapsed,
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(searchBox, searchBox.PlaceholderText);
         SearchSuggestions.Attach(searchBox, site: rec, review: Review);
+        // The prompt describes an empty field. A draft may exist before its first submission.
+        Border? searchPrompt = null;
+        Border SearchPrompt(string? title = null)
+        {
+            var hint = L.Tr("请先输入搜索关键词");
+            searchPrompt = ParkKit.EmptyState("\uE721", title ?? hint, title is null ? null : hint);
+            searchPrompt.Visibility = string.IsNullOrWhiteSpace(searchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+            return searchPrompt;
+        }
+        // A separate navigation entry keeps the directory selection and scroll anchor intact.
+        void SearchWorks()
+        {
+            var list = isListLayout;
+            window.NavigatePrimary(() => CreateSourceBrowseView(sourceKey, null, callbacks, window, category: category,
+                focusSearch: true, initialListLayout: list), true, pageGrid);
+        }
+        var searchWorks = ParkKit.TonalButton(L.Tr("搜索作品"), "\uE721", onClick: SearchWorks);
+        searchWorks.HorizontalAlignment = HorizontalAlignment.Right;
         var searchTools=new Grid{ColumnSpacing=4,Visibility=searchBox.Visibility};
+        searchTools.Children.Add(searchWorks);
         searchTools.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
         searchTools.ColumnDefinitions.Add(new(){Width=GridLength.Auto});searchTools.Children.Add(searchBox);
         var recent=new Button {Content=new SymbolIcon(Symbol.Clock)};
@@ -460,7 +504,7 @@ public static class DiscoverAndSearchViews
             {Padding=new Thickness(24)}},true,pageGrid);
         Grid.SetColumn(recent,1);searchTools.Children.Add(recent);Grid.SetColumn(searchTools,1);topGrid.Children.Add(searchTools);
 
-        var layoutTools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var layoutTools = new FlowWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
         var showCards = ParkKit.TonalButton(L.Tr("网格"), "\uF0E2");
         var showList = ParkKit.TonalButton(L.Tr("列表"), "\uE8FD");
         showCards.CornerRadius = showList.CornerRadius = new CornerRadius(18);
@@ -472,7 +516,10 @@ public static class DiscoverAndSearchViews
         layoutTools.Children.Add(columnsButton);
         Grid.SetRow(layoutTools, 2);
         Grid.SetColumnSpan(layoutTools, 3);
-        if (!reference) topGrid.Children.Add(layoutTools);
+        var titles = new DiscoveryTitles();
+        if (reference) layoutTools.Children.Clear();
+        layoutTools.Children.Add(titles.Controls);
+        topGrid.Children.Add(layoutTools);
         void UpdateLayoutButton()
         {
             ParkKit.SetTonalButtonSelection(showCards, !isListLayout);
@@ -503,6 +550,8 @@ public static class DiscoverAndSearchViews
             BorderBrush = c.OutlineVariant, BorderThickness = new Thickness(0, 0, 0, 1),
             Padding = new Thickness(0, 0, 0, 10), Child = feeds,
         };
+        if (searchTools.Visibility == Visibility.Visible || rec.Manifest.Feeds.Any(f => f.DirectoryOption is not null))
+            pageGrid.Tag = MainWindow.LocalSearchPage;
         var header = new SourceHeader(pageGrid, rec.Manifest.Name, brandStack, topGrid, feedLine, searchBox, focusSearch);
 
         // Content stage
@@ -559,9 +608,10 @@ public static class DiscoverAndSearchViews
         void SaveTab()
         {
             if (settings.Incognito) { snapshots.Clear(); recentFeeds.Clear(); return; }
-            if (!completedFirstPage || displayed != Identity() || currentFeed is null || nextVerification is not null) return;
+            if (searching || directoryOpen || !completedFirstPage || displayed != Identity() || currentFeed is null || nextVerification is not null) return;
             var key = currentFeed;
             var (term, search, filters, anchor) = (currentKeyword, searching, preset.DeepClone(), Anchor());
+            var caption = directoryLabel;
             var (items, cursorSet, page, cursor, more) = (cachedItems.ToArray(), cursors.ToArray(), currentPage, currentCursor, hasNextPage);
             var (aspect, empty, saved) = (lockedAspect, emptyPages, DateTimeOffset.UtcNow);
             var error = nextPageError;
@@ -580,7 +630,10 @@ public static class DiscoverAndSearchViews
                 ResetPage();
                 currentKeyword = searchBox.Text = term;
                 searching = search;
+                directoryOpen = false;
+                directoryLabel = caption;
                 preset = (JsonObject)filters.DeepClone();
+                verifyPreset = false;
                 RebuildFeedTabs();
                 if (DateTimeOffset.UtcNow - saved > TimeSpan.FromMinutes(15)) { _ = LoadPageAsync(false); return; }
                 cachedItems.AddRange(items);
@@ -647,12 +700,32 @@ public static class DiscoverAndSearchViews
                 && VoiceDirectoryView.Matches(language, raw["voiceLanguageStatus"]?.ToString(), true);
         }
 
+        bool LocalActive() => form != "all" || language != "all" || hidePreviews;
+        void ClearLocal()
+        {
+            form = language = "all";
+            hidePreviews = false;
+            RebuildFeedTabs();
+            RenderItems();
+        }
         void RenderItems()
         {
+            if (directoryOpen) return;
             var visible = cachedItems.Where(Visible).ToList();
-            if (visible.Count == 0 && !hasNextPage)
+            if (visible.Count == 0 && (!hasNextPage || cachedItems.Count > 0 && LocalActive()))
             {
-                resultsScroll.Content = ParkKit.EmptyState("\uE721", L.Tr("没有结果"), rec.Manifest.Name);
+                currentGrid = null;
+                paging = null;
+                if (LocalActive() && cachedItems.Count > 0)
+                {
+                    var empty = new StackPanel { Spacing = 12 };
+                    empty.Children.Add(ParkKit.EmptyState("\uE721", L.Tr("已加载的作品中没有符合条件的结果。"),
+                        rec.Manifest.Name, ParkKit.TonalButton(L.Tr("清除本组"), onClick: ClearLocal)));
+                    empty.Children.Add(footerPanel = new StackPanel { Spacing = 8 });
+                    UpdateFooter();
+                    resultsScroll.Content = new ScrollViewer { Content = empty };
+                }
+                else resultsScroll.Content = ParkKit.EmptyState("\uE721", L.Tr("没有结果"), rec.Manifest.Name);
                 return;
             }
 
@@ -680,9 +753,9 @@ public static class DiscoverAndSearchViews
                 box.Padding = new Thickness(0);
                 box.Margin = new Thickness(4);
                 box.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                host.Child = reference ? ParkKit.TonalButton(work.Title, onClick: () => callbacks.OpenWork(work, false))
-                    : view is ListView ? WorkCardBuilder.CreateListRow(work, callbacks)
-                    : WorkCardBuilder.CreateCard(work, callbacks, width: double.NaN, aspectRatio: lockedAspect);
+                host.Child = reference ? titles.Reference(work.Title, () => callbacks.OpenWork(work, false))
+                    : view is ListView ? WorkCardBuilder.CreateListRow(work, callbacks, bindTitle: titles.Bind)
+                    : WorkCardBuilder.CreateCard(work, callbacks, width: double.NaN, aspectRatio: lockedAspect, bindTitle: titles.Bind);
                 args.Handled = true;
             }
             void Reflow()
@@ -739,6 +812,24 @@ public static class DiscoverAndSearchViews
         {
             if (append && pageLoading) return;
             pageRequest?.Cancel();
+            if (directoryOpen && ActiveFeed() is { } feed)
+            {
+                ++requestGeneration;
+                pageLoading = false;
+                ResetPage();
+                completedFirstPage = true;
+                var saved = preset["filters"] as JsonObject ?? new JsonObject();
+                resultsScroll.Content = SourceDirectoryView.Create(rec, feed, saved, (values, caption) =>
+                {
+                    if (!pageGrid.IsLoaded || feed.Key != currentFeed || !directoryOpen) return;
+                    var next = (JsonObject)preset.DeepClone();
+                    next["filters"] = values;
+                    var list = isListLayout;
+                    window.NavigatePrimary(() => CreateSourceBrowseView(sourceKey, null, callbacks, window, category: category,
+                        initialFeed: feed.Key, directoryPreset: next, initialListLayout: list, directoryLabel: caption), true, pageGrid);
+                });
+                return;
+            }
             using var request = new CancellationTokenSource();
             pageRequest = request;
             pageLoading = true;
@@ -747,8 +838,10 @@ public static class DiscoverAndSearchViews
             activeJump = target;
             ParkKit.SetTonalButtonLabel(jump, L.Tr(target.HasValue ? "取消" : "跳转指定页"));
             var identity = Identity();
-            var requestedPage = retryPage?.Page ?? (append ? currentPage + 1 : 1);
-            var requestedCursor = retryPage?.Cursor ?? (append ? currentCursor : null);
+            var continueJump = target > currentPage && currentPage > 0 && displayed == identity &&
+                hasNextPage && nextPageError == null && !retryPage.HasValue && !retryFirst;
+            var requestedPage = retryPage?.Page ?? (append || continueJump ? currentPage + 1 : 1);
+            var requestedCursor = retryPage?.Cursor ?? (append || continueJump ? currentCursor : null);
             nextPageError = null;
             nextVerification = null;
             var keep = !append && displayed == Identity() && cachedItems.Count > 0;
@@ -767,17 +860,48 @@ public static class DiscoverAndSearchViews
                     resultsScroll.Content = rec.Manifest.Capabilities.Subscription
                         ? ParkKit.EmptyState("\uE8F1", L.Tr("订阅"), rec.Manifest.Name,
                             ParkKit.PrimaryButton(L.Tr("订阅目标"), onClick: window.OpenSubscriptionSettings))
-                        : ParkKit.EmptyState("\uE721", reference ? L.Tr("搜索作品资料") : L.Tr("在此站点搜索"), L.Tr("请先输入搜索关键词"));
+                        : SearchPrompt(reference ? L.Tr("搜索作品资料") : null);
                     completedFirstPage = true;
                     return;
                 }
                 if (!searching && settings.DataSavingLevel == "super")
                 {
-                    resultsScroll.Content = ParkKit.EmptyState("\uE721", L.Tr("超级省流"), L.Tr("请先输入搜索关键词"));
+                    resultsScroll.Content = SearchPrompt(L.Tr("超级省流"));
                     completedFirstPage = true;
                     return;
                 }
+                if (verifyPreset && link == null && !append && preset["filters"] is JsonObject restored)
+                {
+                    FilterOptionDef? invalid;
+                    try
+                    {
+                        invalid = await SourceDirectoryView.InvalidSelectionAsync(sourceKey, searching ? null : currentFeed,
+                            currentKeyword, FilterDefinitions() ?? [], restored, request.Token);
+                    }
+                    catch (Exception) when (!request.IsCancellationRequested)
+                    {
+                        if (generation == requestGeneration)
+                            resultsScroll.Content = ParkKit.EmptyState("\uE783", L.Tr("站点加载失败，请重试"), rec.Manifest.Name,
+                                ParkKit.TonalButton(L.Tr("筛选"), onClick: () => _ = EditFiltersAsync()));
+                        return;
+                    }
+                    if (request.IsCancellationRequested || generation != requestGeneration) return;
+                    if (invalid != null)
+                    {
+                        var isDirectory = SourceDirectoryView.Fields(ActiveFeed()).Contains(invalid);
+                        resultsScroll.Content = ParkKit.EmptyState("\uE783", L.Tr("已失效的选项"),
+                            L.TranslatePlugin(rec.Manifest.I18n, invalid.Label),
+                            ParkKit.TonalButton(L.Tr(isDirectory ? "目录" : "筛选"), onClick: () =>
+                            {
+                                if (isDirectory) { directoryOpen = true; RebuildFeedTabs(); _ = LoadPageAsync(false); }
+                                else _ = EditFiltersAsync();
+                            }));
+                        return;
+                    }
+                    verifyPreset = false;
+                }
                 var crossed = new HashSet<string>(StringComparer.Ordinal);
+                if (continueJump) crossed.UnionWith(cursors);
                 if (target.HasValue && !string.IsNullOrEmpty(requestedCursor)) crossed.Add(requestedCursor);
                 WorkPage page;
                 while (true)
@@ -871,8 +995,42 @@ public static class DiscoverAndSearchViews
             var filters = preset["filters"]?.DeepClone() as JsonObject ?? new JsonObject();
             var fields = new StackPanel { Spacing = 8 };
             var definitions = FilterDefinitions();
+            var categoryKeys = SourceDirectoryView.Fields(ActiveFeed()).Select(option => option.Key).ToHashSet();
+            var blockedOptions = new HashSet<string>();
+            Action? revalidate = null;
+            string draftForm = form, draftLanguage = language;
+            bool draftPreviews = hidePreviews, draftBlocked = showBlocked;
+            fields.Children.Add(ParkKit.SerifHeader(L.Tr("当前结果"), 18));
+            var local = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 6 };
+            fields.Children.Add(local);
+            if (rec.Manifest.Type == "voice")
+            {
+                var formField = VoiceDirectoryView.Filter(false, form, value => draftForm = value);
+                var languageField = VoiceDirectoryView.Filter(true, language, value => draftLanguage = value);
+                formField.Header = L.Tr("媒体类型");
+                languageField.Header = L.Tr("语言");
+                local.Children.Add(formField);
+                local.Children.Add(languageField);
+            }
+            var blocked = new CheckBox { Content = L.Tr("显示已屏蔽内容"), IsChecked = showBlocked };
+            blocked.Click += (_, _) => draftBlocked = blocked.IsChecked == true;
+            local.Children.Add(blocked);
+            if (rec.Manifest.Capabilities.PreviewContent)
+            {
+                var hide = new CheckBox { Content = L.Tr("隐藏预览内容"), IsChecked = hidePreviews };
+                hide.Click += (_, _) => draftPreviews = hide.IsChecked == true;
+                local.Children.Add(hide);
+            }
+            local.Children.Add(ParkKit.TonalButton(L.Tr("清除本组"), onClick: () =>
+            {
+                foreach (var picker in local.Children.OfType<ComboBox>()) picker.SelectedIndex = 0;
+                foreach (var toggle in local.Children.OfType<CheckBox>()) toggle.IsChecked = false;
+                draftPreviews = draftBlocked = false;
+            }));
+            fields.Children.Add(ParkKit.SerifHeader(L.Tr("站点条件"), 18));
             using var lifetime = new CancellationTokenSource();
             var controls = new Dictionary<string, Action>();
+            Expander? activeChoices = null;
             var choicesCache = new Dictionary<string, (DateTimeOffset Until, IReadOnlyList<FeedChoice> Rows)>();
             void Changed(string key)
             {
@@ -891,16 +1049,17 @@ public static class DiscoverAndSearchViews
             }
             foreach (var option in definitions ?? [])
             {
+                if (categoryKeys.Contains(option.Key)) continue;
                 var label = L.TranslatePlugin(rec.Manifest.I18n, option.Label);
                 if (option.Type is "select" or "multi" || option.Dynamic)
                 {
                     var binding = false;
                     var multi = option.Type == "multi";
                     var combo = multi ? null : new ComboBox { Header = label, HorizontalAlignment = HorizontalAlignment.Stretch };
-                    var search = new TextBox { PlaceholderText = L.Tr("搜索"), Visibility = Visibility.Collapsed };
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, L.Tr("搜索") + " · " + label);
-                    if (multi) fields.Children.Add(new TextBlock { Text = label });
-                    fields.Children.Add(search);
+                    var search = new TextBox { PlaceholderText = L.Tr("在{category}中搜索").Replace("{category}", label) };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, search.PlaceholderText);
+                    var holder = new StackPanel { Spacing = 8 };
+                    fields.Children.Add(holder);
                     var list = multi ? new ListView { SelectionMode = ListViewSelectionMode.Multiple,
                         MaxHeight = 240, DisplayMemberPath = nameof(FeedChoice.Label) } : null;
                     Control picker = (Control?)list ?? combo!;
@@ -908,18 +1067,82 @@ public static class DiscoverAndSearchViews
                     Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(picker, label);
                     Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(retry, L.Tr("重试") + " · " + label);
                     retry.Visibility = Visibility.Collapsed;
-                    fields.Children.Add(picker);
+                    var group = new Expander {
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch
+                    };
+                    var body = new StackPanel { Spacing = 8 };
+                    body.Children.Add(search);
+                    group.Content = body;
+                    group.Expanding += (_, _) =>
+                    {
+                        if (activeChoices != null && activeChoices != group) activeChoices.IsExpanded = false;
+                        activeChoices = group;
+                    };
+                    group.Collapsed += (_, _) =>
+                    {
+                        if (activeChoices == group) activeChoices = null;
+                        search.Text = string.Empty;
+                    };
+                    search.KeyDown += (_, e) =>
+                    {
+                        if (e.Key == Windows.System.VirtualKey.Enter) e.Handled = true;
+                        if (e.Key != Windows.System.VirtualKey.Escape) return;
+                        e.Handled = true;
+                        if (search.Text.Length > 0) search.Text = string.Empty;
+                        else { group.IsExpanded = false; group.Focus(FocusState.Keyboard); }
+                    };
+                    var noMatch = new TextBlock { Text = L.Tr("没有结果"), Visibility = Visibility.Collapsed };
                     fields.Children.Add(retry);
+                    var stale = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+                    var discard = ParkKit.TonalButton(L.Tr("移除"));
+                    discard.Visibility = Visibility.Collapsed;
+                    fields.Children.Add(stale);
+                    fields.Children.Add(discard);
+                    void Validity(bool valid)
+                    {
+                        if (valid) blockedOptions.Remove(option.Key);
+                        else blockedOptions.Add(option.Key);
+                        revalidate?.Invoke();
+                    }
                     CancellationTokenSource? pending = null;
                     FeedChoice[] choices = [];
+                    IReadOnlyList<FeedChoice> originals = [];
                     JsonArray Selected() => filters[option.Key] as JsonArray ?? option.DefaultSelections ?? new JsonArray();
+                    void UpdateGroup()
+                    {
+                        var summary = multi ? L.Tr("已选 {count}").Replace("{count}", Selected().Count.ToString())
+                            : choices.FirstOrDefault(row => JsonNode.DeepEquals(row.Value,
+                                filters[option.Key] ?? option.DefaultChoice))?.Label;
+                        group.Header = string.IsNullOrEmpty(summary) ? label : label + " · " + summary;
+                    }
+                    void Inspect()
+                    {
+                        UpdateGroup();
+                        var selected = multi ? Selected() : filters[option.Key] is JsonValue current
+                            ? new JsonArray(current.DeepClone()) : new JsonArray();
+                        var missing = selected.Where(v => !choices.Any(c => JsonNode.DeepEquals(c.Value, v))).ToList();
+                        stale.Visibility = discard.Visibility = missing.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+                        stale.Text = L.Tr("已失效的选项") + " · " + string.Join("、", missing);
+                        Validity(missing.Count == 0);
+                    }
+                    discard.Click += (_, _) =>
+                    {
+                        if (multi) filters[option.Key] = new JsonArray(Selected().Where(v => choices.Any(c =>
+                            JsonNode.DeepEquals(c.Value, v))).Select(v => v?.DeepClone()).ToArray());
+                        else filters.Remove(option.Key);
+                        Inspect();
+                        Display();
+                        Changed(option.Key);
+                    };
                     void Display()
                     {
                         binding = true;
                         try
                         {
                             var term = search.Text.Trim();
-                            var shown = choices.Where(c => c.Label.Contains(term, StringComparison.CurrentCultureIgnoreCase)).ToArray();
+                            var shown = choices.Where((c, index) => c.Label.Contains(term, StringComparison.CurrentCultureIgnoreCase)
+                                || originals[index].Label.Contains(term, StringComparison.CurrentCultureIgnoreCase)).ToArray();
                             if (list != null)
                             {
                                 var selected = Selected();
@@ -932,18 +1155,39 @@ public static class DiscoverAndSearchViews
                                 combo.DisplayMemberPath = nameof(FeedChoice.Label);
                                 combo.ItemsSource = shown;
                                 combo.SelectedItem = shown.FirstOrDefault(c =>
-                                    c.Value.ToString() == (filters[option.Key]?.ToString() ?? option.DefaultValue));
+                                    JsonNode.DeepEquals(c.Value, filters[option.Key] ?? option.DefaultChoice));
                             }
                             picker.IsEnabled = shown.Length > 0;
+                            noMatch.Visibility = term.Length > 0 && shown.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
                         }
                         finally { binding = false; }
                     }
                     search.TextChanged += (_, _) => Display();
-                    void Bind(IReadOnlyList<FeedChoice> values)
+                    void Bind(IReadOnlyList<FeedChoice> values, Dictionary<(string, string), string>? labels = null)
                     {
-                        choices = values.Select(c => option.Dynamic ? c :
-                            c with { Label = L.TranslatePlugin(rec.Manifest.I18n, c.Label) }).ToArray();
-                        search.Visibility = choices.Length > 8 ? Visibility.Visible : Visibility.Collapsed;
+                        originals = values;
+                        choices = values.Select(c => c with {
+                            Label = labels?.GetValueOrDefault((option.Key, c.Label))
+                                ?? (option.Dynamic ? c.Label : L.TranslatePlugin(rec.Manifest.I18n, c.Label))
+                        }).ToArray();
+                        group.IsExpanded = false;
+                        holder.Children.Clear();
+                        body.Children.Remove(picker);
+                        body.Children.Remove(noMatch);
+                        if (choices.Length > 8)
+                        {
+                            if (combo != null) combo.Header = null;
+                            body.Children.Add(noMatch);
+                            body.Children.Add(picker);
+                            holder.Children.Add(group);
+                            UpdateGroup();
+                        }
+                        else
+                        {
+                            if (combo != null) combo.Header = label;
+                            else holder.Children.Add(new TextBlock { Text = label });
+                            holder.Children.Add(picker);
+                        }
                         search.Text = string.Empty;
                         Display();
                     }
@@ -957,6 +1201,7 @@ public static class DiscoverAndSearchViews
                         foreach (var row in args.AddedItems.Cast<FeedChoice>())
                             if (!selected.Any(v => JsonNode.DeepEquals(v, row.Value))) selected.Add(row.Value.DeepClone());
                         filters[option.Key] = selected;
+                        Inspect();
                         Changed(option.Key);
                     };
                     SiteVerification? verification = null;
@@ -964,17 +1209,18 @@ public static class DiscoverAndSearchViews
                     {
                         pending?.Cancel();
                         verification = null;
-                        retry.Visibility = Visibility.Collapsed;
+                        retry.Visibility = stale.Visibility = discard.Visibility = Visibility.Collapsed;
+                        Validity(!filters.ContainsKey(option.Key) || filters[option.Key] is JsonArray { Count: 0 });
                         Bind([]);
-                        var parents = new JsonObject();
-                        foreach (var key in option.DependsOn ?? [])
+                        var parents = SourceDirectoryView.Parents(option, definitions ?? [], filters);
+                        if (parents == null || option.KeywordDependent && string.IsNullOrWhiteSpace(currentKeyword))
                         {
-                            JsonNode? value = filters[key];
-                            if (value is null) value = definitions?.FirstOrDefault(f => f.Key == key)?.DefaultValue;
-                            if (value is not JsonValue || string.IsNullOrEmpty(value.ToString())) return;
-                            parents[key] = value.DeepClone();
+                            stale.Text = L.Tr("请先选择上级条件或输入关键词");
+                            stale.Visibility = Visibility.Visible;
+                            discard.Visibility = filters.ContainsKey(option.Key) ? Visibility.Visible : Visibility.Collapsed;
+                            return;
                         }
-                        if (!option.Dynamic) { Bind(option.Values); return; }
+                        if (!option.Dynamic) { Bind(option.Values); Inspect(); return; }
                         var query = new JsonObject { ["scope"] = searching ? "search" : "feed", ["filter"] = option.Key, ["values"] = parents };
                         if (!searching) query["feed"] = currentFeed;
                         else if (option.KeywordDependent)
@@ -992,17 +1238,10 @@ public static class DiscoverAndSearchViews
                                 if (request.IsCancellationRequested) return;
                                 choicesCache[identity] = saved = (DateTimeOffset.UtcNow.AddMinutes(2), choices);
                             }
-                            Bind(saved.Rows);
-                            if (combo != null && combo.SelectedItem is null && filters.Remove(option.Key)) Changed(option.Key);
-                            if (multi && filters[option.Key] is JsonArray selected)
-                            {
-                                var valid = selected.Where(v => choices.Any(c => JsonNode.DeepEquals(c.Value, v))).ToArray();
-                                if (valid.Length != selected.Count)
-                                {
-                                    filters[option.Key] = new JsonArray(valid.Select(v => v?.DeepClone()).ToArray());
-                                    Changed(option.Key);
-                                }
-                            }
+                            var labels = await DetailTagMenu.ReadChoicesAsync(sourceKey, saved.Rows.Select(row => (option.Key, row.Label)), request.Token);
+                            if (request.IsCancellationRequested) return;
+                            Bind(saved.Rows, labels);
+                            Inspect();
                         }
                         catch (Exception) when (request.IsCancellationRequested) { }
                         catch (Exception ex)
@@ -1019,6 +1258,7 @@ public static class DiscoverAndSearchViews
                     {
                         if (binding || combo.SelectedItem is not FeedChoice selected) return;
                         filters[option.Key] = selected.Value.DeepClone();
+                        Inspect();
                         Changed(option.Key);
                     };
                     retry.Click += (_, _) =>
@@ -1087,6 +1327,32 @@ public static class DiscoverAndSearchViews
                     };
                     fields.Children.Add(input);
                 }
+                else if (option.Type == "switch")
+                {
+                    var toggle = new CheckBox
+                    {
+                        Content = label,
+                        IsChecked = (filters[option.Key] ?? option.DefaultChoice) is JsonValue raw
+                            && raw.TryGetValue<bool>(out var value) && value,
+                    };
+                    toggle.Click += (_, _) =>
+                    {
+                        filters[option.Key] = toggle.IsChecked == true;
+                        Changed(option.Key);
+                    };
+                    fields.Children.Add(toggle);
+                }
+                else if (option.Sensitive)
+                {
+                    var input = new PasswordBox { Header = label, Password = filters[option.Key]?.ToString() ?? "" };
+                    input.PasswordChanged += (_, _) =>
+                    {
+                        if (string.IsNullOrEmpty(input.Password)) filters.Remove(option.Key);
+                        else filters[option.Key] = input.Password;
+                        Changed(option.Key);
+                    };
+                    fields.Children.Add(input);
+                }
                 else if (option.Type == "text")
                 {
                     var input = new TextBox { Header = label, Text = filters[option.Key]?.ToString() ?? option.DefaultValue };
@@ -1110,10 +1376,11 @@ public static class DiscoverAndSearchViews
             var dialog = filterDialog = new ContentDialog {
                 Title = L.Tr("筛选"), XamlRoot = pageGrid.XamlRoot, RequestedTheme = pageGrid.ActualTheme,
                 Content = new ScrollViewer { Content = fields },
-                PrimaryButtonText = L.Tr("应用筛选"), CloseButtonText = L.Tr("取消")
+                PrimaryButtonText = L.Tr("应用筛选"), SecondaryButtonText = L.Tr("清除全部筛选"), CloseButtonText = L.Tr("取消")
             };
-            void Validate() => dialog.IsPrimaryButtonEnabled = common.Valid &&
+            void Validate() => dialog.IsPrimaryButtonEnabled = blockedOptions.Count == 0 && common.Valid &&
                 (from.Date is null || to.Date is null || from.Date <= to.Date);
+            revalidate = Validate;
             common.Changed += Validate;
             Validate();
             from.DateChanged += (_, _) => Validate();
@@ -1132,13 +1399,46 @@ public static class DiscoverAndSearchViews
                 } while (true);
             }
             finally { lifetime.Cancel(); }
-            if (response != ContentDialogResult.Primary || scope != FilterScope()) return;
-            preset = new JsonObject { ["filters"] = filters, ["common"] = common.Value };
-            if (from.Date is { } start) preset["start"] = start.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-            if (to.Date is { } end) preset["end"] = end.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-            settings.RememberFilters(scope, remember.IsChecked == true ? preset : null);
+            if (response == ContentDialogResult.None || scope != FilterScope() || !pageGrid.IsLoaded) return;
+            if (response == ContentDialogResult.Secondary)
+            {
+                draftForm = draftLanguage = "all";
+                draftBlocked = draftPreviews = false;
+                filters = preset["filters"]?.DeepClone() as JsonObject ?? new JsonObject();
+                foreach (var key in filters.Select(entry => entry.Key).Where(key => !categoryKeys.Contains(key)).ToArray())
+                    filters.Remove(key);
+            }
+            var remote = response == ContentDialogResult.Primary ? common.Value : new JsonObject();
+            var changed = !JsonNode.DeepEquals(filters, preset["filters"] ?? new JsonObject()) ||
+                !JsonNode.DeepEquals(remote, preset["common"] ?? new JsonObject());
+            var anchor = Anchor();
+            form = draftForm;
+            language = draftLanguage;
+            showBlocked = draftBlocked;
+            hidePreviews = draftPreviews;
+            preset = new JsonObject { ["filters"] = filters, ["common"] = remote };
+            if (response == ContentDialogResult.Primary)
+            {
+                if (from.Date is { } start) preset["start"] = start.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+                if (to.Date is { } end) preset["end"] = end.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            }
+            if (response == ContentDialogResult.Primary)
+            {
+                var remembered = (JsonObject)preset.DeepClone();
+                RetainPreferences(remembered["filters"]!.AsObject());
+                settings.RememberFilters(scope, remember.IsChecked == true ? remembered : null);
+            }
             header.Collapse();
-            await LoadPageAsync(false);
+            RebuildFeedTabs();
+            // Fields visible in this dialog have just been validated. Recheck hidden directory choices on retry.
+            verifyPreset = verifyPreset && categoryKeys.Any(key => filters.ContainsKey(key));
+            if (changed || !completedFirstPage) await LoadPageAsync(false);
+            else
+            {
+                displayed = Identity();
+                RenderItems();
+                RestoreAnchor(anchor);
+            }
         }
 
         jump.Click += async (_, _) =>
@@ -1160,26 +1460,45 @@ public static class DiscoverAndSearchViews
         void RebuildFeedTabs()
         {
             feedStrip.Children.Clear();
+            var canSearch = searchTools.Visibility == Visibility.Visible;
+            searchBox.Visibility = canSearch && !directoryOpen ? Visibility.Visible : Visibility.Collapsed;
+            searchWorks.Visibility = canSearch && directoryOpen ? Visibility.Visible : Visibility.Collapsed;
+            header.DirectorySearch = canSearch && directoryOpen ? SearchWorks : null;
+            var title = !searching && !directoryOpen && HasDirectory() ? directoryLabel ?? "" : "";
+            directoryTitle.Text = title;
+            directoryTitle.Visibility = title.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            ToolTipService.SetToolTip(directoryTitle, title);
             var hasList = searching || rec.Manifest.Capabilities.Feed || initialPage != null;
-            layoutTools.Visibility = hasList ? Visibility.Visible : Visibility.Collapsed;
+            layoutTools.Visibility = hasList && !directoryOpen ? Visibility.Visible : Visibility.Collapsed;
             feedLine.Visibility = hasList && link is null ? Visibility.Visible : Visibility.Collapsed;
-            header.SetActions(hasList && !reference, feedLine.Visibility == Visibility.Visible);
+            header.SetActions(hasList && !reference && !directoryOpen, feedLine.Visibility == Visibility.Visible,
+                !directoryOpen, isListLayout, searching ? currentKeyword : title);
             if (!hasList || link is not null) return;
-            feedStrip.Children.Add(ParkKit.TonalButton(L.Tr("筛选"), "\uE71C", onClick: () => _ = EditFiltersAsync()));
-            feedStrip.Children.Add(jump);
-            void Toggle(string label, bool initial, Action<bool> set)
+            if (!directoryOpen)
             {
-                var check = new CheckBox { Content = L.Tr(label), IsChecked = initial };
-                check.Click += (_, _) => { set(check.IsChecked == true); RenderItems(); };
-                feedStrip.Children.Add(check);
+                var keys = SourceDirectoryView.Fields(ActiveFeed()).Select(field => field.Key).ToHashSet();
+                var count = (FilterDefinitions() ?? []).Count(field => !keys.Contains(field.Key)
+                        && preset["filters"]?[field.Key] is { } value
+                        && !JsonNode.DeepEquals(value, (JsonNode?)field.DefaultSelections ?? field.DefaultChoice)
+                        && (value is not JsonArray items || items.Count > 0 || field.DefaultSelections?.Count > 0)
+                        && (value.ToString().Length > 0 || field.DefaultValue.Length > 0))
+                    + (preset["common"]?.AsObject().Count ?? 0) + (preset["start"] != null ? 1 : 0) + (preset["end"] != null ? 1 : 0)
+                    + (showBlocked ? 1 : 0) + (hidePreviews ? 1 : 0) + (form != "all" ? 1 : 0) + (language != "all" ? 1 : 0);
+                var caption = L.Tr("筛选") + (count > 0 ? $" · {count}" : "");
+                feedStrip.Children.Add(ParkKit.TonalButton(caption, "\uE71C", onClick: () => _ = EditFiltersAsync()));
+                ToolTipService.SetToolTip(header.Filter, caption);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(header.Filter, caption);
+                if (HasDirectory())
+                    feedStrip.Children.Add(ParkKit.TonalButton(L.Tr("目录"), onClick: () =>
+                    {
+                        var id = currentFeed;
+                        var saved = (JsonObject)preset.DeepClone();
+                        var list = isListLayout;
+                        window.NavigatePrimary(() => CreateSourceBrowseView(sourceKey, null, callbacks, window, category: category,
+                            initialFeed: id, directoryPreset: saved, initialListLayout: list, forceDirectory: true), true, pageGrid);
+                    }));
+                feedStrip.Children.Add(jump);
             }
-            if (rec.Manifest.Type == "voice")
-            {
-                feedStrip.Children.Add(VoiceDirectoryView.Filter(false, form, v => { form = v; RenderItems(); }));
-                feedStrip.Children.Add(VoiceDirectoryView.Filter(true, language, v => { language = v; RenderItems(); }));
-            }
-            Toggle("显示已屏蔽内容", showBlocked, v => showBlocked = v);
-            if (rec.Manifest.Capabilities.PreviewContent) Toggle("隐藏预览内容", hidePreviews, v => hidePreviews = v);
             if (rec.Manifest.Capabilities.Album)
             {
                 feedStrip.Children.Add(ParkKit.TonalButton(
@@ -1244,6 +1563,8 @@ public static class DiscoverAndSearchViews
                         currentKeyword = string.Empty;
                         searchBox.Text = string.Empty;
                         searching = false;
+                        directoryLabel = null;
+                        directoryOpen = HasDirectory() && f.DirectoryFirst;
                         preset = LoadPreset();
                         RebuildFeedTabs();
                         _ = LoadPageAsync(append: false);
@@ -1304,6 +1625,7 @@ public static class DiscoverAndSearchViews
             if (list == isListLayout) return;
             var anchor = Anchor();
             isListLayout = list;
+            header.SetLayout(list);
             UpdateLayoutButton();
             if (completedFirstPage && (cachedItems.Count > 0 || hasNextPage))
             {
@@ -1311,16 +1633,20 @@ public static class DiscoverAndSearchViews
                 RestoreAnchor(anchor);
             }
         }
+        header.Layout.Click += (_, _) => SwitchLayout(!isListLayout);
         showCards.Click += (_, _) => SwitchLayout(false);
         showList.Click += (_, _) => SwitchLayout(true);
 
-        searchBox.QuerySubmitted += (sender, e) =>
+        void SubmitSearch(string term)
         {
             header.Collapse();
             var previousScope = FilterScope();
             var oldKeyword = currentKeyword;
-            currentKeyword = (e.ChosenSuggestion as SearchSuggestionItem)?.Keyword ?? e.QueryText?.Trim() ?? string.Empty;
+            currentKeyword = term;
+            searchBox.Text = term;
             searching = !string.IsNullOrWhiteSpace(currentKeyword);
+            if (searching || FilterScope() != previousScope) directoryLabel = null;
+            directoryOpen = HasDirectory() && ActiveFeed()?.DirectoryFirst == true;
             if(searching && !settings.Incognito) _=RememberQuery(currentKeyword,settings.BeginPlaybackHistory());
             if (FilterScope() != previousScope) preset = LoadPreset();
             if (searching && oldKeyword != currentKeyword && preset["filters"] is JsonObject selected)
@@ -1333,6 +1659,21 @@ public static class DiscoverAndSearchViews
             }
             RebuildFeedTabs();
             _ = LoadPageAsync(append: false);
+        }
+        searchBox.QuerySubmitted += (_, e) =>
+            SubmitSearch((e.ChosenSuggestion as SearchSuggestionItem)?.Keyword ?? e.QueryText?.Trim() ?? string.Empty);
+        // Clearing the field exits search. Editing a draft never resubmits it.
+        var applied = new TextBlock { Foreground = c.OnSurfaceVariant, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        nameCol.Children.Add(applied);
+        searchBox.TextChanged += (_, e) =>
+        {
+            if (searchPrompt != null && ReferenceEquals(resultsScroll.Content, searchPrompt))
+                searchPrompt.Visibility = string.IsNullOrWhiteSpace(searchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+            if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput && searchBox.Text.Length == 0 && currentKeyword.Length > 0)
+                SubmitSearch("");
+            applied.Text = $"{L.Tr("搜索")} · {currentKeyword}";
+            applied.Visibility = currentKeyword.Length > 0 && searchBox.Text.Trim() != currentKeyword
+                ? Visibility.Visible : Visibility.Collapsed;
         };
 
         async Task RememberQuery(string term,AppSettings.PlaybackHistoryScope permission){
@@ -1350,7 +1691,7 @@ public static class DiscoverAndSearchViews
                 focusSearch = false;
                 completedFirstPage = true;
                 header.FocusSearch();
-                resultsScroll.Content = ParkKit.EmptyState("\uE721", L.Tr("在此站点搜索"), L.Tr("请先输入搜索关键词"));
+                resultsScroll.Content = SearchPrompt();
                 return;
             }
             if (!completedFirstPage && !pageLoading) _ = LoadPageAsync(false);
@@ -1380,10 +1721,27 @@ public static class DiscoverAndSearchViews
         scroll.Content = stack;
         if(string.IsNullOrWhiteSpace(initialKeyword))return scroll;
 
+        var titles = new DiscoveryTitles();
+        stack.Children.Insert(stack.Children.Count - 1, titles.Controls);
         var searchable = SearchSuggestions.Targets(category, metadataOnly);
 
         var slots = new SemaphoreSlim(4);
-        if (searchable.Count == 0) resultsHost.Children.Add(ParkKit.SerifHeader(L.Tr("没有结果"), 16));
+        var available = SearchSuggestions.Targets(category, metadataOnly, all: true);
+        var retryScope = ParkKit.TonalButton(L.Tr("搜索"), onClick: () =>
+        {
+            if (SearchSuggestions.Targets(category, metadataOnly).Count > 0)
+                window.SearchAcrossSources(initialKeyword, category, metadataOnly, returnView: scroll);
+        });
+        retryScope.IsEnabled = searchable.Count > 0;
+        var scopeEditor = SearchSuggestions.ExclusionControl(category, metadataOnly, n => retryScope.IsEnabled = n > 0);
+        resultsHost.Children.Add(scopeEditor);
+        resultsHost.Children.Add(retryScope);
+        if (searchable.Count == 0)
+        {
+            resultsHost.Children.Add(new TextBlock { Text = L.Tr(available.Count > 0
+                ? "没有可参与本次聚合搜索的站点，请重新选择范围。" : "这个范围没有可搜索的站点"), TextWrapping = TextWrapping.Wrap });
+            scopeEditor.IsExpanded = true;
+        }
         foreach (var src in searchable)
         {
             var groupBox = new StackPanel { Spacing = 8 };
@@ -1434,8 +1792,8 @@ public static class DiscoverAndSearchViews
                     var aspect = CoverLayoutHelper.ComputeBatchAspect(visible, src.Manifest.Type, src.Manifest.Category);
                     foreach (var item in visible)
                         row.Children.Add(metadataOnly
-                            ? ParkKit.TonalButton(item.Title, onClick: () => callbacks.OpenWork(item, false))
-                            : WorkCardBuilder.CreateCard(item, callbacks, width: CoverLayoutHelper.ComputeShelfCardWidth(rowScroll.ActualWidth, aspect), aspectRatio: aspect));
+                            ? titles.Reference(item.Title, () => callbacks.OpenWork(item, false))
+                            : WorkCardBuilder.CreateCard(item, callbacks, width: CoverLayoutHelper.ComputeShelfCardWidth(rowScroll.ActualWidth, aspect), aspectRatio: aspect, bindTitle: titles.Bind));
                     row.Children.Add(ParkKit.TonalButton(L.Tr("全部"), onClick: () =>
                         window.OpenSource(src.Key, initialKeyword, initialPage: page, category: category)));
                     rowScroll.ShelfContent = row;

@@ -1,6 +1,7 @@
+import { lineTitle } from '../shared/download-lines.js';
 import { FolderBooks } from '../folder-books.js';
 import { uuid } from '../uuid.js';
-import { useContext, useEffect, useState, type CSSProperties } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { AdaptiveSheet, StatusMessage, confirmAction } from '@hentai-park/design-system';
 import { allPages, api, request, requestErrorMessage, type DownloadTask } from '../api.js';
 import { navigateClick, SourceCatalog } from '../app/app-context.js';
@@ -13,7 +14,7 @@ import { usePreferences } from '../preferences.js';
 import { useDownloadTelemetry } from '../native.js';
 import { PageHeader, StateView, errorMessage, useAsync, useServerVersion } from '../page-ui.js';
 import { GameDownloadList } from './game-download-list.js';
-import { ShelfTools } from '../shared/shelf-tools.js';
+import { SelectionExit, ShelfTools, useSelectionCancel } from '../shared/shelf-tools.js';
 import { StopRecording } from '../recording-controls.js';
 
 type PdfPlan = { pages: number; maxPages: number; maxVolumeBytes: number; defaultPages: number; needsSplit: boolean };
@@ -90,7 +91,7 @@ function DownloadLineOptions({ task, close, saved }: { task: DownloadTask; close
     <p>{task.workTitle} · {task.chapterTitle}</p>
     {state.loading && <p role="status">{t('正在读取播放线路')}</p>}
     {state.data?.items.map(line=><button key={line.key} className="chip" disabled={busy}
-      onClick={()=>void choose(line.key)}>{[line.label,line.quality && !line.label.toLowerCase().includes(String(line.quality)) ? line.quality+'p' : '',line.format?.toUpperCase()].filter(Boolean).join(' · ')}</button>)}
+      onClick={()=>void choose(line.key)}>{lineTitle(line)}</button>)}
     {(state.error || failure) && <p role="alert">{failure || errorMessage(state.error)}{' '}
       <button className="chip" disabled={busy} onClick={()=>{setFailure('');refresh(value=>value+1);}}>{t('重新加载线路')}</button></p>}
   </AdaptiveSheet>;
@@ -111,7 +112,7 @@ function recordingProgress(task: DownloadTask) {
 
 const sizeFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 
-export function DownloadsPage({ navigate, active }: { navigate: (url: string) => void; active:boolean }) {
+export function DownloadsPage({ navigate, active }: { navigate: (url: string, replace?: boolean) => void; active:boolean }) {
   const prefs = usePreferences();
   const grid = prefs.settings.downloadDisplay === 'grid';
   const version = useServerVersion(['download.statusChanged', 'plugin.installed', 'account.updated', 'backup.restored', 'sync.required']);
@@ -171,13 +172,13 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
   const exportFormat = params.get('exportFormat');
   const exportRetry = exportSource && exportWork && (exportFormat === 'pdf' || exportFormat === 'cbz')
     ? exportUrl(exportSource, exportWork, exportFormat, params.get('pagesPerFile'), exportTask) : undefined;
-  useEffect(() => setSelectedTasks([]), [query, kind, status, source]);
+  useEffect(() => setSelectedTasks([]), [active]);
 
   const filter = (name: string, value: string) => {
     const next = new URLSearchParams(window.location.search);
     if (value) next.set(name, value);
     else next.delete(name);
-    navigate('/downloads' + (next.size ? '?' + next : ''));
+    navigate('/downloads' + (next.size ? '?' + next : ''), name === 'q');
   };
 
   const visible = items.filter(
@@ -191,6 +192,19 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
   const grouped = new Map<string, DownloadTask[]>();
   const selectedSet = new Set(selectedTasks);
   const selected = visible.filter((task) => !task.damaged && selectedSet.has(task.taskId));
+  const { origin, cancelSelection } = useSelectionCancel(active && selected.length > 0 && !batchBusy, setSelectedTasks);
+  const selectionKey = JSON.stringify(selected.map(task => [task.taskId, task.createdAt]));
+  const currentTargets = useRef('');
+  useLayoutEffect(() => {
+    currentTargets.current = selectionKey;
+    return () => { currentTargets.current = ''; };
+  }, [selectionKey]);
+  useEffect(() => {
+    const valid = new Set(selected.map(task => task.taskId));
+    setSelectedTasks(ids => ids.every(id => valid.has(id)) ? ids : ids.filter(id => valid.has(id)));
+  }, [selectionKey]);
+  const pausable = selected.filter(task => eligible(task, 'pause')).length;
+  const resumable = selected.filter(task => eligible(task, 'resume')).length;
   for (const item of visible) {
     if (item.damaged) continue;
     const key = JSON.stringify([item.source, item.workId]);
@@ -218,7 +232,7 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
 
   const run = async (item: DownloadTask, action: 'pause' | 'resume' | 'retry' | 'cancel' | 'delete') => {
     const id = item.taskId;
-    if (!id) return;
+    if (!id || busy || batchBusy) return;
     if (action === 'delete') {
       const ok = await confirmAction({
         title: t('删除任务及其本地文件？'),
@@ -262,21 +276,26 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
 
   function eligible(task: DownloadTask, action: 'pause' | 'resume' | 'delete') {
     if (task.damaged) return false;
+    if (action !== 'delete' && (task.recording || task.source === '_local')) return false;
     if (action === 'pause') return task.status === 'queued' || task.status === 'running';
     if (action === 'resume') return task.status === 'paused' || (task.status === 'failed' && task.recoverable);
     return true;
   }
   const batch = async (action: 'pause' | 'resume' | 'delete', scope = selected) => {
     const targets = scope.filter(task => eligible(task, action));
-    if (!targets.length || batchBusy) return;
+    if (!targets.length || batchBusy || busy) return;
     if (action === 'delete') {
       const ok = await confirmAction({
-        title: t('删除所选任务及其本地文件？'),
+        title: t('删除所选任务及其本地文件？') + ' · ' + targets.length,
         description: targets.map((item) => [item.workTitle || item.workId, item.chapterTitle || item.chapterId].join(' · ')).join('\n'),
         confirmLabel: t('删除'),
         danger: true,
       });
       if (!ok) return;
+      if (currentTargets.current !== selectionKey) {
+        setError(t('选择已变化，请重新确认。'));
+        return;
+      }
     }
     setBatchBusy(true);
     setError('');
@@ -297,6 +316,9 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
     }
   };
 
+  const filtered = Boolean(query || kind || status || source);
+  const pauseCount = visible.filter(task => eligible(task, 'pause')).length;
+  const resumeCount = visible.filter(task => eligible(task, 'resume')).length;
   const statusLabel = (task: DownloadTask) => {
     if (task.recording && (task.status === 'running' || task.status === 'queued')) {
       if (task.recording.stopRequested) return t('正在保存已录内容');
@@ -369,31 +391,30 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
             </label>
           </div>
         )}
-        {items.some(task => eligible(task, 'pause') || eligible(task, 'resume')) && (
+        {!selected.length && (pauseCount > 0 || resumeCount > 0) && (
           <div className="action-row">
-            <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'pause'))}
-              onClick={() => void batch('pause', items)}>{t('全部暂停')}</button>
-            <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'resume'))}
-              onClick={() => void batch('resume', items)}>{t('全部继续')}</button>
+            {filtered && <span>{t('当前结果')}</span>}
+            {pauseCount > 0 && <button className="chip" disabled={batchBusy || !!busy}
+              onClick={() => void batch('pause', visible)}>{t(filtered ? '暂停' : '全部暂停')} · {pauseCount}</button>}
+            {resumeCount > 0 && <button className="chip" disabled={batchBusy || !!busy}
+              onClick={() => void batch('resume', visible)}>{t(filtered ? '恢复' : '全部继续')} · {resumeCount}</button>}
           </div>
         )}
       </ShelfTools>
       {items.length > 0 && <>
         {selected.length ? (
-          <div className="selection-toolbar action-row" role="toolbar">
-            <strong>{t('已选 {value0}', { value0: selected.length })}</strong>
-            <button className="chip" disabled={batchBusy || !selected.some(task => eligible(task, 'pause'))} onClick={() => void batch('pause')}>
-              {t('暂停')}
+          <div className="selection-toolbar action-row" role="group" aria-label={t('下载')} aria-busy={batchBusy}>
+            <strong aria-live="polite">{t('已选 {value0}', { value0: selected.length })}</strong>
+            {pausable > 0 && <button className="chip" disabled={batchBusy || !!busy} onClick={() => void batch('pause')}>
+              {t('暂停')} · {pausable}
+            </button>}
+            {resumable > 0 && <button className="chip" disabled={batchBusy || !!busy} onClick={() => void batch('resume')}>
+              {t('恢复')} · {resumable}
+            </button>}
+            <button className="chip danger-action" disabled={batchBusy || !!busy} onClick={() => void batch('delete')}>
+              {t('删除')} · {selected.length}
             </button>
-            <button className="chip" disabled={batchBusy || !selected.some(task => eligible(task, 'resume'))} onClick={() => void batch('resume')}>
-              {t('恢复')}
-            </button>
-            <button className="chip danger-action" disabled={batchBusy} onClick={() => void batch('delete')}>
-              {t('删除')}
-            </button>
-            <button className="chip" disabled={batchBusy} onClick={() => setSelectedTasks([])}>
-              {t('取消选择')}
-            </button>
+            <SelectionExit busy={batchBusy} cancel={cancelSelection} />
           </div>
         ) : null}
         {!visible.length && <button type="button" className="chip" onClick={() => navigate('/downloads')}>{t('清除筛选')}</button>}
@@ -463,6 +484,7 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
           const activeSpeed = group.reduce((acc, row) => acc + (row.status === 'running' && row.speed ? row.speed : 0), 0);
           const completedChapters = group.filter((row) => row.status === 'completed').length;
           const isOpen = group.length === 1 || expandedWorks.includes(key);
+          const groupSelected = group.filter(task => selectedSet.has(task.taskId)).length;
           const workHref = '/work/' + [head.source, head.workId].map(encodeURIComponent).join('/');
 
           const saved = group.filter(task => task.status === 'completed' || task.completedCount > 0)
@@ -526,6 +548,7 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
                       }
                     >
                       {isOpen ? t('收起') : t('展开')} ({group.length})
+                      {!isOpen && groupSelected > 0 && ' · ' + t('已选 {value0}', { value0: groupSelected })}
                     </button>
                   ) : null}
                 </div>
@@ -544,12 +567,13 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
                         <div className="download-select" style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
                           <input
                             type="checkbox"
-                            aria-label={t('选择下载任务') + ' ' + (item.chapterTitle ?? item.chapterId)}
+                            aria-label={[t('选择下载任务'), item.workTitle || item.workId, item.chapterTitle || item.chapterId].join(' · ')}
                             checked={selectedTasks.includes(id)}
                             disabled={batchBusy}
-                            onChange={() =>
-                              setSelectedTasks((value) => (value.includes(id) ? value.filter((x) => x !== id) : [...value, id]))
-                            }
+                            onChange={event => {
+                              origin.current = event.currentTarget;
+                              setSelectedTasks(value => value.includes(id) ? value.filter(x => x !== id) : [...value, id]);
+                            }}
                           />
                           <span style={{ minWidth: 0 }}>
                             {item.status === 'completed' || canOpenPartial ? (
@@ -591,28 +615,28 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
                             </a>
                           ) : null}
                           {eligible(item, 'pause') ? (
-                            <button className="chip" disabled={busy === id} onClick={() => void run(item, 'pause')}>
+                            <button className="chip" disabled={batchBusy || !!busy} onClick={() => void run(item, 'pause')}>
                               {t('暂停')}
                             </button>
                           ) : null}
-                          {item.status === 'paused' ? (
-                            <button className="chip" disabled={busy === id} onClick={() => void run(item, 'resume')}>
+                          {eligible(item, 'resume') && item.status === 'paused' ? (
+                            <button className="chip" disabled={batchBusy || !!busy} onClick={() => void run(item, 'resume')}>
                               {t('恢复')}
                             </button>
                           ) : null}
                           {item.mediaKind === 'video' && !item.recording && ['paused','failed'].includes(item.status) &&
                             <button className="chip" onClick={()=>setLineTask(item)}>{t('线路与清晰度')}</button>}
-                          {item.status === 'failed' && item.recoverable !== false ? (
-                            <button className="chip" disabled={busy === id} onClick={() => void run(item, 'retry')}>
+                          {eligible(item, 'resume') && item.status === 'failed' ? (
+                            <button className="chip" disabled={batchBusy || !!busy} onClick={() => void run(item, 'retry')}>
                               {t('重试')}
                             </button>
                           ) : null}
                           {['queued', 'running', 'paused', 'failed'].includes(item.status) ? (
-                            <button className="chip" disabled={busy === id} onClick={() => void run(item, 'cancel')}>
+                            <button className="chip" disabled={batchBusy || !!busy} onClick={() => void run(item, 'cancel')}>
                               {t('取消')}
                             </button>
                           ) : null}
-                          <button className="chip danger-action" disabled={busy === id} onClick={() => void run(item, 'delete')}>
+                          <button className="chip danger-action" disabled={batchBusy || !!busy} onClick={() => void run(item, 'delete')}>
                             {t('删除')}
                           </button>
                         </span>

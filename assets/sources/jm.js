@@ -27,7 +27,7 @@ Park.register({
   },
   key: 'jm',
   name: '禁漫天堂',
-  version: '0.0.23', minAppVersion: '0.9.2',
+  version: '0.0.24', minAppVersion: '0.9.2',
   type: 'comic',
   category: 'doujin',
   color: '#F7841E',
@@ -174,7 +174,7 @@ Park.register({
     },
     {
       key: 'category',
-      label: '分类',
+      label: '分类', directory: {option: 'category', mode: 'page'},
       options: [
         {
           key: 'category',

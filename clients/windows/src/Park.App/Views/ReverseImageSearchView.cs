@@ -35,6 +35,7 @@ internal sealed class ReverseImageSearchView : UserControl
 {
     private readonly MainWindow _host;
     private readonly Image _preview = new() { Height = 220, Stretch = Stretch.Uniform };
+    private readonly DiscoveryTitles _titles = new();
     private readonly TextBlock _status = Label("");
     private readonly StackPanel _results = new() { Spacing = 12 };
     private readonly List<(InstalledSourceRecord Source, ToggleButton Choice)> _services = [];
@@ -102,6 +103,7 @@ internal sealed class ReverseImageSearchView : UserControl
         tools.Children.Add(_crop);
         _remove = ParkKit.TonalButton(L.Tr("移除图片"), "\uE74D", onClick: ClearImage);
         tools.Children.Add(_remove);
+        tools.Children.Add(_titles.Controls);
         body.Children.Add(tools);
         var groups = new StackPanel { Spacing = 12 };
         body.Children.Add(groups);
@@ -590,7 +592,9 @@ internal sealed class ReverseImageSearchView : UserControl
         foreach (var row in rows.OfType<JsonObject>())
         {
             var title = row["title"]!.GetValue<string>();
-            panel.Children.Add(Label(title));
+            var heading = Label(title);
+            _titles.BindText(heading);
+            panel.Children.Add(heading);
             if (row["images"] is JsonArray { Count: > 0 } images)
             {
                 var strip = new FlowWrapPanel();
@@ -600,7 +604,11 @@ internal sealed class ReverseImageSearchView : UserControl
                 panel.Children.Add(strip);
             }
             if (row["description"]?.GetValue<string>() is { Length: > 0 } description)
-                panel.Children.Add(Label(description));
+            {
+                var body = Label(description);
+                _titles.BindText(body);
+                panel.Children.Add(body);
+            }
             if (row["keyword"]?.GetValue<string>() is { Length: > 0 } keyword)
                 panel.Children.Add(ParkKit.TonalButton(L.Tr("搜索资源"), onClick: () => _host.SearchAcrossSources(keyword)));
             if (Uri.TryCreate(row["url"]?.GetValue<string>(), UriKind.Absolute, out var address))

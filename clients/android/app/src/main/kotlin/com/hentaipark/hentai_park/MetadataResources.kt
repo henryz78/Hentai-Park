@@ -60,6 +60,20 @@ internal fun MetadataActions(sourceKey:String,detail:JSONObject,site:JSONObject,
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun MetadataTags(source: String, detail: JSONObject, prefs: ReaderPreferences, pageOverride: Boolean?) {
+    var selected by remember(detail) { mutableStateOf<DetailTag?>(null) }
+    FlowRow(Modifier.fillMaxWidth().padding(horizontal = ParkGap.page),
+        horizontalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+        for (name in detail.optJSONArray("tags").strings().distinct()) {
+            AssistChip(onClick = { selected = DetailTag(name, name, null, "") },
+                label = { Text(translatedTagName(source, name, "", true, pageOverride, prefs)) })
+        }
+    }
+    selected?.let { TagTranslationDialog(source, prefs, it) { selected = null } }
+}
+
 private data class MetadataMagnet(val hash:String,val url:String,val name:String,val info:String,val tags:List<String>)
 
 private fun magnetText(data:JSONObject,key:String,required:Boolean=false,limit:Int=4096):String {
@@ -256,7 +270,7 @@ internal fun MetadataPage(store:ProgressStore,prefs:ReaderPreferences,initialSou
     Column(Modifier.fillMaxSize()){
         if (!hideMetadataBar) {
             ParkSearchInput(query, { if (it.isEmpty()) submit("") else query = it },
-                prefs.tr("搜索作品资料"), Modifier.padding(horizontal = ParkGap.page, vertical = 4.dp)) { submit(query) }
+                prefs.tr("搜索作品资料"), Modifier.pageSearchPadding()) { submit(query) }
             Row(Modifier.padding(horizontal = ParkGap.page)) {
                 if (query.isEmpty() && selected != null) ParkTool(prefs.tr("清空"), R.drawable.close_action) { submit("") }
                 val options=sites.filter { r->r.optBoolean("metadataDetail") && (r.optString("key")==initialSource || r.optBoolean("metadataSearch")) &&
@@ -280,7 +294,14 @@ internal fun MetadataPage(store:ProgressStore,prefs:ReaderPreferences,initialSou
             term.isBlank()->Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) { Text(prefs.tr("搜索作品资料")) }
             results==null->PageLoading()
             results!!.isEmpty()->Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) { Text(prefs.tr("未找到作品资料")) }
-            else->LazyColumn {items(results.orEmpty()){row->TextButton(onClick={id=row.getString("id")}){Text(row.getString("code")+" · "+row.getString("title"))}}}
+            else -> LazyColumn {
+                items(results.orEmpty()) { row ->
+                    TextButton(onClick = { id = row.getString("id") }) {
+                        Text(row.getString("code") + " · ")
+                        RemoteText(row.getString("title"), prefs.autoTranslate, prefs, silentFailure = true)
+                    }
+                }
+            }
         }
     }
     }

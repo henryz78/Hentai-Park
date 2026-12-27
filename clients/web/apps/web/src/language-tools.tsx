@@ -1,3 +1,4 @@
+import {DiscoveryTitle, DiscoveryTranslation, isRemoteSource} from './discovery-translation.js';
 import { uuid } from './uuid.js';
 import './tag-pack.css';
 import {translateContent} from './content-translation.js';
@@ -79,10 +80,11 @@ export function publishPack({source,locale}: PackIdentity) {
 }
 export function SelectedTextTranslation({readSelection}:{readSelection?:()=>string|undefined}={}){const [text,setText]=useState(''),[error,setError]=useState('');return <section style={{display:'grid',gap:12}} aria-label={t('选中文字翻译')}><button className="chip" onClick={()=>{const selection=window.getSelection(),anchor=selection?.anchorNode?.parentElement,focus=selection?.focusNode?.parentElement;const start=anchor?.closest('.article-reader,.novel-reader article'),end=focus?.closest('.article-reader,.novel-reader article');const value=start&&start===end?selection?.toString()??'':readSelection?.()??'';if(!value.trim()||value.length>100000){setError(t('请在正文中选择不超过100000字的文字。'));return;}setText(value);setError('');}}>{t('使用选中的正文')}</button>{error?<p role="alert">{error}</p>:null}{text?<TranslateText text={text}/>:null}</section>;}
 type TagLookup = {source: string; label: string; namespace?: string};
-export function useTagTranslation({source, label, namespace}: TagLookup) {
+function useTagPack(source: string) {
   const locale = useLanguage();
   const [revision, setRevision] = useState(0);
-  const [translated, setTranslated] = useState<string>();
+  const key = packKey({source,locale});
+  const [loaded, setLoaded] = useState<{key: string; revision: number; tags: Record<string,string>}>();
   useEffect(() => {
     const changed = (event: Event) => {
       if (!(event instanceof CustomEvent) || event.detail === packKey({source,locale})) setRevision(value => value + 1);
@@ -92,28 +94,54 @@ export function useTagTranslation({source, label, namespace}: TagLookup) {
   }, [source,locale]);
   useEffect(() => {
     let live = true;
-    setTranslated(undefined);
-    const key = JSON.stringify([source, locale]);
+    if (!source) return;
     let pack = tagCache.get(key);
     if (!pack) {
       pack = request<{tags:Record<string,string>}>('/api/v1/tag-packs/' + [source, locale].map(encodeURIComponent).join('/'))
         .then(value => value.tags).catch((error: unknown) => {
-          if (!(error instanceof ApiError && error.status === 404) && tagCache.get(key) === pack) tagCache.delete(key);
-          return {};
+          if (error instanceof ApiError && error.status === 404) return {};
+          if (tagCache.get(key) === pack) tagCache.delete(key);
+          throw error;
         });
       if (tagCache.size >= 128) tagCache.delete(tagCache.keys().next().value!);
       tagCache.set(key, pack);
     }
     void pack.then(tags => {
-      const fallback = label.toLowerCase();
-      const scoped = namespace ? namespace.toLowerCase() + ':' + fallback : fallback;
-      if (live) setTranslated(Object.hasOwn(tags, scoped) ? tags[scoped] ?? '' : Object.hasOwn(tags, fallback) ? tags[fallback] ?? '' : '');
-    });
+      if (live) setLoaded({key, revision, tags});
+    }).catch(() => { /* Keep the original if the pack could not be checked. */ });
     return () => {live = false;};
-  }, [source, label, namespace, locale, revision]);
-  return translated;
+  }, [key, source, locale, revision]);
+  return loaded?.key === key && loaded.revision === revision ? loaded.tags : undefined;
+}
+
+function packLabel(tags: Record<string,string>, label: string, namespace = '') {
+  const name = label.trim().toLowerCase();
+  const scope = namespace.trim().toLowerCase();
+  const read = (key: string) => Object.hasOwn(tags, key) ? tags[key] ?? '' : '';
+  const direct = (scope && read(scope + ':' + name)) || read(name);
+  if (direct || scope) return direct;
+  const matches = new Set(['tag', 'tags', 'genre', 'categories', '标签'].map(ns => read(ns + ':' + name)).filter(Boolean));
+  return matches.size === 1 ? [...matches][0]! : '';
+}
+
+export function useChoiceLabel(source: string) {
+  const tags = useTagPack(source);
+  const page = useContext(DiscoveryTranslation);
+  return (key: string, label: string, fallback = label) =>
+    page?.manual !== false && tags && ['genre', 'category', 'categories', 'tag', 'tags'].includes(key)
+      ? packLabel(tags, label, key) || fallback : fallback;
+}
+
+export function useTagTranslation({source, label, namespace}: TagLookup) {
+  const tags = useTagPack(isRemoteSource(source) ? source : '');
+  return tags && packLabel(tags, label, namespace);
 }
 export function TranslatedTag(props: TagLookup) {
   const translated = useTagTranslation(props);
-  return <>{translated ? <span title={props.label}>{translated}</span> : props.label}</>;
+  const page = useContext(DiscoveryTranslation);
+  if (page?.manual === false || translated === undefined) return <>{props.label}</>;
+  if (translated) return <span title={props.label}>{translated}</span>;
+  const scope = props.namespace?.trim().toLowerCase() ?? '';
+  return ['', 'tag', 'tags', 'genre', 'category', 'categories', '标签', 'female', 'male', 'mixed', 'other', 'language', 'reclass'].includes(scope)
+    ? <DiscoveryTitle text={props.label} /> : <>{props.label}</>;
 }

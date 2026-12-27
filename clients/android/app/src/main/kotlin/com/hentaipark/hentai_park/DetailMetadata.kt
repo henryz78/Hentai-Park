@@ -63,11 +63,11 @@ internal fun DetailVersions(detail: JSONObject, site: JSONObject, prefs: ReaderP
     }
 }
 
-private val properNameNamespaces = setOf("artist", "author", "actor", "character", "group", "circle", "creator",
-    "studio", "publisher", "director", "uploader", "model", "cosplayer", "performer")
+private val translatableTagNamespaces = setOf("", "tag", "tags", "genre", "category", "categories", "标签",
+    "female", "male", "mixed", "other", "language", "reclass")
 
-private data class DetailTag(val name: String, val keyword: String, val filters: JSONObject?, val namespace: String,
-                             val url: String? = null, val count: Int? = null, val author: Boolean = false, val searchTerm: String? = null)
+internal data class DetailTag(val name: String, val keyword: String, val filters: JSONObject?, val namespace: String,
+                              val url: String? = null, val count: Int? = null, val author: Boolean = false, val searchTerm: String? = null)
 
 @Composable
 private fun DetailActionTag(
@@ -76,7 +76,7 @@ private fun DetailActionTag(
     onSelection: (List<String>) -> Unit, navigate: (JSONObject) -> Unit, showMenu: () -> Unit,
 ) {
     val displayed = translatedTagName(source, tag.name, tag.namespace,
-        !tag.author && tag.namespace.lowercase() !in properNameNamespaces, translationOverride, prefs)
+        !tag.author && tag.namespace.trim().lowercase() in translatableTagNamespaces, translationOverride, prefs)
     val term = tag.searchTerm.takeIf { selecting }
     val chosen = term != null && term in selected
     val next = when {
@@ -120,8 +120,6 @@ private fun DetailActionTag(
 @Composable
 internal fun DetailTags(store: ProgressStore, source: String, site: JSONObject, detail: JSONObject,
                         prefs: ReaderPreferences, translationOverride: Boolean?, navigate: (JSONObject) -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val copy = remember(site,prefs.copy.locale()) { CopyCatalog(prefs.copy.locale(),site.optJSONObject("i18n")?.toString()) }
     DisposableEffect(copy) { onDispose { copy.close() } }
     val groups = remember(detail) {
@@ -162,8 +160,6 @@ internal fun DetailTags(store: ProgressStore, source: String, site: JSONObject, 
     }
     var menu by remember { mutableStateOf<DetailTag?>(null) }
     var translation by remember { mutableStateOf<DetailTag?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
     val workId = detail.optString("id")
     var selecting by rememberSaveable(source, workId) { mutableStateOf(false) }
     var selected by rememberSaveable(source, workId) { mutableStateOf(arrayListOf<String>()) }
@@ -219,7 +215,7 @@ internal fun DetailTags(store: ProgressStore, source: String, site: JSONObject, 
                             for (tag in tags) {
                                 DetailActionTag(tag, source, translationOverride, prefs, selecting, selected, detail,
                                     onSelection = { selected = ArrayList(it) }, navigate = navigate,
-                                    showMenu = { failure = null; menu = tag })
+                                    showMenu = { menu = tag })
                             }
                         }
                     }
@@ -239,73 +235,99 @@ internal fun DetailTags(store: ProgressStore, source: String, site: JSONObject, 
         }
     }
     menu?.let { tag ->
-        val scoped = tag.namespace.takeIf(String::isNotEmpty)?.let { "$it:${tag.name}" }
-        fun save(message: String, operation: suspend () -> Unit) {
-            saving=true; failure=null
-            scope.launch {
-                try { operation(); menu=null; Toast.makeText(context,message,Toast.LENGTH_SHORT).show() }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { failure="保存失败，请重试" }
-                finally { saving=false }
-            }
-        }
-        AlertDialog(onDismissRequest={ if (!saving) menu=null },title={ Text(scoped ?: tag.name) },text={
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                TextButton(enabled=!saving,onClick={
-                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("",tag.name))
-                    menu=null; Toast.makeText(context,prefs.tr("已复制「{label}」",mapOf("label" to tag.name)),Toast.LENGTH_SHORT).show()
-                }) { Text(prefs.tr("复制")) }
-                TextButton(enabled=!saving,onClick={ menu=null; translation=tag }) { Text(prefs.tr("翻译")) }
-                if (site.optJSONObject("capabilities")?.optBoolean("subscriptionUpdates")==true &&
-                    site.optJSONObject("updateSubscriptions")?.optJSONArray("dimensions").objects().any { it.optString("key")=="filter" })
-                    TextButton(enabled=!saving,onClick={
-                        val target = JSONObject().put("keyword",tag.keyword).put("filters",tag.filters ?: JSONObject()).toString()
-                        save(prefs.tr("已添加更新订阅")) {
-                            sourceCall(context) { service,request ->
-                                service.saveSubscription(store,null,source,"filter",target,tag.name,request)
-                            }
-                            scheduleSubscriptionCheck(context)
-                        }
-                    }) { Text(prefs.tr("订阅此标签更新")) }
-                for (entry in listOfNotNull(tag.name,scoped)) TextButton(enabled=!saving,onClick={
-                    save(prefs.tr("已屏蔽「{label}」，列表中将隐藏带有该标签的作品",mapOf("label" to entry))) {
-                        prefs.addBlockedTag(entry)
-                    }
-                }) { Text(prefs.tr(if (entry==tag.name) "屏蔽「{label}」" else "仅屏蔽「{label}」",mapOf("label" to entry))) }
-                failure?.let { Text(prefs.tr(it)) }
-            }
-        },confirmButton={},dismissButton={ TextButton(enabled=!saving,onClick={menu=null}) { Text(prefs.tr("取消")) } })
+        TagActionMenu(store, source, site, prefs, tag,
+            onDismiss = { menu = null },
+            onTranslate = { menu = null; translation = tag })
     }
     translation?.let { tag ->
-        var result by remember(tag){mutableStateOf<String?>(null)}
-        var dictionary by remember(tag){mutableStateOf(false)}
-        var failed by remember(tag){mutableStateOf(false)}
-        var busy by remember(tag){mutableStateOf(true)}
-        var retry by remember(tag){mutableIntStateOf(0)}
-        LaunchedEffect(tag,retry){
-            busy=true;failed=false
-            try {
-                val local=withContext(Dispatchers.IO){Dictionaries.translation(context,source,prefs.copy.locale(),tag.name,tag.namespace)}
-                dictionary=local!=null
-                result=local ?: translate(context,tag.name,translationCode(prefs.copy.locale()))
-            } catch(e:CancellationException){throw e} catch(_:Exception){failed=true}
-            finally{busy=false}
-        }
-        AlertDialog(onDismissRequest={translation=null},title={ Text(prefs.tr("划词翻译")) },
-            text={ Column(Modifier.verticalScroll(rememberScrollState())) {
-                SelectionContainer { Text(tag.name) }
-                if(dictionary)Text(prefs.tr("词库译文"))
-                if(busy)LinearProgressIndicator()
-                result?.let { SelectionContainer { Text(it) } }
-                if(failed)Text(prefs.tr("翻译失败，请重试"))
-                FlowRow {
-                    if(!dictionary)TextButton(enabled=!busy,onClick={retry++}){Text(prefs.tr("重试"))}
-                    TextButton(enabled=result!=null,onClick={
-                        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("",result))
-                    }){Text(prefs.tr("复制译文"))}
-                }
-            } },confirmButton={ TextButton(onClick={translation=null}) { Text(prefs.tr("关闭")) } })
+        TagTranslationDialog(source, prefs, tag) { translation = null }
     }
+}
+
+@Composable
+internal fun TagActionMenu(
+    store: ProgressStore, source: String, site: JSONObject, prefs: ReaderPreferences,
+    tag: DetailTag, onDismiss: () -> Unit, onTranslate: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var failure by remember(tag) { mutableStateOf<String?>(null) }
+    var saving by remember(tag) { mutableStateOf(false) }
+    val scoped = tag.namespace.takeIf(String::isNotEmpty)?.let { "$it:${tag.name}" }
+    fun save(operation: suspend () -> String) {
+        saving = true; failure = null
+        scope.launch {
+            try {
+                val message = operation()
+                onDismiss()
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { failure = "保存失败，请重试" }
+            finally { saving = false }
+        }
+    }
+    AlertDialog(onDismissRequest = { if (!saving) onDismiss() }, title = { Text(scoped ?: tag.name) }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            TextButton(enabled = !saving, onClick = {
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", tag.name))
+                onDismiss(); Toast.makeText(context, prefs.tr("已复制「{label}」", mapOf("label" to tag.name)), Toast.LENGTH_SHORT).show()
+            }) { Text(prefs.tr("复制")) }
+            TextButton(enabled = !saving, onClick = onTranslate) { Text(prefs.tr("翻译")) }
+            if (site.optJSONObject("capabilities")?.optBoolean("subscriptionUpdates") == true &&
+                site.optJSONObject("updateSubscriptions")?.optJSONArray("dimensions").objects().any { it.optString("key") == "filter" })
+                TextButton(enabled = !saving, onClick = {
+                    val target = JSONObject().put("keyword", tag.keyword).put("filters", tag.filters ?: JSONObject()).toString()
+                    save {
+                        val added = sourceCall(context) { service, request ->
+                            service.saveSubscription(store, null, source, "filter", target, tag.name, request)
+                        }
+                        if (added) scheduleSubscriptionCheck(context)
+                        prefs.tr(if (added) "已添加更新订阅" else "该订阅目标已存在")
+                    }
+                }) { Text(prefs.tr("订阅此标签更新")) }
+            for (entry in listOfNotNull(tag.name, scoped)) TextButton(enabled = !saving, onClick = {
+                save {
+                    prefs.addBlockedTag(entry)
+                    prefs.tr("已屏蔽「{label}」，列表中将隐藏带有该标签的作品", mapOf("label" to entry))
+                }
+            }) { Text(prefs.tr(if (entry == tag.name) "屏蔽「{label}」" else "仅屏蔽「{label}」", mapOf("label" to entry))) }
+            failure?.let { Text(prefs.tr(it)) }
+        }
+    }, confirmButton = {}, dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text(prefs.tr("取消")) } })
+}
+
+@Composable
+internal fun TagTranslationDialog(source: String, prefs: ReaderPreferences, tag: DetailTag, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var result by remember(tag) { mutableStateOf<String?>(null) }
+    var dictionary by remember(tag) { mutableStateOf(false) }
+    var failed by remember(tag) { mutableStateOf(false) }
+    var busy by remember(tag) { mutableStateOf(true) }
+    var retry by remember(tag) { mutableIntStateOf(0) }
+    LaunchedEffect(tag, retry) {
+        busy = true; failed = false
+        try {
+            val local = withContext(Dispatchers.IO) { Dictionaries.translation(context, source, prefs.copy.locale(), tag.name, tag.namespace) }
+            dictionary = local != null
+            result = local ?: translate(context, tag.name, translationCode(prefs.copy.locale()))
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { failed = true }
+        finally { busy = false }
+    }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(prefs.tr("划词翻译")) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            SelectionContainer { Text(tag.name) }
+            if (dictionary) Text(prefs.tr("词库译文"))
+            if (busy) LinearProgressIndicator()
+            result?.let { SelectionContainer { Text(it) } }
+            if (failed) Text(prefs.tr("翻译失败，请重试"))
+            FlowRow {
+                if (!dictionary) TextButton(enabled = !busy, onClick = { retry++ }) { Text(prefs.tr("重试")) }
+                TextButton(enabled = result != null, onClick = {
+                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", result))
+                }) { Text(prefs.tr("复制译文")) }
+            }
+        } }, confirmButton = { TextButton(onClick = onDismiss) { Text(prefs.tr("关闭")) } })
 }
 
 @Composable

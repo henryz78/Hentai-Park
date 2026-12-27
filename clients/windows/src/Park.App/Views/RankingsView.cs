@@ -299,7 +299,7 @@ internal sealed class RankingsView : UserControl
         }
     }
 
-    private void BuildFilters(RankingBoard board, JsonArray definitions)
+    private void BuildFilters(RankingBoard board, JsonArray definitions, Dictionary<(string, string), string> labels)
     {
         _optionReaders.Clear();
         _optionSelectors.Children.Clear();
@@ -315,7 +315,11 @@ internal sealed class RankingsView : UserControl
             var fallback = option["default"];
             var choices = (option["values"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
             var savedVal = savedBoard?[key];
-            string Choice(JsonObject row) => TranslateBoard(board, row["label"]?.ToString() ?? row["value"]?.ToString() ?? "");
+            string Choice(JsonObject row)
+            {
+                var name = row["label"]?.ToString() ?? row["value"]?.ToString() ?? "";
+                return labels.GetValueOrDefault((key, name)) ?? TranslateBoard(board, name);
+            }
 
             switch (option["type"]?.ToString())
             {
@@ -475,7 +479,13 @@ internal sealed class RankingsView : UserControl
                 var definitions = await sources.RankingOptionsAsync(board, request.Token, resume);
                 request.Token.ThrowIfCancellationRequested();
                 if (gen != _generation || _board?.Id != board.Id) return;
-                BuildFilters(board, definitions);
+                var labels = await DetailTagMenu.ReadChoicesAsync(board.Source.Key,
+                    definitions.OfType<JsonObject>().SelectMany(option =>
+                        (option["values"] as JsonArray ?? []).OfType<JsonObject>().Select(row =>
+                            (option["key"]?.ToString() ?? "", row["label"]?.ToString() ?? ""))), request.Token);
+                request.Token.ThrowIfCancellationRequested();
+                if (gen != _generation || _board?.Id != board.Id) return;
+                BuildFilters(board, definitions, labels);
                 _suppressSelectors = false;
                 resume = null;
                 reset = true;
@@ -707,7 +717,7 @@ internal sealed class RankingsView : UserControl
             titleText.MaxLines = expanded ? 0 : 3;
             if (subtitleText != null) subtitleText.MaxLines = expanded ? 0 : 2;
         };
-        if (board.Kind is "work" or "genre") _titles.Bind(expandBtn, titleText);
+        if (itemKind is "work" or "genre") _titles.Bind(expandBtn, titleText);
         infoTop.Children.Add(expandBtn);
 
         if (externalUri != null)

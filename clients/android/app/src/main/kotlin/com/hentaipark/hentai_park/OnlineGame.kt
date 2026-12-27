@@ -51,6 +51,7 @@ import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import uniffi.park_ffi.OnlineGame
+import uniffi.park_ffi.OnlineGameInterface
 import java.io.ByteArrayInputStream
 
 private data class GameKeySpec(
@@ -193,7 +194,7 @@ private class GameKeys {
     }
 }
 
-private fun rufflePage(target: OnlineGame): String {
+private fun rufflePage(target: OnlineGameInterface): String {
     fun literal(value: String) = JSONObject.quote(value).replace("<", "\\u003c")
     return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
         <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}ruffle-player{display:block;width:100%;height:100%}</style>
@@ -225,18 +226,7 @@ internal fun GameScreen(
     leave: () -> Unit,
 ) {
     val context = LocalContext.current
-    if (!remember { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }) {
-        Column(Modifier.fillMaxSize().systemBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = ParkGap.xs), verticalAlignment = Alignment.CenterVertically) {
-                ParkBackButton(prefs, onClick = leave)
-                ParkBarTitle(title.ifBlank { prefs.tr("在线游戏") })
-            }
-            Box(Modifier.fillMaxSize().padding(ParkGap.page), contentAlignment = Alignment.Center) {
-                Text(prefs.tr("请更新 Android System WebView 后重试在线游戏"))
-            }
-        }
-        return
-    }
+    val multiProfile = remember { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
     var target by remember { mutableStateOf<OnlineGame?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -289,11 +279,13 @@ internal fun GameScreen(
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
             }
             else -> key(game) {
-                GameBrowser(
+                if (!multiProfile) {
+                    InteractiveBrowser(prefs, source, game = game, title = title, done = leave, failed = { failure = it })
+                } else GameBrowser(
                     source = source,
                     game = game,
                     title = title,
-                    prefs = prefs,
+                    tr = prefs::tr,
                     leave = leave,
                     failed = { message -> failure = message },
                 )
@@ -303,11 +295,11 @@ internal fun GameScreen(
 }
 
 @Composable
-private fun GameBrowser(
+internal fun GameBrowser(
     source: String,
-    game: OnlineGame,
+    game: OnlineGameInterface,
     title: String,
-    prefs: ReaderPreferences,
+    tr: (String) -> String,
     leave: () -> Unit,
     failed: (String) -> Unit,
 ) {
@@ -435,7 +427,7 @@ private fun GameBrowser(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showParkToast(context, prefs.tr("游戏存档操作失败"))
+                showParkToast(context, tr("游戏存档操作失败"))
             } finally {
                 busy = false
             }
@@ -454,11 +446,11 @@ private fun GameBrowser(
                 withContext(Dispatchers.IO) {
                     requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
                 }
-                showParkToast(context, prefs.tr("已导出游戏存档"))
+                showParkToast(context, tr("已导出游戏存档"))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showParkToast(context, prefs.tr("游戏存档操作失败"))
+                showParkToast(context, tr("游戏存档操作失败"))
             } finally {
                 busy = false
             }
@@ -482,7 +474,7 @@ private fun GameBrowser(
             } catch (_: Exception) {
                 pendingExportBytes = null
                 busy = false
-                showParkToast(context, prefs.tr("游戏存档操作失败"))
+                showParkToast(context, tr("游戏存档操作失败"))
             }
         }
     }
@@ -511,15 +503,15 @@ private fun GameBrowser(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box {
                 IconButton(enabled = ready && !busy, onClick = { menu = true }) {
-                    Icon(painterResource(R.drawable.more_action), prefs.tr("游戏存档"), tint = iconTint)
+                    Icon(painterResource(R.drawable.more_action), tr("游戏存档"), tint = iconTint)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
-                        text = { Text(prefs.tr("导出游戏存档（仅 localStorage）")) },
+                        text = { Text(tr("导出游戏存档（仅 localStorage）")) },
                         onClick = { menu = false; startExport() },
                     )
                     DropdownMenuItem(
-                        text = { Text(prefs.tr("导入游戏存档（仅 localStorage）")) },
+                        text = { Text(tr("导入游戏存档（仅 localStorage）")) },
                         onClick = { menu = false; importFile.launch(arrayOf("*/*")) },
                     )
                 }
@@ -530,7 +522,7 @@ private fun GameBrowser(
             }) {
                 Icon(
                     painterResource(R.drawable.gamepad_action),
-                    prefs.tr(if (controls) "隐藏虚拟按键" else "显示虚拟按键"),
+                    tr(if (controls) "隐藏虚拟按键" else "显示虚拟按键"),
                     tint = if (controls) MaterialTheme.colorScheme.primary else iconTint,
                 )
             }
@@ -546,14 +538,14 @@ private fun GameBrowser(
                     }
                 },
             ) {
-                Icon(painterResource(R.drawable.video_rotate), prefs.tr(if (landscape) "竖屏" else "横屏"), tint = iconTint)
+                Icon(painterResource(R.drawable.video_rotate), tr(if (landscape) "竖屏" else "横屏"), tint = iconTint)
             }
             IconButton(onClick = {
                 if (fullscreen) exitFullscreen() else fullscreen = true
             }) {
                 Icon(
                     painterResource(if (fullscreen) R.drawable.video_fullscreen_exit else R.drawable.video_fullscreen),
-                    prefs.tr(if (fullscreen) "退出全屏" else "全屏"),
+                    tr(if (fullscreen) "退出全屏" else "全屏"),
                     tint = iconTint,
                 )
             }
@@ -571,9 +563,9 @@ private fun GameBrowser(
                         .padding(horizontal = ParkGap.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ParkBackButton(prefs, onClick = leave)
+                    IconButton(onClick = leave) { Icon(painterResource(R.drawable.back_action), tr("返回")) }
                     Text(
-                        text = title.ifBlank { prefs.tr("在线游戏") },
+                        text = title.ifBlank { tr("在线游戏") },
                         modifier = Modifier.weight(1f).padding(horizontal = ParkGap.xs),
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
@@ -593,10 +585,9 @@ private fun GameBrowser(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    WebView(ctx).apply {
+                    gameView(ctx, game).apply {
                         val browser = this
                         setBackgroundColor(android.graphics.Color.BLACK)
-                        WebViewCompat.setProfile(this, game.profileName())
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
@@ -610,7 +601,7 @@ private fun GameBrowser(
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                             WebViewCompat.addDocumentStartJavaScript(this, gameResourceCacheScript, setOf("*"))
                         }
-                        WebViewCompat.getProfile(this).cookieManager.setAcceptThirdPartyCookies(this, false)
+                        sourceCookieManager().setAcceptThirdPartyCookies(this, false)
                         setDownloadListener { _, _, _, _, _ -> }
                         webChromeClient = object : WebChromeClient() {
                             override fun onPermissionRequest(request: PermissionRequest) = request.deny()
@@ -717,7 +708,7 @@ private fun GameBrowser(
             // Split dual-thumb virtual gamepad overlay (exact v0.15.6 _GameKeyboard)
             if (controls) {
                 GameKeyboardOverlay(
-                    prefs = prefs,
+                    tr = tr,
                     onKey = { code, down -> keys.send(code, down) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -731,19 +722,19 @@ private fun GameBrowser(
     selected?.let { data ->
         AlertDialog(
             onDismissRequest = { selected = null },
-            title = { Text(prefs.tr("导入游戏存档")) },
-            text = { Text(prefs.tr("将替换此游戏的 localStorage；IndexedDB 存档不包含在内。导入前会保留当前数据。")) },
+            title = { Text(tr("导入游戏存档")) },
+            text = { Text(tr("将替换此游戏的 localStorage；IndexedDB 存档不包含在内。导入前会保留当前数据。")) },
             confirmButton = {
                 Button(onClick = {
                     selected = null
                     saveAction { view ->
                         importGameSave(context, view, source, game, data)
-                        showParkToast(context, prefs.tr("已导入游戏存档"))
+                        showParkToast(context, tr("已导入游戏存档"))
                     }
-                }) { Text(prefs.tr("导入")) }
+                }) { Text(tr("导入")) }
             },
             dismissButton = {
-                TextButton(onClick = { selected = null }) { Text(prefs.tr("取消")) }
+                TextButton(onClick = { selected = null }) { Text(tr("取消")) }
             },
         )
     }
@@ -751,7 +742,7 @@ private fun GameBrowser(
 
 @Composable
 private fun GameKeyboardOverlay(
-    prefs: ReaderPreferences,
+    tr: (String) -> String,
     onKey: (Int, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -764,22 +755,22 @@ private fun GameKeyboardOverlay(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Row {
                 Spacer(Modifier.size(50.dp))
-                GameKeyButton(dpadUp, prefs, onKey)
+                GameKeyButton(dpadUp, tr, onKey)
                 Spacer(Modifier.size(50.dp))
             }
             Row {
-                GameKeyButton(dpadLeft, prefs, onKey)
-                GameKeyButton(dpadDown, prefs, onKey)
-                GameKeyButton(dpadRight, prefs, onKey)
+                GameKeyButton(dpadLeft, tr, onKey)
+                GameKeyButton(dpadDown, tr, onKey)
+                GameKeyButton(dpadRight, tr, onKey)
             }
         }
         // Right thumb: 2x3 action grid
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Row {
-                for (spec in actionRowTop) GameKeyButton(spec, prefs, onKey)
+                for (spec in actionRowTop) GameKeyButton(spec, tr, onKey)
             }
             Row {
-                for (spec in actionRowBottom) GameKeyButton(spec, prefs, onKey)
+                for (spec in actionRowBottom) GameKeyButton(spec, tr, onKey)
             }
         }
     }
@@ -788,11 +779,11 @@ private fun GameKeyboardOverlay(
 @Composable
 private fun GameKeyButton(
     spec: GameKeySpec,
-    prefs: ReaderPreferences,
+    tr: (String) -> String,
     onKey: (Int, Boolean) -> Unit,
 ) {
     val onKeyUpdated by rememberUpdatedState(onKey)
-    val a11yLabel = if (spec.localizedLabel) prefs.tr(spec.label) else spec.label
+    val a11yLabel = if (spec.localizedLabel) tr(spec.label) else spec.label
     val shape = RoundedCornerShape(6.dp)
     Box(
         modifier = Modifier

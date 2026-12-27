@@ -139,7 +139,7 @@ private fun JoinedTargetPicker(source:String,prefs:ReaderPreferences,communities
     val visible=rows.filter { (applied && filter.equals(query,true)) || it.optString("id").contains(filter,true) || it.optString("label").contains(filter,true) }
     AlertDialog(onDismissRequest=close,title={Text(prefs.tr("已加入或已关注"))},text={
         Column {
-            ParkSearchInput(input,{input=it},prefs.tr("搜索"),Modifier.fillMaxWidth()) {
+            ParkSearchInput(input,{input=it},prefs.tr("搜索"),Modifier.padding(bottom = ParkGap.s)) {
                 query=filter;cursor=null;next=null;revision++
             }
             LazyColumn(Modifier.weight(1f,false)) {

@@ -1253,7 +1253,7 @@ public static partial class LibraryAndSettingsViews
         dnsFallback.Toggled += (_, _) => AppSettings.Instance.SiteDnsFallback = dnsFallback.IsOn;
         var saving = new ComboBox();
         var levels = new[] { "off", "standard", "super" };
-        foreach (var label in new[] { "关闭", "普通省流", "超级省流" }) saving.Items.Add(L.Tr(label));
+        foreach (var label in new[] { "关", "普通省流", "超级省流" }) saving.Items.Add(L.Tr(label));
         saving.SelectedIndex = Math.Max(0, Array.IndexOf(levels, AppSettings.Instance.DataSavingLevel));
         saving.SelectionChanged += (_, _) => { if (saving.SelectedIndex >= 0) AppSettings.Instance.DataSavingLevel = levels[saving.SelectedIndex]; };
         var backgroundVoice = new ToggleSwitch { Header = L.Tr("后台播放"),
@@ -1556,7 +1556,7 @@ public static partial class LibraryAndSettingsViews
         backupRow.Children.Add(backupBtns);
         backupRow.Children.Add(backupFeedback);
         backupRow.Children.Add(backupCatalog);
-        var intervals=new (int Value,string Label)[]{(0,L.Tr("关闭")),(12,L.Tr("每 12 小时")),(24,L.Tr("每天")),(72,L.Tr("每 3 天")),(168,L.Tr("每周"))};
+        var intervals=new (int Value,string Label)[]{(0,L.Tr("关")),(12,L.Tr("每 12 小时")),(24,L.Tr("每天")),(72,L.Tr("每 3 天")),(168,L.Tr("每周"))};
         var frequency=new ComboBox {Header=L.Tr("自动备份")};
         foreach(var entry in intervals)frequency.Items.Add(new ComboBoxItem{Content=entry.Label,Tag=entry.Value});
         if(!intervals.Any(x=>x.Value==AppSettings.Instance.AutoBackupHours))
@@ -1606,7 +1606,7 @@ public static partial class LibraryAndSettingsViews
         redactedCheck.Unchecked += ChangeRedaction;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(logBox, L.Tr("运行日志"));
         var debugMode = new ComboBox { Header = L.Tr("debug 日志") };
-        foreach (var label in new[] { "关闭", "仅本次开启", "仅下次开启" }) debugMode.Items.Add(L.Tr(label));
+        foreach (var label in new[] { "关", "仅本次开启", "仅下次开启" }) debugMode.Items.Add(L.Tr(label));
         debugMode.SelectedIndex = log.DebugScheduled ? 2 : log.DebugEnabled ? 1 : 0;
         var retained = new CheckBox { Content = L.Tr("长效日志"), IsChecked = log.PersistentMode };
         async Task ChangeJournalAsync(Func<Task> change)

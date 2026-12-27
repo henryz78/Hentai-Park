@@ -279,17 +279,41 @@ impl SourceService {
         store: Arc<crate::ProgressStore>,
         request: Arc<Request>,
     ) -> Result<Arc<SourceImages>> {
-        let manifest = self.catalog.manifest(&source, plugins::budget(&request))?;
-        let loader = self.remote_images(&source, &store, &manifest)?;
-        Ok(Arc::new(SourceImages {
-            loader,
+        // Separate host handles can share ImagePool jobs while both screens are alive.
+        // Never keep a loader alive across navigation or reuse a different session.
+        let (manifest, digest) = self
+            .catalog
+            .manifest_with_digest(&source, plugins::budget(&request))?;
+        let context = self.context_hash(&store, &source, &manifest)?;
+        let key = json!([source, digest, context, store.image_cache_limit]).to_string();
+        let lookup = |weak: &std::sync::Weak<SourceImages>| {
+            weak.upgrade()
+                .filter(|it| Arc::ptr_eq(&it.pool, &store.images))
+        };
+        {
+            let covers = self.covers.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = covers.get(&key).and_then(lookup) {
+                return Ok(existing);
+            }
+        }
+        // Creating a session can touch disk. Recheck after that I/O without
+        // serializing unrelated sources behind it.
+        let images = Arc::new(SourceImages {
+            loader: self.remote_images(&source, &store, &manifest)?,
             pool: store.images.clone(),
             headers: manifest["imageHeaders"].clone(),
             source,
             cache: self.routes.cache.clone(),
             cipher: manifest["imageDecrypt"].clone(),
             limit: store.image_cache_limit,
-        }))
+        });
+        let mut covers = self.covers.lock().unwrap_or_else(|e| e.into_inner());
+        covers.retain(|_, value| value.strong_count() != 0);
+        if let Some(existing) = covers.get(&key).and_then(lookup) {
+            return Ok(existing);
+        }
+        covers.insert(key, Arc::downgrade(&images));
+        Ok(images)
     }
 }
 

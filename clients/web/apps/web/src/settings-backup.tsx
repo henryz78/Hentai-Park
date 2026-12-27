@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { confirmAction, showToast } from '@hentai-park/design-system';
 import { api } from './api.js';
 import { FilePicker } from './file-picker.js';
@@ -69,11 +69,22 @@ export function BackupControls({draft, busy, setBusy, onImported}: {
   const sensitive = include.some(k => ['accounts', 'cookies', 'tavernConnectionSecrets'].includes(k));
   const encrypt = sensitive || protectExport;
 
+  const [showPasswordError, setShowPasswordError] = useState(false);
+  useEffect(() => {
+    if (!encrypt) {
+      setBackupPassword('');
+      setRepeatPassword('');
+      setShowPasswordError(false);
+    }
+  }, [encrypt, setBackupPassword, setRepeatPassword]);
+
   const exportBackup = async (format: 'parkbak' | 'json') => {
     if (encrypt && (!backupPassword || backupPassword !== repeatPassword)) {
-      setBackupMessage(t('请输入相同的非空备份密码。'));
+      setBackupMessage('');
+      setShowPasswordError(true);
       return;
     }
+    setShowPasswordError(false);
     if (!encrypt && !(await confirmAction({
       title: t('导出未加密备份？'),
       description: t('文件可能包含聊天记录和浏览历史，请妥善保管。'),
@@ -221,6 +232,8 @@ export function BackupControls({draft, busy, setBusy, onImported}: {
       <p className="muted">{t('包含凭据时必须加密。请单独保管密码，遗失后无法恢复。')}</p>
       <label><input type="checkbox" checked={encrypt} disabled={sensitive || busy}
         onChange={event => setProtectExport(event.target.checked)} />{t('加密备份')}</label>
+      {encrypt && showPasswordError && (!backupPassword || backupPassword !== repeatPassword) &&
+        <p role="alert">{t('请输入相同的非空备份密码。')}</p>}
       {encrypt && <div className="action-row">
         <label>{t('备份密码')}<input type="password" autoComplete="new-password" disabled={busy}
           value={backupPassword} onChange={event => setBackupPassword(event.target.value)} /></label>
@@ -228,10 +241,10 @@ export function BackupControls({draft, busy, setBusy, onImported}: {
           value={repeatPassword} onChange={event => setRepeatPassword(event.target.value)} /></label>
       </div>}
       <div className="action-row">
-        <button className="primary-link" disabled={busy} onClick={() => void exportBackup('parkbak')}>
+        <button className="primary-link" disabled={busy || !include.length} onClick={() => void exportBackup('parkbak')}>
           {t('导出 .parkbak 备份')}
         </button>
-        <button className="secondary-link" disabled={busy} onClick={() => void exportBackup('json')}>
+        <button className="secondary-link" disabled={busy || !include.length} onClick={() => void exportBackup('json')}>
           {t('导出 JSON 备份')}
         </button>
       </div>

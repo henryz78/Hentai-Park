@@ -203,6 +203,8 @@ Select options in `feeds[].options` and `searchFilters` may declare `dynamic: tr
 
 `filterOptions(request)` returns a choice array. Requests contain `scope: 'feed' | 'search'`, `filter` and `values`; feed requests also include `feed`, and search requests may include `keyword`. `values` contains only declared direct parents, never account data, settings or unrelated filters. Children do not load while a parent is unselected or empty.
 
+A feed can declare a category directory with `feeds[].directory`, for example `{option: "category", mode: "page"}`. The `option` must reference a `select` or `multi` field in that feed. In `page` mode the directory opens first and works load after selection. The `shortcut` mode adds a directory entry alongside the normal results. Dependencies, choices and raw values still use `options` and `filterOptions`. Search, rankings and permissions are unchanged. Older clients and feeds without this declaration keep the original filters.
+
 Declare `keywordDependent: true` when search choices depend on the keyword. Changing the keyword resets that option and its descendants while preserving other filters. Parent values in `values` must be strings, numbers or booleans, not multi-select arrays. Remote labels are not fixed UI copy; content and tag translation remain available.
 
 Return at most 500 entries shaped as `{value, label, color?}`. Values are unique strings or finite numbers. Labels are nonempty original-site names without control characters and at most 256 characters; colors use six hexadecimal digits. Group large catalogs into cascading choices instead of silently truncating them. Remote choice labels are not automatically translated.
@@ -238,7 +240,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### Images
 
 - `imageNetwork: { mode: 'browser', origin, domains }`: Image domains and subdomains are independent of site cookie permissions. `origin` may belong to a site or image domain. Requests use HTTPS 443 and allowed headers, reuse the browser site session for same-origin images when origin belongs to a declared site domain; cross-origin images, external image origins and video requests omit credentials, and allow redirects between authorized image domains. The 20 MiB limit, decryption, format checks, decoding and per-site cache remain. Without this declaration, native image transport is used. Browser redirect support depends on the platform; see media permissions.
-- `imageDecrypt` supports three modes without domain lists: AES-CBC with fixed UTF-8 `key`/`iv` (strict PKCS#7), Base64 text with cyclic UTF-8 byte XOR (`type: 'xor'`, 1–256 byte key), and the `base:<key>:<mime>:<urlsafe-base64-ct>` envelope (`type: 'base-envelope'`, SHA-256 derived AES-256-ECB/PKCS#7). Plain images pass through; other content is decrypted and must pass image-format validation before caching.
+- `imageDecrypt` supports three modes without domain lists: AES-CBC with fixed UTF-8 `key`/`iv` (strict PKCS#7), cyclic XOR (`type: 'xor'`, 1–256 byte UTF-8 key; with `bytes` omitted, Base64 text is XORed in full, while a present `bytes` XORs only the first N bytes of raw binary), and the `base:<key>:<mime>:<urlsafe-base64-ct>` envelope (`type: 'base-envelope'`, SHA-256 derived AES-256-ECB/PKCS#7). When present (including `null`), `bytes` must be an integer from 1 to 20971520; non-integers, non-number types or out-of-range values are invalid configuration. Plain images pass through; other content is decrypted and must pass image-format validation before caching.
 
 ```js
 imageDecrypt: {

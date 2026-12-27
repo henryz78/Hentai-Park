@@ -30,6 +30,22 @@ pub enum FavoriteEdit {
     AddCategory { id: i64 },
 }
 
+impl ProgressStore {
+    // A confirmation or a queued command can outlive the privacy state of its window.
+    fn check_read_edit(&self) -> Result<(), StorageError> {
+        let settings = self.saved_settings()?;
+        match settings
+            .as_object()
+            .ok_or(StorageError::IoFailure)?
+            .get("incognito")
+        {
+            None | Some(serde_json::Value::Bool(false)) => Ok(()),
+            Some(serde_json::Value::Bool(true)) => Err(StorageError::Conflict),
+            _ => Err(StorageError::IoFailure),
+        }
+    }
+}
+
 #[uniffi::export]
 impl ProgressStore {
     pub fn similar_favorite(
@@ -71,6 +87,7 @@ impl ProgressStore {
         let now = i64::try_from(now).map_err(|_| StorageError::IoFailure)?;
         let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.check_read_edit()?;
         {
             let mut write = tx.prepare("INSERT INTO chapters(source,work_id,chapter_id,title,read,date_read,progress_updated_at)
                 VALUES(?1,?2,?3,?4,?5,CASE WHEN ?5 THEN ?6 END,?6)
@@ -96,6 +113,9 @@ impl ProgressStore {
         let now = i64::try_from(now).map_err(|_| StorageError::IoFailure)?;
         let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if matches!(action, FavoriteEdit::MarkRead) {
+            self.check_read_edit()?;
+        }
         for work in works {
             let playable: bool = tx.query_row(
                 "SELECT COALESCE(json_extract(json,'$.mediaKind') IN ('voice','video'),0)
@@ -170,6 +190,7 @@ impl ProgressStore {
             .as_millis();
         let now = i64::try_from(now).map_err(|_| StorageError::IoFailure)?;
         let db = self.lock()?;
+        self.check_read_edit()?;
         set_chapters_read(&db, &source, &work, now, playable)?;
         Ok(())
     }

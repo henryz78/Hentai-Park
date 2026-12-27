@@ -15,11 +15,18 @@ internal sealed class SourceHeader
     private readonly Grid _strip = new() { ColumnSpacing = 6 };
     private readonly AutoSuggestBox _input;
     private readonly Button _expand;
+    private readonly Button _search;
+    private readonly bool _canSearch;
     private readonly ScrollViewer _viewport;
     private readonly StackPanel _tools;
     private readonly Border _feeds;
     private bool _expanded;
+    private bool _canFilter;
+    private bool _canSwitch;
+    private readonly TextBlock _name;
+    private readonly string _title;
 
+    internal Button Layout { get; } = ParkKit.CompactIconButton("\uE8FD", L.Tr("列表"));
     internal Button Filter { get; } = ParkKit.CompactIconButton("\uE71C", L.Tr("筛选"));
 
     internal SourceHeader(Grid page, string title, Grid brand, Grid tools, Border feeds,
@@ -41,15 +48,16 @@ internal sealed class SourceHeader
         };
         _strip.ColumnDefinitions.Add(new ColumnDefinition());
         _strip.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var name = new TextBlock
+        _title = title;
+        _name = new TextBlock
         {
             Text = title, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 17,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
         };
-        ToolTipService.SetToolTip(name, title);
-        _strip.Children.Add(name);
-        var search = ParkKit.CompactIconButton("\uE721", L.Tr("搜索"), FocusSearch);
-        search.Visibility = input.Visibility;
+        ToolTipService.SetToolTip(_name, title);
+        _strip.Children.Add(_name);
+        _canSearch = input.Visibility == Visibility.Visible;
+        _search = ParkKit.CompactIconButton("\uE721", L.Tr("在此站点搜索"), FocusSearch);
         _expand = ParkKit.CompactIconButton("\uE712", L.Tr("更多"), () =>
         {
             _expanded = !_expanded;
@@ -58,7 +66,7 @@ internal sealed class SourceHeader
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 4,
-            Children = { search, Filter, _expand },
+            Children = { _search, Layout, Filter, _expand },
         };
         Grid.SetColumn(buttons, 1);
         _strip.Children.Add(buttons);
@@ -67,15 +75,36 @@ internal sealed class SourceHeader
         Arrange();
     }
 
-    internal void SetActions(bool layout, bool feeds)
+    internal void SetLayout(bool list)
     {
-        Filter.Visibility = feeds && !_expanded ? Visibility.Visible : Visibility.Collapsed;
+        var label = L.Tr(list ? "网格" : "列表");
+        ((FontIcon)Layout.Content).Glyph = list ? "\uF0E2" : "\uE8FD";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Layout, label);
+        ToolTipService.SetToolTip(Layout, label);
+    }
+
+    internal void SetActions(bool layout, bool feeds, bool canFilter, bool list, string query)
+    {
+        _name.Text = query.Length == 0 ? _title : $"{query} · {_title}";
+        ToolTipService.SetToolTip(_name, _name.Text);
+        SetLayout(list);
+        _canSwitch = layout;
+        Layout.Visibility = _canSwitch && !_expanded ? Visibility.Visible : Visibility.Collapsed;
+        _canFilter = canFilter;
+        Filter.Visibility = _canFilter && feeds && !_expanded ? Visibility.Visible : Visibility.Collapsed;
         _expand.Visibility = layout || feeds || _input.Visibility == Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    internal Action? DirectorySearch { get; set; }
+
     internal void FocusSearch()
     {
+        if (DirectorySearch is { } open)
+        {
+            open();
+            return;
+        }
         _expanded = true;
         Arrange();
         _input.DispatcherQueue.TryEnqueue(() =>
@@ -103,8 +132,10 @@ internal sealed class SourceHeader
         _strip.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
         _brand.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         _viewport.Visibility = !compact || _expanded ? Visibility.Visible : Visibility.Collapsed;
+        _search.Visibility = _canSearch && !_expanded ? Visibility.Visible : Visibility.Collapsed;
         _viewport.MaxHeight = Math.Floor(compact ? Math.Max(64, height - 56) : height * 0.48);
-        Filter.Visibility = _feeds.Visibility == Visibility.Visible && !_expanded ? Visibility.Visible : Visibility.Collapsed;
+        Layout.Visibility = _canSwitch && !_expanded ? Visibility.Visible : Visibility.Collapsed;
+        Filter.Visibility = _canFilter && _feeds.Visibility == Visibility.Visible && !_expanded ? Visibility.Visible : Visibility.Collapsed;
         var label = L.Tr(_expanded ? "收起" : "更多");
         ((FontIcon)_expand.Content).Glyph = _expanded ? "\uE70E" : "\uE712";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_expand, label);

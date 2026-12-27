@@ -237,14 +237,15 @@ public sealed partial class SourceManager
 
     private void ApplyCategory(InstalledSourceRecord source)
     {
-        if (_sourceSettings.TryGetValue(source.Key, out var settings) &&
-            settings["__categoryOverride"]?.GetValue<string>() is { Length: >0 } category)
-            source.Manifest = source.Manifest with { Category = category };
+        source.DeclaredCategory ??= source.Manifest.Category;
+        source.CategoryOverride = _sourceSettings.TryGetValue(source.Key, out var settings) &&
+            settings["__categoryOverride"]?.GetValue<string>() is { Length: > 0 } category ? category : null;
+        source.Manifest = source.Manifest with { Category = source.CategoryOverride ?? source.DeclaredCategory };
     }
 
-    public async Task SetCategoryAsync(string key, string category)
+    public async Task SetCategoryAsync(string key, string? category)
     {
-        if (!_records.TryGetValue(key, out var source)) return;
+        if (!_records.TryGetValue(key, out var source) || source.CategoryOverride == category) return;
         var change = new System.Text.Json.Nodes.JsonObject { ["__categoryOverride"] = category };
         await SaveSourceFieldsAsync(key, change, null, updateCache:true);
         ApplyCategory(source);

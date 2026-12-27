@@ -15,10 +15,12 @@ import { CoverImage } from '../cover-image.js';
 import { MetadataCodeSearch } from '../ranking-search.js';
 import { GameResources, TavernSourcePanel } from '../extended-pages.js';
 import { t } from '../i18n.js';
+import { DiscoveryTitle, isRemoteSource } from '../discovery-translation.js';
 import { TranslateText } from '../language-tools.js';
 import { useBackDismissable } from '../native.js';
 import { StateView, errorMessage, useAsync, useServerVersion } from '../page-ui.js';
 import { FavoriteButton } from '../shared/favorite-button.js';
+import { MediaDownloadButton } from '../shared/media-download-button.js';
 import { TagPackReminder } from '../tag-pack-reminder.js';
 import { useOpenedSubscription } from '../subscription-navigation.js';
 import {
@@ -118,8 +120,6 @@ export function WorkPage({
   );
   const historyVersion = useServerVersion(undefined, true);
   const resume = useAsync(() => api.history({ source, workId: id, resume: true, limit: 1 }), [source, id, historyVersion]);
-  const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
   const [extra, setExtra] = useState<ApiChapter[]>([]);
   const [cursor, setCursor] = useState<string | null>();
   const [moreError, setMoreError] = useState<unknown>();
@@ -141,7 +141,7 @@ export function WorkPage({
 
   const work = state.data?.[0];
   const chapters = [...(state.data?.[1]?.items ?? []), ...extra];
-  const voiceFilter = useResultFilters(JSON.stringify([source, id]), Boolean(work?.voiceRoot), false);
+  const voiceFilter = useResultFilters(JSON.stringify([source, id]), Boolean(work?.voiceRoot), false, false, true);
   const visibleChapters = voiceFilter.directory(chapters, work?.voiceLanguageStatus);
   const requested = requestedChapter ? chapters.find(row => row.chapterId === requestedChapter) : undefined;
   const confirmed = Boolean(work && work.source === source && work.workId === id && !state.refreshing && !state.error);
@@ -199,19 +199,6 @@ export function WorkPage({
     if (requestedHref) navigate(requestedHref, true);
   }, [requestedHref, navigate]);
 
-  const operate = async (action: () => Promise<unknown>) => {
-    setBusy(true);
-    setMessage(t('正在提交…'));
-    try {
-      await action();
-      setMessage(t('操作已完成'));
-    } catch (error) {
-      setMessage(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const tags = work && <DetailTags key={workIdentityKey({source,id})} tags={work.tags ?? []}
     maxTerms={work.tagSearchMaxTerms} maxLength={work.tagSearchMaxLength} navigate={navigate} more={setActiveTag}
     authors={(Array.isArray(work.authors) && work.authors.length > 0) || work.authorSearch
@@ -243,7 +230,7 @@ export function WorkPage({
       <span role="status">{errorMessage(moreError)}</span>
       <ReadVerification source={source} error={moreError} onRetry={() => void more()} />
     </> : null}
-    <button className="chip" disabled={busy || loadingMore} onClick={more}>
+    <button className="chip" disabled={loadingMore} onClick={more}>
       {t(loadingMore ? '正在加载' : moreError ? '重试' : '加载更多章节')}
     </button>
   </div> : null;
@@ -270,22 +257,17 @@ export function WorkPage({
           >
             {t('站点主页')}
           </a>
-          <FavoriteButton key={workIdentityKey({ source, id })} work={work} className="chip" navigate={navigate} disabled={busy} />
+          <FavoriteButton key={workIdentityKey({ source, id })} work={work} className="chip" navigate={navigate} />
           {canDownload ? (
-            <button
-              className="chip"
-              disabled={busy}
-              onClick={() =>
-                void operate(() =>
-                  api.createDownload({ source, workId: id, chapterId: firstReadable.chapterId, variant: 'original' }),
-                )
-              }
-            >
-              {t('下载')}
-            </button>
+            <MediaDownloadButton
+              source={source}
+              workId={id}
+              chapterId={firstReadable.chapterId}
+              mediaKind="article"
+              navigate={navigate}
+            />
           ) : null}
         </div>
-        {message ? <p role="status">{message}</p> : null}
         {updateRead.error ? <button className="chip" onClick={updateRead.retry}>{t('标为已读')}</button> : null}
         {tagSheet}
         {tags}
@@ -299,7 +281,7 @@ export function WorkPage({
               {chapters.map((chapter) => (
                 <li key={chapter.chapterId}>
                   <a href={chapterHref(chapter)} onClick={(event) => openChapter(event, chapter)}>
-                    {chapter.title}
+                    {!chapter.nodeType && chapter.title !== chapter.chapterId ? <DiscoveryTitle source={source} text={chapter.title} /> : chapter.title}
                   </a>
                 </li>
               ))}
@@ -391,7 +373,7 @@ export function WorkPage({
               </div>
 
               <div className="work-overview-content">
-                <WorkHeading title={work.title} subtitle={typeof work.subtitle === 'string' ? work.subtitle : undefined}>
+                <WorkHeading source={source} title={work.title} subtitle={typeof work.subtitle === 'string' ? work.subtitle : undefined}>
                   <p className="chapter-state" style={{ overflowWrap: 'anywhere' }}>
                     {t('来源：')}
                     <a
@@ -441,7 +423,7 @@ export function WorkPage({
                     </a>
                   ) : null}
                   {!work.capabilities.metadataOnly ? (
-                    <FavoriteButton key={workIdentityKey({ source, id })} work={work} className="secondary-link" navigate={navigate} disabled={busy} />
+                    <FavoriteButton key={workIdentityKey({ source, id })} work={work} className="secondary-link" navigate={navigate} />
                   ) : (
                     <span>{t('资料条目 · 仅供查询原站信息')}</span>
                   )}
@@ -457,7 +439,6 @@ export function WorkPage({
                         : ''}
                   </p>
                 ) : null}
-                {message ? <p role="status">{message}</p> : null}
                 {updateRead.error ? <button className="chip" onClick={updateRead.retry}>{t('标为已读')}</button> : null}
 
                 {work.capabilities.onlineGame || work.capabilities.gameResources ? (
@@ -482,7 +463,7 @@ export function WorkPage({
                 <details className="detail-summary" open>
                   <summary>{t('简介')}</summary>
                   <p className="lead">{work.summary}</p>
-                  <TranslateText text={work.summary} />
+                  {isRemoteSource(source) && <TranslateText text={work.summary} />}
                 </details>
               ) : null}
 
@@ -531,7 +512,7 @@ export function WorkPage({
                           href={chapterHref(chapter)}
                           onClick={(event) => openChapter(event, chapter)}
                         >
-                          <span>{chapter.title}</span>
+                          <span>{!chapter.nodeType && chapter.title !== chapter.chapterId ? <DiscoveryTitle source={source} text={chapter.title} /> : chapter.title}</span>
                           <span className="chapter-state">
                             {t(
                               (
@@ -554,7 +535,7 @@ export function WorkPage({
                         </a>
                       ) : (
                         <span>
-                          {chapter.title}
+                          {!chapter.nodeType && chapter.title !== chapter.chapterId ? <DiscoveryTitle source={source} text={chapter.title} /> : chapter.title}
                           <small className="chapter-state">{t('当前来源能力不支持站内阅读或播放')}</small>
                         </span>
                       )

@@ -19,60 +19,131 @@ pub(super) fn open(shell: Rc<Shell>) {
     let choices = column(3);
     scope.set_child(Some(&choices));
     page.body.append(&scope);
-    let service = shell.app.service.clone();
-    let (s, p, excluded_for_ui) = (shell.clone(), page.clone(), excluded.clone());
-    scope.connect_expanded_notify(move |e| {
-        if !e.is_expanded() || choices.first_child().is_some() {
-            return;
-        }
-        let (s, p, out, excluded, service) = (
-            s.clone(),
-            p.clone(),
-            choices.clone(),
-            excluded_for_ui.clone(),
-            service.clone(),
-        );
-        p.scope.clone().run(
+    let editor_scope = Scope::default();
+    let range = scope.downgrade();
+    let editor = editor_scope.clone();
+    let s = shell.clone();
+    let field = query.downgrade();
+    let load_range = move || {
+        let Some(range) = range.upgrade() else { return };
+        editor.cancel();
+        let service = s.app.service.clone();
+        let (s, choices, input, worker) =
+            (s.clone(), choices.clone(), field.clone(), editor.clone());
+        editor.run(
             move |r| parse(&service.discovery_sources(r).map_err(source_error)?),
-            move |res| {
-                let sites = match res {
+            move |result| {
+                clear(&choices);
+                let sites = match result {
                     Ok(v) => v,
                     Err(k) => {
-                        out.append(&label(&s.tr(k)));
+                        choices.append(&label(&s.tr(k)));
                         return;
                     }
                 };
+                let keys = Rc::new(
+                    rows(&sites)
+                        .iter()
+                        .filter(|v| searchable(v))
+                        .map(|v| v["key"].clone())
+                        .collect::<Vec<_>>(),
+                );
+                let apply = gtk::Button::with_label(&s.tr("搜索"));
+                let message = label("");
+                let update = {
+                    let (range, keys, excluded, title, apply) = (
+                        range.downgrade(),
+                        keys.clone(),
+                        s.app.exclusions.clone(),
+                        s.tr("参与搜索的站点"),
+                        apply.downgrade(),
+                    );
+                    Rc::new(move || {
+                        let n = keys
+                            .iter()
+                            .filter(|key| !excluded.borrow().contains(key))
+                            .count();
+                        if let Some(range) = range.upgrade() {
+                            range.set_label(Some(&format!("{title} · {n}/{}", keys.len())));
+                        }
+                        if let Some(b) = apply.upgrade() {
+                            b.set_sensitive(n > 0);
+                        }
+                    })
+                };
+                update();
+                if keys.is_empty() {
+                    choices.append(&dim_label(&s.tr("暂无可用的搜索站点")));
+                    let open = s.clone();
+                    choices.append(&button(&s.tr("站点管理"), move || {
+                        sites::manage(open.clone())
+                    }));
+                    return;
+                }
+                let bar = row(6);
+                bar.append(&apply);
+                choices.append(&bar);
+                apply.connect_clicked(move |_| {
+                    if let Some(entry) = input.upgrade() {
+                        if entry.text().trim().is_empty() {
+                            entry.grab_focus();
+                        } else {
+                            entry.emit_activate();
+                        }
+                    }
+                });
                 for site in rows(&sites).iter().filter(|v| searchable(v)) {
                     let check = gtk::CheckButton::with_label(&string(site, "name"));
                     let key = site["key"].clone();
+                    let excluded = s.app.exclusions.clone();
                     check.set_active(!excluded.borrow().contains(&key));
-                    let excluded = excluded.clone();
+                    let (refresh, msg) = (update.clone(), message.clone());
                     check.connect_toggled(move |b| {
                         let mut values = excluded.borrow_mut();
                         values.retain(|v| v != &key);
                         if !b.is_active() {
                             values.push(key.clone());
                         }
+                        drop(values);
+                        msg.set_text("");
+                        refresh();
                     });
-                    out.append(&check);
+                    choices.append(&check);
                 }
-                let message = label("");
-                out.append(&message);
-                out.append(&button(&s.tr("保存"), move || {
+                let save = gtk::Button::with_label(&s.tr("保存"));
+                bar.append(&save);
+                bar.append(&message);
+                let list = choices.downgrade();
+                save.connect_clicked(move |_| {
                     let (store, msg, s) = (s.app.store.clone(), message.clone(), s.clone());
-                    let value = json!(excluded.borrow().as_slice()).to_string();
-                    p.scope.run(
+                    let value = json!(s.app.exclusions.borrow().as_slice()).to_string();
+                    let view = list.upgrade();
+                    if let Some(c) = &view {
+                        c.set_sensitive(false);
+                    }
+                    worker.run(
                         move |_| {
                             store
                                 .save_preference("aggregateExcluded".into(), value)
                                 .map_err(|_| "操作失败，请重试")
                         },
-                        move |r| msg.set_label(&s.tr(r.err().unwrap_or("已保存"))),
+                        move |r| {
+                            if let Some(c) = view {
+                                c.set_sensitive(true);
+                            }
+                            msg.set_label(&s.tr(r.err().unwrap_or("已保存")));
+                        },
                     );
-                }));
+                });
             },
         );
-    });
+    };
+    if page.scroll.is_mapped() {
+        load_range();
+    }
+    page.scroll.connect_map(move |_| load_range());
+    page.scroll
+        .connect_unrealize(move |_| editor_scope.cancel());
     let actions = row(8);
     let next = shell.clone();
     actions.append(&button(&shell.tr("订阅更新"), move || {
@@ -90,6 +161,13 @@ pub(super) fn open(shell: Rc<Shell>) {
     files::controls(shell.clone(), page.clone());
     let out = column(8);
     page.body.append(&out);
+    let (results, active) = (out.clone(), page.scope.clone());
+    query.connect_changed(move |entry| {
+        if entry.text().trim().is_empty() {
+            active.cancel();
+            clear(&results);
+        }
+    });
     query.connect_activate(move |entry| {
         page.scope.cancel();
         clear(&out);
@@ -101,6 +179,7 @@ pub(super) fn open(shell: Rc<Shell>) {
         let (out, s, p) = (out.clone(), shell.clone(), page.clone());
         let service = s.app.service.clone();
         let excluded = excluded.borrow().clone();
+        let scope = scope.clone();
         page.scope.run(
             move |r| parse(&service.discovery_sources(r).map_err(source_error)?),
             move |result| {
@@ -108,15 +187,31 @@ pub(super) fn open(shell: Rc<Shell>) {
                 match result {
                     Err(key) => out.append(&label(&s.tr(key))),
                     Ok(sites) => {
+                        let available = rows(&sites).iter().filter(|v| searchable(v)).count();
                         let sites: VecDeque<_> = rows(&sites)
                             .iter()
                             .filter(|v| searchable(v) && !excluded.contains(&v["key"]))
                             .cloned()
                             .collect();
+                        out.append(&label(&format!(
+                            "{} · {} {}/{}",
+                            word,
+                            s.tr("参与搜索的站点"),
+                            sites.len(),
+                            available
+                        )));
                         if sites.is_empty() {
-                            out.append(&label(&s.tr("暂无内容")));
+                            out.append(&label(&s.tr(if available == 0 {
+                                "暂无可用的搜索站点"
+                            } else {
+                                "没有可参与本次聚合搜索的站点，请重新选择范围。"
+                            })));
+                            scope.set_expanded(true);
+                            scope.grab_focus();
+                            p.scroll.vadjustment().set_value(0.);
                             return;
                         }
+                        scope.set_expanded(false);
                         let queue = Rc::new(RefCell::new(sites));
                         for _ in 0..3 {
                             search_next(
@@ -188,6 +283,7 @@ pub(super) fn search_next(
             move |result: UiResult<(Value, Vec<Value>)>| {
                 match result {
                     Ok((manifest, items)) => {
+                        let total = items.len();
                         let items = items
                             .into_iter()
                             .filter(|item| {
@@ -210,7 +306,18 @@ pub(super) fn search_next(
                             &shell.tr("搜索站点"),
                             json!({"keyword":word}),
                         );
-                        browse::cards(shell.clone(), &page, &list, manifest, items, None);
+                        if total > items.len() {
+                            list.append(&dim_label(
+                                &shell
+                                    .tr("已隐藏 {count} 部")
+                                    .replace("{count}", &(total - items.len()).to_string()),
+                            ));
+                        } else if total == 0 {
+                            list.append(&dim_label(&shell.tr("没有找到相关作品")));
+                        }
+                        if !items.is_empty() {
+                            browse::cards(shell.clone(), &page, &list, manifest, items, None);
+                        }
                         section.set_expanded(true);
                         section.set_child(Some(&list));
                         out.append(&section);

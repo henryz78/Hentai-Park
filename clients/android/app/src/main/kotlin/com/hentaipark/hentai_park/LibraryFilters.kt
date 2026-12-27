@@ -111,47 +111,73 @@ internal fun DownloadFilters(filters: LibraryFilters, prefs: ReaderPreferences) 
 @Composable
 internal fun rememberLibraryFilters() = rememberSaveable(saver = LibraryFilters.Saver) { LibraryFilters() }
 
+/** Keep the count and the primary commands visible even when the list is scrolled. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FavoriteSelectionHeader(
-    prefs: ReaderPreferences, count: Int, enabled: Boolean, cancel: () -> Unit,
-    categorize: () -> Unit, markRead: () -> Unit, migrate: () -> Unit, remove: () -> Unit,
+internal fun LibrarySelectionHeader(
+    prefs: ReaderPreferences, count: Int, total: Int, enabled: Boolean, cancel: () -> Unit,
+    selectAll: (Boolean) -> Unit, actions: @Composable (wide: Boolean) -> Unit,
 ) {
-    var menu by remember { mutableStateOf(false) }
-    val category = prefs.tr("分类")
-    val labels = listOf(category, prefs.tr("标为已读"), prefs.tr("迁移到其他站点"), prefs.tr("取消收藏"))
-    val actions = listOf(categorize, markRead, migrate, remove)
-    val icons = listOf(R.drawable.folder_action, R.drawable.read_action, R.drawable.migrate_action, R.drawable.unfavorite_action)
-    val text = androidx.compose.ui.text.rememberTextMeasurer().measure(category, MaterialTheme.typography.labelMedium)
-    val labelWidth = with(androidx.compose.ui.platform.LocalDensity.current) { text.size.width.toDp() }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact = (labelWidth + 16.dp).coerceAtLeast(48.dp) + 156.dp > maxWidth / 2
-        Row(Modifier.fillMaxWidth().padding(horizontal=4.dp), verticalAlignment=Alignment.CenterVertically) {
-            IconButton(onClick=cancel) { Icon(painterResource(R.drawable.close_action), prefs.tr("取消选择")) }
-            ParkBarTitle(prefs.tr("已选 {value0}", mapOf("value0" to count.toString())))
-            if (compact) Box {
-                IconButton(onClick={ menu = true }) { Icon(painterResource(R.drawable.more_action), prefs.tr("更多")) }
-                DropdownMenu(expanded=menu, onDismissRequest={ menu=false }) {
-                    labels.forEachIndexed { i, label ->
-                        DropdownMenuItem(text={Text(label)}, leadingIcon={Icon(painterResource(icons[i]), null)},
-                            enabled=enabled && (i != 1 || !prefs.incognito), onClick={menu=false; actions[i]()})
-                    }
+    val all = total > 0 && count == total
+    @Composable fun title(modifier: Modifier) {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(enabled = enabled, onClick = cancel) {
+                Icon(painterResource(R.drawable.close_action), prefs.tr("取消选择"))
+            }
+            Text(prefs.tr("已选 {value0}", mapOf("value0" to count.toString())), Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium)
+            ParkTool(prefs.tr(if (all) "取消全选" else "全选"), enabled = enabled && total > 0) { selectAll(!all) }
+        }
+    }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = ParkGap.iconEdge)) {
+            if (maxWidth >= 720.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    title(Modifier.weight(1f))
+                    FlowRow(Modifier.widthIn(max = this@BoxWithConstraints.maxWidth * .66f)) { actions(true) }
                 }
-            } else {
-                TextButton(enabled=enabled, onClick=categorize) { Text(category) }
-                for (i in 1..3) IconButton(enabled=enabled && (i != 1 || !prefs.incognito), onClick=actions[i]) {
-                    Icon(painterResource(icons[i]), labels[i])
-                }
+            } else Column {
+                title(Modifier.fillMaxWidth())
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal = ParkGap.s),
+                    horizontalArrangement = Arrangement.SpaceBetween) { actions(false) }
             }
         }
     }
 }
 
 @Composable
+internal fun FavoriteSelectionActions(
+    prefs: ReaderPreferences, enabled: Boolean, wide: Boolean, categorize: () -> Unit, markRead: () -> Unit,
+    migrate: () -> Unit, remove: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    ParkTool(prefs.tr("分类"), R.drawable.folder_action, enabled, categorize)
+    ParkTool(prefs.tr("标为已读"), R.drawable.read_action, enabled && !prefs.incognito, markRead)
+    if (wide) {
+        ParkTool(prefs.tr("迁移到其他站点"), R.drawable.migrate_action, enabled, migrate)
+        ParkTool(prefs.tr("取消收藏"), R.drawable.unfavorite_action, enabled, remove)
+    } else Box {
+        ParkTool(prefs.tr("更多"), R.drawable.more_action, enabled) { menu = true }
+        DropdownMenu(expanded = menu && enabled, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(prefs.tr("迁移到其他站点")) },
+                leadingIcon = { Icon(painterResource(R.drawable.migrate_action), null) },
+                onClick = { menu = false; migrate() })
+            DropdownMenuItem(text = { Text(prefs.tr("取消收藏"), color = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(painterResource(R.drawable.unfavorite_action), null) },
+                onClick = { menu = false; remove() })
+        }
+    }
+    if (prefs.incognito) Text(prefs.tr("无痕模式下无法更改已读状态"),
+        Modifier.fillMaxWidth().padding(bottom = ParkGap.s), style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
 internal fun LibraryHeader(title: String, prefs: ReaderPreferences, filters: LibraryFilters, grid: Boolean, enabled: Boolean,
-                          toggleGrid: () -> Unit, actions: List<Pair<String, () -> Unit>>, onUpdates: (() -> Unit)? = null) {
+                          toggleGrid: () -> Unit, actions: List<Pair<String, () -> Unit>>, onUpdates: (() -> Unit)? = null,
+                          select: (() -> Unit)? = null) {
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=16.dp, end=4.dp), verticalAlignment=Alignment.CenterVertically) {
+        if (!compactSearchIme()) Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=16.dp, end=4.dp), verticalAlignment=Alignment.CenterVertically) {
             if (onUpdates != null) ShelfSegments(prefs, false, onUpdates, Modifier.weight(1f))
             else ParkBarTitle(prefs.tr(title))
             PageTranslationAction(prefs, filters.translation, true) { filters.translation=it }
@@ -168,8 +194,15 @@ internal fun LibraryHeader(title: String, prefs: ReaderPreferences, filters: Lib
                 }
             }
         }
-        ParkSearchInput(filters.query, { filters.query = it }, prefs.tr(if (onUpdates != null) "搜索书架" else "搜索书库"),
-            Modifier.fillMaxWidth().padding(horizontal=16.dp, vertical=6.dp))
+        Row(Modifier.fillMaxWidth().pageSearchPadding(trailingAction = true),
+            horizontalArrangement = Arrangement.spacedBy(ParkGap.xs),
+            verticalAlignment = Alignment.CenterVertically) {
+            ParkSearchInput(filters.query, { filters.query = it }, prefs.tr(if (onUpdates != null) "搜索书架" else "搜索书库"),
+                Modifier.weight(1f))
+            IconButton(enabled = enabled && select != null, onClick = { select?.invoke() }) {
+                Icon(painterResource(R.drawable.select_action), prefs.tr("批量选择"))
+            }
+        }
     }
 }
 

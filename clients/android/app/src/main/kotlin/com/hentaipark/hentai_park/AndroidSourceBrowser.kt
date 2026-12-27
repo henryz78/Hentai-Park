@@ -140,6 +140,11 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
         }
     }
 
+    private fun progress(source: String, result: CompletableFuture<String>, stage: AndroidSources.Event) {
+        AndroidSources.observer?.invoke(source, stage)
+        if (singleRoot == null) BrowserProgress.update(result, source, stage)
+    }
+
     override fun request(source: String, payload: String): String {
         val input = runCatching { JSONObject(payload) }.getOrNull() ?: return "{\"error\":\"CONFIG\"}"
         val closeSession = input.optString("closeSession")
@@ -348,7 +353,7 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
                 if (it in setOf("omit", "same-origin", "include")) it else "include"
             }
             val customUa = input.optString("userAgent").takeIf { it.isNotBlank() }
-            AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.WEBVIEW)
+            progress(entry.source, result, AndroidSources.Event.WEBVIEW)
             if (customUa != entry.userAgent) {
                 entry.view.settings.userAgentString = customUa ?: WebSettings.getDefaultUserAgent(context)
                 entry.userAgent = customUa
@@ -915,7 +920,7 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
             if (payload == "CONFIRM" || payload == "TURNSTILE") {
                 // 文档自行刷新时沿用本次读取的截止时间，不单独缩短或重置。
                 val now = visibleTime()
-                if (challengeSince == 0L) AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.CHALLENGE)
+                if (challengeSince == 0L) progress(entry.source, result, AndroidSources.Event.CHALLENGE)
                 val firstSeen = challengeSince.takeIf { it > 0L } ?: now
                 if (now < until) {
                     pending(challengeAt = firstSeen)
@@ -930,7 +935,7 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
                 val allowConfirmation = input.optBoolean("allowConfirmation", true)
                 val remaining = requestDeadline - visibleTime() - 2_000L
                 if (allowConfirmation && conf != null && remaining >= 4_000L) {
-                    AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.CONFIRM)
+                    progress(entry.source, result, AndroidSources.Event.CONFIRM)
                     val isMultiStage = conf.optJSONObject("auto")?.optJSONObject("questionnaire") != null
                     val budget = remaining.coerceAtMost(if (isMultiStage) 24_000L else 18_000L)
                     runDeclarativeConfirmation(
@@ -947,7 +952,7 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
                     ) { confirmed ->
                         if (!closed && !result.isDone) {
                             if (confirmed) {
-                                AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.READY)
+                                progress(entry.source, result, AndroidSources.Event.READY)
                                 entry.documentConsumed = true
                                 fetch(entry, input, domains, result, allowConfirmation = false,
                                     allowChallenge = input.optBoolean("allowChallenge", true),
@@ -1028,7 +1033,7 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
             (!allowChallenge && input.optBoolean("allowChallenge", true)) ||
             (!allowConfirmation && input.optBoolean("allowConfirmation", true))
         if (entry.mediaSession == null && recovered) {
-            AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.RETRY)
+            progress(entry.source, result, AndroidSources.Event.RETRY)
         }
         val requestGeneration = entry.generation
         pendingTasks[token] = handleResponse@{ payload ->
@@ -1039,7 +1044,7 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
                 }
                 val obj = runCatching { JSONObject(payload) }.getOrNull()
                 if (obj != null && obj.optBoolean("_needsChallenge") && allowChallenge) {
-                    AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.CHALLENGE)
+                    progress(entry.source, result, AndroidSources.Event.CHALLENGE)
                     val target = input.optString("url")
                     val targetUri = runCatching { Uri.parse(target) }.getOrNull()
                     val readyCheck = uniffi.park_ffi.documentReadyScript()
@@ -1140,7 +1145,7 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
                                         .put("bodyBase64", "").put("confirmationRequired", true).toString())
                                     return@PageTask
                                 }
-                                AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.CONFIRM)
+                                progress(entry.source, result, AndroidSources.Event.CONFIRM)
                                 val isMultiStage = confirmation.optJSONObject("auto")?.optJSONObject("questionnaire") != null
                                 val budget = left.coerceAtMost(if (isMultiStage) 24_000L else 18_000L)
                                 runDeclarativeConfirmation(
@@ -1157,7 +1162,7 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
                                 ) { confirmed ->
                                     if (!closed && !result.isDone) {
                                         if (confirmed) {
-                                            AndroidSources.observer?.invoke(entry.source, AndroidSources.Event.READY)
+                                            progress(entry.source, result, AndroidSources.Event.READY)
                                             fetch(entry, input, domains, result, allowConfirmation = false,
                                                 allowChallenge = allowChallenge, requestDeadline = requestDeadline)
                                         } else {

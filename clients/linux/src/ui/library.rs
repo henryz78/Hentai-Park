@@ -29,15 +29,34 @@ fn collect_search_blob(work: &park_ffi::LibraryWork, stored: &Value) -> String {
     parts.join(" ").to_lowercase()
 }
 
+type Identity = (String, String);
+
+impl LibraryEntry {
+    fn identity(&self) -> Identity {
+        (self.work.source.clone(), self.work.work_id.clone())
+    }
+}
+
 pub(super) struct Shelf {
+    selecting: Cell<bool>,
+    selected: RefCell<HashSet<Identity>>,
+    committing: Cell<bool>,
+    select: gtk::Button,
+    selection: gtk::Box,
+    count: gtk::Label,
+    all: gtk::Button,
+    mark: gtk::Button,
+    remove: gtk::Button,
+    private: gtk::Label,
     shell: Rc<Shell>,
     scope: Scope,
     favorites: Cell<bool>,
     search: gtk::SearchEntry,
     list: gio::ListStore,
     status: gtk::Box,
-    entries: RefCell<Vec<BoxedAnyObject>>,
-    matches: RefCell<Vec<BoxedAnyObject>>,
+    viewport: gtk::ScrolledWindow,
+    entries: RefCell<Vec<Rc<LibraryEntry>>>,
+    matches: RefCell<Vec<Rc<LibraryEntry>>>,
     pending: RefCell<Vec<(String, gtk::Picture, String)>>,
     loading: Cell<bool>,
 }
@@ -76,12 +95,48 @@ pub(super) fn open(shell: Rc<Shell>) {
     page.scroll.set_vscrollbar_policy(gtk::PolicyType::Never);
     let status = column(8);
     page.body.append(&status);
+    let selection = column(4);
+    let commands = row(6);
+    let cancel = gtk::Button::with_label(&shell.tr("取消选择"));
+    let select = gtk::Button::with_label(&shell.tr("选择作品"));
+    let count = label("");
+    count.set_hexpand(true);
+    let all = gtk::Button::new();
+    let mark = gtk::Button::with_label(&shell.tr("标为已读"));
+    let remove = gtk::Button::new();
+    remove.add_css_class("destructive-action");
+    let private = dim_label(&shell.tr("无痕模式下无法更改已读状态"));
+    let context = row(6);
+    context.append(&cancel);
+    context.append(&count);
+    context.append(&all);
+    selection.append(&context);
+    commands.append(&mark);
+    commands.append(&remove);
+    selection.append(&commands);
+    selection.append(&private);
+    selection.set_visible(false);
+    page.body.append(&selection);
     let shelf = Rc::new(Shelf {
+        selecting: Cell::new(false),
+        selected: RefCell::default(),
+        committing: Cell::new(false),
+        count,
+        all,
+        mark,
+        remove,
+        select,
+        selection,
+        private,
         shell: shell.clone(),
         scope: page.scope.clone(),
         favorites: Cell::new(true),
         search: search.clone(),
         list: gio::ListStore::new::<BoxedAnyObject>(),
+        viewport: gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build(),
         status,
         entries: RefCell::default(),
         matches: RefCell::default(),
@@ -89,6 +144,50 @@ pub(super) fn open(shell: Rc<Shell>) {
         loading: Cell::new(false),
     });
     shell.library.replace(Rc::downgrade(&shelf));
+    for (b, enable) in [(&shelf.select, true), (&cancel, false)] {
+        let weak = Rc::downgrade(&shelf);
+        b.connect_clicked(move |_| {
+            if let Some(shelf) = weak.upgrade() {
+                shelf.set_selecting(enable);
+            }
+        });
+    }
+    let weak = Rc::downgrade(&shelf);
+    shelf.all.connect_clicked(move |_| {
+        if let Some(shelf) = weak.upgrade() {
+            shelf.select_all();
+        }
+    });
+    for (b, remove) in [(&shelf.remove, true), (&shelf.mark, false)] {
+        let weak = Rc::downgrade(&shelf);
+        b.connect_clicked(move |_| {
+            if let Some(shelf) = weak.upgrade() {
+                shelf.apply_selected(remove);
+            }
+        });
+    }
+    let keys = gtk::EventControllerKey::new();
+    let weak = Rc::downgrade(&shelf);
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let Some(s) = weak.upgrade().filter(|s| s.selecting.get()) else {
+            return glib::Propagation::Proceed;
+        };
+        if key == gdk::Key::Escape {
+            s.set_selecting(false);
+        } else if state.contains(gdk::ModifierType::CONTROL_MASK)
+            && key == gdk::Key::a
+            && !gtk::prelude::GtkWindowExt::focus(&s.shell.window)
+                .is_some_and(|w| w.is::<gtk::Editable>())
+        {
+            if s.selected.borrow().len() < s.matches.borrow().len() {
+                s.select_all();
+            }
+        } else {
+            return glib::Propagation::Proceed;
+        }
+        glib::Propagation::Stop
+    });
+    page.body.add_controller(keys);
     let factory = gtk::SignalListItemFactory::new();
     let weak = Rc::downgrade(&shelf);
     factory.connect_bind(move |_, object| {
@@ -97,7 +196,7 @@ pub(super) fn open(shell: Rc<Shell>) {
         let Some(item) = cell.item().and_downcast::<BoxedAnyObject>() else {
             return;
         };
-        let card = shelf.card(&item.borrow::<LibraryEntry>());
+        let card = shelf.card(&item.borrow::<Rc<LibraryEntry>>());
         cell.set_child(Some(&card));
     });
     factory.connect_unbind(|_, object| {
@@ -113,13 +212,9 @@ pub(super) fn open(shell: Rc<Shell>) {
     grid.set_min_columns(1);
     grid.add_css_class("park-library");
     grid.set_max_columns(grid_columns(&shell.app, 8));
-    let viewport = gtk::ScrolledWindow::builder()
-        .child(&grid)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .build();
-    page.body.append(&viewport);
-    let adj = viewport.vadjustment();
+    shelf.viewport.set_child(Some(&grid));
+    page.body.append(&shelf.viewport);
+    let adj = shelf.viewport.vadjustment();
     for resize in [false, true] {
         let weak = Rc::downgrade(&shelf);
         let more = move |a: &gtk::Adjustment| {
@@ -136,7 +231,7 @@ pub(super) fn open(shell: Rc<Shell>) {
         }
     }
     let weak = Rc::downgrade(&shelf);
-    search.connect_search_changed(move |_| {
+    search.connect_changed(move |_| {
         if let Some(shelf) = weak.upgrade() {
             shelf.filter();
         }
@@ -150,11 +245,17 @@ pub(super) fn open(shell: Rc<Shell>) {
         let inactive = other.downgrade();
         current.connect_clicked(move |b| {
             let Some(shelf) = weak.upgrade() else { return };
+            if shelf.committing.get() {
+                return;
+            }
             b.add_css_class("park-tab-active");
             if let Some(other) = inactive.upgrade() {
                 other.remove_css_class("park-tab-active");
             }
             if shelf.favorites.replace(selected) != selected {
+                shelf.selecting.set(false);
+                shelf.selected.borrow_mut().clear();
+                shelf.selection.set_visible(false);
                 shelf.entries.borrow_mut().clear();
                 shelf.matches.borrow_mut().clear();
                 shelf.list.remove_all();
@@ -177,18 +278,19 @@ pub(super) fn open(shell: Rc<Shell>) {
 
 impl Shelf {
     pub(super) fn changed(self: &Rc<Self>, source: &str, work_id: &str, favorite: bool) {
-        if !self.favorites.get() || favorite || self.loading.get() {
+        if !self.favorites.get() || favorite || self.loading.get() || self.committing.get() {
             self.reload();
             return;
         }
-        let removed = |entry: &BoxedAnyObject| {
-            let row = entry.borrow::<LibraryEntry>();
-            row.work.source == source && row.work.work_id == work_id
-        };
+        let removed =
+            |row: &Rc<LibraryEntry>| row.work.source == source && row.work.work_id == work_id;
         self.entries.borrow_mut().retain(|row| !removed(row));
         let index = self.matches.borrow().iter().position(removed);
         if let Some(i) = index {
             self.matches.borrow_mut().remove(i);
+            self.selected
+                .borrow_mut()
+                .remove(&(source.to_owned(), work_id.to_owned()));
             if i < self.list.n_items() as usize {
                 self.list.remove(i as u32);
             }
@@ -197,9 +299,14 @@ impl Shelf {
     }
 
     pub(super) fn reload(self: &Rc<Self>) {
+        if self.committing.get() {
+            return;
+        }
         self.scope.cancel();
         self.pending.borrow_mut().clear();
         self.loading.set(true);
+        self.viewport.set_sensitive(false);
+        self.selection.set_sensitive(false);
         clear(&self.status);
         self.status.append(&dim_label(&self.shell.tr("加载中…")));
         let favorites = self.favorites.get();
@@ -227,11 +334,12 @@ impl Shelf {
             move |result| {
                 let Some(shelf) = weak.upgrade() else { return };
                 shelf.loading.set(false);
+                shelf.viewport.set_sensitive(true);
                 match result {
                     Ok(entries) => {
                         shelf
                             .entries
-                            .replace(entries.into_iter().map(BoxedAnyObject::new).collect());
+                            .replace(entries.into_iter().map(Rc::new).collect());
                         shelf.filter();
                     }
                     Err(key) => {
@@ -256,15 +364,23 @@ impl Shelf {
             .entries
             .borrow()
             .iter()
-            .filter(|row| {
-                query.is_empty() || row.borrow::<LibraryEntry>().search_blob.contains(&query)
-            })
+            .filter(|row| query.is_empty() || row.search_blob.contains(&query))
             .cloned()
             .collect();
+        if self.selecting.get() {
+            let valid = matches.iter().map(|v| v.identity()).collect::<HashSet<_>>();
+            self.selected.borrow_mut().retain(|key| valid.contains(key));
+        }
         let visible = 24.max(self.list.n_items() as usize).min(matches.len());
         self.matches.replace(matches);
-        self.list
-            .splice(0, self.list.n_items(), &self.matches.borrow()[..visible]);
+        // GtkGridView can retain the old child for identical GObjects after a splice.
+        // A new wrapper rebinds the recycled cell even when only the selection mode changed.
+        let cells = self.matches.borrow()[..visible]
+            .iter()
+            .cloned()
+            .map(BoxedAnyObject::new)
+            .collect::<Vec<_>>();
+        self.list.splice(0, self.list.n_items(), &cells);
         self.update_status();
     }
 
@@ -272,8 +388,12 @@ impl Shelf {
         let pos = self.list.n_items() as usize;
         let entries = self.matches.borrow();
         if pos < entries.len() {
-            self.list
-                .splice(pos as u32, 0, &entries[pos..(pos + 24).min(entries.len())]);
+            let cells = entries[pos..(pos + 24).min(entries.len())]
+                .iter()
+                .cloned()
+                .map(BoxedAnyObject::new)
+                .collect::<Vec<_>>();
+            self.list.splice(pos as u32, 0, &cells);
         }
     }
 
@@ -284,7 +404,8 @@ impl Shelf {
         let total = self.entries.borrow().len();
         let count = self.matches.borrow().len();
         let filtered = !self.search.text().trim().is_empty();
-        if total > 0 {
+        self.update_selection();
+        if total > 0 && !self.selecting.get() {
             let header = row(8);
             let number = if filtered {
                 format!("{count}/{total}")
@@ -294,13 +415,14 @@ impl Shelf {
             let caption = dim_label(&shell.tr("{value0} 部作品").replace("{value0}", &number));
             caption.set_hexpand(true);
             header.append(&caption);
+            self.select.set_sensitive(count > 0);
+            header.append(&self.select);
             if !favorites && !filtered {
                 let rows = self
                     .entries
                     .borrow()
                     .iter()
-                    .filter_map(|entry| {
-                        let e = entry.borrow::<LibraryEntry>();
+                    .filter_map(|e| {
                         e.work
                             .history_ms
                             .map(|stamp| (e.work.source.clone(), e.work.work_id.clone(), stamp))
@@ -327,6 +449,204 @@ impl Shelf {
                 self.status.append(&hint);
             }
         }
+    }
+
+    fn set_selecting(self: &Rc<Self>, enabled: bool) {
+        if self.committing.get() || self.loading.get() {
+            return;
+        }
+        self.selecting.set(enabled);
+        self.selected.borrow_mut().clear();
+        self.filter();
+        if enabled {
+            self.all.grab_focus();
+        } else {
+            self.select.grab_focus();
+        }
+    }
+
+    fn select_all(self: &Rc<Self>) {
+        if self.committing.get() || self.loading.get() {
+            return;
+        }
+        let mut selected = self.selected.borrow_mut();
+        let matches = self.matches.borrow();
+        if selected.len() == matches.len() {
+            selected.clear();
+        } else {
+            selected.extend(matches.iter().map(|v| v.identity()));
+        }
+        drop(selected);
+        drop(matches);
+        self.filter();
+    }
+
+    fn update_selection(&self) {
+        let active = self.selecting.get();
+        self.selection.set_visible(active);
+        if !active {
+            return;
+        }
+        let n = self.selected.borrow().len();
+        let total = self.matches.borrow().len();
+        let favorites = self.favorites.get();
+        let private = self.shell.app.incognito();
+        self.selection
+            .set_sensitive(!self.loading.get() && !self.committing.get());
+        self.count.set_text(
+            &self
+                .shell
+                .tr("已选 {count}")
+                .replace("{count}", &n.to_string()),
+        );
+        self.all
+            .set_label(&self.shell.tr(if total > 0 && n == total {
+                "取消全选"
+            } else {
+                "全选"
+            }));
+        self.all.set_sensitive(total > 0);
+        self.mark.set_visible(favorites);
+        self.mark.set_sensitive(n > 0 && !private);
+        self.private.set_visible(favorites && private);
+        self.remove
+            .set_label(&self.shell.tr(if favorites { "取消收藏" } else { "移除" }));
+        self.remove.set_sensitive(n > 0);
+    }
+
+    fn apply_selected(self: &Rc<Self>, remove: bool) {
+        let s = self.shell.clone();
+        let favorites = self.favorites.get();
+        if self.loading.get()
+            || self.committing.get()
+            || !self.selecting.get()
+            || (!remove && (!favorites || s.app.incognito()))
+        {
+            return;
+        }
+        let ids = self.selected.borrow().clone();
+        let mut preview = Vec::new();
+        let entries: Vec<_> = self
+            .matches
+            .borrow()
+            .iter()
+            .filter_map(|entry| {
+                let (source, work) = entry.identity();
+                if !ids.contains(&(source.clone(), work.clone())) {
+                    return None;
+                }
+                if remove && favorites && preview.len() < 3 {
+                    preview.push(entry.work.title.clone());
+                }
+                Some((source, work, entry.work.history_ms))
+            })
+            .collect();
+        if ids.is_empty() || ids.len() != entries.len() {
+            return;
+        }
+        let shelf = self.clone();
+        let token = self.scope.token();
+        glib::spawn_future_local(async move {
+            if remove {
+                let n = entries.len().to_string();
+                let title = if favorites {
+                    s.tr("取消收藏 {value0} 部作品？").replace("{value0}", &n)
+                } else {
+                    s.tr("删除选中的历史记录？")
+                };
+                let detail = if favorites {
+                    if entries.len() > preview.len() {
+                        preview.push("…".into());
+                    }
+                    preview.join("\n")
+                } else {
+                    format!(
+                        "{}\n{}",
+                        s.tr("{value0} 部作品").replace("{value0}", &n),
+                        s.tr("从继续阅读与历史中移除，章节的已读状态会保留。")
+                    )
+                };
+                let dlg = gtk::AlertDialog::builder()
+                    .message(title)
+                    .detail(detail)
+                    .buttons([
+                        s.tr("取消"),
+                        s.tr(if favorites { "取消收藏" } else { "移除" }),
+                    ])
+                    .cancel_button(0)
+                    .default_button(0)
+                    .build();
+                if dlg.choose_future(Some(&s.window)).await != Ok(1) {
+                    return;
+                }
+            }
+            if !shelf.scope.current(&token)
+                || shelf.favorites.get() != favorites
+                || *shelf.selected.borrow() != ids
+                || !shelf.selecting.get()
+                || shelf.committing.replace(true)
+            {
+                return;
+            }
+            shelf.update_selection();
+            shelf.viewport.set_sensitive(false);
+            shelf.search.set_sensitive(false);
+            let store = s.app.store.clone();
+            shelf.scope.clone().run(
+                move |_| {
+                    if favorites {
+                        let works = entries
+                            .into_iter()
+                            .map(|(source, work, _)| park_ffi::FavoriteIdentity { source, work })
+                            .collect();
+                        let edit = if remove {
+                            park_ffi::FavoriteEdit::Remove
+                        } else {
+                            park_ffi::FavoriteEdit::MarkRead
+                        };
+                        store
+                            .edit_favorites(works, edit)
+                            .map_err(|_| "批量操作失败，请重试")
+                    } else {
+                        let rows = entries
+                            .into_iter()
+                            .map(|(source, work, stamp)| {
+                                Ok(park_ffi::HistoryPosition {
+                                    source,
+                                    work,
+                                    time_ms: stamp.ok_or("选择已变化，请重新确认。")?,
+                                    chapter_title: None,
+                                    page_count: 0,
+                                    position: None,
+                                })
+                            })
+                            .collect::<UiResult<_>>()?;
+                        store
+                            .remove_history_positions(rows)
+                            .map(|_| ())
+                            .map_err(|_| "批量操作失败，请重试")
+                    }
+                },
+                move |result| {
+                    shelf.committing.set(false);
+                    shelf.viewport.set_sensitive(true);
+                    shelf.search.set_sensitive(true);
+                    match result {
+                        Ok(()) => {
+                            shelf.selecting.set(false);
+                            shelf.selected.borrow_mut().clear();
+                            shelf.selection.set_visible(false);
+                            s.toast(&s.tr("完成"));
+                            shelf.reload();
+                        }
+                        Err(key) => {
+                            shelf.update_selection();
+                            s.toast(&s.tr(key));
+                        }
+                    }
+                },
+            );
+        });
     }
 
     fn card(self: &Rc<Self>, entry: &LibraryEntry) -> gtk::Box {
@@ -383,6 +703,10 @@ impl Shelf {
 
         if !book {
             let title_lbl = label(&work.title);
+            if !matches!(work.source.as_str(), "local" | "tavern-session") && work.media != "bundle"
+            {
+                browse::translate_visible(shell, &title_lbl);
+            }
             title_lbl.add_css_class("park-card-title");
             title_lbl.set_lines(if work.media == "game" { 3 } else { 2 });
             title_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -412,6 +736,26 @@ impl Shelf {
         sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
         sub.set_max_width_chars(20);
         inner.append(&sub);
+        if self.selecting.get() {
+            // Recycled grid cells always derive their check state from the live selection.
+            let check = gtk::CheckButton::new();
+            check.set_child(Some(&inner));
+            check.set_tooltip_text(Some(&work.title));
+            let id = entry.identity();
+            check.set_active(self.selected.borrow().contains(&id));
+            let weak = Rc::downgrade(self);
+            check.connect_toggled(move |b| {
+                let Some(s) = weak.upgrade() else { return };
+                if b.is_active() {
+                    s.selected.borrow_mut().insert(id.clone());
+                } else {
+                    s.selected.borrow_mut().remove(&id);
+                }
+                s.update_selection();
+            });
+            outer.append(&check);
+            return outer;
+        }
         open_btn.set_child(Some(&inner));
         open_btn.set_tooltip_text(Some(&work.title));
 

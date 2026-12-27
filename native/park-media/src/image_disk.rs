@@ -110,7 +110,10 @@ impl ImageCacheEntry {
                 format!("{address}:decrypt:{:x}", Sha256::digest(key.to_string()))
             }
             Some("xor") => {
-                let key = serde_json::json!(["xor", cipher["key"]]);
+                let key = match cipher.get("bytes") {
+                    Some(bytes) => serde_json::json!(["xor", cipher["key"], bytes]),
+                    _ => serde_json::json!(["xor", cipher["key"]]),
+                };
                 format!("{address}:decrypt:{:x}", Sha256::digest(key.to_string()))
             }
             Some("base-envelope") => {
@@ -167,7 +170,17 @@ impl ImageCacheEntry {
         let Some(path) = self.path(false) else {
             return Ok(None);
         };
-        let Ok(file) = fs::File::open(&path) else {
+        // On Windows a read-only handle cannot update the last-write time.
+        // Read-only files remain usable even when the touch is unavailable.
+        #[cfg(windows)]
+        let opened = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .or_else(|_| fs::File::open(&path));
+        #[cfg(not(windows))]
+        let opened = fs::File::open(&path);
+        let Ok(file) = opened else {
             return Ok(None);
         };
         if !file
@@ -187,13 +200,22 @@ impl ImageCacheEntry {
             return Ok(None);
         }
         let mut snapshot = tempfile::NamedTempFile::new_in(cache).map_err(|_| Error::Storage)?;
-        std::io::copy(&mut file.take(MAX_IMAGE + 1), &mut snapshot).map_err(|_| Error::Storage)?;
+        std::io::copy(&mut (&file).take(MAX_IMAGE + 1), &mut snapshot).map_err(|_| Error::Storage)?;
         if token.is_cancelled() {
             return Err(Error::Cancelled);
         }
         let fingerprint = checksum(snapshot.path())?;
         match prepare(PageFile::Temporary(snapshot), 0, false, cache, token) {
-            Ok(asset) => Ok(Some(asset)),
+            Ok(asset) => {
+                // Eviction uses mtime. Touch the pinned file, never a replacement
+                // written during validation. Limit metadata writes on hot covers.
+                if file.metadata().and_then(|m| m.modified()).is_ok_and(|stamp| {
+                    stamp.elapsed().is_ok_and(|age| age >= Duration::from_secs(3600))
+                }) {
+                    let _ = file.set_modified(SystemTime::now());
+                }
+                Ok(Some(asset))
+            }
             Err(Error::Cancelled) => Err(Error::Cancelled),
             Err(_) => {
                 self.remove_if(&fingerprint);

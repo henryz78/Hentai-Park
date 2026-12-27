@@ -48,7 +48,7 @@ impl ResolvedImage {
 }
 enum ImageCipher {
     AesCbc { key: Vec<u8>, iv: Vec<u8> },
-    Xor { key: Vec<u8> },
+    Xor { key: Vec<u8>, bytes: Option<usize> },
     BaseEnvelope,
 }
 impl ImageCipher {
@@ -73,7 +73,20 @@ impl ImageCipher {
                 if key.is_empty() || key.len() > 256 {
                     return Err(Error::Unavailable);
                 }
-                Ok(Some(Self::Xor { key: key.to_vec() }))
+                let bytes = match value.get("bytes") {
+                    None => None,
+                    Some(item) => {
+                        let count = item.as_u64().ok_or(Error::Unavailable)?;
+                        if count == 0 || count > 20 * 1024 * 1024 {
+                            return Err(Error::Unavailable);
+                        }
+                        Some(count as usize)
+                    }
+                };
+                Ok(Some(Self::Xor {
+                    key: key.to_vec(),
+                    bytes,
+                }))
             }
             Some("base-envelope") => Ok(Some(Self::BaseEnvelope)),
             _ => Err(Error::Unavailable),
@@ -84,7 +97,9 @@ impl ImageCipher {
             engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
             Engine,
         };
-        use cbc::cipher::{block_padding::Pkcs7, BlockDecrypt, BlockDecryptMut, KeyInit, KeyIvInit};
+        use cbc::cipher::{
+            block_padding::Pkcs7, BlockDecrypt, BlockDecryptMut, KeyInit, KeyIvInit,
+        };
         use sha2::{Digest, Sha256};
 
         if image::guess_format(bytes).is_ok() {
@@ -110,7 +125,15 @@ impl ImageCipher {
                 buf.truncate(plain_len);
                 Ok(buf)
             }
-            Self::Xor { key } => {
+            Self::Xor { key, bytes: limit } => {
+                if let Some(limit) = limit {
+                    let mut out = bytes.to_vec();
+                    let length = (*limit).min(out.len());
+                    for (index, item) in out[..length].iter_mut().enumerate() {
+                        *item ^= key[index % key.len()];
+                    }
+                    return Ok(out);
+                }
                 let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidImage)?;
                 let clean: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
                 if clean.is_empty() {
@@ -837,5 +860,69 @@ mod tests {
         assert!(env_cipher.decode(b"base:k:jpg:not-valid:extra").is_err());
         assert!(env_cipher.decode(b"other:k:jpg:AAAA").is_err());
         assert!(env_cipher.decode(b"base::jpg:AAAA").is_err());
+    }
+
+    #[test]
+    fn image_cipher_xor_bytes_matrix() {
+        let spec = |bytes: Option<serde_json::Value>| {
+            let mut map = serde_json::Map::new();
+            map.insert("type".into(), "xor".into());
+            map.insert("key".into(), "example-key".into());
+            if let Some(value) = bytes {
+                map.insert("bytes".into(), value);
+            }
+            serde_json::Value::Object(map)
+        };
+        assert!(matches!(
+            ImageCipher::parse(&spec(None)).unwrap(),
+            Some(ImageCipher::Xor { bytes: None, .. })
+        ));
+        for valid in [
+            serde_json::json!(1),
+            serde_json::json!(100),
+            serde_json::json!(20 * 1024 * 1024),
+        ] {
+            assert!(matches!(
+                ImageCipher::parse(&spec(Some(valid))).unwrap(),
+                Some(ImageCipher::Xor { bytes: Some(_), .. })
+            ));
+        }
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!(20 * 1024 * 1024 + 1),
+            serde_json::json!("100"),
+            serde_json::json!(true),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ] {
+            assert!(ImageCipher::parse(&spec(Some(invalid))).is_err());
+        }
+        assert!(
+            ImageCipher::parse(&serde_json::json!({"type": "xor", "key": "a".repeat(256)})).is_ok()
+        );
+        assert!(
+            ImageCipher::parse(&serde_json::json!({"type": "xor", "key": "a".repeat(257)}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn image_cipher_decodes_raw_xor_prefix() {
+        let cipher =
+            ImageCipher::parse(&serde_json::json!({"type": "xor", "key": "k1", "bytes": 8}))
+                .unwrap()
+                .unwrap();
+        let key = b"k1";
+        let mut plain = vec![0u8; 16];
+        plain[..8].copy_from_slice(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        let mut data = plain.clone();
+        for (index, item) in data[..8].iter_mut().enumerate() {
+            *item ^= key[index % key.len()];
+        }
+        assert!(image::guess_format(&data).is_err());
+        assert_eq!(cipher.decode(&data).unwrap(), plain);
     }
 }

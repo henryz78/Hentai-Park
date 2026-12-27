@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AdaptiveSheet, EmptyState, StatusMessage, showToast } from '@hentai-park/design-system';
 import { ApiError, allPages, api, type ApiWork, type RankingItem, type Source } from './api.js';
+import { DiscoveryTitle } from './discovery-translation.js';
+import { useChoiceLabel } from './language-tools.js';
 import { categoryLabels } from './browse-ui.js';
 import { CoverImage } from './cover-image.js';
 import {
@@ -303,6 +305,7 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
     JSON.stringify(['options', activeSource, activeBoardKey, revision]),
   );
 
+  const choiceLabel = useChoiceLabel(optionState.data?.items.length ? activeSource : '');
   const effectiveOptions = useMemo(() => {
     const defs = optionState.data?.items ?? [];
     if (!defs.length) return parsedOptions;
@@ -570,7 +573,7 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
                             applyOptionChange({ ...effectiveOptions, [item.key]: nextList });
                           }}
                         >
-                          {choice.label}
+                          {choiceLabel(item.key, choice.label)}
                         </button>
                       );
                     })}
@@ -594,7 +597,7 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
                 >
                   {item.values.map((choice) => (
                     <option key={String(choice.value)} value={String(choice.value)}>
-                      {choice.label}
+                      {choiceLabel(item.key, choice.label)}
                     </option>
                   ))}
                 </select>
@@ -716,7 +719,9 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
 
                     <div className="ranking-info-top">
                       <div className={`ranking-text ${expanded ? 'is-expanded' : ''}`} onClick={toggleExpand}>
-                        <h3 className="ranking-title">{item.title}</h3>
+                        <h3 className="ranking-title">
+                          {item.kind === 'work' || item.kind === 'genre' ? <DiscoveryTitle text={item.title} /> : item.title}
+                        </h3>
                         {item.subtitle ? <p className="ranking-subtitle">{item.subtitle}</p> : null}
                         {typeof item.workCount === 'number' ? (
                           <p className="ranking-meta">{t('作品数：{count}').replace('{count}', String(item.workCount))}</p>
@@ -965,7 +970,7 @@ function RankingDetailSheet({
   return (
     <AdaptiveSheet open title={t('作品资料')} onClose={onClose}>
       <div className="ranking-detail-sheet">
-        <h3 className="ranking-detail-title">{item.title}</h3>
+        <h3 className="ranking-detail-title"><DiscoveryTitle text={item.title} /></h3>
         {loading ? (
           <PageLoading label={t('正在加载')} />
         ) : error ? (
@@ -993,7 +998,7 @@ function RankingDetailSheet({
                       }}
                     >
                       <div>
-                        <strong>{cand.title}</strong>
+                        <strong><DiscoveryTitle text={cand.title} /></strong>
                         <small>{cand.workCode || cand.workId}</small>
                       </div>
                     </a>

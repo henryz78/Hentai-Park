@@ -6,6 +6,8 @@ import ParkCore
   let library: SourceLibrary
   let site: String
   let title: String
+  let locale: String
+  @ObservedObject var translationPage: TranslationPage
   let blocks: [SiteArticleBlock]
   let tr: (String) -> String
   let select: (Int) -> Void
@@ -13,7 +15,7 @@ import ParkCore
   var body: some View {
     ForEach(blocks.indices, id: \.self) { index in
       switch blocks[index] {
-      case .text(let text): Text(text)
+      case .text(let text): RemoteText(original: text, dictionary: nil, session: session, library: library, locale: locale, page: translationPage)
       case .image(let address):
         ArticlePicture(session: session, library: library, site: site, address: address,
           title: title, maximum: 1200, tr: tr, open: { select(index) })

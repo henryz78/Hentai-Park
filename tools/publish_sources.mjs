@@ -114,6 +114,16 @@ export function probeScript(runtimeCode, code, filename) {
   );
   const manifest = JSON.parse(json);
   if (!manifest) throw new Error(`${filename} 没有调用 Park.register 注册源`);
+  for (const feed of manifest.feeds ?? []) {
+    if (feed.directory === undefined) continue;
+    const { option, mode } = feed.directory ?? {};
+    const field = Array.isArray(feed.options) && feed.options.find(item => item.key === option);
+    if (typeof option !== 'string' || !option || option.length > 128 || /[\u0000-\u001f\u007f]/.test(option) ||
+        !['page', 'shortcut'].includes(mode) || Object.keys(feed.directory).length !== 2 ||
+        !field || !['select', 'multi'].includes(field.type ?? 'select')) {
+      throw new Error(`${filename} 的频道 ${feed.key} 目录必须关联现有单选或多选字段`);
+    }
+  }
   return { apiVersion, manifest };
 }
 

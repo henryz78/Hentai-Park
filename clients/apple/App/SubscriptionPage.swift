@@ -92,7 +92,7 @@ import SwiftUI
               if showsTargets {
                 Picker(tr("自动检查订阅"), selection: Binding(get: { hours }, set: setHours)) {
                   ForEach(Array(Set([0, 1, 3, 6, 12, 24, hours])).sorted(), id: \.self) { item in
-                    Text(item == 0 ? tr("关闭") : tr("每 {hours} 小时").replacingOccurrences(of: "{hours}", with: String(item))).tag(item)
+                    Text(item == 0 ? tr("关") : tr("每 {hours} 小时").replacingOccurrences(of: "{hours}", with: String(item))).tag(item)
                   }
                 }.pickerStyle(.menu).accessibilityIdentifier("subscription-interval").disabled(operation != nil)
                 #if os(iOS)

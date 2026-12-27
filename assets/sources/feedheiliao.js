@@ -66,6 +66,12 @@
       return !!name && name.length <= 200 && !/[\/\\\x00-\x1f\x7f]/.test(name);
     } catch (_) { return false; }
   }
+  function tagDocumentPath(value, page) {
+    if (typeof value !== 'string' || !/^https:\/\//i.test(value)) return null;
+    const parsed = Park.url.parse(value, SITE.home, [SITE.domain]);
+    if (!parsed || parsed.search || String(value).includes('#') || !validTagPath(parsed.pathname)) return null;
+    return parsed.pathname + (page === 1 ? '' : (SITE.archive ? 'page/' : '') + page + '/');
+  }
   const articlePath = id => '/archives/' + id + '/';
   function pageValue(value) {
     const page = Number(value ?? 1);
@@ -180,7 +186,7 @@
     return {root, blocks, videos};
   }
   Park.register({
-    key: SITE.key, name: SITE.name, version: '0.0.14', minAppVersion: '0.13.6',
+    key: SITE.key, name: SITE.name, version: '0.0.16', minAppVersion: '0.13.6',
     type: 'article', category: 'feed', color: '#488A7B', language: 'zh',
     description: '吃瓜图文，支持分类、标签、搜索与视频',
     i18n: {
@@ -200,7 +206,7 @@
     defaultFeed: 'recommend',
     feeds: [
       {key: 'recommend', label: '推荐'},
-      {key: 'category', label: '分类', options: [option('category', '分类')]},
+      {key: 'category', label: '分类', directory: {option: 'category', mode: 'page'}, options: [option('category', '分类')]},
       {key: 'tag', label: '标签', options: [
         {key: 'tagPage', label: '标签页', type: 'number', default: 1},
         {...option('tag', '标签'), dependsOn: ['tagPage']},
@@ -318,8 +324,13 @@
       path = page === 1 ? path : path === '/' ? '/page/' + page + '/' : path + (SITE.archive ? 'page/' : '') + page + '/';
       return this.cards(await this.document(path), page);
     },
-    async search({keyword, page = 1} = {}) {
+    async search({keyword, page = 1, filters = {}} = {}) {
       page = pageValue(page);
+      if (SITE.tagSubscriptions && filters && typeof filters === 'object' && Object.prototype.hasOwnProperty.call(filters, 'tag')) {
+        const path = tagDocumentPath(filters.tag, page);
+        if (!path) throw Park.error('CONFIG', '访问受限');
+        return this.cards(await this.document(path), page);
+      }
       const value = String(keyword || '').trim();
       if (!value || value.length > 200) throw Park.error('CONFIG', '访问受限');
       if (SITE.archive) {
@@ -364,9 +375,8 @@
     },
     async searchLink(value, {page = 1} = {}) {
       page = pageValue(page);
-      const parsed = Park.url.parse(value, SITE.home, [SITE.domain]);
-      if (!parsed || parsed.search || String(value).includes('#') || !validTagPath(parsed.pathname)) throw Park.error('CONFIG', '访问受限');
-      const path = parsed.pathname + (page === 1 ? '' : (SITE.archive ? 'page/' : '') + page + '/');
+      const path = tagDocumentPath(value, page);
+      if (!path) throw Park.error('CONFIG', '访问受限');
       return this.cards(await this.document(path), page);
     },
     async videos(value, episodeId) {
@@ -379,4 +389,9 @@
         ...(doc.__feedOrigin === SITE.home ? {headers: {Referer: SITE.home + articlePath(id)}} : {})}];
     },
   });
+  if (SITE.tagSubscriptions) {
+    Park.enableUpdateSubscriptions(Park.__pending, {dimensions: [
+      {key: 'filter', label: '标签或作者筛选', hint: '从详情页标签菜单添加'},
+    ]});
+  }
 })();

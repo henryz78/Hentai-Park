@@ -30,6 +30,7 @@ import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import java.util.UUID
 import uniffi.park_ffi.WebPlayback
+import uniffi.park_ffi.WebPlaybackInterface
 import java.util.concurrent.atomic.AtomicBoolean
 
 // 只在主线程操作配置。进程被结束遗留的临时配置在下一次打开时回收。
@@ -123,19 +124,40 @@ private const val pauseDocumentMedia = """
 @Composable
 internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferences, savedPosition: Double?, savedPaused: Boolean,
                       onPosition: (Double, Boolean) -> Unit, onFullscreen: (Boolean) -> Unit, onFailure: (String) -> Unit) {
+    DisposableEffect(target) { onDispose { target.close() } }
+    val context = LocalContext.current
+    suspend fun manifest(): JSONObject? {
+        if (!prefs.confirmed) return null
+        return try {
+            JSONObject(sourceCall(context) { service, request -> service.sourceManifest(source, request) })
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { null }
+    }
+    if (!remember { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }) {
+        var play by remember(target) { mutableStateOf(true) }
+        if (play) {
+            InteractiveBrowser(prefs, source, video = target, savedPosition = savedPosition, savedPaused = savedPaused,
+                manifest = { manifest() }, onPosition = onPosition, done = { play = false }, failed = onFailure)
+        } else {
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                androidx.compose.material3.Button(onClick = { play = true }) { androidx.compose.material3.Text(prefs.tr("播放")) }
+            }
+        }
+        return
+    }
+    VideoBrowser(target, prefs.confirmed, { manifest() }, savedPosition, savedPaused, onPosition, onFullscreen, onFailure)
+}
+
+@Composable
+internal fun VideoBrowser(target: WebPlaybackInterface, confirmed: Boolean, loadManifest: suspend () -> JSONObject?,
+                          savedPosition: Double?, savedPaused: Boolean, onPosition: (Double, Boolean) -> Unit,
+                          onFullscreen: (Boolean) -> Unit, onFailure: (String) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val appLocked = LocalAppLocked.current
     val active = remember(target) { AtomicBoolean(true) }
-    DisposableEffect(target) {
-        onDispose { synchronized(active) { active.set(false); target.close() } }
-    }
+    DisposableEffect(target) { onDispose { synchronized(active) { active.set(false) } } }
     fun navigation(url: String, frame: Boolean) = synchronized(active) {
         active.get() && target.allowsNavigation(url, frame)
-    }
-    val supported = remember { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
-    if (!supported) {
-        LaunchedEffect(Unit) { onFailure("请更新 Android System WebView 后重试网页播放") }
-        return
     }
     var browser by remember { mutableStateOf<WebView?>(null) }
     var profile by remember { mutableStateOf<String?>(null) }
@@ -143,16 +165,12 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
     var backgroundDocument by remember(target) { mutableIntStateOf(-1) }
     var initialized by remember(target) { mutableStateOf(false) }
     var loadProgress by remember(target) { mutableIntStateOf(0) }
-    val context = LocalContext.current
-    LaunchedEffect(browser, document, source, prefs.confirmed) {
+    LaunchedEffect(browser, document, target, confirmed) {
         val view = browser ?: return@LaunchedEffect
         val address = view.url ?: return@LaunchedEffect
         val observedDocument = document
-        if (!prefs.confirmed || observedDocument == 0) return@LaunchedEffect
-        val manifest = try {
-            JSONObject(sourceCall(context) { service, request -> service.sourceManifest(source, request) })
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-          catch (_: Exception) { return@LaunchedEffect }
+        if (!confirmed || observedDocument == 0) return@LaunchedEffect
+        val manifest = loadManifest() ?: return@LaunchedEffect
         val uri = runCatching { android.net.Uri.parse(address) }.getOrNull() ?: return@LaunchedEffect
         val host = uri.host ?: return@LaunchedEffect
         val domains = manifest.optJSONArray("domains") ?: return@LaunchedEffect
@@ -164,7 +182,7 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
         val confirmation = manifest.optJSONObject("network")?.optJSONObject("confirmation") ?: return@LaunchedEffect
         if (!active.get() || view.url != address) return@LaunchedEffect
         runDeclarativeConfirmation(view, address, confirmation, Handler(Looper.getMainLooper()),
-            { !active.get() || view.url != address || document != observedDocument || !prefs.confirmed },
+            { !active.get() || view.url != address || document != observedDocument || !confirmed },
             timeoutMs = 15_000L, documentGeneration = { document.toLong() }) { _ -> }
     }
     var fullscreenView by remember { mutableStateOf<View?>(null) }
@@ -225,11 +243,11 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
     }
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { context ->
-            WebView(context).apply {
+            videoView(context, target).apply {
             val view = this
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             try {
-                profile = PlayerProfiles.open(view)
+                if (view !is SingleProfileWebView) profile = PlayerProfiles.open(view)
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
@@ -242,7 +260,7 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
                     setSupportMultipleWindows(true)
                     javaScriptCanOpenWindowsAutomatically = false
                 }
-                WebViewCompat.getProfile(view).cookieManager.setAcceptThirdPartyCookies(view, false)
+                view.sourceCookieManager().setAcceptThirdPartyCookies(view, false)
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     runCatching {
                         WebViewCompat.addDocumentStartJavaScript(

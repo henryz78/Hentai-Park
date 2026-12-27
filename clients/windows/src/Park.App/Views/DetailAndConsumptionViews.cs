@@ -116,8 +116,23 @@ public static class WorkDetailAndReadersViews
                     var coverImg = new Image { Stretch = Stretch.Uniform };
                     coverBox.Children.Add(phIcon);
                     coverBox.Children.Add(coverImg);
-                    if (!string.IsNullOrEmpty(detail.Item.Cover))
-                        WorkCardBuilder.BindCover(srcRec?.Manifest,detail.Item.Cover,coverImg,phIcon,detail.Item.CoverBlurred);
+                    var previewCover = initialWork.Cover;
+                    var detailCover = detail.Item.Cover;
+                    var blurred = initialWork.CoverBlurred || detail.Item.CoverBlurred;
+                    if (!string.IsNullOrEmpty(previewCover) && !string.IsNullOrEmpty(detailCover) && previewCover != detailCover)
+                    {
+                        PrivatePreview.Bind(coverImg, async (_, ct) =>
+                        {
+                            var images = AppHost.Instance.Images;
+                            try { return await images.FetchImageBytesAsync(srcRec?.Manifest, previewCover, ct: ct); }
+                            catch (Exception) when (!ct.IsCancellationRequested)
+                            {
+                                return await images.FetchImageBytesAsync(srcRec?.Manifest, detailCover, ct: ct);
+                            }
+                        }, blurred, phIcon);
+                    }
+                    else if ((string.IsNullOrEmpty(previewCover) ? detailCover : previewCover) is { Length: > 0 } cover)
+                        WorkCardBuilder.BindCover(srcRec?.Manifest, cover, coverImg, phIcon, blurred);
                     heroGrid.Children.Add(coverBox);
 
                     var rightCol = new StackPanel { Spacing = 14 };
@@ -136,6 +151,9 @@ public static class WorkDetailAndReadersViews
                         rightCol.Children.Add(block);
                     }
                     FullText(title);
+                    var titles = new DiscoveryTitles();
+                    titles.BindText(title);
+                    rightCol.Children.Add(titles.Controls);
                     bool hasSubtitle = !string.IsNullOrWhiteSpace(detail.Item.Subtitle) && detail.Item.Subtitle != detail.Item.Title;
                     if (hasSubtitle)
                     {
@@ -299,7 +317,7 @@ public static class WorkDetailAndReadersViews
                     var overview = new StackPanel { Spacing = 12 };
                     if (!string.IsNullOrWhiteSpace(detail.Description))
                     {
-                        overview.Children.Add(new TextBlock
+                        var description = new TextBlock
                         {
                             Text = detail.Description,
                             FontFamily = ParkTheme.SansFont,
@@ -310,7 +328,9 @@ public static class WorkDetailAndReadersViews
                             Foreground = c.OnSurface,
                             TextWrapping = TextWrapping.Wrap,
                             IsTextSelectionEnabled = true,
-                        });
+                        };
+                        titles.BindText(description);
+                        overview.Children.Add(description);
                     }
 
                     string TranslateGroup(string label) => L.TranslatePlugin(srcRec?.Manifest.I18n, label);
@@ -353,10 +373,11 @@ public static class WorkDetailAndReadersViews
                             var label = tagLabels.GetValueOrDefault((group.Namespace,tag.Name));
                             var chip = DetailTagSearch.Chip(label ?? tag.Name, tag.Count, click: () => callbacks.SearchTagInSource?.Invoke(detail.Item.Source, tag.Keyword, tag.Filters));
                             DetailTagMenu.Attach(chip,tagStatus,detail.Item.Source,tag,group.Namespace,label,detail.CanSubscribe,ReviewSection);
+                            var refreshLabel = titles.BindTag((TextBlock)chip.Content, tag.Name, group.Namespace, label);
                             tagUpdates.Add(labels =>
                             {
                                 var translated = labels.GetValueOrDefault((group.Namespace,tag.Name));
-                                ((Microsoft.UI.Xaml.Documents.Run)((TextBlock)chip.Content).Inlines[0]).Text = translated ?? tag.Name;
+                                refreshLabel(translated);
                                 DetailTagMenu.Attach(chip,tagStatus,detail.Item.Source,tag,group.Namespace,translated,detail.CanSubscribe,ReviewSection);
                             });
                             wrap.Children.Add(chip);
@@ -605,19 +626,19 @@ public static class WorkDetailAndReadersViews
 
                     Task<bool> ReviewSection(SiteVerification page, CancellationToken token) =>
                         SiteReview.ShowAsync(stageHost, hostWindow, page, token);
-                    if (detail.HasComments) outer.Children.Add(WorkDetailSection.Create(detail, srcRec?.Manifest, true, callbacks, ReviewSection, (address, label) => ContentLink(address, label)));
+                    if (detail.HasComments) outer.Children.Add(WorkDetailSection.Create(detail, srcRec?.Manifest, true, callbacks, ReviewSection, (address, label) => ContentLink(address, label), titles));
                     void AddRecommendations(string heading, IReadOnlyList<WorkItem> items)
                     {
                         var works = items.Where(w => !AppHost.Instance.CurrentBlockEngine.IsBlocked(w)).ToList();
                         if (works.Count == 0) return;
                         outer.Children.Add(WorkDetailSection.Heading(heading));
-                        outer.Children.Add(WorkDetailSection.Cards(works, srcRec?.Manifest, callbacks));
+                        outer.Children.Add(WorkDetailSection.Cards(works, srcRec?.Manifest, callbacks, titles));
                     }
                     AddRecommendations(L.Tr("同系列"), detail.Series);
                     foreach (var section in detail.RelatedSections)
                         AddRecommendations(string.IsNullOrWhiteSpace(section.Title) ? L.Tr("相关作品") : section.Title, section.Items);
                     if (detail.HasRelated)
-                        outer.Children.Add(WorkDetailSection.Create(detail, srcRec?.Manifest, false, callbacks, ReviewSection, (address, label) => ContentLink(address, label)));
+                        outer.Children.Add(WorkDetailSection.Create(detail, srcRec?.Manifest, false, callbacks, ReviewSection, (address, label) => ContentLink(address, label), titles));
                     else AddRecommendations(L.Tr("相关作品"), detail.Related);
                     scroll.Content = outer;
                     stageHost.Children.Add(scroll);

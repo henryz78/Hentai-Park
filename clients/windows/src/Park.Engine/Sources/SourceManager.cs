@@ -26,6 +26,8 @@ public sealed class InstalledSourceRecord
     public required string ScriptPath { get; set; }
     public required string ScriptSha256 { get; set; }
     public required SourceManifest Manifest { get; set; }
+    internal string? DeclaredCategory { get; set; }
+    public string? CategoryOverride { get; internal set; }
     public bool Enabled { get; set; } = true;
     public bool IsBuiltIn { get; init; }
     public string ReverseSearchCategory { get; init; } = "general";
@@ -68,15 +70,15 @@ public sealed partial class SourceManager
         _cookies = cookies;
     }
 
-    public IReadOnlyList<InstalledSourceRecord> AllSources
+    public IReadOnlyList<InstalledSourceRecord> AllSources => OrderedSources(_speedSortedKeys ?? []);
+    public IReadOnlyList<InstalledSourceRecord> ManualOrder => OrderedSources([]);
+
+    private IReadOnlyList<InstalledSourceRecord> OrderedSources(IEnumerable<string> first)
     {
-        get
-        {
-            var order = (_speedSortedKeys ?? []).Concat(AppSettings.Instance.SourceOrder).Concat(_bundledOrder)
-                .Distinct(StringComparer.Ordinal).Select((key, i) => (key, i)).ToDictionary(x => x.key, x => x.i);
-            return _records.Values.OrderBy(r => order.GetValueOrDefault(r.Key, int.MaxValue))
-                .ThenBy(r => r.Key, StringComparer.Ordinal).ToList();
-        }
+        var order = first.Concat(AppSettings.Instance.SourceOrder).Concat(_bundledOrder)
+            .Distinct(StringComparer.Ordinal).Select((key, i) => (key, i)).ToDictionary(x => x.key, x => x.i);
+        return _records.Values.OrderBy(r => order.GetValueOrDefault(r.Key, int.MaxValue))
+            .ThenBy(r => r.Key, StringComparer.Ordinal).ToList();
     }
 
     public InstalledSourceRecord? GetSource(string key) =>
@@ -1096,10 +1098,15 @@ public sealed partial class SourceManager
 
     private void UpdateSettingsCache(string key, JsonObject changes)
     {
-        _sourceSettings.AddOrUpdate(key, _ => (JsonObject)changes.DeepClone(), (_, old) =>
+        _sourceSettings.AddOrUpdate(key, _ =>
+        {
+            var initial = new JsonObject();
+            ApplySourceFields(initial, changes);
+            return initial;
+        }, (_, old) =>
         {
             var next = (JsonObject)old.DeepClone();
-            foreach (var (name, value) in changes) next[name] = value?.DeepClone();
+            ApplySourceFields(next, changes);
             return next;
         });
     }
@@ -1379,6 +1386,15 @@ public sealed partial class SourceManager
         }
     }
 
+    private static void ApplySourceFields(JsonObject target, JsonObject changes)
+    {
+        foreach (var (name, value) in changes)
+        {
+            if (name == "__categoryOverride" && value is null) target.Remove(name);
+            else target[name] = value?.DeepClone();
+        }
+    }
+
     private Task SaveSourceFieldsAsync(string key, JsonObject? changes, JsonObject? store, bool updateCache = false)
     {
         var path = Path.Combine(AppPaths.SourceStateDir, $"{key}.json");
@@ -1389,7 +1405,7 @@ public sealed partial class SourceManager
             saved["settings"] ??= new JsonObject();
             saved["store"] ??= new JsonObject();
             if (changes != null)
-                foreach (var (name, value) in changes) saved["settings"]![name] = value?.DeepClone();
+                ApplySourceFields(saved["settings"]!.AsObject(), changes);
             if (store != null) saved["store"] = store.DeepClone();
             var encrypted = Park.Native.Bindings.ParkFfiMethods.ProtectSiteData(path, Encoding.UTF8.GetBytes(saved.ToJsonString()));
             await AppPaths.WriteFileAtomicAsync(path, encrypted);

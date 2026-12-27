@@ -350,7 +350,7 @@ export function ImageReaderLayout({
 
       <div className={chrome.mobile ? 'mobile-reading-panel' : ''} hidden={chrome.mobile && !chrome.open}>
         <ReaderTools title={t('阅读器控制')}>
-          <div className="reader-controls" role="toolbar" aria-label={t('阅读器控制')}>
+          <div className="reader-controls" role="group" aria-label={t('阅读器控制')}>
             <label>
               {t('阅读模式（仅本作）')}
               <select

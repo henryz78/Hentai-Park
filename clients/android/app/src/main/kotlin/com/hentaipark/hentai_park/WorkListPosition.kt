@@ -73,44 +73,55 @@ internal fun PreserveWorkAnchor(
 internal fun BoxScope.WorkScrollToTop(
     list: LazyListState, prefs: ReaderPreferences, columns: Int, count: Int, headerCount: Int = 0,
     hideWhenIdle: Boolean = false,
+    pageAt: ((Int) -> Int)? = null, choosePage: ((Int) -> Unit)? = null,
 ) {
+    // 回顶按钮在动画结束前就会消失，滚动任务必须跟随列表的生命周期。
+    val scope = rememberCoroutineScope()
     val position by remember(list, columns, count, headerCount) {
         derivedStateOf {
-            if (list.firstVisibleItemIndex - headerCount < maxOf(3, 8 / columns)) null
-            else list.layoutInfo.firstWork(columns, count, headerCount)?.index
+            val first = (list.firstVisibleItemIndex - headerCount).coerceAtLeast(0)
+            val index = list.layoutInfo.firstWork(columns, count, headerCount)?.index
+                ?: (first * columns).coerceAtMost(count - 1)
+            (first >= maxOf(3, 8 / columns)) to index
         }
     }
-    val index = position ?: return
-    val scope = rememberCoroutineScope()
+    val (showTop, index) = position
+    if (index < 0 || !showTop && pageAt == null) return
     val scrolling = list.isScrollInProgress
     var expanded by remember(list) { mutableStateOf(true) }
-    LaunchedEffect(list, scrolling) {
-        if (!scrolling) delay(1600)
-        expanded = scrolling
+    if (pageAt == null) {
+        LaunchedEffect(list, scrolling) {
+            if (!scrolling) delay(1600)
+            expanded = scrolling
+        }
+        if (hideWhenIdle && !expanded) return
     }
-    if (hideWhenIdle && !expanded) return
-    val goUp = prefs.tr("回到顶部")
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Surface(
-        onClick = {
-            scope.launch {
-                if (motionAllowed()) list.animateScrollToItem(0) else list.scrollToItem(0)
-            }
-        },
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
         contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = 1.dp,
         modifier = Modifier.align(Alignment.BottomEnd).padding(ParkGap.page),
     ) {
-        Row(
-            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = ParkGap.m),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ParkGap.xs, Alignment.CenterHorizontally),
-        ) {
-            Icon(painterResource(R.drawable.back_action), goUp,
-                Modifier.size(20.dp).rotate(if (rtl) -90f else 90f))
-            if (expanded) Text("${index + 1} / $count", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (pageAt != null && choosePage != null) {
+                val page = pageAt(index)
+                TextButton(onClick = { choosePage(page) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(prefs.tr("第 {value0} 页", mapOf("value0" to page.toString())), maxLines = 1)
+                    Icon(painterResource(R.drawable.back_action), prefs.tr("跳转指定页"),
+                        Modifier.size(18.dp).rotate(if (rtl) 90f else -90f))
+                }
+            }
+            if (showTop) TextButton(onClick = {
+                scope.launch {
+                    if (motionAllowed()) list.animateScrollToItem(0) else list.scrollToItem(0)
+                }
+            }, modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)) {
+                Icon(painterResource(R.drawable.back_action), prefs.tr("回到顶部"),
+                    Modifier.size(20.dp).rotate(if (rtl) -90f else 90f))
+                if (pageAt == null && expanded) Text("${index + 1} / $count", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
         }
     }
 }

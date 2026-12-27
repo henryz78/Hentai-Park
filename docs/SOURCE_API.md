@@ -241,6 +241,8 @@ searchCommonFilters: { pages: { range: ['min', 'max'] } },
 
 `filterOptions(request)` 返回候选数组。请求含 `scope: 'feed' | 'search'`、`filter`、`values`；浏览另传 `feed`，搜索可传 `keyword`。`values` 只包含声明的直接上级，不传账号、设置或其他筛选项。上级未选择或为空时不加载子项。
 
+频道可用 `feeds[].directory` 声明已有分类目录。例如 `{option: "category", mode: "page"}` 中的 `option` 必须引用同一频道的 `select` 或 `multi` 字段。`page` 先打开目录，选择后再加载作品。`shortcut` 在正常作品列表旁提供目录入口。依赖、候选和原始值沿用 `options` 与 `filterOptions`。不改变搜索、榜单或权限。未声明时和旧客户端继续使用原筛选。
+
 搜索候选依赖关键词时声明 `keywordDependent: true`；关键词变化会重置该项及其后代，其他筛选保持选择。`values` 的上级值只能是字符串、数值或布尔值，不能是多选数组。远端候选名称不作为固定界面文案翻译，可使用应用的内容与标签翻译功能。
 
 候选最多 500 项，每项为 `{value, label, color?}`；value 为唯一字符串或有限数字，label 为非空、无控制字符且不超过 256 字符的原站名称，color 为六位十六进制颜色。大型目录应分组后级联加载，不静默截断。原站候选名称不自动翻译。
@@ -277,7 +279,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 
 - 封面与图片地址只要求是公网 HTTPS（拒绝 IP、端口、用户信息、localhost 与 `.local`）。CDN 会更换主机，插件不要按图片主机名过滤封面，也不要因为封面缺失或无效丢弃作品，返回 `cover: ''` 即可；作品 ID 与详情链接仍按站点 `domains` 严格校验。为兼容旧版应用，可用 `Park.url.parse(url.href, base, [url.hostname])` 校验任意公网 HTTPS 地址（先用 `new URL()` 规范化，保留空格等需编码的字符）。
 - `imageNetwork: { mode: 'browser', origin, domains }`：图片域（含子域）独立于站点 Cookie 权限，`origin` 可属于站点域或图片域。使用 HTTPS 443 和允许的请求头，当 origin 属于站点声明域时，同源图片复用浏览器站点会话，跨域请求不携带凭据；外部图片域和视频请求始终省略凭据，允许授权图片域之间的重定向。保留单图 20 MiB 上限、解密、格式检查、解码和站点分区缓存；未声明时使用原生图片传输。 浏览器重定向的平台限制见“媒体权限”。声明后应用仍先尝试原生请求，失败（含返回非图片内容）再走浏览器，并在本次运行内按站点与主机记住可用方式；不在 `domains` 内的图片主机直接使用原生请求，因此浏览器来源页或图片主机变化不会让全部封面失效。
-- **加密图片**：声明 `imageDecrypt`，框架在格式检查和缓存之前解密，解密策略参与缓存身份，失败结果不缓存。当前支持三种方式：固定 UTF-8 `key`/`iv` 的 AES-CBC（严格 PKCS#7 填充）、Base64 文本逐字节循环 XOR（`type: 'xor'`，UTF-8 `key` 1–256 字节），以及 `base:<key>:<mime>:<urlsafe-base64-ct>` 文本信封（`type: 'base-envelope'`，以 `SHA-256(<key>)` 作 AES-256-ECB/PKCS#7 密钥，明文按内容格式嗅探）。框架按内容格式区分明文图片与密文，不声明图片 CDN 名单。
+- **加密图片**：声明 `imageDecrypt`，框架在格式检查和缓存之前解密，解密策略参与缓存身份，失败结果不缓存。当前支持三种方式：固定 UTF-8 `key`/`iv` 的 AES-CBC（严格 PKCS#7 填充）、循环 XOR（`type: 'xor'`，UTF-8 `key` 1–256 字节；省略 `bytes` 时对 Base64 文本整段循环异或，出现 `bytes` 时对原始二进制前 N 字节循环异或），以及 `base:<key>:<mime>:<urlsafe-base64-ct>` 文本信封（`type: 'base-envelope'`，以 `SHA-256(<key>)` 作 AES-256-ECB/PKCS#7 密钥，明文按内容格式嗅探）。`bytes` 出现时（包括 `null`）必须是 1–20971520 的整数，非整数、非数字类型或越界视为无效配置。框架按内容格式区分明文图片与密文，不声明图片 CDN 名单。
 
 ```js
 imageDecrypt: {
@@ -287,6 +289,8 @@ imageDecrypt: {
 },
 // 或
 imageDecrypt: { type: 'xor', key: 'site-key' },
+// 或（原始二进制仅异或前 N 字节）
+imageDecrypt: { type: 'xor', key: 'site-key', bytes: 100 },
 // 或
 imageDecrypt: { type: 'base-envelope' },
 ```

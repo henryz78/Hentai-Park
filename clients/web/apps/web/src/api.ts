@@ -367,6 +367,18 @@ export function historyScopeKey(entry: Pick<HistoryEntry, 'source' | 'workId' | 
   return JSON.stringify([entry.source, entry.workId, entry.chapterId ?? null]);
 }
 
+// Count and newest time alone cannot distinguish two different histories after
+// an import. Preserve the exact identity and last write of each confirmed row.
+async function historySnapshot(rows: HistoryEntry[]) {
+  const snapshot = JSON.stringify(rows
+    .map(row => [historyScopeKey(row), row.updatedAt] as const)
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  if (!globalThis.crypto?.subtle) return { expectedEntries: snapshot };
+  const bytes = new TextEncoder().encode(snapshot);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return { expectedDigest: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') };
+}
+
 export type RankingItem = {
   source: string;
   rank: number;
@@ -510,6 +522,50 @@ export function requestErrorMessage(code?: string) {
   }
 }
 
+const pendingReads = new Set<string>();
+let checkingProgress = false;
+let progressTimer: number | undefined;
+let reportedRead: string | undefined;
+
+async function checkProgress() {
+  if (checkingProgress || progressTimer !== undefined || !pendingReads.size) return;
+  checkingProgress = true;
+  try {
+    const result = await fetch(API_BASE + '/api/v1/browser-progress', {
+      credentials: 'include', headers: { 'x-park-reads': [...pendingReads].slice(-128).join(',') },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!result.ok) return;
+    const {id, stage} = await result.json();
+    if (id && !pendingReads.has(id)) return;
+    reportedRead = id;
+    window.dispatchEvent(new CustomEvent('hp:browser-progress', {detail: stage}));
+  } catch { /* Feedback must never interrupt a read. */ }
+  finally {
+    checkingProgress = false;
+    if (pendingReads.size) progressTimer = window.setTimeout(() => {
+      progressTimer = undefined;
+      void checkProgress();
+    }, 900);
+  }
+}
+
+function watchRead(path: string, id: string) {
+  if (typeof window === 'undefined' || !/^\/api\/v1\/(works|search|rankings|albums|sources)([/?]|$)/.test(path)) return;
+  const delay = window.setTimeout(() => {
+    pendingReads.add(id);
+    if (pendingReads.size === 1) void checkProgress();
+  }, 1200);
+  return () => {
+    window.clearTimeout(delay);
+    pendingReads.delete(id);
+    if (reportedRead === id) {
+      reportedRead = undefined;
+      window.dispatchEvent(new CustomEvent('hp:browser-progress'));
+    }
+  };
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!documentActive && !init.keepalive) throw new DOMException('The document is inactive', 'AbortError');
   const headers = new Headers(init.headers);
@@ -521,7 +577,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const csrf = getCsrfToken();
   if (init.method && init.method !== 'GET' && csrf) headers.set('x-csrf-token', csrf);
   const search = path === '/api/v1/search';
-  const response = await fetch(API_BASE + path, { ...init, headers, credentials: 'include' }).catch((error: unknown) => {
+  const stopProgress = watchRead(path, headers.get('x-request-id')!);
+  const response = await fetch(API_BASE + path, { ...init, headers, credentials: 'include' }).finally(stopProgress).catch((error: unknown) => {
     // 只在 fetch 本身失败时判断为传输故障，避免把渲染或解析异常误归为网络问题。
     if (!search || init.signal?.aborted || !(error instanceof TypeError)) throw error;
     throw new ApiError(requestErrorMessage('NETWORK'), 0, { code: 'NETWORK' });
@@ -935,15 +992,22 @@ export const api = {
         }),
       { signal },
     ),
-  deleteHistoryEntries: (scopeKeys: string[]) =>
-    request<{ deleted: boolean }>('/api/v1/history', {
-      method: 'DELETE',
-      body: JSON.stringify({ scopeKeys, requestKey: requestKey() }),
-    }),
-  clearHistoryScope: (source?: string, categories?: string) =>
+  deleteHistoryEntries: (rows: HistoryEntry[]) =>
     request<{ deleted: boolean }>('/api/v1/history', {
       method: 'DELETE',
       body: JSON.stringify({
+        scopeKeys: rows.map(historyScopeKey),
+        expectedTimes: rows.map(entry => entry.updatedAt),
+        requestKey: requestKey(),
+      }),
+    }),
+  clearHistoryScope: async (rows: HistoryEntry[], source?: string, categories?: string) =>
+    request<{ deleted: boolean }>('/api/v1/history', {
+      method: 'DELETE',
+      body: JSON.stringify({
+        ...await historySnapshot(rows),
+        expectedCount: rows.length,
+        expectedLatest: rows.reduce((latest, row) => row.updatedAt && row.updatedAt > latest ? row.updatedAt : latest, ''),
         ...(source === undefined && categories === undefined ? { all: true } :
           { scope: { source, categories: categories === undefined ? undefined : categories.split(',').filter(Boolean) } }),
         requestKey: requestKey(),
@@ -968,9 +1032,13 @@ export const api = {
       '/api/v1/history/' + enc(source) + '/' + enc(workId) + '/' + enc(chapterId),
       { method: 'PATCH', body: JSON.stringify({ ...body, requestKey: requestKey() }), keepalive: true },
     ),
-  downloads: (params: { cursor?: string; limit?: number } = {}) =>
-    request<ApiEnvelope<DownloadTask>>('/api/v1/downloads' + query(params)),
-  createDownload: (input: DownloadIdentity) =>
+  downloads: (params: { cursor?: string; limit?: number } | Required<DownloadIdentity> = {}, signal?: AbortSignal) =>
+    request<ApiEnvelope<DownloadTask>>('/api/v1/downloads' + query(params), { signal }),
+  downloadLines: (input: Pick<DownloadIdentity, 'source' | 'workId' | 'chapterId'>, signal?: AbortSignal) =>
+    request<{items: {key: string; label: string; format?: string; quality?: number}[]}>(
+      '/api/v1/downloads/lines' + query(input), { signal },
+    ),
+  createDownload: (input: DownloadIdentity & {lineKey?: string}) =>
     request<DownloadTask>('/api/v1/downloads', {
       method: 'POST',
       body: JSON.stringify({ ...input, requestKey: requestKey() }),
@@ -1087,7 +1155,7 @@ export const api = {
       body: JSON.stringify({ requestKey: requestKey() }),
     }),
   gameSavesExport: (gameId: string) =>
-    request<{source:string;game:string;origin:string;localStorage:Record<string,string>}>('/api/v1/game-sessions/' + enc(gameId) + '/saves'),
+    request<{source:string;game:string;workId:string;storageId:string;origin:string;localStorage:Record<string,string>}>('/api/v1/game-sessions/' + enc(gameId) + '/saves'),
   gameSavesImport: (gameId: string, saves: Record<string, unknown>) =>
     request<{ imported: boolean; keys:number }>('/api/v1/game-sessions/' + enc(gameId) + '/saves', {
       method: 'POST',

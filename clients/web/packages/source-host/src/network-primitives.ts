@@ -30,6 +30,7 @@ export interface NetworkRequest {
   // 由宿主按调用编号绑定的业务截止时间（Unix 毫秒），不接受插件自行指定。
   searchDeadlineAt?: number;
   challengeDeadlineAt?: number;
+  reportStage?: (stage: 'challenge' | 'confirmation' | 'resuming') => void;
   signal?: AbortSignal;
 }
 

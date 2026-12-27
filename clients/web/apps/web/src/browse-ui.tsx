@@ -315,6 +315,7 @@ export function FeatureIcon({ name }: { name: 'rankings' | 'reverse' }) {
 export function NavigationIcon({ name }: { name: string }) {
   const paths: Record<string, string> = {
     '/discover': 'm3 10 9-7 9 7v10H3Z M9 20v-7h6v7',
+    'translate': 'M3 5h12M9 2v3m4 0C12 11 8 15 3 17m2-9c1 3 3 5 6 7m1 6 5-12 5 12m-8-4h6',
     'scope': 'M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
     'grid': 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
     'list': 'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11',

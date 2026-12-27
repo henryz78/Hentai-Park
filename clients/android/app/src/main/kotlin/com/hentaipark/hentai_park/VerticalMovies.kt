@@ -1399,6 +1399,13 @@ internal fun VerticalMovies(
                                                 onToggleControls = { togglePlayback() },
                                                 onTogglePlay = { togglePlayback() },
                                                 onHint = { gestureHint.value = it },
+                                                onSeekPreview = { posMs, durMs ->
+                                                    scrubbing.value = if (posMs != null && durMs > 0L) {
+                                                        (posMs.toFloat() / durMs).coerceIn(0f, 1f)
+                                                    } else {
+                                                        null
+                                                    }
+                                                },
                                                 onSeekCommitted = {
                                                     slot.save()
                                                     seekRevision++
@@ -1863,6 +1870,7 @@ private fun Modifier.videoGestures(
     onToggleControls: () -> Unit,
     onTogglePlay: () -> Unit,
     onHint: (GestureHint?) -> Unit,
+    onSeekPreview: ((Long?, Long) -> Unit)? = null,
     onSeekCommitted: (() -> Unit)? = null,
     onHaptic: (() -> Unit)? = null,
 ): Modifier = pointerInput(player, prefs.videoLongPressSpeed, prefs.videoDoubleTapSeekSeconds, horizontalSeek) {
@@ -1951,6 +1959,7 @@ private fun Modifier.videoGestures(
                             val duration = player.duration.coerceAtLeast(0L)
                             target = (startTime + dx.toDouble() / width * minOf(duration, 120000L))
                                 .roundToLong().coerceIn(0L, duration)
+                            onSeekPreview?.invoke(target, duration)
                             onHint(GestureHint.Seek(target >= startTime, abs(target - startTime), target, duration, true))
                         }
                         GestureDrag.BRIGHTNESS -> {
@@ -1971,6 +1980,7 @@ private fun Modifier.videoGestures(
             } finally {
                 handler.removeCallbacks(longPress)
                 previousSpeed?.let { player.setPlaybackSpeed(it) }
+                if (drag == GestureDrag.SEEK) onSeekPreview?.invoke(null, 0L)
                 if (previousSpeed != null || drag != null) onHint(null)
             }
             if (!released) return@awaitEachGesture

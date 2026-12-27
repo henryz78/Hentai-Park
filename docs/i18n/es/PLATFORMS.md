@@ -49,7 +49,7 @@ El ZIP universal de vista previa para macOS 12 o posterior admite Apple silicon 
 
 ## Windows
 
-En Windows, elige el instalador o el ZIP portátil para x64 o ARM64 según tu dispositivo. Descomprime el ZIP portátil para ejecutarlo. Los archivos marcados como `unsigned` no están firmados. Las copias de Windows incluyen anotaciones, recursos de la taberna y conversaciones. Las sesiones de los sitios son opcionales. Conserva el original y comprueba los pasajes y conversaciones restaurados.
+En Windows, elige el instalador o el ZIP portátil para x64 o ARM64 según tu dispositivo. Descomprime el ZIP portátil para ejecutarlo. Los archivos marcados como `unsigned` no están firmados. Las copias de Windows incluyen anotaciones, recursos de la taberna y conversaciones. Las sesiones de los sitios son opcionales. Conserva el original y comprueba los pasajes y conversaciones restaurados. La aplicación necesita Microsoft Edge WebView2 en el sistema. Si falta, no se carga ningún sitio y un aviso en la parte inferior de la ventana explica el motivo y ofrece un botón de descarga.
 
 ## Linux
 

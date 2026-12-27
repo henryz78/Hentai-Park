@@ -10,7 +10,7 @@ namespace Park.App.Views;
 
 internal sealed class DiscoveryTitles
 {
-    private readonly Dictionary<Button, Action> _updates = new();
+    private readonly Dictionary<TextBlock, Action> _updates = new();
     private readonly Dictionary<(string Language, string Text), string> _cache = new();
     private readonly SemaphoreSlim _slots = new(3);
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
@@ -63,27 +63,64 @@ internal sealed class DiscoveryTitles
         foreach (var update in _updates.Values.ToArray()) update();
     }
 
-    internal void Bind(Button button, TextBlock title)
+    internal Button Reference(string text, Action open)
     {
-        var source = title.Text;
+        var button = ParkKit.TonalButton(text, onClick: open);
+        var title = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxLines = 3 };
+        button.Content = title;
+        Bind(button, title);
+        return button;
+    }
+
+    internal void BindText(TextBlock title) => Bind(null, title);
+
+    internal void Bind(Button? button, TextBlock title) => BindCore(button, title, title.Text, null, true);
+
+    internal Action<string?> BindTag(TextBlock title, string name, string scope, string? local)
+    {
+        var machine = scope.ToLowerInvariant() is "" or "tag" or "tags" or "genre" or "category" or "categories"
+            or "标签" or "female" or "male" or "mixed" or "other" or "language" or "reclass";
+        return BindCore(null, title, name, local, machine);
+    }
+
+    private Action<string?> BindCore(Button? button, TextBlock title, string source, string? local, bool machine)
+    {
+        machine = machine && source.Any(char.IsLetter) && !Uri.TryCreate(source, UriKind.Absolute, out _);
+        var run = title.Inlines.FirstOrDefault() as Microsoft.UI.Xaml.Documents.Run;
         var visible = false;
         var tried = -1;
         CancellationTokenSource? pending = null;
         void Display(string text)
         {
             // 卡片创建时已同步标题、读屏名称和提示，仅在原文与译文发生变化时更新。
-            if (title.Text == text) return;
-            title.Text = text;
-            AutomationProperties.SetName(button, text);
-            ToolTipService.SetToolTip(button, text);
+            if (run != null)
+            {
+                if (run.Text != text) run.Text = text;
+            }
+            else
+            {
+                if (title.Text == text) return;
+                title.Text = text;
+            }
+            if (button != null)
+            {
+                AutomationProperties.SetName(button, text);
+                ToolTipService.SetToolTip(button, text);
+            }
         }
         async Task Update()
         {
-            if (!visible || !title.IsLoaded || !Enabled)
+            if (!machine || local != null || !Enabled)
             {
                 pending?.Cancel();
                 tried = -1;
-                if (!Enabled) Display(source);
+                Display(_manual == false ? source : local ?? source);
+                return;
+            }
+            if (!visible || !title.IsLoaded)
+            {
+                pending?.Cancel();
+                tried = -1;
                 return;
             }
             var key = (L.CurrentLocale, source);
@@ -108,7 +145,7 @@ internal sealed class DiscoveryTitles
             catch (OperationCanceledException) when (request.IsCancellationRequested) { }
             catch (Exception)
             {
-                if (!request.IsCancellationRequested)
+                if (!request.IsCancellationRequested && _manual == true)
                 {
                     _status.Text = L.Tr("翻译失败，请重试");
                     _status.Visibility = Visibility.Visible;
@@ -125,7 +162,13 @@ internal sealed class DiscoveryTitles
             visible = isVisible;
             _ = Update();
         };
-        title.Loaded += (_, _) => { _updates[button] = () => _ = Update(); _ = Update(); };
-        title.Unloaded += (_, _) => { _updates.Remove(button); visible = false; tried = -1; pending?.Cancel(); };
+        title.Loaded += (_, _) => { _updates[title] = () => _ = Update(); _ = Update(); };
+        title.Unloaded += (_, _) => { _updates.Remove(title); visible = false; tried = -1; pending?.Cancel(); };
+        return value =>
+        {
+            local = value;
+            Display(_manual == false ? source : local ?? source);
+            _ = Update();
+        };
     }
 }

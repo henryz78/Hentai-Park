@@ -43,6 +43,7 @@ struct Config {
     cache: PathBuf,
     private: bool,
     jobs: Mutex<Jobs>,
+    steps: Mutex<HashMap<u64, &'static str>>,
 }
 
 #[derive(Clone)]
@@ -59,7 +60,29 @@ thread_local! {
     static PROFILES: RefCell<Profiles> = RefCell::default();
 }
 
+struct VerificationStep(Host, u64);
+
+impl VerificationStep {
+    fn set(&self, stage: &'static str) {
+        if let Ok(mut steps) = self.0.0.steps.lock() {
+            steps.insert(self.1, stage);
+        }
+    }
+}
+
+impl Drop for VerificationStep {
+    fn drop(&mut self) {
+        if let Ok(mut steps) = self.0.0.steps.lock() {
+            steps.remove(&self.1);
+        }
+    }
+}
+
 impl Host {
+    pub fn progress(&self) -> Option<&'static str> {
+        self.0.steps.lock().ok()?.values().next().copied()
+    }
+
     pub fn new(data: PathBuf, cache: PathBuf, private: bool) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(Arc::new(Config {
@@ -68,6 +91,7 @@ impl Host {
             cache,
             private,
             jobs: Mutex::default(),
+            steps: Mutex::default(),
         }))
     }
 
@@ -229,6 +253,9 @@ impl Host {
             && input["redirect"].as_str() != Some("error")
             && input["allowChallenge"] != false
         {
+            static NEXT_STEP: AtomicU64 = AtomicU64::new(0);
+            let step = VerificationStep(self.clone(), NEXT_STEP.fetch_add(1, Ordering::Relaxed));
+            step.set("正在自动处理人机验证");
             // Execute the normal challenge page in this isolated WebKit profile,
             // then return to the empty document and replay the original GET once.
             // The challenge host is allowed only for subresources and remains
@@ -290,6 +317,7 @@ impl Host {
                 }
                 glib::timeout_future(Duration::from_millis(250)).await;
             }
+            step.set("正在重新请求内容");
             recovering.set(false);
             if !wait_for_load(&view, || {
                 view.load_html("<!doctype html><title></title>", Some(&bootstrap))

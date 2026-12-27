@@ -181,6 +181,12 @@ def classification(row):
     return "通过"
 
 
+def catalog_digest(index):
+    # 历史报告只绑定当次实测的插件和版本，后续升级不改变报告。
+    snapshot = [[item["key"], item["version"]] for item in index]
+    return hashlib.sha256(json.dumps(snapshot, separators=(",", ":")).encode()).hexdigest()
+
+
 def publish(index, rows, started, revision="unknown", apk_hash="unknown"):
     check(len(index) == len(rows), "Incomplete run")
     check(re.fullmatch(r"[0-9a-zA-Z._-]{1,32}", revision), "Invalid revision")
@@ -191,7 +197,7 @@ def publish(index, rows, started, revision="unknown", apk_hash="unknown"):
         "# Android 全站点测试",
         "",
         f"测试时间为 {started} 至 {end}（UTC）。",
-        f"Android 15 · x86_64 · 全新模拟器 · 共 {len(index)} 个插件 · 提交 {revision} · APK {apk_hash}。",
+        f"Android 15 · x86_64 · 全新模拟器 · 共 {len(index)} 个插件 · 提交 {revision} · APK {apk_hash} · 清单 {catalog_digest(index)}。",
         "，".join(f"{k} {counts[k]}" for k in ("通过", "部分验证", "受限", "待复查")) + "。",
         "",
         "各项仅代表本次抽样。未列出的步骤未执行。媒体已验证真实线路起播或网页播放入口。"

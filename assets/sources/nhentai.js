@@ -53,7 +53,7 @@ Park.register({
   },
   key: 'nhentai',
   name: 'nhentai',
-  version: '0.0.14', minAppVersion: '0.10.5',
+  version: '0.0.15', minAppVersion: '0.10.5',
   type: 'comic',
   category: 'doujin',
   color: '#ED2553',
@@ -86,7 +86,7 @@ Park.register({
   rankings: [{ key: 'popular', label: '排行榜', category: 'doujin', metric: '站内热门', feed: 'popular' }],
   defaultFeed: 'popular',
   feeds: [
-    {key: 'category', label: '分类', options: browseFilters.filter(option => option.type !== 'number'), commonFilters: {pages: {range: true}, favorites: {range: true} }},
+    {key: 'category', label: '分类', directory: {option: 'category', mode: 'page'}, options: browseFilters.filter(option => option.type !== 'number'), commonFilters: {pages: {range: true}, favorites: {range: true} }},
     { key: 'latest', label: '最新', commonFilters: {pages: {range: true}, favorites: {range: true} } },
     {
       key: 'popular',

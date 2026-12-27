@@ -20,11 +20,11 @@ internal static class WorkDetailSection
     };
 
     internal static FlowWrapPanel Cards(IReadOnlyList<WorkItem> works, SourceManifest? source,
-        WorkNavigationCallbacks navigation)
+        WorkNavigationCallbacks navigation, DiscoveryTitles titles)
     {
         var aspect = CoverLayoutHelper.ComputeBatchAspect(works, source?.Type, source?.Category);
         var grid = new FlowWrapPanel { HorizontalSpacing = 10, VerticalSpacing = 14, Tag = aspect };
-        AppendCards(grid, works, navigation);
+        AppendCards(grid, works, navigation, titles);
         grid.SizeChanged += (_, args) =>
         {
             var available = args.NewSize.Width;
@@ -36,15 +36,15 @@ internal static class WorkDetailSection
         return grid;
     }
 
-    private static void AppendCards(FlowWrapPanel grid, IReadOnlyList<WorkItem> works, WorkNavigationCallbacks navigation)
+    private static void AppendCards(FlowWrapPanel grid, IReadOnlyList<WorkItem> works, WorkNavigationCallbacks navigation, DiscoveryTitles titles)
     {
         var width = grid.Children.FirstOrDefault() is FrameworkElement first ? first.Width : 186;
         foreach (var work in works)
-            grid.Children.Add(WorkCardBuilder.CreateCard(work, navigation, width, showSource: false, aspectRatio: (double)grid.Tag));
+            grid.Children.Add(WorkCardBuilder.CreateCard(work, navigation, width, showSource: false, aspectRatio: (double)grid.Tag, bindTitle: titles.Bind));
     }
 
     internal static FrameworkElement Create(WorkDetail detail, SourceManifest? source, bool comments,
-        WorkNavigationCallbacks navigation, ReviewSitePage review, Func<string, string, FrameworkElement> contentLink, JsonObject? parent = null)
+        WorkNavigationCallbacks navigation, ReviewSitePage review, Func<string, string, FrameworkElement> contentLink, DiscoveryTitles titles, JsonObject? parent = null)
     {
         var panel = new StackPanel { Spacing = 8 };
         var rows = new StackPanel { Spacing = 8 };
@@ -89,7 +89,7 @@ internal static class WorkDetailSection
         {
             panel.Children.Add(Heading(heading));
             contents.Visibility = Visibility.Visible;
-            if (recommendations.Count > 0) rows.Children.Add(Cards(recommendations, source, navigation));
+            if (recommendations.Count > 0) rows.Children.Add(Cards(recommendations, source, navigation, titles));
         }
         panel.Children.Add(contents);
         sorting.SelectionChanged += (_, _) =>
@@ -123,9 +123,9 @@ internal static class WorkDetailSection
 
         FrameworkElement CommentWithReplies(JsonObject row)
         {
-            var comment = Comment(row, source, contentLink);
+            var comment = Comment(row, source, contentLink, titles);
             if ((bool?)row["repliesAvailable"] == true || row["replies"] is JsonArray { Count: > 0 })
-                comment.Children.Add(Create(detail, source, true, navigation, review, contentLink, row));
+                comment.Children.Add(Create(detail, source, true, navigation, review, contentLink, titles, row));
             return comment;
         }
 
@@ -167,8 +167,8 @@ internal static class WorkDetailSection
                 else
                 {
                     if (replace) rows.Children.Clear();
-                    if (rows.Children.FirstOrDefault() is FlowWrapPanel grid) AppendCards(grid, incoming, navigation);
-                    else if (incoming.Count > 0) rows.Children.Add(Cards(incoming, source, navigation));
+                    if (rows.Children.FirstOrDefault() is FlowWrapPanel grid) AppendCards(grid, incoming, navigation, titles);
+                    else if (incoming.Count > 0) rows.Children.Add(Cards(incoming, source, navigation, titles));
                 }
                 if (result.Sorts is { Count: > 0 } options && parent is null)
                 {
@@ -218,7 +218,7 @@ internal static class WorkDetailSection
         }
     }
 
-    private static StackPanel Comment(JsonObject row, SourceManifest? source, Func<string, string, FrameworkElement> contentLink)
+    private static StackPanel Comment(JsonObject row, SourceManifest? source, Func<string, string, FrameworkElement> contentLink, DiscoveryTitles titles)
     {
         if (row["body"] is not JsonArray body) throw new FormatException();
         var view = new StackPanel { Spacing = 4 };
@@ -267,7 +267,11 @@ internal static class WorkDetailSection
                     if ((string?)part["type"] == "link" && !string.IsNullOrEmpty(address))
                         content.Children.Add(contentLink(address, preview));
                     else
-                        content.Children.Add(new TextBlock { Text = preview, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+                    {
+                        var block = new TextBlock { Text = preview, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+                        if (!string.IsNullOrWhiteSpace(text)) titles.BindText(block);
+                        content.Children.Add(block);
+                    }
                 }
                 remaining -= text?.Length ?? 0;
             }

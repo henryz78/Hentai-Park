@@ -33,7 +33,11 @@ internal static class WorkInformation
                     board, work.RawJson["url"]?.ToString());
                 request.Token.ThrowIfCancellationRequested();
                 var content = new StackPanel { Spacing = 12, MaxWidth = 900, HorizontalAlignment = HorizontalAlignment.Left };
-                content.Children.Add(ParkKit.SerifHeader(data["title"]!.ToString(), 26));
+                var titles = new DiscoveryTitles();
+                var title = ParkKit.SerifHeader(data["title"]!.ToString(), 26);
+                titles.BindText(title);
+                content.Children.Add(title);
+                content.Children.Add(titles.Controls);
                 void AddText(string value)
                 {
                     if (!string.IsNullOrWhiteSpace(value))
@@ -68,15 +72,37 @@ internal static class WorkInformation
                     content.Children.Add(image);
                     WorkCardBuilder.BindCover(source,cover,image,forced:work.CoverBlurred);
                 }
-                AddText(data["description"]?.ToString() ?? "");
+                if (data["description"]?.ToString() is { Length: > 0 } description)
+                {
+                    var block = new TextBlock { Text = description, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+                    titles.BindText(block);
+                    content.Children.Add(block);
+                }
                 foreach (var (key, label) in new[] {
                     ("releaseDate", "发行日期"), ("duration", "时长"), ("director", "导演"), ("studio", "制作商"),
-                    ("publisher", "发行商"), ("series", "系列"), ("rating", "评分"), ("actors", "演员"), ("authors", "作者"), ("tags", "标签") })
+                    ("publisher", "发行商"), ("series", "系列"), ("rating", "评分"), ("actors", "演员"), ("authors", "作者") })
                 {
                     var value = data[key] is JsonArray array
                         ? string.Join(", ", array.Select(item => item?.ToString()).Where(item => !string.IsNullOrWhiteSpace(item)))
                         : data[key]?.ToString();
                     if (!string.IsNullOrWhiteSpace(value)) AddText(L.Tr(label) + "  " + value);
+                }
+                if (data["tags"] is JsonArray tags && tags.Count > 0)
+                {
+                    var names = tags.OfType<JsonValue>().Select(tag => tag.ToString()).Distinct().ToArray();
+                    var labels = await DetailTagMenu.ReadLabelsAsync(work.Source,
+                        names.Select(name => new Park.Native.Bindings.DictionaryTerm(name, "")), request.Token);
+                    request.Token.ThrowIfCancellationRequested();
+                    var flow = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 };
+                    flow.Children.Add(new TextBlock { Text = L.Tr("标签") });
+                    foreach (var name in names)
+                    {
+                        var local = labels.GetValueOrDefault(("", name));
+                        var block = new TextBlock { Text = local ?? name, IsTextSelectionEnabled = true };
+                        titles.BindTag(block, name, "", local);
+                        flow.Children.Add(block);
+                    }
+                    content.Children.Add(flow);
                 }
                 host.Children.Clear();
                 host.Children.Add(new ScrollViewer { Content = content });

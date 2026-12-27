@@ -14,7 +14,7 @@ import org.json.JSONObject
 
 @Composable
 internal fun SiteBrowseActions(
-    prefs: ReaderPreferences, busy: Boolean, feedPage: Boolean, article: Boolean, listMode: Boolean,
+    prefs: ReaderPreferences, busy: Boolean, ordinaryResults: Boolean, switchLayout: Boolean, listMode: Boolean,
     showBlocked: Boolean, supportsPreviews: Boolean, hidePreviews: Boolean,
     refresh: () -> Unit, toggleLayout: () -> Unit, toggleBlocked: () -> Unit, togglePreviews: () -> Unit,
     choosePage: () -> Unit, scrollUp: () -> Unit, translate: () -> Unit, settings: (() -> Unit)?,
@@ -22,8 +22,8 @@ internal fun SiteBrowseActions(
     IconButton(enabled = !busy, onClick = refresh) {
         Icon(painterResource(R.drawable.refresh_action), prefs.tr("刷新"))
     }
-    if (feedPage) {
-        if (!article) {
+    if (ordinaryResults) {
+        if (switchLayout) {
             IconButton(onClick = toggleLayout) {
                 Icon(
                     painterResource(if (listMode) R.drawable.grid_action else R.drawable.list_action),

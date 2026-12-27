@@ -1,81 +1,98 @@
-name: 安装、更新或部署问题
-description: 反馈应用安装失败、风险提示、签名、版本更新、自行构建或 Web 和 Docker 部署问题。插件更新请选「站点或插件故障」。
+name: 安装、更新或部署问题 / Installation, Update, or Deployment
+description: 反馈应用安装失败、风险提示、签名、版本更新、自行构建或 Web 和 Docker 部署问题。插件更新请选「站点或插件故障」。 / Report app installation failures, security warnings, signing, app updates, self-builds, or Web/Docker deployment issues. For plugin updates, choose "Site or Plugin Issue".
 labels: [installation]
 body:
   - type: dropdown
     id: platform
     attributes:
-      label: 目标平台
+      label: 目标平台 / Target platform
       options:
         - Android
-        - iPhone 或 iPad
+        - iPhone 或 iPad / iPhone or iPad
         - macOS
         - Windows
-        - Web（含 Docker 和浏览器安装）
+        - Web（含 Docker 和浏览器安装） / Web (including Docker and browser install)
     validations:
       required: true
   - type: input
     id: environment
     attributes:
-      label: 操作系统及版本
-      description: 手机请写设备型号，部署问题请写宿主系统及部署工具版本。
+      label: 操作系统及版本 / OS and version
+      description: |-
+        手机请写设备型号，部署问题请写宿主系统及部署工具版本。
+
+        For mobile devices, include the device model. For deployment issues, include the host OS and deployment tool versions.
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: 目标版本、安装包文件名或镜像标签
-      description: 更新问题请补充原版本，自行构建请写分支或提交号。
+      label: 目标版本、安装包文件名或镜像标签 / Target version, package filename, or image tag
+      description: |-
+        更新问题请补充原版本，自行构建请写分支或提交号。
+
+        For update issues, include the previous version. For self-builds, include the branch or commit hash.
     validations:
       required: true
   - type: input
     id: channel
     attributes:
-      label: 获取渠道
-      placeholder: 例如 GitHub Releases、应用内更新、容器镜像仓库或自行构建
+      label: 获取渠道 / Distribution channel
+      placeholder: 例如 GitHub Releases、应用内更新、容器镜像仓库或自行构建 / e.g. GitHub Releases, in-app update, container registry, or self-build
     validations:
       required: true
   - type: dropdown
     id: operation
     attributes:
-      label: 操作类型
+      label: 操作类型 / Operation type
       options:
-        - 首次安装
-        - 覆盖安装或更新
-        - 部署或升级服务
-        - 自行构建
+        - 首次安装 / Fresh installation
+        - 覆盖安装或更新 / Upgrade or overwrite install
+        - 部署或升级服务 / Service deployment or upgrade
+        - 自行构建 / Self-build
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: 具体操作步骤
-      description: 请说明使用的安装或部署方式，以及在哪一步出现问题。
-      placeholder: 例如从系统文件管理器打开安装包，点击安装，等待进度条走完。
+      label: 具体操作步骤 / Detailed steps
+      description: |-
+        请说明使用的安装或部署方式，以及在哪一步出现问题。
+
+        Explain the installation or deployment method you used and the exact step where it failed.
+      placeholder: |
+        例如从系统文件管理器打开安装包，点击安装，等待进度条走完。
+        e.g. Opened the installer from the system file manager, tapped Install, and waited for the progress bar to finish.
     validations:
       required: true
   - type: textarea
     id: error
     attributes:
-      label: 实际表现及错误提示原文
-      description: 请移除私人信息。没有提示时，请写「无提示」并描述实际发生了什么。
+      label: 实际表现及错误提示原文 / Actual behavior and exact error message
+      description: |-
+        请移除私人信息。没有提示时，请写「无提示」并描述实际发生了什么。
+
+        Remove any private information. If no message appeared, write "None" and describe what actually happened.
     validations:
       required: true
   - type: textarea
     id: evidence
     attributes:
-      label: 补充材料（选填）
-      description: 可附已检查的脱敏日志或已遮挡私人内容的截图。请勿上传原始日志、备份、账号、Cookie、Token 或完整签名链接。
+      label: 补充材料（选填） / Additional materials (optional)
+      description: |-
+        可附已检查的脱敏日志或已遮挡私人内容的截图。请勿上传原始日志、备份、账号、Cookie、Token 或完整签名链接。
+
+        You may attach reviewed redacted logs or screenshots with private details masked. Do not upload raw logs, backups, accounts, cookies, tokens, or full signed URLs.
   - type: checkboxes
     id: checks
     attributes:
-      label: 提交前确认
+      label: 提交前确认 / Pre-submission checklist
       options:
-        - label: 我已搜索现有 Issue，确认没有其他 Issue 报告同一问题。
+        - label: 我已搜索现有 Issue，确认没有其他 Issue 报告同一问题。 / I have searched existing issues and confirmed this has not been reported.
           required: true
-        - label: 本次只报告一个独立问题。
+        - label: 本次只报告一个独立问题。 / This report covers only one distinct issue.
           required: true
-        - label: 我已说明触发问题的操作和实际表现。
+        - label: 我已说明触发问题的操作和实际表现。 / I have described the steps to trigger the issue and the actual behavior.
           required: true
-        - label: 我已检查正文和附件，已移除账号、密码、Cookie、Token、完整签名链接、备份及其他隐私信息。
+        - label: 我已检查正文和附件，已移除账号、密码、Cookie、Token、完整签名链接、备份及其他隐私信息。 / I have checked the text and attachments and removed accounts, passwords, cookies, tokens, full signed URLs, backups, and other private information.
           required: true
