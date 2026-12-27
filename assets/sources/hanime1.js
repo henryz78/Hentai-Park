@@ -67,7 +67,6 @@ const browseFilters = [
       key: 'month',
       label: '月份',
       default: '',
-      dependsOn: ['date'],
       values: [{ value: '', label: '全部' }].concat(Array.from({ length: 12 }, (_, i) => ({ value: `${i + 1} 月`, label: `${i + 1}` }))),
     },
     {
@@ -99,7 +98,7 @@ Park.register({
   },
   key: 'hanime1',
   name: 'Hanime1',
-  version: '0.0.16', minAppVersion: '0.13.6',
+  version: '0.0.17', minAppVersion: '0.13.6',
   type: 'video',
   category: 'anime',
   color: '#E5355F',
