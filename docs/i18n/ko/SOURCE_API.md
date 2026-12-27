@@ -214,7 +214,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### 네트워크
 
 - `network.mode: 'auto'` (기본): 먼저 네이티브 HTTP를 사용합니다. 본문이 없는 동일 출처 HTTPS GET / HEAD가 Cloudflare 챌린지, HTTP 403·429 또는 복구 가능한 연결 오류를 받으면 브라우저로 한 번 재시도합니다. DNS, TLS, 시간 초과, 응답 스트림 및 일반 5xx 오류에서는 추가 지연을 피하기 위해 브라우저를 열지 않습니다. 대상은 소스가 선언한 도메인 안에 있어야 하며 동일 출처와 리디렉션 제한을 유지합니다.
-- `network.mode: 'native'`: 영구 Cookie와 설정된 프록시로 네이티브 HTTP를 사용합니다. Cloudflare 감지 시 `CLOUDFLARE`를 반환하고 앱에서 재시도할 수 있습니다. 오류에 사이트 내 인증 URL이 있으면 확인 동작으로 페이지를 열 수 있습니다.
+- `network.mode: 'native'`: 영구 Cookie로 네이티브 HTTP를 사용합니다. 네이티브 앱은 앱에 설정된 프록시를 우선 사용하며, 비워 두면 대상별 시스템 프록시 및 예외 규칙을 따릅니다. 웹은 서버 설정을 사용합니다. Cloudflare 감지 시 `CLOUDFLARE`를 반환하고 앱에서 재시도할 수 있습니다. 오류에 사이트 내 인증 URL이 있으면 확인 동작으로 페이지를 열 수 있습니다.
 
   문서는 선언된 도메인 내에서 동일한 스킴과 포트로 이동합니다. 미지정 요청 `origin`은 대상 사이트 URL에서 결정하며 응답은 최종 `url`을 유지합니다.
 
@@ -229,7 +229,9 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### 이미지
 
 - `imageNetwork: { mode: 'browser', origin, domains }`: 이미지 도메인과 하위 도메인은 사이트 Cookie 권한과 독립적입니다. `origin`은 사이트 또는 이미지 도메인에 속합니다. HTTPS 443과 허용 헤더를 사용하고 origin이 선언된 사이트 도메인에 속하면 동일 출처 이미지에 브라우저 사이트 세션을 사용하고, 교차 출처 이미지, 외부 이미지 출처 및 동영상은 인증 정보를 보내지 않으며 허용된 이미지 도메인 간 리디렉션을 지원합니다. 이미지당 20 MiB, 복호화, 형식 검사, 디코딩, 사이트별 캐시는 유지합니다. 미지정 시 네이티브 전송입니다. 브라우저 리디렉션의 플랫폼 제한은 미디어 권한을 참고하세요.
-- `imageDecrypt`는 도메인 목록 없이 세 가지 방식을 지원합니다: 고정 UTF-8 `key`/`iv` AES-CBC(엄격한 PKCS#7), 순환 XOR(`type: 'xor'`, UTF-8 키 1–256바이트; `bytes` 생략 시 Base64 텍스트 전체를 순환 XOR하고, `bytes` 지정 시 원시 바이너리 앞 N바이트만 순환 XOR), `base:<key>:<mime>:<urlsafe-base64-ct>` 봉투(`type: 'base-envelope'`, SHA-256 파생 AES-256-ECB/PKCS#7). `bytes`가 있는 경우(`null` 포함) 1–20971520 범위의 정수여야 하며 정수가 아니거나 숫자 타입이 아니거나 범위를 벗어나면 잘못된 설정입니다. 일반 이미지는 그대로 처리하고 나머지는 복호화 후 이미지 형식을 검증한 뒤 캐시합니다.
+- `imageDecrypt`는 도메인 목록 없이 다섯 가지 방식을 지원합니다: 고정 UTF-8 `key`/`iv` AES-CBC(엄격한 PKCS#7), 순환 XOR(`type: 'xor'`, UTF-8 키 1–256바이트; `bytes` 생략 시 Base64 텍스트 전체를 순환 XOR하고, `bytes` 지정 시 원시 바이너리 앞 N바이트만 순환 XOR), `base:<key>:<mime>:<urlsafe-base64-ct>` 봉투(`type: 'base-envelope'`, SHA-256 파생 AES-256-ECB/PKCS#7). `bytes`가 있는 경우(`null` 포함) 1–20971520 범위의 정수여야 하며 정수가 아니거나 숫자 타입이 아니거나 범위를 벗어나면 잘못된 설정입니다. 일반 이미지는 그대로 처리하고 나머지는 복호화 후 이미지 형식을 검증한 뒤 캐시합니다.
+- `aes-cbc-file` — URL 경로 마지막 부분의 첫 점 앞 UTF-8 문자열을 MD5로 해시합니다. 16바이트 결과를 AES-128-CBC 키와 IV로 사용합니다.
+- `aes-ecb` — 고정 UTF-8 키는 16, 24 또는 32바이트입니다. 두 방식의 기본 패딩은 `padding: "pkcs7"`. `padding: "none"`인 경우 암호문 길이는 16바이트의 배수여야 합니다.
 
 ```js
 imageDecrypt: {
@@ -728,6 +730,12 @@ searchLink(url, request) // WorkPage
 `Park.comments.html(html, baseUrl)`은 텍스트, 줄바꿈, 링크, 이미지, 인용을 안전한 조각으로 변환하고 실행 가능한 내용을 제거합니다. `Park.comments.text(text)`는 일반 텍스트의 명시적인 HTTP(S) URL을 링크로 나눕니다. `Park.comments.url(value, baseUrl)`은 유효한 HTTP(S) URL 또는 null을 반환합니다. 아바타, 프로필, 본문 URL에 userinfo를 포함하면 안 됩니다. 프레임워크는 구조화된 데이터만 표시하며 원본 HTML을 실행하지 않습니다. 사이트 필드 파싱은 플러그인이 담당하고 요청은 `this.http`로 보냅니다.
 
 `resolveContentLink`는 정확한 호스트, 검증된 경로와 매개변수만 식별하며 대상이 아니면 null을 반환합니다. 작품에는 `type: 'work'`, 원본 검색에는 `type: 'search'`, 다른 안전한 페이지에는 `type: 'external'`을 사용할 수 있습니다. 프로필, 댓글 앵커, 날짜, 댓글 번호, 재생 시각을 작품으로 오인하지 마세요. `searchLink`는 원본 URL 전체를 받아 검색어, 필터, 분류, 페이지 의미를 유지한 기존 WorkPage를 반환합니다. 검색어만 추출하여 다른 매개변수를 버리거나 쓰기 엔드포인트에 접근하면 안 됩니다. 인식되지 않은 링크는 원본 페이지를 열 수 있게 유지합니다.
+
+## 읽기 전용 동영상 탄막
+
+`capabilities.danmaku` · `danmaku(workId, {episodeId, context})` → `{items: [{id, time, text, likes?}]}`
+
+내장 플레이어에서 기본값은 꺼짐입니다. 사용자가 켜면 작품과 회차별로 요청합니다. 시간은 회차 시작부터 초 단위입니다. 최대 10,000개이며 안정적인 문자열 ID와 UTF-16 코드 단위 256개 이하의 일반 텍스트를 반환합니다. 실패하면 오류를 던집니다. 호스트는 시간순으로 정렬하고 중복을 제거하여 동시에 최대 4개를 표시합니다.
 
 ## 읽기 전용 라이브 채팅
 

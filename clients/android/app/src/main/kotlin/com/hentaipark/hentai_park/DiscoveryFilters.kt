@@ -155,15 +155,22 @@ internal suspend fun restoreFilterValues(
     return RestoredFilters(restored)
 }
 
-internal suspend fun readFilterChoices(context:android.content.Context,reader:ManualSiteReader,prefs:ReaderPreferences,
-                                       source:String,feed:String,keyword:String,search:Boolean,key:String,parents:JSONObject):List<JSONObject> {
+internal suspend fun readFilterChoices(context:android.content.Context,reader:ManualSiteReader,
+                                       source:String,feed:String,keyword:String,search:Boolean,key:String,parents:JSONObject,
+                                       interactive:Boolean = true):List<JSONObject> {
     val req=JSONObject().put("scope",if(search) "search" else "feed").put("filter",key).put("values",parents)
     if(search) req.put("keyword",keyword) else req.put("feed",feed)
-    return JSONArray(reader.read(context){s,r->s.browse(source,BrowseMethod.FILTER_OPTIONS,JSONArray().put(req).toString(),r)}).objects()
+    return JSONArray(reader.read(context, interactive){s,r->s.browse(source,BrowseMethod.FILTER_OPTIONS,JSONArray().put(req).toString(),r)}).objects()
 }
 
 private fun filterDate(day: Long): String =
     SimpleDateFormat("yyyy-MM-dd",Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(day))
+
+internal fun JSONObject.filterDateRange(): LongRange? {
+    val first = runCatching { albumDay(optString("start")) }.getOrNull()
+    val last = runCatching { albumDay(optString("end")) }.getOrNull()
+    return if (first != null && last != null && first <= last) first..last else null
+}
 
 internal fun JSONObject.workDay(): Long? {
     val value = opt("date")
@@ -179,6 +186,27 @@ internal fun JSONObject.workDay(): Long? {
 internal fun parseFilterBound(key: String, text: String): Number? =
     if (key == "duration") text.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
     else text.toLongOrNull()?.takeIf { it in -9007199254740991L..9007199254740991L && (key == "score" || it >= 0) }
+
+internal fun rememberedOptions(options: List<JSONObject>, directoryKeys: Set<String>, saved: JSONObject?): JSONObject {
+    val allowed = options.filterNot { it.optString("type") == "password" || it.optBoolean("secret") }
+        .map { it.getString("key") }.toSet() - directoryKeys
+    return directoryValues(saved, allowed)
+}
+
+internal fun rememberedBounds(declared: JSONObject?, saved: JSONObject?) = JSONObject().apply {
+    if (declared == null || saved == null) return@apply
+    for (key in declared.keys()) {
+        val spec = declared.optJSONObject(key) ?: continue
+        val rules = saved.optJSONObject(key) ?: continue
+        val valid = JSONObject()
+        for (field in listOf("min","max")) {
+            if (permitted(spec, "range", field)) parseFilterBound(key, rules.optString(field))?.let { valid.put(field, it) }
+        }
+        val order = rules.optString("order")
+        if (order in setOf("asc","desc") && permitted(spec, "sort", order)) valid.put("order", order)
+        if (valid.length() > 0 && valid.orderedBounds()) put(key, valid)
+    }
+}
 
 private fun JSONObject.orderedBounds(): Boolean =
     optDouble("min", Double.NEGATIVE_INFINITY) <= optDouble("max", Double.POSITIVE_INFINITY)
@@ -396,8 +424,9 @@ internal fun FilterChoiceGroup(
 internal fun DiscoveryFilters(source:String,feed:String,keyword:String,options:List<JSONObject>,common:JSONObject,
                               initial:String,copy:CopyCatalog,prefs:ReaderPreferences,close:()->Unit,
                               presetKey:String?=null,searchScope:Boolean=false,
-                              directoryKeys: Set<String> = emptySet(), voice: Pair<String, String>? = null, applyVoice: (String, String) -> Unit = { _, _ -> },
+                              directory: SiteDirectory? = null, voice: Pair<String, String>? = null, applyVoice: (String, String) -> Unit = { _, _ -> },
                               pageOverride: Boolean? = null, apply:(String)->Unit) {
+    val directoryKeys = directory?.keys.orEmpty()
     val context=LocalContext.current
     val siteReader = rememberSiteReader(prefs)
     val prior=remember(initial){JSONObject(initial)}
@@ -461,7 +490,7 @@ internal fun DiscoveryFilters(source:String,feed:String,keyword:String,options:L
         HorizontalDivider()
         val groups = key(source, feed, keyword, searchScope, reset) {
             rememberFilterChoices(options, values, directoryKeys, invalid, keyword) { name, parents ->
-                readFilterChoices(context, siteReader, prefs, source, feed, keyword, searchScope, name, parents)
+                readFilterChoices(context, siteReader, source, feed, keyword, searchScope, name, parents)
             }
         }
         Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
@@ -504,6 +533,7 @@ internal fun DiscoveryFilters(source:String,feed:String,keyword:String,options:L
                                 valid(k,ok)
                                 if(ok)put(k,if(number) input.toLongOrNull() ?: n else input)
                             },singleLine=true,enabled=enabled,isError=k in invalid,modifier=Modifier.fillMaxWidth(),
+                                placeholder={ Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)) },
                                 visualTransformation=if(option.optString("type")=="password") androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                                 keyboardOptions=KeyboardOptions(keyboardType=if(number) KeyboardType.Decimal else KeyboardType.Text))
                         }
@@ -545,16 +575,23 @@ internal fun DiscoveryFilters(source:String,feed:String,keyword:String,options:L
                     }}
                 }}
             }
-            if (presetKey != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(ParkGap.s)) {
-                TextButton(onClick = { dates = true }) {
+            if (presetKey != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(ParkGap.s), verticalArrangement = Arrangement.Center) {
+                OutlinedButton(onClick = { dates = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                    Icon(androidx.compose.ui.res.painterResource(R.drawable.calendar_action), null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(ParkGap.xs))
                     Text(prefs.tr("日期范围"))
-                    start?.let { from -> end?.let { to -> Text("  ${filterDate(from)} – ${filterDate(to)}") } }
+                    start?.let { from -> end?.let { to -> Text(" · ${filterDate(from)} – ${filterDate(to)}") } }
                 }
                 if (start != null) TextButton(onClick = { start = null; end = null }) { Text(prefs.tr("清除日期")) }
             }
             if (presetKey != null) Row(verticalAlignment=Alignment.CenterVertically) {
                 Checkbox(rememberChoice,{rememberChoice=it},enabled=!saving)
                 Text(prefs.tr("记住筛选项"))
+                if (rememberChoice && directory?.rememberSelection == true) {
+                    val count = values.optJSONArray(directory.key)?.length() ?: 0
+                    val label = copy.text(directory.field.optString("label", directory.key), emptyMap())
+                    Text(" · $label · " + (if (count == 0) prefs.tr("全部") else count.toString()))
+                }
             }
             if (failedSave) Text(prefs.tr("保存失败，请重试"))
         }
@@ -573,15 +610,15 @@ internal fun DiscoveryFilters(source:String,feed:String,keyword:String,options:L
                     start != runCatching { albumDay(prior.optString("start")) }.getOrNull() ||
                     end != runCatching { albumDay(prior.optString("end")) }.getOrNull()
                 val applied = if (changed) next.toString() else initial
-                if (presetKey == null || rememberChoice == savedChoice && (!rememberChoice || !changed)) finish(applied) else {
+                val saveShortcut = rememberChoice && directory?.rememberSelection == true
+                if (presetKey == null || rememberChoice == savedChoice && !saveShortcut && (!rememberChoice || !changed)) finish(applied) else {
                     saving = true
                     scope.launch {
                         try {
                             val preset = JSONObject(next.toString())
-                            val remembered = preset.getJSONObject("options")
-                            directoryKeys.forEach(remembered::remove)
-                            options.filter { it.optString("type") == "password" || it.optBoolean("secret") }.forEach { remembered.remove(it.getString("key")) }
-                            preset.put("filters", preset.remove("options"))
+                            val remembered = rememberedOptions(options, directory?.presetExclusions.orEmpty(), preset.getJSONObject("options"))
+                            preset.remove("options")
+                            preset.put("filters", remembered)
                             prefs.rememberFilter(presetKey, preset.takeIf { rememberChoice })
                             finish(applied)
                         } catch (e: CancellationException) { throw e }

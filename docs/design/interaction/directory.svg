@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 568" width="1120" height="568" role="img" aria-labelledby="title desc">
+  <title id="title">站内分类目录的窄屏与宽窗方案</title>
+  <desc id="desc">手机展示可查找的分类列表，顶栏可单独搜索作品，选择自然后进入作品。桌面把相同目录保留在左侧，右侧可排序、筛选与切换布局。</desc>
+  <defs>
+    <style>
+      text { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #25241f; font-size: 16px }
+      .section { font-size: 22px; font-weight: 650 }
+      .sub { font-size: 14px; fill: #625e57 }
+      .name { font-size: 16px; font-weight: 600 }
+      .big { font-size: 19px; font-weight: 650 }
+      .accent { fill: #8f381d; font-weight: 600 }
+      .white { fill: #fff; font-weight: 600 }
+      .thin { stroke-linejoin: round; stroke-linecap: round; stroke-width: 2; fill: none; stroke: #383530 }
+      .rule { stroke: #d9d5cd; stroke-width: 1 }
+    </style>
+    <g id="arrow" class="thin"><path d="M17 1 7 11l10 10M7 11h17"/></g>
+    <g id="back"><path class="thin" d="m6 3 15 15M6 18 21 3"/></g>
+    <g id="lens" class="thin"><circle cx="9" cy="9" r="7"/><path d="m14 14 7 7"/></g>
+    <g id="more" fill="#383530"><circle cx="3" cy="11" r="2.4"/><circle cx="11" cy="11" r="2.4"/><circle cx="19" cy="11" r="2.4"/></g>
+    <g id="tick" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m-6 0 4 4 8-9"/></g>
+    <g id="next"><path class="thin" d="m0 0 6 6-6 6"/></g>
+    <g id="grid" fill="#86391f"><rect width="8" height="8" rx="1.5"/><rect x="11" width="8" height="8" rx="1.5"/><rect y="11" width="8" height="8" rx="1.5"/><rect x="11" y="11" width="8" height="8" rx="1.5"/></g>
+    <g id="lines" stroke-width="2.3" stroke="#373533" stroke-linecap="round"><path d="M0 1h1m5 0h13M0 8h1m5 0h13M0 15h1m5 0h13"/></g>
+    <clipPath id="picture"><rect width="100" height="120" rx="6"/></clipPath>
+    <g id="pic0" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#f4c88f"/>
+      <circle cx="73" cy="30" r="15" fill="#fff6c9"/>
+      <path d="M0 84V42l25 14 32 -20 43 22V120H0Z" fill="#c96b4a"/>
+      <path d="M0 120V85l38 -24 20 7 42 -12V120Z" fill="#793b36"/>
+      <path d="M0 88q25 -12 56 4t44 1v40H0Z" fill="#363f54"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#f4c88f" stroke-width=".9" opacity=".65"/>
+    </g>
+    <g id="pic1" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#bee3e2"/>
+      <circle cx="53" cy="33" r="17" fill="#fff6d5"/>
+      <path d="M0 84V51l25 17 32 -26 43 22V120H0Z" fill="#65aa9f"/>
+      <path d="M0 120V74l38 -9 20 7 42 -8V120Z" fill="#2e797c"/>
+      <path d="M0 83q25 -5 56 4t44 1v40H0Z" fill="#154453"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#bee3e2" stroke-width=".9" opacity=".65"/>
+    </g>
+    <g id="pic2" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#d9d4ec"/>
+      <circle cx="33" cy="36" r="19" fill="#fff1ce"/>
+      <path d="M0 84V60l25 20 32 -32 43 22V120H0Z" fill="#a998bf"/>
+      <path d="M0 120V63l38 6 20 7 42 -4V120Z" fill="#706284"/>
+      <path d="M0 78q25 2 56 4t44 1v40H0Z" fill="#33334c"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#d9d4ec" stroke-width=".9" opacity=".65"/>
+    </g>
+    <g id="pic3" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#ecd89a"/>
+      <circle cx="73" cy="39" r="15" fill="#fff9d3"/>
+      <path d="M0 84V42l25 14 32 -20 43 22V120H0Z" fill="#a39d56"/>
+      <path d="M0 120V85l38 -24 20 7 42 -12V120Z" fill="#656940"/>
+      <path d="M0 88q25 -12 56 4t44 1v40H0Z" fill="#263e3d"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#ecd89a" stroke-width=".9" opacity=".65"/>
+    </g>
+    <g id="pic4" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#cbdff0"/>
+      <circle cx="53" cy="42" r="17" fill="#fff8df"/>
+      <path d="M0 84V51l25 17 32 -26 43 22V120H0Z" fill="#83a8bd"/>
+      <path d="M0 120V74l38 -9 20 7 42 -8V120Z" fill="#456f89"/>
+      <path d="M0 83q25 -5 56 4t44 1v40H0Z" fill="#30475f"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#cbdff0" stroke-width=".9" opacity=".65"/>
+    </g>
+    <g id="pic5" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#f1c6bb"/>
+      <circle cx="33" cy="45" r="19" fill="#fff0d2"/>
+      <path d="M0 84V60l25 20 32 -32 43 22V120H0Z" fill="#dc8671"/>
+      <path d="M0 120V63l38 6 20 7 42 -4V120Z" fill="#9e5056"/>
+      <path d="M0 78q25 2 56 4t44 1v40H0Z" fill="#573642"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#f1c6bb" stroke-width=".9" opacity=".65"/>
+    </g>
+  </defs>
+    <rect x="0" y="0" width="1120" height="568" rx="0" fill="#f1efe9" stroke="none" stroke-width="1"/>
+  <g transform="translate(22 0)">
+    <text x="4" y="42" text-anchor="start" class="section">窄屏 · 先选分类</text>
+    <text x="4" y="69" text-anchor="start" class="sub">点类别进入作品，返回时保留目录位置。</text>
+    <rect x="0" y="90" width="326" height="453" rx="19" fill="#fcfbf8" stroke="#d6d1c8" stroke-width="1"/>
+    <use href="#arrow" x="13" y="111"/>
+    <text x="55" y="128" text-anchor="start" class="big">分类</text>
+    <use href="#lens" x="209" y="110"/>
+    <text x="239" y="128" text-anchor="start" class="sub">搜索作品</text>
+    <rect x="16" y="151" width="294" height="42" rx="21" fill="#ebe8e2" stroke="none" stroke-width="1"/>
+    <use href="#lens" x="31" y="161"/>
+    <text x="67" y="178" text-anchor="start" class="sub">在分类中搜索</text>
+    <text x="32" y="240" text-anchor="start" class="">全部作品</text>
+    <use href="#next" x="284" y="228"/>
+    <path class="rule" d="M32 259h266"/>
+    <text x="32" y="289" text-anchor="start" class="">旅行</text>
+    <use href="#next" x="284" y="277"/>
+    <rect x="16" y="310" width="294" height="44" rx="12" fill="#f4dcd1" stroke="none" stroke-width="1"/>
+    <text x="32" y="338" text-anchor="start" class="accent">自然</text>
+    <use href="#next" x="284" y="326"/>
+    <text x="32" y="387" text-anchor="start" class="">城市</text>
+    <use href="#next" x="284" y="375"/>
+    <path class="rule" d="M32 406h266"/>
+    <text x="32" y="436" text-anchor="start" class="">摄影</text>
+    <use href="#next" x="284" y="424"/>
+    <path class="rule" d="M32 455h266"/>
+    <text x="32" y="485" text-anchor="start" class="">随笔</text>
+    <use href="#next" x="284" y="473"/>
+  </g>
+  <g transform="translate(370 0)">
+    <text x="4" y="42" text-anchor="start" class="section">宽窗 · 目录和结果并排</text>
+    <text x="4" y="69" text-anchor="start" class="sub">当前分类直接显示在结果标题。排序和筛选只改变右侧结果。</text>
+    <rect x="0" y="90" width="728" height="453" rx="19" fill="#fcfbf8" stroke="#d6d1c8" stroke-width="1"/>
+    <use href="#arrow" x="12" y="111"/>
+    <text x="54" y="128" text-anchor="start" class="big">潮汐画报</text>
+    <text x="208" y="129" text-anchor="middle" class="sub">最新</text>
+    <text x="285" y="129" text-anchor="middle" class="sub">精选</text>
+    <text x="362" y="129" text-anchor="middle" class="accent">分类</text>
+    <rect x="344" y="145" width="36" height="3" rx="1.5" fill="#913b1f" stroke="none" stroke-width="1"/>
+    <use href="#lens" x="608" y="110"/>
+    <text x="644" y="128" text-anchor="start" class="name">搜索作品</text>
+    <path class="rule" d="M1 149h726"/>
+    <rect x="18" y="168" width="180" height="42" rx="21" fill="#ebe8e2" stroke="none" stroke-width="1"/>
+    <use href="#lens" x="33" y="178"/>
+    <text x="69" y="195" text-anchor="start" class="sub">在分类中搜索</text>
+    <text x="34" y="255" text-anchor="start" class="">全部作品</text>
+    <path class="rule" d="M34 274h152"/>
+    <text x="34" y="304" text-anchor="start" class="">旅行</text>
+    <rect x="18" y="325" width="180" height="44" rx="12" fill="#f4dcd1" stroke="none" stroke-width="1"/>
+    <text x="34" y="353" text-anchor="start" class="accent">自然</text>
+    <path d="M162 347l5 5 10-11" class="thin" style="stroke:#8f381d"/>
+    <text x="34" y="402" text-anchor="start" class="">城市</text>
+    <path class="rule" d="M34 421h152"/>
+    <text x="34" y="451" text-anchor="start" class="">摄影</text>
+    <path class="rule" d="M34 470h152"/>
+    <text x="34" y="500" text-anchor="start" class="">随笔</text>
+    <path class="rule" d="M216 149V541"/>
+    <text x="239" y="202" text-anchor="start" class="section">自然</text>
+    <rect x="369" y="176" width="117" height="38" rx="19.0" fill="#e8e5de" stroke="none" stroke-width="1"/>
+    <text x="427.5" y="200.0" text-anchor="middle" class="">最新发布 ▾</text>
+    <rect x="495" y="176" width="82" height="38" rx="19.0" fill="#e8e5de" stroke="none" stroke-width="1"/>
+    <text x="536.0" y="200.0" text-anchor="middle" class="">筛选</text>
+    <rect x="597" y="176" width="109" height="38" rx="19" fill="#ebe8e2" stroke="none" stroke-width="1"/>
+    <rect x="597" y="176" width="55" height="38" rx="19" fill="#f2d9ce" stroke="none" stroke-width="1"/>
+    <use href="#grid" x="615" y="186"/>
+    <use href="#lines" x="672" y="187"/>
+    <use href="#pic3" transform="translate(239 234) scale(1.44)"/>
+    <text x="239" y="432" text-anchor="start" class="name">山间记事</text>
+    <text x="239" y="457" text-anchor="start" class="sub">林川 · 已完结</text>
+    <use href="#pic0" transform="translate(399 234) scale(1.44)"/>
+    <text x="399" y="432" text-anchor="start" class="name">落日前的渡口</text>
+    <text x="399" y="457" text-anchor="start" class="sub">顾青 · 第 8 章</text>
+    <use href="#pic4" transform="translate(559 234) scale(1.44)"/>
+    <text x="559" y="432" text-anchor="start" class="name">云层之上</text>
+    <text x="559" y="457" text-anchor="start" class="sub">方夏 · 已完结</text>
+  </g>
+</svg>

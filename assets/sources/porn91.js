@@ -9,7 +9,7 @@ Park.register({
     "ru": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "Сообщество видео для взрослых с рекомендациями, поиском и оригинальным качеством", "请求过于频繁，请稍后重试": "Слишком много запросов. Повторите попытку позже."},
     "ar": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "مجتمع فيديوهات للبالغين مع توصيات وبحث وتشغيل بالجودة الأصلية", "请求过于频繁，请稍后重试": "طلبات كثيرة جدًا. حاول مرة أخرى لاحقًا."},
   },
-  key: 'porn91', name: '91视频', version: '0.0.19', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#D81B60',
+  key: 'porn91', name: '91视频', version: '0.0.20', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#D81B60',
   description: '成人视频社区，支持推荐、搜索和原画播放', homepage: 'https://91porn.com', domains: ['91porn.com'], language: 'zh',
   network: {mode: 'auto', vpnHint: true}, imageHeaders: {Referer: 'https://91porn.com/'},
   media: {mode: 'native', scope: 'session', origin: 'https://91porn.com'},
@@ -43,13 +43,13 @@ Park.register({
     try {
       // 视频 CDN 会更换主机，按会话授权，只校验公网 HTTPS 与 MP4 路径。
       const u = new URL(String(value).trim());
-      return u.protocol === 'https:' && Park.url.parse(u.href, u.href, [u.hostname]) && /\.mp4$/i.test(u.pathname) ? u.href : null;
+      return !u.hash && Park.url.parse(u.href, u.href, [u.hostname]) && /\.mp4$/i.test(u.pathname) ? u.href : null;
     } catch (_) { return null; }
   },
   // 新上传的视频仅登录会员可看（访客只能看 10 天前的）；页面仍是 200，标题在，但没有播放器和封面。
   membersOnly(doc) { return /New videos are for logged-in members only/i.test(Park.html.text(doc.querySelector('#videodetails')) || ''); },
-  async getPage(url) {
-    const r = await this.http.get(url, {timeout: 30000});
+  async getPage(url, mode = 'auto') {
+    const r = await this.http.get(url, {timeout: 30000, document: true, mode});
     if (r.status === 404) throw Park.error('NOT_FOUND', '影片不存在');
     if (!r.ok) throw Park.error('HTTP', '成人视频请求失败', {status: r.status});
     if (!this.siteUrl(new URL(r.url || url))) throw Park.error('BLOCKED', '站点需要在浏览器中确认后访问');
@@ -60,6 +60,14 @@ Park.register({
          doc.querySelector('form#challenge-form, .g-recaptcha, .cf-turnstile')))
       throw Park.error('CONFIRM_REQUIRED', '站点需要在浏览器中确认后访问', {url});
     return {html: r.body, doc, url: r.url || url};
+  },
+  async workPage(id, mode = 'auto') {
+    const page = await this.getPage(this.BASE + '/view_video.php?viewkey=' + this.validId(id), mode);
+    const final = new URL(page.url);
+    if (/^\/login(?:\.php)?\/?$/i.test(final.pathname)) throw Park.error('LOGIN_REQUIRED', '需要登录');
+    if (final.pathname !== '/view_video.php' || final.searchParams.getAll('viewkey').length !== 1 ||
+        final.searchParams.get('viewkey') !== id) throw Park.error('PARSE', '成人视频详情解析失败');
+    return page;
   },
   cards(doc) {
     const items = [], seen = new Set();
@@ -134,15 +142,30 @@ Park.register({
     if (!keyword) return {items: [], page: 1, hasNext: false};
     return this.listing(this.BASE + '/search_result.php?search_type=search_videos&search_id=' + encodeURIComponent(keyword), req, 'search');
   },
+  commentVideoId(detail) {
+    return /show_comments2\.php\?VID=(\d+)/.exec(detail.html)?.[1] ||
+      [...detail.doc.querySelectorAll('[id="VID"], input[name="VID"]')]
+        .map(n => n.getAttribute('value') || Park.html.text(n)).find(v => /^\d+$/.test(v));
+  },
   async comments(value, req = {}) {
     const work = this.validId(value), page = Math.max(1, Math.floor(Number(req.page) || 1));
     if (req.parentId || (req.sort && req.sort !== 'default')) throw Park.error('UNSUPPORTED', '评论暂不支持此操作');
-    const url = this.BASE + '/view_video.php?viewkey=' + work, detail = await this.getPage(url);
-    const vid = /show_comments2\.php\?VID=(\d+)/.exec(detail.html)?.[1] || [...detail.doc.querySelectorAll('[id="VID"]')].map(n => Park.html.text(n)).find(v => /^\d+$/.test(v));
-    const maxPage = Number(/max_page\s*:\s*(\d+)/.exec(detail.html)?.[1]);
+    const url = this.BASE + '/view_video.php?viewkey=' + work, detail = await this.workPage(work);
+    const vid = this.commentVideoId(detail);
+    const maxPage = Number(/\bmax_page["']?\s*[:=]\s*["']?(\d+)/.exec(detail.html)?.[1]);
     if (!vid) throw Park.error('PARSE', '评论数据无效');
-    const response = this.http.ensureOk(await this.http.get(this.BASE + '/show_comments2.php', {params: {VID: vid, start: page, comment_per_page: 20}, headers: {Referer: url}}));
-    const doc = Park.html.parse(response.body), items = [], seen = new Set();
+    const items = [], seen = new Set();
+    let doc = detail.doc;
+    // 详情页只内嵌第一页。独立接口有时只返回脚本，改读原站已渲染的同一作品评论。
+    if (page !== 1 || !doc.querySelector('.comment-divider .comment-body[id]')) {
+      const response = this.http.ensureOk(await this.http.get(this.BASE + '/show_comments2.php', {params: {VID: vid, start: page, comment_per_page: 20}, headers: {Referer: url}}));
+      doc = Park.html.parse(response.body);
+      if (page === 1 && maxPage >= 1 && !doc.querySelector('.comment-body') && doc.querySelector('script')) {
+        const rendered = await this.workPage(work, 'browser');
+        if (this.commentVideoId(rendered) !== vid) throw Park.error('PARSE', '评论数据无效');
+        doc = rendered.doc;
+      }
+    }
     for (const row of doc.querySelectorAll('.comment-divider')) {
       const content = row.querySelector('.comment-body[id]'), id = /^comment_format_(\d+)$/.exec(content?.id || '')?.[1];
       if (!id || seen.has(id)) continue;
@@ -169,7 +192,7 @@ Park.register({
   },
   async detail(id, preview) {
     id = this.validId(id);
-    const url = this.BASE + '/view_video.php?viewkey=' + id, {doc} = await this.getPage(url);
+    const url = this.BASE + '/view_video.php?viewkey=' + id, {doc} = await this.workPage(id);
     const meta = key => doc.querySelector('meta[property="og:' + key + '"]')?.getAttribute('content')?.trim();
     const title = Park.html.text(doc.querySelector('#videodetails > h4, #videodetails h4, #videodetails h1')) ||
       (doc.querySelector('video') && meta('title'));
@@ -194,12 +217,37 @@ Park.register({
       tags: [], related: this.cards(doc).filter(i => i.id !== id)};
   },
   async videos(id) {
-    const referer = this.BASE + '/view_video.php?viewkey=' + this.validId(id), {html} = await this.getPage(referer);
+    id = this.validId(id);
+    const referer = this.BASE + '/view_video.php?viewkey=' + id, {html, doc} = await this.workPage(id);
     const block = /document\.write\(\s*strencode2\(\s*["']((?:%[0-9a-f]{2})+)["']\s*\)\s*\)/i.exec(html);
-    if (!block && this.membersOnly(Park.html.parse(html))) throw Park.error('LOGIN_REQUIRED', '新上传的视频仅登录会员可看');
-    if (!block || block[1].length > 16384) throw Park.error('UNSUPPORTED', '此影片没有可用的 MP4 清晰度');
-    const doc = Park.html.parse(block[1].replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))));
-    const url = this.mediaUrl(doc.querySelector('source[src]')?.getAttribute('src'));
+    let url;
+    if (block && block[1].length <= 16384) {
+      const fragment = Park.html.parse(block[1].replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))));
+      url = this.mediaUrl(fragment.querySelector('source[src]')?.getAttribute('src'));
+    }
+    // 浏览器返回的页面可能已有播放器节点。只读取本片播放器，不扫描推荐区或任意脚本。
+    if (!url) {
+      const players = doc.querySelectorAll('#videodetails video, video#vid, video#player');
+      if (players.length === 1) {
+        const player = players[0];
+        url = [player, ...player.querySelectorAll('source[src]')]
+          .map(el => this.mediaUrl(el.getAttribute('src'))).find(Boolean);
+      }
+    }
+    if (!url && this.membersOnly(doc)) throw Park.error('LOGIN_REQUIRED', '新上传的视频仅登录会员可看');
+    if (!url && !block && !doc.querySelector('video, video-js')) {
+      // 原站对访客免费观看的天数有限制。没有播放器时，只认作品区域里的完整登录提示。
+      for (const section of doc.querySelectorAll('[id="videodetails"]')) {
+        const copy = section.cloneNode(true);
+        for (const node of copy.querySelectorAll('script, style, nav, form, h1, h4, #v_desc, .comment-body, .video-title, .thumbnail')) node.remove();
+        const text = Park.html.text(copy).replace(/\s+/g, ' ');
+        if (/\bguests?\b/i.test(text) && /\bcan watch videos?\b/i.test(text) &&
+            /\bonly\b/i.test(text) && /\bdays?\b/i.test(text) && /\bfor free\b/i.test(text) &&
+            /\bplease log in or\b/i.test(text) && /\bregister\b/i.test(text)) {
+          throw Park.error('LOGIN_REQUIRED', '需要登录');
+        }
+      }
+    }
     if (!url) throw Park.error('UNSUPPORTED', '此影片没有可用的 MP4 清晰度');
     return [{quality: 0, label: '原画', url, preferred: true, headers: {Referer: referer}}];
   },

@@ -1,4 +1,5 @@
 // 从地址栏恢复搜索条件，分别处理分组与混合分页。人工验证完成后只更新失败来源。
+import { knownTranslations, normalizeSearchTranslation, searchTargets } from '../search-language.js';
 import { resetDependents } from '../shared/filter-dependencies.js';
 import { FilterCheckStatus } from '../source-directory.js';
 import { activeFilterCount, filterPreset, useVerifiedFilters, type SourceFilterDeclaration } from '../shared/source-options.js';
@@ -22,6 +23,7 @@ import {
   // 按反搜服务归类图片匹配结果。
   type ReverseMatch,
   // 将错误码映射到现有本地化提示。
+  request,
   requestErrorMessage,
 } from '../api.js';
 import { SourceCatalog, SourceNames, navigateClick, searchSelectionQuery } from '../app/app-context.js';
@@ -470,6 +472,7 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
 
 type SearchStatus = { source: string; status: string; code?: string; details?: unknown };
 type SearchBatch = {
+  keywords?: string[];
   items: ApiWork[];
   sources: SearchStatus[];
   nextCursor?: string | null;
@@ -500,6 +503,7 @@ async function queryGroup(
 ): Promise<SearchBatch> {
   const result = await api.search({ ...params, source, limit: 12 }, signal);
   return {
+    keywords: params.keywords,
     items: result.items,
     sources: Array.isArray(result.sources) ? result.sources : [],
     nextCursor: result.page?.nextCursor,
@@ -607,8 +611,10 @@ export function SearchPage({
     && (!parsedSelection.sources?.length || parsedSelection.sources.includes(item.source))
     && (!parsedSelection.category || item.manifest?.category === parsedSelection.category)).map(item => item.source);
   const emptyScope = !initialSource && !awaitingCatalog && !eligibleMultiSources.length;
+  const automatic = initialScope !== 'metadata' && prefs.settings.autoTranslateSearch === true && prefs.settings.contentTranslationEnabled === true &&
+    prefs.settings.incognito !== true && shared.incognito === false;
   const cacheScope = (target?: string) => JSON.stringify([
-    initialFilters, prefs.settings.incognito === true, target || [...eligibleMultiSources].sort(),
+    initialFilters, automatic, prefs.settings.incognito === true, target || [...eligibleMultiSources].sort(),
   ]);
   const requestScope = cacheScope(initialSource);
   const previous = searchVisits.get(visitKey(requestScope) ?? '');
@@ -617,7 +623,16 @@ export function SearchPage({
   const resultFilter = useResultFilters(initialSource, manifest?.type === 'voice',
     (manifest?.capabilities as Record<string, unknown> | undefined)?.previewContent === true);
   const dated = loadedResults.filter(work => !(from || to) || withinWorkDates(work, from, to));
-  const results = resultFilter.apply(dated);
+  const visible = resultFilter.apply(dated);
+  const rank = (work: ApiWork) => {
+    const terms = ((previous?.groups ?? groupBatches.current).get(work.source)?.keywords ?? [initialQuery]).filter(Boolean);
+    const title = work.title.toLowerCase();
+    const tags = (work.tags ?? []).map(tag => (tag.label + ' ' + (tag.keyword ?? '')).toLowerCase());
+    if (terms.some(term => work.workId === term || title === term.toLowerCase())) return 0;
+    return terms.some(term => title.includes(term.toLowerCase()) || tags.some(tag => tag.includes(term.toLowerCase()))) ? 1 : 2;
+  };
+  const results = fanOut ? visible.map(work => ({work, priority:rank(work)}))
+    .sort((a,b) => a.priority-b.priority).map(row => row.work) : visible;
   const locallyEmpty = !results.length && dated.length > 0 && resultFilter.count > 0;
   const [sourceResults, setSourceResults] = useState<SearchStatus[]>(
     previous?.sources ?? [],
@@ -696,6 +711,26 @@ export function SearchPage({
       const accumulatedSources: SearchStatus[] = [];
       let idx = 0;
       let done = 0;
+      const translations = new Map<string, Promise<string | undefined>>();
+      const siteTerms = async (source: string) => {
+        if (keywords || !automatic) return keywords;
+        const lang = candidates.find(item => item.source === source)?.manifest?.language;
+        const locales = searchTargets(initialQuery, typeof lang === 'string' ? lang : '');
+        const additions = await Promise.all(locales.map(locale => {
+          const known = knownTranslations[initialQuery.trim()]?.[locale];
+          if (known) return known;
+          if (!translations.has(locale)) {
+            translations.set(locale, request<{translations:Record<string,string>}>('/api/v1/search/translate', {
+              method:'POST', body:JSON.stringify({text:initialQuery, locales:[locale], confirmed:true, automatic:true}),
+              signal:controller.signal,
+            }).then(response => normalizeSearchTranslation(response.translations[locale], locale)).catch(() => undefined));
+          }
+          return translations.get(locale);
+        }));
+        const terms = [initialQuery];
+        for (const word of additions) if (word && !terms.some(t => t.toLowerCase() === word.toLowerCase())) terms.push(word);
+        return terms.length > 1 ? terms : undefined;
+      };
       const runWorker = async () => {
         while (idx < eligibleMultiSources.length && !controller.signal.aborted) {
           const src = eligibleMultiSources[idx++]!;
@@ -704,7 +739,7 @@ export function SearchPage({
               src,
               {
                 query: initialQuery,
-                keywords,
+                keywords: await siteTerms(src),
                 filters,
                 scope: initialScope,
                 ...parsedSelection,
@@ -810,6 +845,9 @@ export function SearchPage({
     (queryValue === initialQuery && initialKeywords ? '&keywords=' + encodeURIComponent(initialKeywords) : '') +
     searchSelectionQuery();
 
+  const groupKeywords = (batch?: SearchBatch) => batch?.keywords && !initialKeywords
+    ? '&keywords=' + encodeURIComponent(JSON.stringify(batch.keywords)) : '';
+
   const repeatSearch = () => {
     searchVisits.delete(visitKey(requestScope) ?? '');
     setExecution(value => value + 1);
@@ -839,7 +877,7 @@ export function SearchPage({
     try {
       const params = {
         query: initialQuery,
-        keywords: initialKeywords ? JSON.parse(initialKeywords) : undefined,
+        keywords: prior?.keywords ?? previous?.keywords ?? (initialKeywords ? JSON.parse(initialKeywords) : undefined),
         filters: initialFilters ? JSON.parse(initialFilters) : undefined,
         scope: initialScope,
         ...JSON.parse(selection),
@@ -855,7 +893,7 @@ export function SearchPage({
       }
     } catch (error) {
       // 重试仍失败时保留该站已成功的其他关键词结果及其游标。
-      batch = { items: [], nextCursor: prior?.nextCursor ?? previous?.nextCursor, sources: failedSources(error, source) };
+      batch = { keywords: prior?.keywords, items: [], nextCursor: prior?.nextCursor ?? previous?.nextCursor, sources: failedSources(error, source) };
       if (retryCursor) {
         for (const row of batch.sources) {
           if (verificationIdOf(row)) row.details = { retryCursor, ...row.details as object };
@@ -1145,7 +1183,7 @@ export function SearchPage({
               const groupItems = results.filter((work) => work.source === src);
               const batch = groupBatches.current.get(src);
               const fullSourceHref = submitUrl(initialQuery, initialScope, src, '', batch ? 12 : initialLimit, defaultLayout(sourceCatalog.data?.find(item => item.source === src)?.manifest), initialFilters)
-                + (initialFilters || dateParams.has('filters') ? '' : '&filters=');
+                + (initialFilters || dateParams.has('filters') ? '' : '&filters=') + groupKeywords(batch);
               return (
                 <section className="section-block" key={src} aria-label={sourceLabel(src)}>
                   <div className="section-header" style={{ marginBottom: 12 }}>
@@ -1176,7 +1214,7 @@ export function SearchPage({
         {view !== 'grouped' && fanOut && [...groupBatches.current].map(([src, batch]) => {
           if (!batch.nextCursor) return null;
           const href = submitUrl(initialQuery, initialScope, src, '', 12, view, initialFilters)
-            + (initialFilters || dateParams.has('filters') ? '' : '&filters=');
+            + (initialFilters || dateParams.has('filters') ? '' : '&filters=') + groupKeywords(batch);
           return <a key={src} className="chip" href={href} onClick={event => navigateClick(event, url => {
             navigate(url);
             if (location.href === new URL(url, location.origin).href) saveVisit(ensureVisitKey(cacheScope(src)), batch);

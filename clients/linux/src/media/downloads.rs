@@ -304,6 +304,7 @@ fn confirm_delete(
     key: Work,
     title: String,
     invalid: bool,
+    retry: bool,
 ) {
     let parent = parent.downgrade();
     let store = app.store.clone();
@@ -325,6 +326,19 @@ fn confirm_delete(
         let Some(window) = parent.upgrade() else {
             return;
         };
+        if retry {
+            let Some(created) = snapshot else { return };
+            let store = app.store.clone();
+            let result =
+                gio::spawn_blocking(move || store.retry_download_deletion(key.0, key.1, created))
+                    .await;
+            if !matches!(result, Ok(Ok(_))) {
+                notice(&window, &app, "删除失败，请重试");
+            }
+            downloads_changed();
+            start_queue(&app);
+            return;
+        }
         let label = if invalid {
             "移除损坏的下载记录？"
         } else {
@@ -357,11 +371,12 @@ fn confirm_delete(
                 }
             });
         } else {
-            notice(&window, &app, "加载失败");
+            downloads_changed();
+            notice(&window, &app, "删除失败，请重试");
         }
     });
 }
 
 mod view;
 pub(crate) use view::downloads_changed;
-pub use view::open_downloads;
+pub use view::mount_downloads;

@@ -64,6 +64,16 @@ type Continuation = {
   result?: { items: Row[]; page: { limit: number; nextCursor: string | null }; sources: Row[] };
 };
 // 普通失败不延期。只有可验证的列表或目录才需要等待用户完成确认。
+// The API wraps upstream cursors in random handles, so the UI cannot detect
+// a site returning the same continuation repeatedly.
+function nextUpstreamCursor(raw: Row, previous?: string): string | undefined {
+  const value = typeof raw.cursor === 'number' && Number.isFinite(raw.cursor)
+    ? String(raw.cursor) : typeof raw.cursor === 'string' ? raw.cursor : undefined;
+  if (!value || raw.hasNext !== true) return undefined;
+  if (value.length > 16384 || value === previous) throw fail('PARSE');
+  return value;
+}
+
 function retainFailedPage(error: unknown, cursor: { expires: number } | undefined): never {
   if (cursor && error instanceof Error && verificationPage in error) {
     cursor.expires = Date.now() + 2 * verificationDurationMs;
@@ -101,7 +111,7 @@ export class SourceCatalog {
   private readonly coverAuthorizations = new Map<string, string>();
   private readonly authorizations = new Map<string, { source: string; resourceKey: string; sessionId: string; artifact:string;coverKey?:string;url: string|undefined; domains: string[]; expires: number; hls?:InlineHls;mediaContext?:string;scope?:'session';playlist?:boolean;attachment?:MediaAttachment;issued?:boolean;image?:boolean;cachedToken?:string;cachedTokenExpires?:number;candidates?:MediaCandidate[]; refresh?: (signal?:AbortSignal) => Promise<string|{url:string;hls?:InlineHls;mediaContext?:string}> }>();
   private readonly cursors = new Map<string, Continuation>();
-  private readonly catalogCursors = new Map<string,{fingerprint:string;page:number;offset:number;upstream?:string;done:boolean;pending:CatalogPending[];seen:string[];expires:number;result?:CatalogPage}>();
+  private readonly catalogCursors = new Map<string,{source:string;fingerprint:string;page:number;offset:number;upstream?:string;done:boolean;pending:CatalogPending[];seen:string[];expires:number;result?:CatalogPage}>();
   private readonly discoveryCache = new Map<string, { at: number; result: { shelves: Row[]; items: Row[]; sources: Row[] } }>();
   private discoveryEpoch = randomBytes(24).toString('hex');
   private readonly sourceEpochs = new Map<string, string>();
@@ -354,14 +364,17 @@ export class SourceCatalog {
   async resolveDirectImageToken(authorizationId:string,sessionId:string,issueGrant:(grant:Omit<MediaGrant,'expiresAt'|'resources'>)=>Promise<{token:string;expiresAt:number}>,signal?:AbortSignal):Promise<string>{
     const entry=this.authorizations.get(authorizationId);if(!entry||!entry.image||entry.sessionId!==sessionId||entry.expires<=Date.now())throw fail('NOT_FOUND',404);
     if(entry.cachedToken&&entry.cachedTokenExpires&&entry.cachedTokenExpires>Date.now()+5_000)return entry.cachedToken;
-    const grant=await this.authorize(entry.source,entry.resourceKey,authorizationId,sessionId,signal);
+    const grant=await this.authorize(entry.source,entry.resourceKey,authorizationId,sessionId,signal,true);
     const issued=await issueGrant(grant);
     entry.cachedToken=issued.token;entry.cachedTokenExpires=issued.expiresAt;
     return issued.token;
   }
-  async authorize(source:string,resourceKey:string,authorizationId:string,sessionId:string,signal?:AbortSignal):Promise<Omit<MediaGrant,'expiresAt'|'resources'>>{
+  async authorize(source:string,resourceKey:string,authorizationId:string,sessionId:string,signal?:AbortSignal,reuseImageUrl=false):Promise<Omit<MediaGrant,'expiresAt'|'resources'>>{
     const entry=this.authorizations.get(authorizationId);if(!entry||entry.source!==source||entry.resourceKey!==resourceKey||entry.sessionId!==sessionId||entry.expires<=Date.now())throw fail('NOT_FOUND',404);if(this.registered(source).packagePath!==entry.artifact)throw fail('CONFIG',409);
-    const refreshed=entry.refresh&&(entry.issued||entry.url===undefined)?await entry.refresh(signal):entry.url;if(this.authorizations.get(authorizationId)!==entry)throw fail('CANCELLED',499);entry.issued=true;if(refreshed===undefined)throw fail('PARSE');if(this.registered(source).packagePath!==entry.artifact)throw fail('CONFIG',409);entry.expires=Date.now()+30*60_000;
+    // Reissuing a direct cover grant should not reload the detail page. A rejected
+    // upstream URL still follows the normal single refresh path in MediaProxy.
+    const refreshIssued = entry.issued && !(reuseImageUrl && entry.image);
+    const refreshed=entry.refresh&&(refreshIssued||entry.url===undefined)?await entry.refresh(signal):entry.url;if(this.authorizations.get(authorizationId)!==entry)throw fail('CANCELLED',499);entry.issued=true;if(refreshed===undefined)throw fail('PARSE');if(this.registered(source).packagePath!==entry.artifact)throw fail('CONFIG',409);entry.expires=Date.now()+30*60_000;
     const url=typeof refreshed==='string'?refreshed:refreshed.url,hls=typeof refreshed==='string'?entry.hls:refreshed.hls,mediaContext=typeof refreshed==='string'?entry.mediaContext:refreshed.mediaContext;
     const data=/^data:(image\/(?:png|jpeg|gif|webp)|text\/vtt);base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
     let chosen:MediaCandidate|undefined;
@@ -376,7 +389,14 @@ export class SourceCatalog {
     for(const [key,value]of this.authorizations)if(value.source===source)this.forgetAuthorization(key);for(const [key,value]of this.channelPostsCache)if(value.source===source)this.channelPostsCache.delete(key);for(const [key,value]of this.reverseCursors)if(value.source===source)this.reverseCursors.delete(key);if(!preserveReadCursors)for(const [key,value]of this.voiceCursors)if(value.source===source)this.voiceCursors.delete(key);
     const belongs=(key:string)=>{try{return JSON.parse(key)[0]===source;}catch{return false;}};for(const key of this.detailThumbnails.keys())if(belongs(key))this.detailThumbnails.delete(key);for(const key of this.detailImages.keys())if(belongs(key))this.detailImages.delete(key);for(const key of this.articles.keys())if(belongs(key))this.articles.delete(key);for(const key of this.covers.keys())if(belongs(key))this.covers.delete(key);for(const [key,value]of this.albumCursors)if(belongs(value.fingerprint))this.albumCursors.delete(key);this.discoveryCache.clear();
     // 手动验证只更新本站访问凭据。保留原读取的游标，避免其他站点和当前失败页被重置。
-    if (!preserveReadCursors) { this.cursors.clear(); this.catalogCursors.clear(); }
+    if (!preserveReadCursors) {
+      for (const [key, continuation] of this.cursors) {
+        if (continuation.page.state.sources.some(entry => entry.source === source)) this.cursors.delete(key);
+      }
+      for (const [key, continuation] of this.catalogCursors) {
+        if (continuation.source === source) this.catalogCursors.delete(key);
+      }
+    }
     await Promise.all(closing);
   }
   async reader(source: string, workId: string, chapterId: string, sessionId: string, signal?: AbortSignal, preferOffline = false) {
@@ -446,10 +466,10 @@ export class SourceCatalog {
     const items=updated.map(row=>{this.parsedPosts.add(row);this.rememberPost(input.source,row,{method:'album',scope});return this.presentPost(input.source,row,sessionId);});
     const result={items,page:{limit:raw.items.length,nextCursor}};if(prior)prior.result=result;return result;
   }
-  private async catalogPage(fingerprint:string,cursor:string|undefined,limit:number,load:(page:number,offset:number,upstream?:string)=>Promise<unknown>,normalize:(value:unknown,rank:number)=>{item:Row;identity:string},preserveSections=false):Promise<CatalogPage> {
+  private async catalogPage(source:string,fingerprint:string,cursor:string|undefined,limit:number,load:(page:number,offset:number,upstream?:string)=>Promise<unknown>,normalize:(value:unknown,rank:number)=>{item:Row;identity:string},preserveSections=false):Promise<CatalogPage> {
     for(const [id,value]of this.catalogCursors)if(value.expires<Date.now())this.catalogCursors.delete(id);
     const prior=cursor?this.catalogCursors.get(cursor):undefined;if(cursor&&(!prior||prior.fingerprint!==fingerprint))throw fail('BAD_REQUEST',400);if(prior?.result)return prior.result;
-    const state=prior?structuredClone(prior):{fingerprint,page:1,offset:0,upstream:undefined as string|undefined,done:false,pending:[] as CatalogPending[],seen:[] as string[],expires:Date.now()+600000};const seen=new Set(state.seen);
+    const state=prior?structuredClone(prior):{source,fingerprint,page:1,offset:0,upstream:undefined as string|undefined,done:false,pending:[] as CatalogPending[],seen:[] as string[],expires:Date.now()+600000};const seen=new Set(state.seen);
     for(let round=0;state.pending.filter(entry=>entry.item).length<limit&&!state.done&&round<20;round++){
       // A feed can return a short page. Deliver its cards before fetching the continuation.
       if (preserveSections && state.pending.some(entry => entry.item)) break;
@@ -465,7 +485,9 @@ export class SourceCatalog {
       }else if(Array.isArray(raw.items))groups.push({values:raw.items});
       else throw fail('PARSE');
       const count=groups.reduce((total,group)=>total+group.values.length,0);if(count>10000)throw fail('PARSE');
-      state.done=raw.hasNext!==true;state.page++;state.upstream=typeof raw.cursor==='string'?raw.cursor:undefined;
+      state.upstream = nextUpstreamCursor(raw, state.upstream);
+      state.done = raw.hasNext !== true;
+      state.page++;
       let index=0;
       for(const group of groups){
         for(const value of group.values){const {item,identity}=normalize(value,state.offset+(index++)+1);const membership=group.section?JSON.stringify([JSON.parse(group.section.key)[1],identity]):identity;if(!seen.has(membership)){seen.add(membership);state.pending.push({item,...(group.section?{section:group.section}:{})});if(seen.size>50000)throw fail('RATE_LIMITED',429);}}
@@ -479,7 +501,9 @@ export class SourceCatalog {
     const items=preserveSections?[...new Map(selectedItems.map(item=>[JSON.stringify([item.source,item.workId]),item])).values()]:selectedItems;
     const sections=new Map<string,CatalogSection&{items:Row[]}>();
     for(const entry of selected){if(!entry.section)continue;let section=sections.get(entry.section.key);if(!section){section={...entry.section,items:[]};sections.set(section.key,section);}if(entry.item)section.items.push(entry.item);}
-    state.seen=[...seen];let nextCursor:string|null=null;
+    state.seen=[...seen];
+    state.expires = Date.now() + 10 * 60_000;
+    let nextCursor:string|null=null;
     if(state.pending.length||!state.done){if(this.catalogCursors.size>=1000)throw fail('RATE_LIMITED',429);nextCursor=randomBytes(24).toString('base64url');this.catalogCursors.set(nextCursor,state);}
     const result:CatalogPage={items,...(sections.size?{sections:[...sections.values()]}:{}),page:{limit,nextCursor}};if(prior)prior.result=result;return result;
   }
@@ -491,17 +515,17 @@ export class SourceCatalog {
     const budget = 20_000, deadlineAt = Date.now() + budget;
     const load=(runSignal?:AbortSignal)=>{
       const timeout = AbortSignal.timeout(budget), active = runSignal ? AbortSignal.any([runSignal, timeout]) : timeout;
-      return this.catalogPage(fingerprint,input.cursor,input.limit,(page,_offset,cursor)=>input.link
+      return this.catalogPage(input.source,fingerprint,input.cursor,input.limit,(page,_offset,cursor)=>input.link
         ? this.invoke(input.source,'searchLink',{url:input.link,page,cursor},active,deadlineAt)
         : this.invoke(input.source,'feed',{key,page,cursor,options:filters,...(common===undefined?{}:{common})},active,deadlineAt),value=>{const item=this.persistWork(input.source,value,{method:input.link?'searchLink':'feed',params:input.link?{url:input.link}:{key,options:filters,...(common===undefined?{}:{common})}});return {item,identity:JSON.stringify([item.source,item.workId])};},true);
     };
-    if(input.cursor!==undefined)return load(signal);
-    return this.browseRequests.run('browse:'+fingerprint,active=>load(active),signal);
+    const requestKey = JSON.stringify(['browse',fingerprint,input.cursor,this.sourceEpochs.get(input.source)]);
+    return this.browseRequests.run(requestKey,active=>load(active),signal);
   }
   private rankingBoard(source:string,board:string){const manifest=this.manifest(source);const declaration=manifest.rankings?.find(value=>value.key===board);if(!manifest.capabilities?.rankings||!declaration)throw fail('UNSUPPORTED',422);return {manifest,declaration};}
   async rankingOptions(source:string,board:string,signal?:AbortSignal){const {declaration}=this.rankingBoard(source,board);const declared=Array.isArray(declaration.options)?declaration.options:[];const raw=declared.some(o=>object(o).dynamic===true)?await this.invoke(source,'rankings',{board,queryOptions:true},signal):declared;if(!Array.isArray(raw)||raw.length>128)throw fail('PARSE');return {items:raw.flatMap(value=>{const item=object(value);const key=text(item.key,'key',128),label=text(item.label,'label',256);const optType=typeof item.type==='string'?item.type:'select';if(optType!=='select'&&optType!=='multi')return [];if(!Array.isArray(item.values)||item.values.length>500)throw fail('PARSE');const values=item.values.map(v=>{const option=object(v);if(typeof option.value!=='string'&&typeof option.value!=='number')throw fail('PARSE');return {value:option.value,label:text(option.label,'label',256)};});return [{key,label,type:optType,default:item.default,values}];})};}
   async rankings(input:{source:string;board:string;options?:Record<string,unknown>;cursor?:string;limit:number},signal?:AbortSignal){const {manifest,declaration}=this.rankingBoard(input.source,input.board);const fingerprint=createHash('sha256').update(JSON.stringify(['rankings',input.source,manifest.version,this.registered(input.source).packagePath,input.board,input.options,input.limit])).digest('hex');const timeout=AbortSignal.timeout(20000);const active=signal?AbortSignal.any([signal,timeout]):timeout;
-    return this.catalogPage(fingerprint,input.cursor,input.limit,(page,offset,cursor)=>this.invoke(input.source,'rankings',{board:input.board,page,offset,cursor,options:input.options??{}},active),(raw,rank)=>{const value=object(raw);const boardKind=(declaration as unknown as Row).kind;const kind=value.kind??(boardKind==='actress'||boardKind==='genre'||boardKind==='seller'?boardKind:'work');if(!['work','actress','genre','seller'].includes(String(kind)))throw fail('PARSE');const title=text(value.title??value.name??value.code,'title');const url=value.url===undefined?undefined:stableUrl(value.url);if(value.url!==undefined&&!url)throw fail('PARSE');const rawCover=typeof value.cover==='string'?value.cover:typeof value.avatar==='string'?value.avatar:undefined;const cover=rawCover?contentUrl(rawCover):undefined;const subtitle=typeof value.subtitle==='string'?value.subtitle.slice(0,512):typeof value.description==='string'?value.description.slice(0,512):typeof value.author==='string'?value.author.slice(0,256):undefined;const workCount=typeof value.workCount==='number'&&Number.isFinite(value.workCount)&&value.workCount>=0?Math.trunc(value.workCount):undefined;const coverBlurred=value.coverBlurred===true?true:undefined;const tags=Array.isArray(value.tags)?value.tags.filter((entry):entry is string=>typeof entry==='string').slice(0,128):undefined;const authors=Array.isArray(value.authors)?value.authors.filter((entry):entry is string=>typeof entry==='string').slice(0,32):typeof value.author==='string'?[value.author]:undefined;const item:Row={source:input.source,title,kind,rank:Number.isInteger(value.rank)&&Number(value.rank)>0?value.rank:rank,...(url?{url}:{}),...(cover?{cover}:{}),...(subtitle?{subtitle}:{}),...(workCount!==undefined?{workCount}:{}),...(coverBlurred?{coverBlurred}:{}),...(tags?{tags}:{}),...(authors?{authors}:{}),...(typeof value.keyword==='string'?{keyword:text(value.keyword,'keyword',512)}:{})};
+    return this.catalogPage(input.source,fingerprint,input.cursor,input.limit,(page,offset,cursor)=>this.invoke(input.source,'rankings',{board:input.board,page,offset,cursor,options:input.options??{}},active),(raw,rank)=>{const value=object(raw);const boardKind=(declaration as unknown as Row).kind;const kind=value.kind??(boardKind==='actress'||boardKind==='genre'||boardKind==='seller'?boardKind:'work');if(!['work','actress','genre','seller'].includes(String(kind)))throw fail('PARSE');const title=text(value.title??value.name??value.code,'title');const url=value.url===undefined?undefined:stableUrl(value.url);if(value.url!==undefined&&!url)throw fail('PARSE');const rawCover=typeof value.cover==='string'?value.cover:typeof value.avatar==='string'?value.avatar:undefined;const cover=rawCover?contentUrl(rawCover):undefined;const subtitle=typeof value.subtitle==='string'?value.subtitle.slice(0,512):typeof value.description==='string'?value.description.slice(0,512):typeof value.author==='string'?value.author.slice(0,256):undefined;const workCount=typeof value.workCount==='number'&&Number.isFinite(value.workCount)&&value.workCount>=0?Math.trunc(value.workCount):undefined;const coverBlurred=value.coverBlurred===true?true:undefined;const tags=Array.isArray(value.tags)?value.tags.filter((entry):entry is string=>typeof entry==='string').slice(0,128):undefined;const authors=Array.isArray(value.authors)?value.authors.filter((entry):entry is string=>typeof entry==='string').slice(0,32):typeof value.author==='string'?[value.author]:undefined;const item:Row={source:input.source,title,kind,rank:Number.isInteger(value.rank)&&Number(value.rank)>0?value.rank:rank,...(url?{url}:{}),...(cover?{cover}:{}),...(subtitle?{subtitle}:{}),...(workCount!==undefined?{workCount}:{}),...(coverBlurred?{coverBlurred}:{}),...(tags?{tags}:{}),...(authors?{authors}:{}),...(typeof value.keyword==='string'?{keyword:text(value.keyword,'keyword',512)}:{})};
       if(kind==='work'){const workId=text(value.workId??value.id,'workId',512);item.workId=workId;return {item,identity:JSON.stringify([kind,input.source,workId])};}return {item,identity:JSON.stringify([kind,title,url])};});
   }
   presentRankingItems(source:string,items:Row[],sessionId:string,checkBlocked?:(item:Row)=>boolean):Row[]{
@@ -583,7 +607,7 @@ export class SourceCatalog {
       const results=await Promise.all(batch.map(async entry=>{try{const manifest=this.manifest(entry.source);const {filters,common}=normalizeFilters(input.filters,manifest.searchCommonFilters,manifest.searchFilters);
         const method = (input.scope === 'metadata' && !manifest.metadataOnly) || !manifest.capabilities?.search ? 'metadataSearch' : 'search';
         const context=method==='metadataSearch' && input.category ? {category:input.category} : {};
-        const rawResult=await this.invoke(entry.source,method,{keyword:entry.keyword,scope:input.scope,...context,page:entry.page,cursor:entry.cursor,filters,...(common===undefined?{}:{common})},active,searchDeadlineAt);const raw=Array.isArray(rawResult)?{items:rawResult,hasNext:false}:object(rawResult);const items=Array.isArray(raw.items)?raw.items:Array.isArray(raw.sections)?raw.sections.flatMap(section=>object(section).items??[]):undefined;if(!items||items.length>10000)throw fail('PARSE');entry.done=raw.hasNext!==true;entry.page++;entry.cursor=typeof raw.cursor==='string'?raw.cursor:undefined;return {entry,items,locator:{method,params:{keyword:entry.keyword,scope:input.scope,filters,...(common===undefined?{}:{common})}}};}catch(error){if(signal?.aborted)throw error;entry.done=true;return {entry,error};}}));
+        const rawResult=await this.invoke(entry.source,method,{keyword:entry.keyword,scope:input.scope,...context,page:entry.page,cursor:entry.cursor,filters,...(common===undefined?{}:{common})},active,searchDeadlineAt);const raw=Array.isArray(rawResult)?{items:rawResult,hasNext:false}:object(rawResult);const items=Array.isArray(raw.items)?raw.items:Array.isArray(raw.sections)?raw.sections.flatMap(section=>object(section).items??[]):undefined;if(!items||items.length>10000)throw fail('PARSE');entry.cursor=nextUpstreamCursor(raw,entry.cursor);entry.done=raw.hasNext!==true;entry.page++;return {entry,items,locator:{method,params:{keyword:entry.keyword,scope:input.scope,filters,...(common===undefined?{}:{common})}}};}catch(error){if(signal?.aborted)throw error;entry.done=true;return {entry,error};}}));
       for(const result of results){if('error'in result){firstError??=result.error;const error=toPluginError(result.error);
         const status = {source:result.entry.source,keyword:result.entry.keyword,status:'error',code:error.code,retryable:error.retryable,...(error.details?{details:error.details}:{})};
         if (result.error && typeof result.error === 'object' && verificationPage in result.error) {

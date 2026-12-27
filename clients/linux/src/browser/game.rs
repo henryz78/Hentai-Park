@@ -18,6 +18,7 @@ pub fn open_game(
         .default_width(960)
         .default_height(680)
         .build();
+    window.set_titlebar(Some(&gtk::HeaderBar::new()));
     let message = gtk::Label::new(Some(error));
     let spinner = gtk::Spinner::new();
     spinner.start();

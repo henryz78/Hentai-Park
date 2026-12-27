@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import uniffi.park_ffi.NovelDocument
 import uniffi.park_ffi.ProgressStore
+import uniffi.park_ffi.SourceFailure
 import uniffi.park_ffi.TranslatedPassage
 import uniffi.park_ffi.novelTranslationRanges
 import kotlin.math.abs
@@ -20,8 +21,10 @@ internal enum class ChapterTranslationMode(val label: String) {
 
 internal data class ChapterTranslation(
     val passages: List<TranslatedPassage>, val total: Int, val busy: Boolean,
-    val failed: Boolean, val retry: () -> Unit
-)
+    val error: String?, val retry: () -> Unit
+) {
+    val failed get() = error != null
+}
 
 @Composable
 internal fun chapterTranslation(store: ProgressStore, prefs: ReaderPreferences, document: NovelDocument?,
@@ -32,7 +35,7 @@ internal fun chapterTranslation(store: ProgressStore, prefs: ReaderPreferences, 
     val engine = prefs.translateEngine
     val cursor by rememberUpdatedState(position)
     val completed = remember(text,locale,engine) { mutableStateMapOf<Int,TranslatedPassage>() }
-    var failed by remember(text,mode) { mutableStateOf(false) }
+    var error by remember(text,mode,locale,engine) { mutableStateOf<String?>(null) }
     var busy by remember(text,mode) { mutableStateOf(false) }
     var total by remember(text) { mutableIntStateOf(0) }
     var attempt by remember { mutableIntStateOf(0) }
@@ -40,7 +43,7 @@ internal fun chapterTranslation(store: ProgressStore, prefs: ReaderPreferences, 
     LaunchedEffect(document,locale,engine,mode,attempt) {
         if (document == null || text == null || mode == null) return@LaunchedEffect
         val persistent = mode != ChapterTranslationMode.NEAR
-        failed=false
+        error=null
         try {
             if (persistent) for (part in document.translation) completed.putIfAbsent(part.start.toInt(),part)
             val ranges=withContext(Dispatchers.Default) { novelTranslationRanges(text) }
@@ -71,8 +74,14 @@ internal fun chapterTranslation(store: ProgressStore, prefs: ReaderPreferences, 
             }
             if (mode==ChapterTranslationMode.FULL) fill() else snapshotFlow { cursor }.collect { fill() }
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { failed=true }
+        catch (e: Exception) {
+            error = when {
+                persistent && unsaved -> "保存失败，请重试"
+                e is SourceFailure.Limit -> "内容翻译请求过于频繁或额度已用尽，请稍后重试"
+                else -> "翻译失败，请重试"
+            }
+        }
         finally { busy=false }
     }
-    return ChapterTranslation(completed.values.sortedBy { it.start },total,busy,failed) { attempt++ }
+    return ChapterTranslation(completed.values.sortedBy { it.start },total,busy,error) { attempt++ }
 }

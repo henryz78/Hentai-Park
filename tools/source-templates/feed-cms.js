@@ -17,6 +17,17 @@
       let html = response.body;
       if (SITE.encodedRelease) {
         const encoded = /document\.write\(Base64\.decode\(['"]([A-Za-z0-9+/=]+)['"]\)\)/.exec(html)?.[1];
+    // BEGIN MRDS LINES
+        // 新版发布页直接列出线路，主机前缀会轮换。只读取列表中的 HTTPS 根地址。
+        if (!encoded) {
+          const lines = new Set(), allowed = new RegExp(SITE.hostPattern);
+          for (const node of Park.html.parse(html).querySelectorAll('li a[href]')) {
+            const host = /^https:\/\/([a-z0-9.-]+)\/?$/.exec(node.getAttribute('href'))?.[1];
+            if (host && allowed.test(host)) lines.add('https://' + host);
+          }
+          return [...lines];
+        }
+    // END MRDS LINES
         if (!encoded || encoded.length > 2097152) throw Park.error('PARSE', '加载失败');
         try {
           html = decodeURIComponent([...atob(encoded)].map(char => '%' + char.charCodeAt(0).toString(16).padStart(2, '0')).join(''));
@@ -186,7 +197,7 @@
     return {root, blocks, videos};
   }
   Park.register({
-    key: SITE.key, name: SITE.name, version: '0.0.16', minAppVersion: '0.13.6',
+    key: SITE.key, name: SITE.name, version: '__VERSION__', minAppVersion: '0.13.6',
     type: 'article', category: 'feed', color: '#488A7B', language: 'zh',
     description: '吃瓜图文，支持分类、标签、搜索与视频',
     i18n: {
@@ -213,6 +224,23 @@
       ]},
     ],
     async document(path) {
+    // BEGIN MRDS DOCUMENT
+      // 搜索和标签页需要浏览器加载。仅在当前线路为声明的站点时使用同源文档。
+      if (/^\/(?:search\/|tag\/|tags[./])/.test(path) && resolver.current(this) === SITE.home) {
+        const url = new URL(path, SITE.home);
+        try {
+          const response = this.http.ensureOk(await this.http.get(url.href, {
+            mode: 'browser', origin: SITE.home, document: true, timeout: 30000,
+          }));
+          if (Park.url.response(this, response, url.href).origin !== SITE.home) throw Park.error('BLOCKED', '访问受限');
+          const doc = Park.html.parse(response.body);
+          doc.__feedOrigin = SITE.home;
+          return doc;
+        } catch (error) {
+          if (error.code !== 'UNSUPPORTED') throw error;
+        }
+      }
+    // END MRDS DOCUMENT
       const {response: res, origin} = resolver
         ? await resolver.request(this, path, {method: 'GET', timeout: 20000})
         : {response: await this.http.get(new URL(path, SITE.home).href, {timeout: 20000}), origin: SITE.home};

@@ -1,12 +1,28 @@
 package com.hentaipark.hentai_park
 
+import android.content.Context
+import android.os.Build
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
+
+internal const val DYNAMIC_ACCENT_SEED = 0L
+
+internal fun supportsDynamicAccent(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+internal fun parkColors(context: Context, dark: Boolean, accentSeed: Long): ColorScheme {
+    if (accentSeed == DYNAMIC_ACCENT_SEED && supportsDynamicAccent()) {
+        return if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    }
+    val effective = if (accentSeed == DYNAMIC_ACCENT_SEED) Color(0xFFC96442) else Color(accentSeed.toInt())
+    return parkColors(dark, effective)
+}
 
 internal fun parkColors(dark: Boolean, accent: Color): ColorScheme {
     fun tone(night: Long, day: Long) = Color(if (dark) night else day)

@@ -225,7 +225,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### Network
 
 - `network.mode: 'auto'` (default): try native HTTP first. For same-origin HTTPS GET/HEAD requests without a body, Cloudflare challenges, HTTP 403, 429, or recoverable connection errors trigger one browser retry. DNS, TLS, timeout, response-stream, and ordinary 5xx failures do not open the browser, avoiding extra latency. The target must be within the source's declared domains, and browser fallback keeps the same-origin and redirect restrictions.
-- `network.mode: 'native'`: Force native HTTP with persistent cookies. Native apps use system proxy and bypass rules for each destination. Web uses the server deployment settings. A detected Cloudflare challenge returns `CLOUDFLARE` for in-app retry; when the error includes a site verification URL, the user can choose to open its confirmation page.
+- `network.mode: 'native'`: Force native HTTP with persistent cookies. Native apps use the configured app proxy or, if left blank, the system proxy and bypass rules for each destination. Web uses the server deployment settings. A detected Cloudflare challenge returns `CLOUDFLARE` for in-app retry; when the error includes a site verification URL, the user can choose to open its confirmation page.
 
   Documents may navigate within declared domains with the same scheme and port. Unless explicitly supplied, request `origin` comes from the target site URL. Responses preserve the final `url`.
 
@@ -240,7 +240,9 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### Images
 
 - `imageNetwork: { mode: 'browser', origin, domains }`: Image domains and subdomains are independent of site cookie permissions. `origin` may belong to a site or image domain. Requests use HTTPS 443 and allowed headers, reuse the browser site session for same-origin images when origin belongs to a declared site domain; cross-origin images, external image origins and video requests omit credentials, and allow redirects between authorized image domains. The 20 MiB limit, decryption, format checks, decoding and per-site cache remain. Without this declaration, native image transport is used. Browser redirect support depends on the platform; see media permissions.
-- `imageDecrypt` supports three modes without domain lists: AES-CBC with fixed UTF-8 `key`/`iv` (strict PKCS#7), cyclic XOR (`type: 'xor'`, 1–256 byte UTF-8 key; with `bytes` omitted, Base64 text is XORed in full, while a present `bytes` XORs only the first N bytes of raw binary), and the `base:<key>:<mime>:<urlsafe-base64-ct>` envelope (`type: 'base-envelope'`, SHA-256 derived AES-256-ECB/PKCS#7). When present (including `null`), `bytes` must be an integer from 1 to 20971520; non-integers, non-number types or out-of-range values are invalid configuration. Plain images pass through; other content is decrypted and must pass image-format validation before caching.
+- `imageDecrypt` supports five modes without domain lists: AES-CBC with fixed UTF-8 `key`/`iv` (strict PKCS#7), cyclic XOR (`type: 'xor'`, 1–256 byte UTF-8 key; with `bytes` omitted, Base64 text is XORed in full, while a present `bytes` XORs only the first N bytes of raw binary), and the `base:<key>:<mime>:<urlsafe-base64-ct>` envelope (`type: 'base-envelope'`, SHA-256 derived AES-256-ECB/PKCS#7). When present (including `null`), `bytes` must be an integer from 1 to 20971520; non-integers, non-number types or out-of-range values are invalid configuration. Plain images pass through; other content is decrypted and must pass image-format validation before caching.
+- `aes-cbc-file` — Hash the UTF-8 part of the final URL path segment before the first dot with MD5. Use the raw 16-byte digest as both the AES-128-CBC key and IV.
+- `aes-ecb` — Use a fixed UTF-8 key of 16, 24 or 32 bytes. Both modes default to `padding: "pkcs7"`. With `padding: "none"`, the ciphertext length must be a multiple of 16 bytes.
 
 ```js
 imageDecrypt: {
@@ -739,6 +741,12 @@ searchLink(url, request) // WorkPage
 `Park.comments.html(html, baseUrl)` produces safe body parts, retaining text, line breaks, links, images and quotes while removing executable content. `Park.comments.text(text)` splits explicit HTTP(S) URLs from plain text. `Park.comments.url(value, baseUrl)` returns a valid HTTP(S) URL or null. Avatar, profile and body URLs must not contain userinfo. The framework renders structured data and never executes site HTML. Plugins still parse site fields and send requests through `this.http`.
 
 `resolveContentLink` recognizes exact hosts and verified paths and parameters; return null for unrelated targets. Use `type: 'work'` for works, `type: 'search'` for original-site searches and optionally `type: 'external'` for other safe pages. Profiles, comment anchors, dates, floor numbers and playback timestamps are not work IDs. `searchLink` receives the complete original URL and returns the existing WorkPage format while preserving keywords, filters, categories and pagination. Do not discard parameters by extracting only keywords, or access write endpoints. Unrecognized links retain an option to open the original page.
+
+## Read-only timed comments
+
+`capabilities.danmaku` · `danmaku(workId, {episodeId, context})` → `{items: [{id, time, text, likes?}]}`
+
+Built-in video players request messages by work and episode only after the viewer enables them. Time is in seconds from the start of the episode. Return at most 10,000 messages with stable string IDs and plain text of up to 256 UTF-16 code units. Throw on failure. The host sorts by time, removes duplicates and shows up to four messages at once.
 
 ## Read-only live chat
 

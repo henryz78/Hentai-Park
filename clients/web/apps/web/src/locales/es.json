@@ -1,4 +1,11 @@
 {
+  "弹幕": "Danmaku",
+  "重试弹幕": "Reintentar chat",
+  "原站收藏": "Favoritos del sitio",
+  "本地收藏": "Favoritos locales",
+  "搜索已加载的收藏": "Buscar en favoritos cargados",
+  "原站点赞": "Me gusta en el sitio",
+  "优先最新": "Lo más reciente",
   "正在重新请求内容": "Volviendo a solicitar el contenido",
   "正在自动处理人机验证": "Verificación automática en curso",
   "正在处理站点确认": "Completando la confirmación del sitio",
@@ -2270,5 +2277,7 @@
   "查看新版": "Ver la última versión",
   "关": "Desactivado",
   "在{category}中搜索": "Buscar en {category}",
-  "在此站点搜索": "Buscar en este sitio"
+  "在此站点搜索": "Buscar en este sitio",
+  "自动翻译搜索关键词": "Traducir palabras clave automáticamente",
+  "按站点语言补充译词，无痕模式下暂停": "Añade traducciones según el idioma del sitio. Se pausa en modo privado."
 }

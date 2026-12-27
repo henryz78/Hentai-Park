@@ -6,7 +6,7 @@ Web 仍处于 Beta 阶段。一个实例供一人使用，知道实例凭据的�
 
 ## 选择镜像
 
-Compose 默认从 Docker Hub 拉取稳定版 `drdon1234/hentai-park:latest`。也可以把 `image` 设为 `ghcr.io/twobirdsfly/hentai-park:latest`，或通过 `WEB_IMAGE` 指定完整地址。要固定版本，可用 `drdon1234/hentai-park:0.18.4` 或 `ghcr.io/twobirdsfly/hentai-park:0.18.4`。版本标签不带 `v`。体验版不更新 `latest`。
+Compose 默认从 Docker Hub 拉取稳定版 `drdon1234/hentai-park:latest`。也可以把 `image` 设为 `ghcr.io/twobirdsfly/hentai-park:latest`，或通过 `WEB_IMAGE` 指定完整地址。要固定版本，可用 `drdon1234/hentai-park:0.18.6` 或 `ghcr.io/twobirdsfly/hentai-park:0.18.6`。版本标签不带 `v`。体验版不更新 `latest`。
 
 ## 用一份 Compose 文件启动
 
@@ -105,6 +105,7 @@ docker compose logs --tail 100 web
 - **启动失败**。`INVALID_AUTH_TOKEN` 表示凭据缺失、过短、超过 4096 字符或仍在使用旧示例值。`INVALID_ALLOWED_ORIGIN` 表示来源格式或网络范围不允许。`INVALID_SESSION_MODE`、`INVALID_HOST` 提示检查模式和监听地址，容器请保留镜像默认值。其他初始化错误先检查数据卷完整性、权限和空间。
 - **健康但无法访问或登录**。`/health` 只检查内部服务。检查防火墙、端口映射、浏览器地址和端口是否正确（指定来源时需完全匹配）、代理和证书是否有效。Safari 本机 HTTP 若无法保持登录，请使用受信的 HTTPS。分享排障信息前请隐藏凭据、Cookie 和私人内容，避免贴出完整的 `docker compose config` 输出。
 - **站点反复要求 Cloudflare 验证**。数据中心或云主机的出口 IP 常被直接判为高风险，此时浏览器设置无济于事。可改在家庭网络部署，或用 `WEB_HTTP_PROXY` 指定住宅出口。
+- **自定义 DoH**。在 `environment` 设置 `WEB_DOH_URL`，例如 `https://dns.google/dns-query`。服务端直连站点和媒体时使用 RFC 8484 查询 A 与 AAAA，失败时不回退。留空使用系统 DNS。显式代理仍由代理解析，固定地址继续使用已校验的 IP。仅部署管理员可更改，修改后重建容器。
 - **网络代理或本地 AI**。在 `environment` 中设置 `WEB_HTTP_PROXY`（HTTP 或 SOCKS5）。内网代理还需 `WEB_HTTP_PROXY_ALLOW_LOCAL: 'true'`。TUN Fake-IP 可按需启用 `WEB_ALLOW_FAKE_IP: 'true'`。回环 HTTP AI 需要 `WEB_ALLOW_LOCAL_AI: 'true'`。容器里的 `127.0.0.1` 指向容器自身。
 
 ## 不用 Docker 的本机模式

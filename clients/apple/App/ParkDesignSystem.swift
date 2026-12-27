@@ -47,47 +47,75 @@ enum ParkRadii {
 
 enum ParkPalette {
     static func surface(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0x11100F : 0xF5F3EF)
+        #if os(iOS)
+        return Color(uiColor: .systemGroupedBackground)
+        #else
+        return Color(nsColor: .windowBackgroundColor)
+        #endif
     }
 
     static func surfaceLow(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0x181715 : 0xEFEDE8)
+        #if os(iOS)
+        return Color(uiColor: .secondarySystemGroupedBackground)
+        #else
+        return Color(nsColor: .underPageBackgroundColor)
+        #endif
     }
 
     static func surfaceContainer(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0x1E1D1A : 0xEAE7E1)
+        #if os(iOS)
+        return Color(uiColor: .tertiarySystemGroupedBackground)
+        #else
+        return Color(nsColor: .controlBackgroundColor)
+        #endif
     }
 
     static func card(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0x1E1D1A : 0xFFFFFF)
+        #if os(iOS)
+        return Color(uiColor: .secondarySystemGroupedBackground)
+        #else
+        return Color(nsColor: .controlBackgroundColor)
+        #endif
     }
 
     static func surfaceHigh(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0x272522 : 0xE4E1DA)
+        #if os(iOS)
+        return Color(uiColor: .tertiarySystemFill)
+        #else
+        return Color.primary.opacity(scheme == .dark ? 0.12 : 0.06)
+        #endif
     }
 
     static func surfaceHighest(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0x312F2B : 0xDCD8D0)
+        #if os(iOS)
+        return Color(uiColor: .secondarySystemFill)
+        #else
+        return Color.primary.opacity(scheme == .dark ? 0.18 : 0.10)
+        #endif
     }
 
     static func onSurface(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0xECE9E3 : 0x1F1E1C)
+        Color.primary
     }
 
     static func onSurfaceVariant(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0xA39E94 : 0x625E57)
+        Color.secondary
     }
 
     static func outlineVariant(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0x34322E : 0xE0DCD4)
+        #if os(iOS)
+        return Color(uiColor: .separator)
+        #else
+        return Color(nsColor: .separatorColor)
+        #endif
     }
 
     static func defaultAccent(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0xF39A78 : 0x963B21)
+        Color.accentColor
     }
 
     static func onAccent(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(parkRGB: 0x1F1E1C) : .white
+        .white
     }
 
     // Compare black and white against the actual sRGB fill, including generated site colors.
@@ -552,7 +580,7 @@ private struct CoverRequest: Hashable {
                         if isFavorite {
                             Image(systemName: "heart.fill")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(Color(parkRGB: 0xFFB397))
+                                .foregroundColor(.accentColor)
                                 .frame(width: 22, height: 22)
                                 .background(Circle().fill(ParkPalette.scrim))
                                 .layoutPriority(1)
@@ -672,7 +700,7 @@ struct ParkCoverSelection: View {
     var body: some View {
         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
             .font(.system(size: 18, weight: .semibold))
-            .foregroundColor(selected ? Color(parkRGB: 0xFFB397) : .white)
+            .foregroundColor(selected ? Color.accentColor : .white)
             .frame(width: 26, height: 26)
             .background(Circle().fill(ParkPalette.scrim))
             .accessibilityHidden(true)
@@ -1364,7 +1392,7 @@ func bookTitleLines(_ title: String) -> String {
     }
 }
 
-// MARK: - Liquid Glass & Android-Aligned Visual System
+// MARK: - Apple Native Materials & Surfaces
 
 struct ParkGlassBackground: ViewModifier {
     @Environment(\.colorScheme) private var scheme
@@ -1443,6 +1471,19 @@ extension View {
 
     func parkPageSurface() -> some View {
         modifier(ParkPageSurfaceModifier())
+    }
+
+    @ViewBuilder func parkSheetDetents(_ mediumAndLarge: Bool = true) -> some View {
+        #if os(iOS)
+        if #available(iOS 16.0, *) {
+            self.presentationDetents(mediumAndLarge ? [.medium, .large] : [.large])
+                .presentationDragIndicator(.visible)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }
 
@@ -1537,7 +1578,7 @@ struct ParkEmptyStateView: View {
                 .accessibilityHidden(true)
             VStack(spacing: ParkGap.s) {
                 Text(title)
-                    .font(.system(.headline, design: .serif).weight(.semibold))
+                    .font(.headline)
                     .foregroundColor(ParkPalette.onSurface(scheme))
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
@@ -1704,7 +1745,54 @@ struct ParkCircleGlassButtonStyle: ButtonStyle {
     }
 }
 
+private struct ParkUsesNativeNavBarKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var parkUsesNativeNavBar: Bool {
+        get { self[ParkUsesNativeNavBarKey.self] }
+        set { self[ParkUsesNativeNavBarKey.self] = newValue }
+    }
+}
+
+#if os(iOS)
+@MainActor struct ParkInteractivePopEnabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ uiViewController: Controller, context: Context) { uiViewController.enablePop() }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        private weak var previousDelegate: UIGestureRecognizerDelegate?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            enablePop()
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            if let recognizer = navigationController?.interactivePopGestureRecognizer,
+               recognizer.delegate === self {
+                recognizer.delegate = previousDelegate
+            }
+        }
+
+        func enablePop() {
+            guard let nav = navigationController,
+                  let recognizer = nav.interactivePopGestureRecognizer else { return }
+            if recognizer.delegate !== self {
+                previousDelegate = recognizer.delegate
+                recognizer.delegate = self
+            }
+            recognizer.isEnabled = true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            (navigationController?.viewControllers.count ?? 0) > 1
+        }
+    }
+}
+#endif
+
 @MainActor struct ParkSubpageHeader<Trailing: View>: View {
+    @Environment(\.parkUsesNativeNavBar) private var usesNativeNavBar
     let title: String
     let backLabel: String
     let back: () -> Void
@@ -1741,6 +1829,27 @@ struct ParkCircleGlassButtonStyle: ButtonStyle {
     }
 
     var body: some View {
+        #if os(iOS)
+        if usesNativeNavBar {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItemGroup(placement: .navigationBarTrailing) {
+                        trailing()
+                    }
+                }
+        } else {
+            inlineHeader
+        }
+        #else
+        inlineHeader
+        #endif
+    }
+
+    private var inlineHeader: some View {
         Group {
             if #available(iOS 16.0, macOS 13.0, *) {
                 ViewThatFits(in: .horizontal) {

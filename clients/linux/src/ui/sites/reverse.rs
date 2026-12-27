@@ -343,6 +343,52 @@ pub(super) fn open(shell: Rc<Shell>, sites: &[Value]) {
     }
     page.body.append(&out);
     {
+        let (s, p, bytes, out, preview) = (
+            shell.clone(),
+            page.scope.clone(),
+            bytes.clone(),
+            out.clone(),
+            preview.clone(),
+        );
+        let drop_target = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
+        drop_target.connect_drop(move |_, value, _, _| {
+            let Ok(file) = value.get::<gio::File>() else {
+                return false;
+            };
+            let Some(path) = file.path() else {
+                return false;
+            };
+            let (s, scope, bytes, out, preview) = (
+                s.clone(),
+                p.clone(),
+                bytes.clone(),
+                out.clone(),
+                preview.clone(),
+            );
+            p.run(
+                move |_| encode(path),
+                move |result| {
+                    let texture = result.and_then(|png| {
+                        let img = gdk::Texture::from_bytes(&glib::Bytes::from(&png))
+                            .map_err(|_| "图片无法处理")?;
+                        *bytes.borrow_mut() = png;
+                        Ok(img)
+                    });
+                    match texture {
+                        Ok(img) => {
+                            scope.cancel();
+                            clear(&out);
+                            preview.set_paintable(Some(&img));
+                        }
+                        Err(e) => out.append(&label(&s.tr(e))),
+                    }
+                },
+            );
+            true
+        });
+        pick.add_controller(drop_target);
+    }
+    {
         let (s, p, bytes, out) = (
             shell.clone(),
             page.scope.clone(),
@@ -767,6 +813,7 @@ fn crop_editor(
         .default_width(720)
         .default_height(580)
         .build();
+    window.set_titlebar(Some(&gtk::HeaderBar::new()));
     let body = column(8);
     margins(&body, 12);
     body.append(&label(

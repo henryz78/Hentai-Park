@@ -303,6 +303,76 @@ internal static class MediaPlayerView
             }
             timeline.Attach(controlsBar,audio.Player,detail,episodeId,Jump,token);
         }
+        if (!isLive && detail.Item.MediaKind == "video" &&
+            liveSource?.Manifest.RawManifest["capabilities"]?["danmaku"]?.GetValue<bool>() == true)
+        {
+            var canvas = new Canvas { IsHitTestVisible = false };
+            stageCol.Children.Add(canvas);
+            var toggle = new Microsoft.UI.Xaml.Controls.Primitives.ToggleButton { Content = L.Tr("弹幕") };
+            controlsBar.Children.Add(toggle);
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+            var lines = new List<(double Time, int Lane, string Text)>();
+            var labels = new List<TextBlock>();
+            CancellationTokenSource? current = null;
+            void Stop()
+            {
+                timer.Stop();
+                current?.Cancel();
+                current?.Dispose();
+                current = null;
+                lines.Clear();
+                canvas.Children.Clear();
+                labels.Clear();
+            }
+            timer.Tick += (_, _) =>
+            {
+                var now = audio.Player.PlaybackSession.Position.TotalSeconds;
+                var width = canvas.ActualWidth;
+                canvas.Clip = new RectangleGeometry { Rect = new Windows.Foundation.Rect(0,0,width,canvas.ActualHeight) };
+                int lo = 0, hi = lines.Count;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) / 2;
+                    if (lines[mid].Time <= now - 6) lo = mid + 1; else hi = mid;
+                }
+                int shown = 0;
+                for (int i = lo; i < lines.Count && lines[i].Time <= now; i++)
+                {
+                    var row = lines[i];
+                    if (shown == labels.Count)
+                    {
+                        var label = new TextBlock { FontSize = 18, FontWeight = FontWeights.SemiBold,
+                            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) };
+                        labels.Add(label);
+                        canvas.Children.Add(label);
+                    }
+                    var text = labels[shown++];
+                    text.Visibility = Visibility.Visible;
+                    if (text.Text != row.Text) text.Text = row.Text;
+                    Canvas.SetTop(text, 12 + 28 * row.Lane);
+                    Canvas.SetLeft(text, width - (width + text.ActualWidth) * (now - row.Time) / 6);
+                }
+                for (;shown < labels.Count;shown++) labels[shown].Visibility = Visibility.Collapsed;
+            };
+            toggle.Click += async (_, _) =>
+            {
+                Stop();
+                toggle.Content = L.Tr("弹幕");
+                if (toggle.IsChecked != true || token.IsCancellationRequested) return;
+                current = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var ct = current.Token;
+                try
+                {
+                    var rows = await AppHost.Instance.Sources.TimedMessagesAsync(detail.Item.Source, detail.Item.Id, episodeId, ct);
+                    if (ct.IsCancellationRequested) return;
+                    lines = rows;
+                    if (lines.Count > 0) timer.Start();
+                }
+                catch (Exception) when (ct.IsCancellationRequested) { }
+                catch (Exception) { toggle.IsChecked = false; toggle.Content = L.Tr("重试弹幕"); }
+            };
+            canvas.Unloaded += (_, _) => { Stop(); toggle.IsChecked = false; };
+        }
         if(isLive && liveSource?.Manifest.RawManifest["capabilities"]?["liveChat"]?.ToString().Equals("true",StringComparison.OrdinalIgnoreCase)==true)
             VoiceTimeline.Chat(controlsBar,detail.Item,hostWindow,token);
         if(isLive){

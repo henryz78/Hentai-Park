@@ -122,6 +122,7 @@ public sealed class ImagePipeline
         var decryptSpec = source?.ImageDecrypt;
         // 相同地址在不同 Referer 或 Accept 下可能返回不同图片。已有无请求头缓存仍保持原身份。
         var cacheIdentity = $"{partition}|{url}|{decryptSpec?.Type}:{decryptSpec?.Key}:{decryptSpec?.Iv}";
+        if (decryptSpec?.Padding is string padding) cacheIdentity += $"|padding={padding}";
         if (decryptSpec?.Bytes is int prefixLength) cacheIdentity += $"|bytes={prefixLength}";
         if (anonymous) cacheIdentity = "anonymous|" + cacheIdentity;
         if (headers.Count > 0)
@@ -136,7 +137,7 @@ public sealed class ImagePipeline
                 try
                 {
                     var raw = await _http.DownloadBytesValidatedAsync(uri, headers, MaxImageBytes, ct).ConfigureAwait(false);
-                    return ProcessImagePayload(raw, decryptSpec);
+                    return ProcessImagePayload(raw, decryptSpec, uri.AbsoluteUri);
                 }
                 // 拒绝普通 HTTP 或返回非图片时，才按插件声明切换传输。取消、限流和安全错误直接上报。
                 catch (SourceError e) when (declared && (e is { Code: "HTTP", Status: 403 } or { Code: "PARSE" }))
@@ -145,7 +146,7 @@ public sealed class ImagePipeline
                 }
             }
             var bytes = await browser!(source!, uri, headers, ct).ConfigureAwait(false);
-            var decoded = ProcessImagePayload(bytes, decryptSpec);
+            var decoded = ProcessImagePayload(bytes, decryptSpec, uri.AbsoluteUri);
             _browserHosts.TryAdd(key, true);
             return decoded;
         }, ct, refresh).ConfigureAwait(false);
@@ -222,10 +223,22 @@ public sealed class ImagePipeline
             generation = _generation;
             if (!refresh && File.Exists(cacheFile))
             {
-                var cached = await File.ReadAllBytesAsync(cacheFile, ct).ConfigureAwait(false);
-                if (IsSupportedImageMagic(cached)) return cached;
-                try { File.Delete(cacheFile); } catch (IOException) { }
+                var file = new FileInfo(cacheFile);
+                if (!file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    if (file.Length is > 0 and <= MaxImageBytes)
+                    {
+                        var cached = await File.ReadAllBytesAsync(cacheFile, ct).ConfigureAwait(false);
+                        if (IsSupportedImageMagic(cached)) return cached;
+                    }
+                    file.Delete();
+                }
             }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // A removed or unreadable cache entry is a miss, not a failed network load.
+            generation = _generation;
         }
         finally { _disk.Release(); }
 
@@ -274,7 +287,7 @@ public sealed class ImagePipeline
         finally { _disk.Release(); }
     }
 
-    public static byte[] ProcessImagePayload(byte[] raw, ImageDecryptSpec? decryptSpec)
+    public static byte[] ProcessImagePayload(byte[] raw, ImageDecryptSpec? decryptSpec, string? imageUrl = null)
     {
         if (IsSupportedImageMagic(raw))
             return raw;
@@ -295,6 +308,43 @@ public sealed class ImagePipeline
                     aes.IV = ivBytes;
                     aes.Mode = CipherMode.CBC;
                     aes.Padding = PaddingMode.PKCS7;
+                    using var dec = aes.CreateDecryptor();
+                    plain = dec.TransformFinalBlock(raw, 0, raw.Length);
+                }
+                catch (CryptographicException)
+                {
+                    throw new SourceError("PARSE", "图片解密失败");
+                }
+            }
+            else if (string.Equals(decryptSpec.Type, "aes-cbc-file", StringComparison.OrdinalIgnoreCase))
+            {
+                var keyBytes = FilenameMd5(imageUrl);
+                try
+                {
+                    using var aes = Aes.Create();
+                    aes.Key = keyBytes;
+                    aes.IV = keyBytes;
+                    aes.Mode = CipherMode.CBC;
+                    aes.Padding = decryptSpec.Padding == "none" ? PaddingMode.None : PaddingMode.PKCS7;
+                    using var dec = aes.CreateDecryptor();
+                    plain = dec.TransformFinalBlock(raw, 0, raw.Length);
+                }
+                catch (CryptographicException)
+                {
+                    throw new SourceError("PARSE", "图片解密失败");
+                }
+            }
+            else if (string.Equals(decryptSpec.Type, "aes-ecb", StringComparison.OrdinalIgnoreCase))
+            {
+                var keyBytes = Encoding.UTF8.GetBytes(decryptSpec.Key);
+                if (keyBytes.Length is not (16 or 24 or 32))
+                    throw new SourceError("CONFIG", "图片解密配置无效");
+                try
+                {
+                    using var aes = Aes.Create();
+                    aes.Key = keyBytes;
+                    aes.Mode = CipherMode.ECB;
+                    aes.Padding = decryptSpec.Padding == "none" ? PaddingMode.None : PaddingMode.PKCS7;
                     using var dec = aes.CreateDecryptor();
                     plain = dec.TransformFinalBlock(raw, 0, raw.Length);
                 }
@@ -368,6 +418,17 @@ public sealed class ImagePipeline
         }
 
         throw new SourceError("PARSE", "响应不是有效的图片格式");
+    }
+
+    private static byte[] FilenameMd5(string? imageUrl)
+    {
+        if (string.IsNullOrEmpty(imageUrl) || !Uri.TryCreate(imageUrl, UriKind.Absolute, out var uri))
+            throw new SourceError("CONFIG", "图片解密配置无效");
+        var name = uri.Segments.Length > 0 && !uri.AbsolutePath.EndsWith('/') ? uri.Segments[^1] : string.Empty;
+        var dot = name.IndexOf('.');
+        if (dot >= 0) name = name[..dot];
+        if (name.Length == 0) throw new SourceError("CONFIG", "图片解密配置无效");
+        return MD5.HashData(Encoding.UTF8.GetBytes(name));
     }
 
     public static bool IsSupportedImageMagic(ReadOnlySpan<byte> bytes)

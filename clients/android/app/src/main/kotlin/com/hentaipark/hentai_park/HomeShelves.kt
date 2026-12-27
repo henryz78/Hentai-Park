@@ -38,6 +38,7 @@ internal class HomeShelves {
     var catalog by mutableStateOf<List<JSONObject>?>(null)
     var failed by mutableStateOf(false)
     var revision by mutableIntStateOf(0)
+    var refreshAfter = 0L
     val previews = mutableStateMapOf<String,HomeFeed>()
     var showBlocked by mutableStateOf(false)
     var translation by mutableStateOf(PageTranslation.Default)
@@ -78,18 +79,19 @@ internal fun ContentFilter.matchItem(source: String, item: JSONObject): String? 
 private data class FilteredShelf(val generation: Int, val count: Int, val visible: List<JSONObject>)
 
 @Composable
-private fun filteredShelf(session: HomeFeed, source: String, rules: String?): State<FilteredShelf> {
-    val result = remember(session, rules) { mutableStateOf(FilteredShelf(-1, 0, emptyList())) }
-    LaunchedEffect(session, rules) {
-        if (rules == null) return@LaunchedEffect
+private fun filteredShelf(session: HomeFeed, source: String, rules: String?, dates: LongRange?): State<FilteredShelf> {
+    val result = remember(session, rules, dates) { mutableStateOf(FilteredShelf(-1, 0, emptyList())) }
+    LaunchedEffect(session, rules, dates) {
+        if (rules == null && dates == null) return@LaunchedEffect
         withContext(Dispatchers.Default) {
-            ContentFilter(rules).use { filter ->
+            rules?.let { ContentFilter(it) }.use { filter ->
                 var last = FilteredShelf(-1, 0, emptyList())
                 snapshotFlow { session.generation to session.items.toList() }.collect { (generation, items) ->
                     val before = last.takeIf { it.generation == generation && it.count <= items.size }
                     val added = items.subList(before?.count ?: 0, items.size).filter {
                         ensureActive()
-                        filter.matchItem(source, it) == null
+                        filter?.matchItem(source, it) == null &&
+                            (dates == null || it.workDay()?.let(dates::contains) == true)
                     }
                     last = FilteredShelf(generation, items.size, before?.visible.orEmpty() + added)
                     withContext(Dispatchers.Main.immediate) {
@@ -99,10 +101,10 @@ private fun filteredShelf(session: HomeFeed, source: String, rules: String?): St
             }
         }
     }
-    return remember(session, rules) {
+    return remember(session, rules, dates) {
         derivedStateOf {
             when {
-                rules == null -> FilteredShelf(session.generation, session.items.size, session.items.toList())
+                rules == null && dates == null -> FilteredShelf(session.generation, session.items.size, session.items.toList())
                 result.value.generation == session.generation -> result.value
                 else -> FilteredShelf(session.generation, 0, emptyList())
             }
@@ -321,7 +323,7 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
     val id = site.getString("key")
     val name = site.optString("name", id)
     val visible = id !in prefs.hiddenHomeSources
-    val arguments = remember(site) { site.entryArguments() }
+    val arguments = remember(site, prefs.homePreferLatest) { site.entryArguments(prefs.homePreferLatest) }
     @Composable
     fun Header(retryInline: (() -> Unit)? = null) {
         Row(
@@ -364,9 +366,13 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
         return
     }
     val context = LocalContext.current
-    val session = remember(home, id, arguments, home.revision) {
-        home.previews[id]?.takeIf { it.arguments == arguments }
-            ?: HomeFeed(arguments, store.takeUnless { prefs.incognito }).also { home.previews[id] = it }
+    val feed = site.homeFeedSpec(prefs.homePreferLatest) ?: return
+    val preset = prefs.filterPreset(JSONArray().put(id).put(feed.getString("key")).toString())
+    val saved = remember(preset) { preset?.toString() }
+    val session = remember(home, id, arguments, saved, home.revision) {
+        home.previews[id]?.takeIf { it.defaults == arguments && it.preset == saved }
+            ?: HomeFeed(arguments, store.takeUnless { prefs.incognito }, home.refreshAfter, feed, saved)
+                .also { home.previews[id] = it }
     }
     val position = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -379,7 +385,8 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
     }
     val retry = { scope.launch { load(retry = true) }; Unit }
     val rules = prefs.filterJson.takeIf { !home.showBlocked && prefs.hasBlockRules }
-    val filtered by filteredShelf(session, id, rules)
+    val dates = remember(preset) { preset?.filterDateRange() }
+    val filtered by filteredShelf(session, id, rules, dates)
     val rows = filtered.visible
     val filtering = filtered.count != session.items.size
     LaunchedEffect(session, active, rules) {
@@ -391,19 +398,21 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
             val layout = position.layoutInfo
             val last = layout.visibleItemsInfo.lastOrNull()
             val shown = filtered.visible
-            val nearEnd = filtered.count == session.items.size && (shown.isEmpty() || (last != null &&
+            val nearEnd = (!session.deferredRefresh || shown.isEmpty() || position.canScrollBackward) &&
+                filtered.count == session.items.size && (shown.isEmpty() || (last != null &&
                 last.index >= shown.lastIndex && last.offset + last.size - layout.viewportEndOffset < layout.viewportSize.width / 2))
             // A whole page can be hidden by filters. Count raw progress so the
             // bounded fill below can still advance to the next visible page.
             Triple(position.firstVisibleItemIndex, filtered.count, nearEnd)
         }.collect { (index,_,nearEnd) ->
             if (index != first) { first=index; fills=0 }
-            // Refresh a restored snapshot once, independently of tail pagination.
+            // Restore once. The session decides whether this snapshot needs a network refresh.
             if (!refreshRequested && session.needsRefresh && !session.loading) {
                 refreshRequested = true
                 load()
                 return@collect
             }
+            // 纵向滚动重新挂载首屏时不重新请求；横向到尾部再取得实时分页游标。
             if (nearEnd && fills < 3) { fills++; load() }
         }
     }

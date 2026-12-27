@@ -65,6 +65,7 @@ import WebKit
         self.domains = domains.map { $0.lowercased() }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        SiteProxy.apply(to: config)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = .all
         view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)

@@ -395,18 +395,44 @@ fn delete_selected(
     )?;
     tx.commit()?;
 
+    finish_deletion(db, source, work, None).map(|whole| (whole, count))
+}
+
+/// Only replay an existing intent. A stale retry must never create or widen a deletion.
+pub fn retry_deletion(db: &mut Connection, source: &str, work: &str, created: i64) -> Result<bool> {
+    finish_deletion(db, source, work, Some(created))
+}
+
+fn finish_deletion(
+    db: &mut Connection,
+    source: &str,
+    work: &str,
+    expected: Option<i64>,
+) -> Result<bool> {
+    let uid = format!("{source}:{work}");
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // 重新读取最新待删集合，避免并发请求或另一个进程覆盖后来的章节。
-    let (dir, mut data) = match task(&tx, &uid, source, work) {
+    // Re-read under the same write lock used for file removal and final commit.
+    let (dir, mut data, created) = match task_version(&tx, &uid, source, work) {
         Ok(row) => row,
-        Err(Error::Unavailable) => return Ok((true, count)),
+        Err(Error::Unavailable) => return Ok(true),
         Err(e) => return Err(e),
     };
-    let Some(pending) = data.get("deletingChapters") else {
-        return Ok((false, count));
+    if expected.is_some_and(|stamp| stamp != created) {
+        return Err(Error::Unavailable);
+    }
+    let Some(pending) = data.get("deletingChapters").filter(|v| !v.is_null()) else {
+        return Ok(false);
     };
     let scope: BTreeSet<String> =
         serde_json::from_value(pending.clone()).map_err(|_| Error::Invalid)?;
+    let chapters = data["chapters"].as_array().ok_or(Error::Invalid)?;
+    let ids = chapters
+        .iter()
+        .map(|c| c["id"].as_str().ok_or(Error::Invalid))
+        .collect::<Result<HashSet<_>>>()?;
+    if ids.len() != chapters.len() || scope.iter().any(|id| !ids.contains(id.as_str())) {
+        return Err(Error::Invalid);
+    }
     let root = owned_directory(&tx, source, work, &dir)?;
     if scope.is_empty() {
         remove_owned(&root, true)?;
@@ -489,5 +515,5 @@ fn delete_selected(
         )?;
     }
     tx.commit()?;
-    Ok((scope.is_empty(), count))
+    Ok(scope.is_empty())
 }

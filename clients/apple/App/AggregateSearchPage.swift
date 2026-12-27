@@ -205,7 +205,7 @@ import SwiftUI
   private struct ResultGroup: Identifiable {
     let row: SiteSearchSection
     let items: [SiteWork]
-    let exact: Bool
+    let rank: Int
     var id: String { row.id }
   }
 
@@ -213,17 +213,24 @@ import SwiftUI
     let ids = matches
     let sections = rows.compactMap { row -> ResultGroup? in
       guard group == nil || group == row.id else { return nil }
-      var visible = hidePreviews && row.site.previewContent ? row.items.filter { !$0.onlyPreviews } : row.items
+      let visible = hidePreviews && row.site.previewContent ? row.items.filter { !$0.onlyPreviews } : row.items
       guard !visible.isEmpty || group != nil else { return nil }
       let target = ids[row.id] ?? term
-      let index = visible.firstIndex { $0.id == target }
-      if let index, index > 0 {
-        let exact = visible.remove(at: index)
-        visible.insert(exact, at: 0)
+      let terms = row.terms.isEmpty ? [term] : row.terms
+      func rank(_ item: SiteWork) -> Int {
+        if item.id == target || terms.contains(where: {
+          item.workCode?.caseInsensitiveCompare($0) == .orderedSame || item.title.caseInsensitiveCompare($0) == .orderedSame
+        }) { return 0 }
+        if terms.contains(where: { word in
+          item.title.localizedCaseInsensitiveContains(word) ||
+            item.tags?.contains(where: { $0.localizedCaseInsensitiveContains(word) }) == true
+        }) { return 1 }
+        return 2
       }
-      return ResultGroup(row: row, items: visible, exact: index != nil)
+      let ranked = visible.map { (item: $0, rank: rank($0)) }.sorted { $0.rank < $1.rank }
+      return ResultGroup(row: row, items: ranked.map(\.item), rank: ranked.first?.rank ?? 3)
     }
-    return sections.filter(\.exact) + sections.filter { !$0.exact }
+    return sections.sorted { $0.rank < $1.rank }
   }
 
   @ViewBuilder private var results: some View {
@@ -481,7 +488,10 @@ import SwiftUI
           }
         }catch {if !Task.isCancelled{referenceError=true;status="站点加载失败，请重试"};return}
       }
-      let batch = AggregateSearch(session: session, library: library, keyword: term, scope: scope,revealBlocked:revealBlocked && !metadataOnly,translatedKeywords:translatedWords)
+      let settings = try? await session.privacySettings()
+      guard !Task.isCancelled else { return }
+      let automatic = !metadataOnly && !incognito && settings?.incognito != true && settings?.autoTranslateSearch == true
+      let batch = AggregateSearch(session: session, library: library, keyword: term, scope: scope,revealBlocked:revealBlocked && !metadataOnly,translatedKeywords:translatedWords, autoTranslate:automatic)
       active = batch
       await batch.start()
       for await snapshot in batch.updates {

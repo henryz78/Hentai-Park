@@ -214,7 +214,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### 網路
 
 - `network.mode: 'auto'`（預設）：先使用原生 HTTP；HTTPS 同源 GET / HEAD 且無請求體的請求遇到 Cloudflare、HTTP 403、429 或可恢復的連線錯誤時，自動重試一次瀏覽器請求。DNS、TLS、逾時、回應串流及一般 5xx 不啟動瀏覽器，避免增加延遲。目標必須屬於外掛宣告的網域，瀏覽器回退仍受同源與重新導向限制。
-- `network.mode: 'native'`: 強制使用原生 HTTP 和持久化 Cookie。原生端依目標位址遵循系統代理與略過規則，Web 端使用伺服器部署設定。偵測到 Cloudflare 時回傳 `CLOUDFLARE`，可在應用程式內重試；錯誤附有站內驗證位址時，可選擇「去確認」開啟頁面。
+- `network.mode: 'native'`: 強制使用原生 HTTP 和持久化 Cookie。原生端優先使用應用程式內設定的代理，留空時依目標位址遵循系統代理與略過規則，Web 端使用伺服器部署設定。偵測到 Cloudflare 時回傳 `CLOUDFLARE`，可在應用程式內重試；錯誤附有站內驗證位址時，可選擇「去確認」開啟頁面。
 
   文件可在宣告範圍內進行同協定、同連接埠導覽。未指定請求 `origin` 時，使用目標站點 URL 的 origin。回應保留最終 `url`。
 
@@ -229,7 +229,9 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### 圖片
 
 - `imageNetwork: { mode: 'browser', origin, domains }`：圖片域及子域獨立於站點 Cookie 權限，`origin` 可屬於站點域或圖片域。使用 HTTPS 443 和允許的標頭，當 origin 屬於站點宣告域時，同源圖片沿用瀏覽器站點工作階段，跨域請求不帶憑據；外部圖片域與影片請求始終省略憑據，允許授權圖片域之間的重新導向。保留單圖 20 MiB 上限、解密、格式檢查、解碼及站點分區快取；未宣告時使用原生傳輸。 瀏覽器重新導向的平台限制見媒體權限。
-- `imageDecrypt` 不維護網域名單，目前支援三種方式：固定 UTF-8 `key`/`iv` 的 AES-CBC（嚴格 PKCS#7 填充）、循環 XOR（`type: 'xor'`，UTF-8 `key` 1–256 位元組；省略 `bytes` 時對 Base64 文字整段循環異或，出現 `bytes` 時對原始二進位前 N 位元組循環異或），以及 `base:<key>:<mime>:<urlsafe-base64-ct>` 文字信封（`type: 'base-envelope'`，以 `SHA-256(<key>)` 作 AES-256-ECB/PKCS#7 金鑰）。`bytes` 出現時（包括 `null`）必須是 1–20971520 的整數，非整數、非數字類型或越界視為無效設定。明文圖片直接通過，其他內容解密後必須通過圖片格式驗證才快取。
+- `imageDecrypt` 不維護網域名單，目前支援五種方式：固定 UTF-8 `key`/`iv` 的 AES-CBC（嚴格 PKCS#7 填充）、循環 XOR（`type: 'xor'`，UTF-8 `key` 1–256 位元組；省略 `bytes` 時對 Base64 文字整段循環異或，出現 `bytes` 時對原始二進位前 N 位元組循環異或），以及 `base:<key>:<mime>:<urlsafe-base64-ct>` 文字信封（`type: 'base-envelope'`，以 `SHA-256(<key>)` 作 AES-256-ECB/PKCS#7 金鑰）。`bytes` 出現時（包括 `null`）必須是 1–20971520 的整數，非整數、非數字類型或越界視為無效設定。明文圖片直接通過，其他內容解密後必須通過圖片格式驗證才快取。
+- `aes-cbc-file` — 取 URL 路徑末段第一個點之前的 UTF-8 文字，計算 MD5，以 16 位元組摘要作為 AES-128-CBC 的金鑰和 IV。
+- `aes-ecb` — 固定 UTF-8 金鑰為 16、24 或 32 位元組。兩種模式預設填充為 `padding: "pkcs7"`。 設定 `padding: "none"` 時，密文長度必須是 16 位元組的整數倍。
 
 ```js
 imageDecrypt: {
@@ -728,6 +730,12 @@ searchLink(url, request) // WorkPage
 `Park.comments.html(html, baseUrl)` 將 HTML 轉成安全片段，保留文字、換行、連結、圖片及引用並移除可執行內容；`Park.comments.text(text)` 將純文字中的明確 HTTP(S) 位址拆成連結；`Park.comments.url(value, baseUrl)` 回傳有效 HTTP(S) URL，否則為 null。頭像、個人頁與正文 URL 均不得含 userinfo。框架只顯示結構化內容，不執行原站 HTML；站點解析由外掛負責，請求使用 `this.http`。
 
 `resolveContentLink` 只識別準確網域、已驗證路徑與參數；非本站目標回傳 null。作品使用 `type: 'work'`、原站搜尋使用 `type: 'search'`，其他安全頁面可用 `type: 'external'`。不得將個人頁、留言錨點、日期、樓層或播放時間誤認為作品。`searchLink` 接收完整原站 URL，保留關鍵字、篩選、分類與分頁語意，回傳既有 WorkPage；不得只取關鍵字而丟失其他參數，也不得存取寫入端點。無法識別的連結保留原網頁入口。
+
+## 唯讀隨選影片彈幕
+
+`capabilities.danmaku` · `danmaku(workId, {episodeId, context})` → `{items: [{id, time, text, likes?}]}`
+
+內建播放器預設關閉彈幕，僅在使用者開啟後依作品與分集讀取。時間為本集起點後的秒數。每集最多 10,000 則，使用穩定的字串 ID 和不超過 256 個 UTF-16 碼元的純文字。讀取失敗時拋出錯誤。宿主依時間排序、去重，最多同時顯示四則。
 
 ## 唯讀直播彈幕
 

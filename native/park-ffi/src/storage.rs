@@ -131,7 +131,7 @@ impl ProgressStore {
         std::fs::create_dir_all(&root).map_err(|_| StorageError::IoFailure)?;
         let _gate = park_storage::recovery::gate(&root, true)?;
         let db = park_storage::desktop::open(path).map_err(map_desktop_error)?;
-        Self::from_root(root, db, None)
+        Self::from_root(root, db, None, false)
     }
 
     pub fn reader_mode(&self, key: ChapterKey) -> Result<Option<i32>> {
@@ -226,12 +226,13 @@ impl ProgressStore {
         let _gate = park_storage::recovery::gate(&root, true)?;
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         park_storage::desktop::upgrade(&mut db).map_err(map_desktop_error)?;
-        Self::from_root(root, db, browser)
+        Self::from_root(root, db, browser, true)
     }
     fn from_root(
         root: std::path::PathBuf,
-        db: Connection,
+        mut db: Connection,
         browser: Option<&dyn crate::RecoveryBrowser>,
+        resume_deletions: bool,
     ) -> Result<Arc<Self>> {
         db.pragma_update(None, "foreign_keys", true)?;
         let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -241,6 +242,11 @@ impl ProgressStore {
         db.prepare(&format!("{CHAPTERS} LIMIT 0"))?;
         db.prepare("SELECT source,work_id,time,chapter_id,chapter_title,page,page_count,position FROM history LIMIT 0")?;
         crate::recovery::recover(&root, &db, browser)?;
+        // Windows opens short-lived stores for individual jobs. Its queue retries
+        // persisted deletions once during LoadFromDatabaseAsync instead.
+        if resume_deletions {
+            crate::offline::resume_deletions(&mut db)?;
+        }
         // 先重放旧事务，在独占锁释放前完成明文迁移。
         park_storage::privacy::migrate(&root).map_err(|_| StorageError::IoFailure)?;
         park_storage::backup::remove_legacy_proxy(&root).map_err(|_| StorageError::IoFailure)?;

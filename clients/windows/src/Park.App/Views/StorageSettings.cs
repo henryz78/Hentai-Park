@@ -32,7 +32,8 @@ internal static class StorageSettings
             Add(label, async () =>
             {
                 await host.Database.ClearStorageCacheAsync(AppPaths.CacheDir, home);
-                if (!home) await host.Images.ClearCacheAsync();
+                if (home) DiscoveryFeed.InvalidateAll();
+                else await host.Images.ClearCacheAsync();
                 return L.Tr("缓存已清除");
             });
         }

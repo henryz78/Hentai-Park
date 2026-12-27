@@ -116,12 +116,6 @@ export const WorkCard = memo(function WorkCard({
         (audio ? ' audio-summary' : '') +
         (!work.coverAuthorization ? ' without-cover' : '')
       }
-      onContextMenu={(e) => {
-        if (!sheetOpen && !e.shiftKey) {
-          e.preventDefault();
-          setSheetOpen(true);
-        }
-      }}
     >
       {selection ? (
         <label className="work-select">

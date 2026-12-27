@@ -360,8 +360,9 @@
     return [...slugs];
   }
 
-  async function pixiItems(source, slugs, filters, limit = slugs.length) {
+  async function pixiItems(source, slugs, filters, {limit = slugs.length, allowPartial = false} = {}) {
     const entries = [];
+    let unavailable;
     // A recommendation page needs six matches and one lookahead. Avoid
     // downloading another full batch just to establish hasNext.
     for (let start = 0; start < slugs.length && entries.length < limit;) {
@@ -373,12 +374,18 @@
           return entry || null;
         } catch (error) {
           if (error.code === 'NOT_FOUND') return null;
+          // 分页归档中的单篇上游故障不应丢掉其他结果。推荐列表按匹配数分页，不能跳过临时故障。
+          if (allowPartial && error.code === 'HTTP' && [500, 502, 503, 504].includes(error.status)) {
+            unavailable ||= error;
+            return null;
+          }
           throw error;
         }
       }));
       start += batch.length;
       entries.push(...batch.filter(Boolean));
     }
+    if (!entries.length && unavailable) throw unavailable;
     return entries;
   }
 
@@ -399,7 +406,7 @@
     if (!slugs.length && !doc.querySelector('body.search-no-results,.no-results')) {
       throw Park.error('PARSE', '图集数据格式无效');
     }
-    return {items: await pixiItems(source, slugs, filters), page, hasNext: !!doc.querySelector('a.next[href],a[rel="next"][href]')};
+    return {items: await pixiItems(source, slugs, filters, {allowPartial: true}), page, hasNext: !!doc.querySelector('a.next[href],a[rel="next"][href]')};
   }
 
   async function htmlFeed(source, key, req) {
@@ -417,7 +424,7 @@
       popularCache.set(key, {slugs, time: Date.now()});
     }
     const pageSize = 6, start = (page - 1) * pageSize;
-    const entries = await pixiItems(source, slugs, filters, start + pageSize + 1);
+    const entries = await pixiItems(source, slugs, filters, {limit: start + pageSize + 1});
     return {items: entries.slice(start, start + pageSize), page, hasNext: entries.length > start + pageSize};
   }
 
@@ -498,7 +505,7 @@
     "PixiBB": "PixiBB"
   }
 },
-    key: SITE.key, name: SITE.name, version: '0.0.14', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
+    key: SITE.key, name: SITE.name, version: '0.0.15', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
     color: SITE.color, description: SITE.description, homepage: SITE.home, domains: [SITE.domain], language: SITE.language,
     network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: SITE.home + '/'},
     linkPatterns: ['((?:sexy|cosplay)\\.pixibb\\.com/[^/?#]+)(?:/|[?#]|$)', 'hub\\.pixibb\\.com/([^/?#]+)(?:/|[?#]|$)'], idPattern: '^(?:cosplay-)?[1-9]\\d{0,14}$',

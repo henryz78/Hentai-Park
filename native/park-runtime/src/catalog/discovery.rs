@@ -5,16 +5,19 @@ use serde_json::json;
 use std::{io::Write, thread};
 
 const MAX_CACHE_BYTES: u64 = 8 * 1024 * 1024;
-const SCHEMA: &str = "discovery-v2";
+const SCHEMA: &str = "discovery-v3";
 const RUNTIME: &[u8] = include_bytes!("../../../../assets/runtime/park_runtime.js");
 
 fn project(entry: &Installed, manifest: &Value) -> Value {
     let mut site = json!({
         "key":entry.key, "name":manifest["name"], "category":entry.category_override.as_deref().or(manifest["category"].as_str()), "type":manifest["type"], "color":manifest["color"],
+        "language":manifest["language"].as_str().unwrap_or_default(),
         "browseLayout":manifest["browseLayout"],
         "previewContent":manifest["capabilities"]["previewContent"]==true,
         "lorebooks":manifest["feeds"].as_array().is_some_and(|feeds| feeds.iter().any(|f| f["key"]=="lorebooks")),
         "feed":manifest["feeds"].as_array().is_some_and(|rows| !rows.is_empty()),
+        "latestFeed":manifest["feeds"].as_array().and_then(|feeds|
+            ["latest","recent","new"].iter().find_map(|key| feeds.iter().find(|feed| feed["key"] == *key))),
         "entryFeed":manifest["feeds"].as_array().and_then(|feeds|
             feeds.iter().find(|feed| feed["key"] == manifest["defaultFeed"]).or_else(|| feeds.first())),
         "description":manifest["description"], "linkPatterns":manifest["linkPatterns"], "idPattern":manifest["idPattern"], "enabled":entry.enabled!=Some(false),

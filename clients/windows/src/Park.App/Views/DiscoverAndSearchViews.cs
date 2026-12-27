@@ -64,7 +64,7 @@ public static class DiscoverAndSearchViews
             toolsRow.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
             var needed = toolsRow.DesiredSize.Width;
             var stacked = size.NewSize.Width < needed + 160 * CoverLayoutHelper.TextScaleFactor();
-            headerGrid.ColumnDefinitions[1].Width = new GridLength(stacked ? 0 : needed);
+            headerGrid.ColumnDefinitions[1].Width = stacked ? new GridLength(0) : GridLength.Auto;
             Grid.SetRow(actions, stacked ? 1 : 0);
             Grid.SetColumn(actions, stacked ? 0 : 1);
             Grid.SetColumnSpan(actions, stacked ? 2 : 1);
@@ -414,7 +414,7 @@ public static class DiscoverAndSearchViews
             rec.Manifest.BrowseLayout != "grid" && rec.Manifest.Type is "novel" or "article");
         var reference = rec.Manifest.Capabilities.MetadataOnly || rec.Manifest.Capabilities.RankingOnly && rec.Manifest.Capabilities.MetadataDetail;
         var currentKeyword = initialKeyword ?? string.Empty;
-        var currentFeed = initialFeed ?? rec.Manifest.DefaultFeed ?? rec.Manifest.Feeds.FirstOrDefault()?.Key;
+        var currentFeed = initialFeed ?? rec.Manifest.OpeningFeed(AppSettings.Instance.HomePreferLatest);
         var currentPage = 0;
         var searching = focusSearch || link is not null || !string.IsNullOrWhiteSpace(currentKeyword) || initialFilters?.Count > 0;
         string? currentCursor = null;
@@ -1376,7 +1376,8 @@ public static class DiscoverAndSearchViews
             var dialog = filterDialog = new ContentDialog {
                 Title = L.Tr("筛选"), XamlRoot = pageGrid.XamlRoot, RequestedTheme = pageGrid.ActualTheme,
                 Content = new ScrollViewer { Content = fields },
-                PrimaryButtonText = L.Tr("应用筛选"), SecondaryButtonText = L.Tr("清除全部筛选"), CloseButtonText = L.Tr("取消")
+                PrimaryButtonText = L.Tr("应用筛选"), SecondaryButtonText = L.Tr("清除全部筛选"), CloseButtonText = L.Tr("取消"),
+                DefaultButton = ContentDialogButton.Primary,
             };
             void Validate() => dialog.IsPrimaryButtonEnabled = blockedOptions.Count == 0 && common.Valid &&
                 (from.Date is null || to.Date is null || from.Date <= to.Date);
@@ -1541,11 +1542,23 @@ public static class DiscoverAndSearchViews
                 };
                 feedStrip.Children.Add(random);
             }
+            var toolCount = feedStrip.Children.Count;
+            if (toolCount > 0 && rec.Manifest.Feeds.Count > 0)
+            {
+                feedStrip.Children.Add(new Border
+                {
+                    Width = 1,
+                    Height = 20,
+                    Background = c.OutlineVariant,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(4, 0, 4, 0),
+                });
+            }
             foreach (var f in rec.Manifest.Feeds)
             {
                 var fKey = f.Key;
                 var label = L.TranslatePlugin(rec.Manifest.I18n, f.Label);
-                feedStrip.Children.Add(ParkKit.TonalButton(
+                feedStrip.Children.Add(ParkKit.TabButton(
                     label,
                     selected: !searching && currentFeed == fKey,
                     onClick: () =>
@@ -1713,35 +1726,64 @@ public static class DiscoverAndSearchViews
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var stack = new StackPanel { Spacing = 18, Padding = new Thickness(24, 18, 24, 36) };
 
-        stack.Children.Add(ParkKit.SerifHeader(string.IsNullOrWhiteSpace(initialKeyword)?L.Tr("最近搜索"):$"{L.Tr("搜索")} · {initialKeyword}", 24));
-        if(!metadataOnly)stack.Children.Add(new ScopedSearchHistory(window,category,initialKeyword,remember));
+        var headerBar = new Grid { ColumnSpacing = 12 };
+        headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerBar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        headerBar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        headerBar.Children.Add(ParkKit.SerifHeader(string.IsNullOrWhiteSpace(initialKeyword) ? L.Tr("最近搜索") : $"{L.Tr("搜索")} · {initialKeyword}", 24));
+        var headerTools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        if (!metadataOnly && !string.IsNullOrWhiteSpace(initialKeyword))
+            headerTools.Children.Add(new ScopedSearchHistory(window, category, initialKeyword, remember));
+        Grid.SetColumn(headerTools, 1);
+        headerBar.Children.Add(headerTools);
+        headerBar.SizeChanged += (_, e) =>
+        {
+            var stacked = e.NewSize.Width > 0 && e.NewSize.Width < 680;
+            Grid.SetRow(headerTools, stacked ? 1 : 0);
+            Grid.SetColumn(headerTools, stacked ? 0 : 1);
+            Grid.SetColumnSpan(headerTools, stacked ? 2 : 1);
+            headerBar.RowSpacing = stacked ? 8 : 0;
+        };
+        stack.Children.Add(headerBar);
+        if (!metadataOnly && string.IsNullOrWhiteSpace(initialKeyword))
+            stack.Children.Add(new ScopedSearchHistory(window, category, initialKeyword, remember));
 
         var resultsHost = new StackPanel { Spacing = 20 };
         stack.Children.Add(resultsHost);
         scroll.Content = stack;
-        if(string.IsNullOrWhiteSpace(initialKeyword))return scroll;
+        if (string.IsNullOrWhiteSpace(initialKeyword)) return scroll;
 
         var titles = new DiscoveryTitles();
-        stack.Children.Insert(stack.Children.Count - 1, titles.Controls);
+        headerTools.Children.Add(titles.Controls);
         var searchable = SearchSuggestions.Targets(category, metadataOnly);
 
         var slots = new SemaphoreSlim(4);
         var available = SearchSuggestions.Targets(category, metadataOnly, all: true);
-        var retryScope = ParkKit.TonalButton(L.Tr("搜索"), onClick: () =>
+        var retryScope = ParkKit.PrimaryButton(L.Tr("搜索"), "\uE721", onClick: () =>
         {
             if (SearchSuggestions.Targets(category, metadataOnly).Count > 0)
                 window.SearchAcrossSources(initialKeyword, category, metadataOnly, returnView: scroll);
         });
         retryScope.IsEnabled = searchable.Count > 0;
         var scopeEditor = SearchSuggestions.ExclusionControl(category, metadataOnly, n => retryScope.IsEnabled = n > 0);
-        resultsHost.Children.Add(scopeEditor);
-        resultsHost.Children.Add(retryScope);
+        var scopeRow = new Grid { ColumnSpacing = 10 };
+        scopeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        scopeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        scopeRow.Children.Add(scopeEditor);
+        retryScope.VerticalAlignment = VerticalAlignment.Top;
+        Grid.SetColumn(retryScope, 1);
+        scopeRow.Children.Add(retryScope);
+        resultsHost.Children.Add(scopeRow);
         if (searchable.Count == 0)
         {
             resultsHost.Children.Add(new TextBlock { Text = L.Tr(available.Count > 0
                 ? "没有可参与本次聚合搜索的站点，请重新选择范围。" : "这个范围没有可搜索的站点"), TextWrapping = TextWrapping.Wrap });
             scopeEditor.IsExpanded = true;
         }
+        // Reposition only the completed shelf. Other rows may own a live verification webview.
+        var order = new List<(StackPanel Panel, int Rank, int Index)>();
+        int firstGroup = resultsHost.Children.Count;
         foreach (var src in searchable)
         {
             var groupBox = new StackPanel { Spacing = 8 };
@@ -1759,6 +1801,18 @@ public static class DiscoverAndSearchViews
             var reviewHost = new Grid();
             groupBox.Children.Add(reviewHost);
             resultsHost.Children.Add(groupBox);
+            int index = order.Count;
+            order.Add((groupBox, 3, index));
+            void Place(int rank)
+            {
+                var before = order.FindIndex(x => x.Panel == groupBox);
+                order[before] = (groupBox, rank, index);
+                order.Sort((a, b) => a.Rank == b.Rank ? a.Index.CompareTo(b.Index) : a.Rank.CompareTo(b.Rank));
+                var after = order.FindIndex(x => x.Panel == groupBox);
+                if (before == after) return;
+                resultsHost.Children.RemoveAt(firstGroup + before);
+                resultsHost.Children.Insert(firstGroup + after, groupBox);
+            }
 
             CancellationTokenSource? pending = null;
             bool complete = false;
@@ -1772,7 +1826,8 @@ public static class DiscoverAndSearchViews
                 try
                 {
                     await slots.WaitAsync(request.Token);
-                    WorkPage page;
+                    IReadOnlyList<string> terms = [initialKeyword];
+                    var pages = new List<(string Word, WorkPage Page)>();
                     try
                     {
                         if (AppSettings.Instance.AggregateExcluded.Contains(src.Key))
@@ -1780,13 +1835,37 @@ public static class DiscoverAndSearchViews
                             groupBox.Visibility = Visibility.Collapsed;
                             return;
                         }
-                        page = await AppHost.Instance.Sources.SearchSourceAsync(src.Key, initialKeyword, ct: request.Token, category: category,
-                            review: (uri, token) => SiteReview.ShowAsync(reviewHost, window, uri, token),
-                            resume: resume, manualVerification: true);
+                        var language = src.Manifest.RawManifest["language"]?.ToString();
+                        if (!metadataOnly && AppSettings.Instance.AutoTranslateSearch && !AppSettings.Instance.Incognito
+                            && !string.IsNullOrWhiteSpace(language) && AppHost.Instance.TextService is { } translator)
+                        {
+                            using var call = new Park.Native.Bindings.Request();
+                            using var registration = request.Token.Register(call.Cancel);
+                            terms = await Task.Run(() => translator.SearchTerms(initialKeyword, language, call), request.Token);
+                        }
+                        foreach (var word in terms)
+                        {
+                            request.Token.ThrowIfCancellationRequested();
+                            try
+                            {
+                                var result = await AppHost.Instance.Sources.SearchSourceAsync(src.Key, word, ct: request.Token, category: category,
+                                    review: (uri, token) => SiteReview.ShowAsync(reviewHost, window, uri, token),
+                                    resume: word == initialKeyword ? resume : null, manualVerification: true);
+                                pages.Add((word, result));
+                            }
+                            catch (Exception) when (pages.Count > 0 && !request.IsCancellationRequested) { break; }
+                        }
                     }
                     finally { slots.Release(); }
                     request.Token.ThrowIfCancellationRequested();
-                    var visible = page.Items.Concat(page.Sections.SelectMany(section => section.Items)).DistinctBy(w => w.Uid).Where(w => !AppHost.Instance.CurrentBlockEngine.IsBlocked(w)).ToList();
+                    int Rank(WorkItem item)
+                    {
+                        if (terms.Any(term => new[] { item.Id, item.WorkCode, item.Title }.Contains(term, StringComparer.OrdinalIgnoreCase))) return 0;
+                        return terms.Any(term => item.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                            item.Tags.Any(tag => tag.Contains(term, StringComparison.OrdinalIgnoreCase))) ? 1 : 2;
+                    }
+                    var visible = pages.SelectMany(p => p.Page.Items.Concat(p.Page.Sections.SelectMany(section => section.Items)))
+                        .DistinctBy(w => w.Uid).Where(w => !AppHost.Instance.CurrentBlockEngine.IsBlocked(w)).OrderBy(Rank).ToList();
                     statusTitle.Text = $"{src.Manifest.Name} ({visible.Count})";
                     var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
                     var aspect = CoverLayoutHelper.ComputeBatchAspect(visible, src.Manifest.Type, src.Manifest.Category);
@@ -1794,10 +1873,12 @@ public static class DiscoverAndSearchViews
                         row.Children.Add(metadataOnly
                             ? titles.Reference(item.Title, () => callbacks.OpenWork(item, false))
                             : WorkCardBuilder.CreateCard(item, callbacks, width: CoverLayoutHelper.ComputeShelfCardWidth(rowScroll.ActualWidth, aspect), aspectRatio: aspect, bindTitle: titles.Bind));
-                    row.Children.Add(ParkKit.TonalButton(L.Tr("全部"), onClick: () =>
-                        window.OpenSource(src.Key, initialKeyword, initialPage: page, category: category)));
+                    foreach (var (word, result) in pages)
+                        row.Children.Add(ParkKit.TonalButton(pages.Count == 1 ? L.Tr("全部") : $"{L.Tr("全部")} · {word}", onClick: () =>
+                            window.OpenSource(src.Key, word, initialPage: result, category: category)));
                     rowScroll.ShelfContent = row;
                     complete = true;
+                    Place(visible.Count == 0 ? 4 : Rank(visible[0]));
                 }
                 catch (Exception) when (request.IsCancellationRequested) { }
                 catch (Exception error)

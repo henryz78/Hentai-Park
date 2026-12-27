@@ -39,7 +39,7 @@ internal fun settingsIcon(section: String) = when (section) {
     "播放设置" -> R.drawable.play_action
     "短视频" -> R.drawable.settings_video
     "书架与下载" -> R.drawable.nav_favorites
-    "AI 服务设置" -> R.drawable.settings_network
+    "AI 服务设置" -> R.drawable.comment_action
     "搜索与翻译" -> R.drawable.translate_action
     "网络" -> R.drawable.settings_network
     "隐私与安全" -> R.drawable.settings_privacy
@@ -75,6 +75,20 @@ internal fun ReaderPreferences.sectionSummary(section: String): String = when(se
     else -> ""
 }
 
+internal val LocalEmbeddedSettingsPane = compositionLocalOf { false }
+
+// The right pane can defer a navigation until the current editor accepts it.
+internal class SettingsNavigation {
+    var beforeLeave: ((() -> Unit) -> Unit)? = null
+
+    fun navigate(action: () -> Unit) {
+        val guard = beforeLeave
+        if (guard == null) action() else guard(action)
+    }
+}
+
+internal val LocalSettingsNavigation = compositionLocalOf<SettingsNavigation?> { null }
+
 @Composable
 internal fun SettingsLayout(
     prefs: ReaderPreferences,
@@ -83,16 +97,29 @@ internal fun SettingsLayout(
     backEnabled: Boolean = true,
     notices: SnackbarHostState? = null,
     showHeader: Boolean = true,
+    nested: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Box(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.TopCenter) {
+    val embedded = LocalEmbeddedSettingsPane.current
+    Box(
+        Modifier.fillMaxSize().then(if (embedded) Modifier else Modifier.systemBarsPadding()),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-            if (showHeader) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = ParkGap.iconEdge),
-                verticalAlignment = Alignment.CenterVertically) {
-                ParkBackButton(prefs, backEnabled, back)
-                ParkBarTitle(title)
-                actions()
+            if (showHeader) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .padding(start = if (embedded) ParkGap.page else ParkGap.iconEdge, end = ParkGap.iconEdge),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!embedded || nested) ParkBackButton(prefs, backEnabled, back)
+                    ParkBarTitle(title)
+                    actions()
+                }
+                if (embedded) {
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                }
             }
             content()
         }
@@ -155,7 +182,8 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
         AppLicenses(prefs) { showLicenses = false }
         return
     }
-    BackHandler(onBack = ::leave)
+    val embedded = LocalEmbeddedSettingsPane.current
+    BackHandler(enabled = !embedded, onBack = ::leave)
     SettingsScrollPage(prefs, prefs.tr(section), ::leave, notices) {
         when (section) {
             "内容过滤" -> BlockSettings(prefs, !saving) { patch, done -> save { prefs.changeBlockRules(patch); done() } }
@@ -188,6 +216,10 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                     SettingsDivider()
                     SettingChoice(prefs.tr("每行预览数"), prefs.previewColumns, mapOf(0 to prefs.tr("自动")) + (2..8).associateWith { it.toString() }, !saving) {
                         save { prefs.changePreviewColumns(it) }
+                    }
+                    SettingsDivider()
+                    SettingsSwitch(prefs.tr("优先最新"), prefs.homePreferLatest, !saving) {
+                        save { prefs.setPreferLatest(it) }
                     }
                     SettingsDivider()
                     SettingsSwitch(prefs.tr("显示已收藏标记"), prefs.favoriteOptions["badgeFavorite"] == true, !saving) {
@@ -301,6 +333,9 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
             }
             "搜索与翻译" -> {
                 SettingsGroup(footer = prefs.tr(translationNotice)) {
+                    PrivacyChoice(prefs.tr("自动翻译搜索关键词"), prefs.tr("按站点语言补充译词，无痕模式下暂停"),
+                        prefs.autoTranslateSearch, !saving) { save { prefs.autoSearchTranslation(it) } }
+                    SettingsDivider()
                     PrivacyChoice(prefs.tr("自动翻译可见内容"), prefs.tr("标题、简介等远端文字按界面语言显示，原文保留"),
                         prefs.autoTranslate, !saving) { save { prefs.autoTranslation(it) } }
                     SettingsDivider()
@@ -487,7 +522,7 @@ private fun AppLicenses(prefs: ReaderPreferences, dismiss: () -> Unit) {
     }
     fun leave() { if (selected == null) dismiss() else selected = null }
     BackHandler(onBack = ::leave)
-    SettingsLayout(prefs, name?.removeSuffix(".txt") ?: prefs.tr("开源许可证"), ::leave) {
+    SettingsLayout(prefs, name?.removeSuffix(".txt") ?: prefs.tr("开源许可证"), ::leave, nested = true) {
         if (name == null) {
             androidx.compose.foundation.lazy.LazyColumn(state = listState,
                 contentPadding = PaddingValues(horizontal = ParkGap.page, vertical = ParkGap.s)) {
@@ -568,22 +603,32 @@ private fun DownloadLimitSlider(label: String, saved: Int, enabled: Boolean, cha
 
 @Composable
 private fun AccentChoices(prefs: ReaderPreferences, enabled: Boolean, choose: (Long) -> Unit) {
-    val colors = if (prefs.accentSeed in accents) accents else accents + (prefs.accentSeed to "当前")
+    val context = LocalContext.current
+    val dynamicSupported = supportsDynamicAccent()
+    val baseColors = buildMap {
+        if (dynamicSupported) put(DYNAMIC_ACCENT_SEED, "跟随系统")
+        putAll(accents)
+    }
+    val colors = if (prefs.accentSeed in baseColors) baseColors else baseColors + (prefs.accentSeed to "当前")
     val dark = prefs.mode == 2 || prefs.mode == 0 && isSystemInDarkTheme()
     Text(prefs.tr("强调色"), style = MaterialTheme.typography.bodyLarge)
     Text(prefs.tr("只用在主要操作、进度、未读和选中状态上"), style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    FlowRow(Modifier.widthIn(max = 360.dp).fillMaxWidth().selectableGroup(),
-        horizontalArrangement = Arrangement.SpaceBetween) {
+    FlowRow(Modifier.widthIn(max = 420.dp).fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         for ((seed, name) in colors) {
             val active = seed == prefs.accentSeed
-            val scheme = remember(seed, dark) { parkColors(dark, Color(seed.toInt())) }
+            val scheme = remember(seed, dark) { parkColors(context, dark, seed) }
             val label = prefs.tr(name)
-            Box(Modifier.size(48.dp).selectable(active, enabled = enabled, role = Role.RadioButton) { choose(seed) }
-                .semantics { contentDescription = label }.padding(6.dp).background(scheme.primary, CircleShape)
+            Box(Modifier.size(44.dp).selectable(active, enabled = enabled, role = Role.RadioButton) { choose(seed) }
+                .semantics { contentDescription = label }.padding(4.dp).background(scheme.primary, CircleShape)
                 .then(if (active) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier),
                 contentAlignment = Alignment.Center) {
-                if (active) Icon(painterResource(R.drawable.check_action), null, Modifier.size(20.dp), tint = scheme.onPrimary)
+                if (active) {
+                    Icon(painterResource(R.drawable.check_action), null, Modifier.size(20.dp), tint = scheme.onPrimary)
+                } else if (seed == DYNAMIC_ACCENT_SEED) {
+                    Icon(painterResource(R.drawable.settings_palette), null, Modifier.size(18.dp), tint = scheme.onPrimary)
+                }
             }
         }
     }
@@ -643,6 +688,37 @@ internal fun <T> SettingChoice(title: String, value: T, options: Map<T,String>, 
 
 @Composable
 internal fun NetworkSettingsFields(prefs:ReaderPreferences,enabled:Boolean,save:(suspend ()->Unit)->Unit) {
+    val context = LocalContext.current.applicationContext
+    var proxy by remember { mutableStateOf(AndroidSystemProxy.address) }
+    var editProxy by remember { mutableStateOf(false) }
+    SettingAction(prefs.tr("HTTP 代理"), proxy.ifEmpty { prefs.tr("跟随系统") }, enabled) { editProxy = true }
+    if (editProxy) {
+        var draft by remember { mutableStateOf(proxy) }
+        val value = draft.trim()
+        val invalid = value.isNotEmpty() && AndroidSystemProxy.parse(value) == null
+        AlertDialog(onDismissRequest = { if (enabled) editProxy = false },
+            title = { Text(prefs.tr("HTTP 代理")) },
+            text = {
+                OutlinedTextField(draft, { draft = it }, singleLine = true, enabled = enabled,
+                    isError = invalid, placeholder = { Text("192.168.1.1:8080") },
+                    supportingText = {
+                        Column {
+                            Text(prefs.tr(if (invalid) "代理地址格式无效，请填写主机:端口" else "填写主机:端口，留空跟随系统。"))
+                            if (!AndroidSystemProxy.browserOverridesSupported)
+                                Text(prefs.tr("此系统版本的内置浏览器仍跟随系统代理。"))
+                        }
+                    })
+            },
+            dismissButton = { TextButton(enabled = enabled, onClick = { editProxy = false }) { Text(prefs.tr("取消")) } },
+            confirmButton = { TextButton(enabled = enabled && !invalid, onClick = {
+                save {
+                    withContext(Dispatchers.IO) { AndroidSystemProxy.update(context, value) }
+                    proxy = value
+                    editProxy = false
+                }
+            }) { Text(prefs.tr("保存")) } })
+    }
+    SettingsDivider()
     SettingChoice(prefs.tr("每个站点的图片并发数"),prefs.imageConcurrency,(2..12).associateWith(Int::toString),enabled) {
         save { prefs.changeImageConcurrency(it) }
     }
@@ -652,7 +728,32 @@ internal fun NetworkSettingsFields(prefs:ReaderPreferences,enabled:Boolean,save:
         save { prefs.setDataSavingMode(it) }
     }
     SettingsDivider()
-    SettingsSwitch(prefs.tr("备用 DNS"), prefs.siteDnsFallback, enabled,
+    var doh by remember { mutableStateOf(AndroidSources.doh(context)) }
+    var editDoh by remember { mutableStateOf(false) }
+    SettingAction(prefs.tr("自定义 DoH"), doh.ifEmpty { prefs.tr("跟随系统") }, enabled) { editDoh = true }
+    if (editDoh) {
+        var draft by remember { mutableStateOf(doh) }
+        val value = draft.trim()
+        val valid = remember(value) { uniffi.park_ffi.validSiteDoh(value) }
+        AlertDialog(onDismissRequest = { if (enabled) editDoh = false },
+            title = { Text(prefs.tr("自定义 DoH")) },
+            text = {
+                OutlinedTextField(draft, { draft = it }, singleLine = true, enabled = enabled,
+                    isError = !valid, placeholder = { Text("https://dns.google/dns-query") },
+                    supportingText = { Text(prefs.tr(if (valid) "优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。"
+                        else "请输入有效的公网 HTTPS DoH 地址")) })
+            },
+            dismissButton = { TextButton(enabled = enabled, onClick = { editDoh = false }) { Text(prefs.tr("取消")) } },
+            confirmButton = { TextButton(enabled = enabled && valid, onClick = {
+                save {
+                    withContext(Dispatchers.IO) { AndroidSources.updateDoh(context, value) }
+                    doh = value
+                    editDoh = false
+                }
+            }) { Text(prefs.tr("保存")) } })
+    }
+    SettingsDivider()
+    SettingsSwitch(prefs.tr("备用 DNS"), prefs.siteDnsFallback, enabled && doh.isEmpty(),
         prefs.tr("原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。")) {
         save { prefs.updateSiteDns(it) }
     }

@@ -187,6 +187,7 @@ fn reader_window(
         .default_width(900)
         .default_height(720)
         .build();
+    window.set_titlebar(Some(&gtk::HeaderBar::new()));
     if keep_screen_on {
         if let Some(application) = parent.application() {
             let cookie = application.inhibit(

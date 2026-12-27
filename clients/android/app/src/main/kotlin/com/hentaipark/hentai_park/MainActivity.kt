@@ -2,13 +2,18 @@ package com.hentaipark.hentai_park
 
 import android.app.Activity
 import android.app.KeyguardManager
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.SystemClock
 import android.view.WindowManager
 import kotlinx.coroutines.launch
 import uniffi.park_ffi.Request
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -324,6 +329,12 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         private set
     var homeMedia by mutableStateOf(data.optString("homeMedia").takeIf { it in mediaLabels } ?: "all")
         private set
+    var homePreferLatest by mutableStateOf(data.optBoolean("homePreferLatest"))
+        private set
+    suspend fun setPreferLatest(value: Boolean) {
+        save("homePreferLatest", value.toString())
+        homePreferLatest = value
+    }
     val homeDomains by derivedStateOf { uniffi.park_ffi.discoveryDomains(domainOrder, homeDimension, homeMedia) }
     suspend fun setHomeScope(dimension: String, media: String) {
         withContext(Dispatchers.IO) { store.saveDiscoveryScope(dimension, media) }
@@ -427,6 +438,12 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         val next = if (engine == "custom") "custom" else "google"
         save("translateEngine", JSONObject.quote(next))
         translateEngine = next
+    }
+    var autoTranslateSearch by mutableStateOf(data.optBoolean("autoTranslateSearch", false))
+        private set
+    suspend fun autoSearchTranslation(enabled: Boolean) {
+        save("autoTranslateSearch", enabled)
+        autoTranslateSearch = enabled
     }
     var autoTranslate by mutableStateOf(data.optBoolean("autoTranslateContent"))
         private set
@@ -710,6 +727,8 @@ class MainActivity : ComponentActivity() {
         return super.onKeyUp(keyCode, event)
     }
     internal var readerSystemBars by mutableStateOf(false)
+    internal var novelSystemBarLight by mutableStateOf<Boolean?>(null)
+    internal var novelSystemBarColor by mutableStateOf<Color?>(null)
     private var foreground by mutableIntStateOf(0)
     private var activityStarted by mutableStateOf(false)
     private var notificationEntry by mutableIntStateOf(0)
@@ -735,6 +754,7 @@ class MainActivity : ComponentActivity() {
     private var awayAt: Long? = null
     internal var preferences: ReaderPreferences? = null
         private set
+    private var biometricCancel: CancellationSignal? = null
     private val auth = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         authPending = false
         val authenticated = it.resultCode == Activity.RESULT_OK
@@ -744,12 +764,43 @@ class MainActivity : ComponentActivity() {
     }
     private fun promptUnlock(prefs: ReaderPreferences) {
         if (authPending || !resumed) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            val manager = getSystemService(BiometricManager::class.java)
+            if (manager != null && manager.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS) {
+                authPending = true
+                val signal = CancellationSignal()
+                biometricCancel = signal
+                val prompt = BiometricPrompt.Builder(this)
+                    .setTitle(prefs.tr("验证身份以解锁 HentaiPark"))
+                    .setAllowedAuthenticators(authenticators)
+                    .build()
+                prompt.authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                        authPending = false
+                        biometricCancel = null
+                        if (preferences == null) unlockResult = true
+                        locked = false
+                        awayAt = null
+                    }
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        authPending = false
+                        biometricCancel = null
+                        awayAt = null
+                    }
+                })
+                return
+            }
+        }
+        @Suppress("DEPRECATION")
         val intent = getSystemService(KeyguardManager::class.java)
             .createConfirmDeviceCredentialIntent(prefs.tr("验证身份以解锁 HentaiPark"), null) ?: return
         authPending = true
         auth.launch(intent)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         libraryLink=intent.action==OPEN_LIBRARY_UPDATES
         authPending = savedInstanceState?.getBoolean("credentialPending") == true
@@ -863,14 +914,14 @@ class MainActivity : ComponentActivity() {
                 catch (_: Exception) { prefs.backupFailed=true }
             }
             val dark = prefs.mode == 2 || (prefs.mode == 0 && isSystemInDarkTheme())
-            val scheme = remember(dark, prefs.accent) { parkColors(dark, prefs.accent) }
-            LaunchedEffect(dark, readerSystemBars) {
-                val lightBackground = !dark && !readerSystemBars
+            val scheme = remember(dark, prefs.accentSeed) { parkColors(this@MainActivity, dark, prefs.accentSeed) }
+            LaunchedEffect(dark, readerSystemBars, novelSystemBarLight, novelSystemBarColor, scheme.surface) {
+                val lightBackground = novelSystemBarLight ?: (!dark && !readerSystemBars)
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = lightBackground
                 controller.isAppearanceLightNavigationBars = lightBackground
                 if (android.os.Build.VERSION.SDK_INT < 35) {
-                    val background = if (readerSystemBars) Color.Black else scheme.surface
+                    val background = novelSystemBarColor ?: if (readerSystemBars) Color.Black else scheme.surface
                     @Suppress("DEPRECATION")
                     window.statusBarColor = background.toArgb()
                     @Suppress("DEPRECATION")
@@ -975,6 +1026,8 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
     override fun onDestroy() {
+        biometricCancel?.cancel()
+        biometricCancel = null
         VoicePlaybackService.stopAll(applicationContext)
         super.onDestroy()
     }

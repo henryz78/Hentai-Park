@@ -228,6 +228,12 @@ pub(super) fn checked(value: Value) -> Result<Value> {
             {
                 SourceFailure::FirewallBlocked
             }
+            Some("BLOCKED") if value["error"]["diagnostics"]["reason"] == "PRIVATE_ADDRESS" => {
+                SourceFailure::AddressRejected
+            }
+            Some("NETWORK") if value["error"]["diagnostics"]["reason"] == "PROXY" => {
+                SourceFailure::Proxy
+            }
             Some("BLOCKED") => SourceFailure::AccessDenied,
             Some("HTTP") if value["error"]["status"] == 403 => SourceFailure::AccessDenied,
             Some("HTTP") if value["error"]["status"] == 401 => SourceFailure::LoginRequired,
@@ -800,6 +806,8 @@ pub(super) fn source_failure_code(error: &SourceFailure) -> &'static str {
         SourceFailure::ConfirmationRequired => "CONFIRMATION_REQUIRED",
         SourceFailure::Timeout => "TIMEOUT",
         SourceFailure::Parse => "PARSE",
+        SourceFailure::AddressRejected => "ADDRESS_REJECTED",
+        SourceFailure::Proxy => "PROXY",
         SourceFailure::Dns => "DNS",
         SourceFailure::Limit => "LIMIT",
         SourceFailure::AccessDenied => "ACCESS_DENIED",
@@ -817,6 +825,18 @@ mod request_failure_tests {
 
     #[test]
     fn ordinary_http_failures_are_not_confirmation_requests() {
+        assert!(matches!(
+            checked(
+                json!({"ok":false,"error":{"code":"BLOCKED","diagnostics":{"reason":"PRIVATE_ADDRESS"}}})
+            ),
+            Err(SourceFailure::AddressRejected)
+        ));
+        assert!(matches!(
+            checked(
+                json!({"ok":false,"error":{"code":"NETWORK","diagnostics":{"reason":"PROXY"}}})
+            ),
+            Err(SourceFailure::Proxy)
+        ));
         assert!(matches!(
             response("HTTP", Some(401)),
             Err(SourceFailure::LoginRequired)

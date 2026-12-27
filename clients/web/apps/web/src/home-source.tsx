@@ -1,3 +1,4 @@
+import { openingFeed } from './opening-feed.js';
 // 按可见性和站点配置加载发现页分区，分页与验证后的重试复用当前站点会话。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { sourceProtocol } from '@hentai-park/domain-model';
@@ -29,7 +30,7 @@ export function HomeSource({ source, visible, directory, hiddenWorks = false, sa
   }, []);
   const manifest = source.manifest ?? {};
   const feeds = manifest.feeds as Array<{key:string;label?:string;options?:Array<{key:string;default?:unknown}>}> | undefined;
-  const feed = String(manifest.defaultFeed ?? feeds?.[0]?.key ?? '');
+  const feed = openingFeed(manifest, prefs.settings.homePreferLatest);
   const filters = JSON.stringify(Object.fromEntries((feeds?.find(item => item.key === feed)?.options ?? []).filter(option => option.default !== undefined).map(option => [option.key,option.default])));
   const privateMode = !prefs.ready || prefs.settings.incognito === true;
   const identity = JSON.stringify([privateMode,source.homeScope,source.source,source.updatedAt,source.enabled,source.installed,source.manifest,feed,filters]);
@@ -49,11 +50,15 @@ export function HomeSource({ source, visible, directory, hiddenWorks = false, sa
   useEffect(() => {
     const element = root.current;
     if (!element || !visible || !canLoad || !foreground) { setActivated(false); return; }
+    // Ignore shelves flashed past while scrolling and brief viewport exits.
+    let timer: number | undefined;
     const observer = new IntersectionObserver(entries => {
-      setActivated(entries.some(entry => entry.isIntersecting));
+      const shown = entries.at(-1)?.isIntersecting === true;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setActivated(shown), shown ? 250 : 600);
     });
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => { window.clearTimeout(timer); observer.disconnect(); };
   }, [visible, canLoad, foreground]);
 
   useEffect(() => {

@@ -83,18 +83,28 @@ internal fun ReaderPreferences.favoriteRows(rows: List<LibraryWork>, stats: JSON
     return kept.map { it.row }
 }
 
+private const val MIN_VALID_EPOCH_SECONDS = 946_684_800L // 2000-01-01T00:00:00Z
+private const val MIN_VALID_EPOCH_MS = 946_684_800_000L
+
+private fun normalizeEpochMillis(raw: Long?): Long? {
+    if (raw == null || raw <= 0L) return null
+    if (raw >= MIN_VALID_EPOCH_MS) return raw
+    return if (raw in MIN_VALID_EPOCH_SECONDS until 100_000_000_000L) raw * 1000L else null
+}
+
 internal fun ReaderPreferences.lastReadLabel(millis: Long?): String {
-    if (millis == null) return tr("未读")
-    return tr("上次阅读 {value0}",mapOf("value0" to relativeTimeLabel(millis)))
+    val normalized = normalizeEpochMillis(millis) ?: return tr("未读")
+    return tr("上次阅读 {value0}", mapOf("value0" to relativeTimeLabel(normalized)))
 }
 
 internal fun ReaderPreferences.relativeTimeLabel(millis: Long): String {
-    val minutes = ((System.currentTimeMillis()-millis)/60000).coerceAtLeast(0)
+    val normalized = normalizeEpochMillis(millis) ?: return tr("未读")
+    val minutes = ((System.currentTimeMillis() - normalized) / 60000).coerceAtLeast(0)
     return when {
         minutes == 0L -> tr("刚刚")
-        minutes < 60 -> tr("{value0} 分钟前",mapOf("value0" to minutes.toString()))
-        minutes < 1440 -> tr("{value0} 小时前",mapOf("value0" to (minutes/60).toString()))
-        else -> tr("{value0} 天前",mapOf("value0" to (minutes/1440).toString()))
+        minutes < 60 -> tr("{value0} 分钟前", mapOf("value0" to minutes.toString()))
+        minutes < 1440 -> tr("{value0} 小时前", mapOf("value0" to (minutes / 60).toString()))
+        else -> tr("{value0} 天前", mapOf("value0" to (minutes / 1440).toString()))
     }
 }
 

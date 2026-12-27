@@ -15,6 +15,7 @@ class ParkApplication : Application() {
         // 浏览器子进程只运行隔离的 WebView，不重复初始化书库、日志和播放器。
         if (isSiteBrowserProcess() || inBrowserProcess("interactive_browser")) return
         bypassLoopbackProxy()
+        AndroidSystemProxy.initialize(this)
         NativeCrashLog.install(this)
         RuntimeJournal.start(this)
         // 默认日志会拼接完整的异常栈、媒体地址和本地路径。

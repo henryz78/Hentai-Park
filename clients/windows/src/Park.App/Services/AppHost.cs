@@ -49,6 +49,7 @@ public sealed class AppHost
         await Database.InitializeAsync();
         await AppLog.Instance.InitializeAsync();
         await AppSettings.Instance.LoadAsync();
+        HttpProxy.InitializeDoh();
         L.Initialize(AppSettings.Instance.Language);
         RebuildBlockEngine();
 

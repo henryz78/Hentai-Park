@@ -37,6 +37,16 @@ private data class SiteResults(
     val needsConfirmation: Boolean = false,
 )
 
+private fun searchRank(row: JSONObject, words: List<String>): Int {
+    val title = row.optString("title")
+    val tags = row.filterTags()
+    return when {
+        words.any { row.optString("id").equals(it, true) || row.optString("workCode").equals(it, true) || title.equals(it, true) } -> 0
+        words.any { word -> title.contains(word, true) || tags.any { it.contains(word, true) } } -> 1
+        else -> 2
+    }
+}
+
 private class ConfirmationNeeded : Exception()
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -96,7 +106,6 @@ internal fun AggregateSearch(
     var fromGroup by rememberSaveable { mutableStateOf(false) }
     var siteQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var preview by remember{mutableStateOf<JSONObject?>(null)}
-    // 仅让对应站点的可见条目订阅结果，后台站点完成时无需重建整张列表。
     val active=remember(revision){targets.associateWith { mutableStateOf<SiteResults?>(null) }}
     val concurrent=remember{Semaphore(4)}
     val filter=remember(prefs.filterJson){if (prefs.hasBlockRules) prefs.contentFilter() else null}
@@ -150,7 +159,17 @@ internal fun AggregateSearch(
         val epoch=revision
         result.value=old.copy(busy=true,error=null,needsConfirmation=false)
         try{
-            val paging = KeywordPages(keywords)
+            val original = keywords.toList()
+            val lang = sites.firstOrNull { it.optString("key") == key }?.optString("language").orEmpty()
+            val terms = if (prefs.autoTranslateSearch && !prefs.incognito && !metadataMode && original.size == 1 && lang.isNotBlank()) {
+                concurrent.withPermit {
+                    try { sourceCall(context) { service, r -> service.searchTerms(original.first(), lang, r) } }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { original }
+                }
+            } else original
+            if (epoch != revision) return
+            val paging = KeywordPages(terms)
             val doc=paging.next { word, page, cursor ->
                 val options=JSONObject().put("keyword",word).put("page",page).put("cursor",cursor)
                     .put("filters",JSONObject()).put("common",JSONObject())
@@ -174,7 +193,7 @@ internal fun AggregateSearch(
                 }
             }
             if(epoch!=revision)return
-            result.value=SiteResults(first=SearchFirstPage(keywords.toList(),doc,paging))
+            result.value=SiteResults(first=SearchFirstPage(terms,doc,paging))
         }catch(e:CancellationException){throw e}
         catch(_:ConfirmationNeeded){if(epoch==revision){
             result.value=old.copy(busy=false,error="需要确认访问",needsConfirmation=true)
@@ -312,6 +331,27 @@ internal fun AggregateSearch(
     }
     HorizontalDivider(Modifier.padding(horizontal = ParkGap.page), color = MaterialTheme.colorScheme.outlineVariant)
     if(saveError)Text(prefs.tr("保存失败，请重试"))
+    // Filter and rank once per response. A hidden match must not move its shelf up.
+    val shelves = sites.mapNotNull { site ->
+        val id = site.getString("key")
+        val state = active[id]?.value
+        if (id !in active) return@mapNotNull null
+        key(id) {
+            remember(state, filter, showBlocked, hidePreviews) {
+                val first = state?.first
+                val ranked = first?.document?.optJSONArray("items").objects()
+                    .filter { (showBlocked || filter?.matchItem(id,it)==null) && (!hidePreviews || !it.onlyPreviews()) }
+                    .map { it to searchRank(it, first?.terms.orEmpty()) }
+                    .sortedBy { it.second }
+                val priority = ranked.firstOrNull()?.second ?: when {
+                    state == null || state.busy -> 3
+                    first != null -> 4
+                    else -> 5
+                }
+                Triple(site, ranked.map { it.first }, priority)
+            }
+        }
+    }.sortedBy { it.third }
     LazyColumn(state=list, contentPadding = PaddingValues(bottom = 16.dp)){
         if(!metadataMode && refs.isNotEmpty()) item {
             Text(prefs.tr("直达作品"),Modifier.padding(horizontal=16.dp, vertical = 4.dp),style=MaterialTheme.typography.titleMedium,fontFamily=FontFamily.Serif)
@@ -394,7 +434,7 @@ internal fun AggregateSearch(
         }
         val sharedFailures = active.keys.groupBy { active[it]?.value?.error }
             .filter { (reason, keys) -> keys.size > 1 && reason in setOf("无法解析站点域名", "网络连接失败") }
-        if (term.isNotBlank()) for(site in sites){
+        if (term.isNotBlank()) for((site,rows) in shelves){
             val key=site.getString("key")
             val result=active[key] ?: continue
             item(key=key) {
@@ -419,10 +459,6 @@ internal fun AggregateSearch(
                 }
                 val document = state.first?.document
                 val loaded = remember(document) { document?.optJSONArray("items").objects() }
-                val rows = remember(loaded, filter, showBlocked, hidePreviews) {
-                    if ((showBlocked || filter == null) && !hidePreviews) loaded
-                    else loaded.filter { (showBlocked || filter?.matchItem(key,it)==null) && (!hidePreviews || !it.onlyPreviews()) }
-                }
                 val hidden = loaded.size - rows.size
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(
@@ -441,7 +477,7 @@ internal fun AggregateSearch(
                     )
                     if (document != null && loaded.isNotEmpty()) {
                         val total = document.optLong("total", -1L).takeIf { it >= loaded.size }
-                        val exact = total != null || !document.optBoolean("hasNext") && state.first?.terms?.size == 1
+                        val exact = total != null || !document.optBoolean("hasNext") && state.first.terms.size == 1
                         Text(prefs.tr(if (exact) "共 {count} 部" else "已加载 {count} 部",
                             mapOf("count" to (total ?: loaded.size).toString())),
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -483,7 +519,7 @@ internal fun AggregateSearch(
                         if (rows.isNotEmpty()) {
                             val progress = rememberWorkCardProgress(store, prefs, historyRevision + undoRevision, key, rows)
                             var images by remember { mutableStateOf<SourceImages?>(null) }
-                            LaunchedEffect(key,store,state.first) {
+                            LaunchedEffect(key,store,state.first,rows) {
                                 if (rows.any { it.optString("cover").startsWith("https://") }) {
                                     try {
                                         receiveHandle(context,{ service,request -> service.sourceImages(key,store,request) }) { images=it }

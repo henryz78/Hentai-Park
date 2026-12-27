@@ -114,6 +114,7 @@ internal fun InteractiveBrowser(
         if (locked || started) return@LaunchedEffect
         try {
             val config = session.config
+            config.putString("proxy", AndroidSystemProxy.address)
             config.putBoolean("secure", prefs.protectWindow)
             config.putBoolean("lock", prefs.locked)
             config.putInt("accent", prefs.accent.toArgb())
@@ -227,8 +228,19 @@ class InteractiveBrowserActivity : ComponentActivity() {
             lockOnStop = config.getBoolean("lock")
             if (config.getBoolean("secure")) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             WindowCompat.setDecorFitsSystemWindows(window, false)
-            setResult(RESULT_OK)
-            if (profile == null) showVideo(host, config) else showGame(host, config)
+            AndroidSystemProxy.applyInChild(config.getString("proxy").orEmpty()).thenRun {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        try {
+                            setResult(RESULT_OK)
+                            if (profile == null) showVideo(host, config) else showGame(host, config)
+                        } catch (_: Exception) {
+                            setResult(RESULT_CANCELED)
+                            finish()
+                        }
+                    }
+                }
+            }
         } catch (_: Exception) {
             setResult(RESULT_CANCELED)
             finish()

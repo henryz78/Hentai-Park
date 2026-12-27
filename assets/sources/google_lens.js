@@ -1,5 +1,5 @@
 Park.register({
-  key: 'google_lens', name: '谷歌智能镜头', version: '0.0.14', minAppVersion: '0.9.2', apiVersion: 2,
+  key: 'google_lens', name: '谷歌智能镜头', version: '0.0.15', minAppVersion: '0.9.2', apiVersion: 2,
   type: 'comic', category: 'other', reverseSearchCategory: 'general', homepage: 'https://lens.google.com/',
   description: '综合图片反搜，使用整张图片查找出处',
   domains: ['google.com'], network: { vpnHint: true },
@@ -139,6 +139,9 @@ Park.register({
                 candidate.redirect.length <= 4096 && /<script\b/i.test(response.body)) {
               url = candidate.redirect;
               indirect = true;
+            } else if ([200, 404, 410].includes(response.status)) {
+              // 普通页面未给出跳转目标，或链接已过期。没有任何可用出处时仍由下方报错。
+              continue;
             }
           }
           resolved[index] = { ...candidate, url, indirect };
@@ -151,10 +154,11 @@ Park.register({
     for (const candidate of resolved) {
       if (!candidate) continue;
       const url = candidate.url;
-      if (!/^https?:\/\/(?![^/]*@)[^/\s?#]+(?:[/?#]|$)/i.test(url) ||
-          (!candidate.indirect && /^https?:\/\/(?:[^/]+\.)?google\.com(?:[/:?#]|$)/i.test(url))) {
+      if (!/^https?:\/\/(?![^/]*@)[^/\s?#]+(?:[/?#]|$)/i.test(url)) {
         throw Park.error('PARSE', '反搜服务返回无效数据');
       }
+      // 与直接链接一致，跳转到站内导航的链接不是外部出处。
+      if (!candidate.indirect && /^https?:\/\/(?:[^/]+\.)?google\.com(?:[/:?#]|$)/i.test(url)) continue;
       const images = candidate.images.filter(image => /^(https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i.test(image)).map(url => ({ url }));
       if (urls.has(url)) {
         const existing = urls.get(url);

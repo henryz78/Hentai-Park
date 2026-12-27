@@ -36,6 +36,7 @@ private fun op(action:String,vararg fields:Pair<String,Any>)=JSONObject().put("a
 
 @Composable
 internal fun TavernConversation(store:ProgressStore,prefs:ReaderPreferences,id:String,initial:TavernChat?,open:(String)->Unit,leave:()->Unit) {
+    UseReaderToolbar()
     var chat by remember {mutableStateOf(initial)}
     var retry by remember {mutableIntStateOf(0)}
     var failed by remember {mutableStateOf(false)}

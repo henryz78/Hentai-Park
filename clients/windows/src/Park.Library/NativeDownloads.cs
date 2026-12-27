@@ -42,7 +42,10 @@ public sealed partial class DownloadCoordinator
     public Task SetNativeQueuedAsync(WorkItem work, bool resume) => ChangeNativeAsync(work, resume);
     public Task RemoveNativeAsync(WorkItem work) => ChangeNativeAsync(work, null);
 
-    private async Task ChangeNativeAsync(WorkItem work, bool? resume)
+    public Task RetryDeletionAsync(StoredMovie movie) =>
+        ChangeNativeAsync(movie.Work, null, movie.PendingDeletion ?? throw new InvalidOperationException());
+
+    private async Task ChangeNativeAsync(WorkItem work, bool? resume, long? retry = null)
     {
         NativeTransfer? active;
         lock (_lock)
@@ -54,18 +57,30 @@ public sealed partial class DownloadCoordinator
         {
             if (resume != true) active?.Cancel.Cancel();
             if (active != null) await active.Settled.Task;
-            await Task.Run(() =>
+            var removed = await Task.Run(() =>
             {
                 using var store = ProgressStore.OpenWindowsDatabase(AppPaths.DatabaseFile);
-                if (resume.HasValue) store.SetDownloadQueued(work.Source, work.Id, resume.Value);
-                else if (!store.DeleteDownload(work.Source, work.Id, [])) throw new IOException();
+                if (retry is long stamp) return store.RetryDownloadDeletion(work.Source, work.Id, stamp);
+                if (resume.HasValue)
+                {
+                    store.SetDownloadQueued(work.Source, work.Id, resume.Value);
+                    return false;
+                }
+                if (!store.DeleteDownload(work.Source, work.Id, [])) throw new IOException();
+                return true;
             });
-            if (resume.HasValue) await RefreshNativeAsync(work);
+            if (!removed) await RefreshNativeAsync(work);
             else
             {
                 lock (_lock) _movies = _movies.Where(m => m.Work.Uid != work.Uid).ToArray();
                 TasksChanged?.Invoke();
             }
+        }
+        catch when (!resume.HasValue && !retry.HasValue)
+        {
+            // A failed file operation can leave an already committed deletion intent.
+            await RefreshNativeAsync(work);
+            throw;
         }
         finally
         {

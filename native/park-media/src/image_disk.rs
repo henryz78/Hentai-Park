@@ -55,18 +55,25 @@ pub fn cache_bytes(cache: &Path, home: bool, clear: bool) -> std::io::Result<u64
             GENERATION.fetch_add(1, Ordering::SeqCst);
         }
     }
+    let mut pending = Vec::new();
+    // The Linux shelf stores its own bounded previews beside the shared cache.
+    #[cfg(target_os = "linux")]
+    if home {
+        pending.push(cache.join("home-snapshots"));
+    }
     match fs::symlink_metadata(&root) {
-        Ok(meta) if meta.is_dir() => (),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
+        Ok(meta) if meta.is_dir() => {
+            let names: &[&str] = if home {
+                &["home_metadata"]
+            } else {
+                &["img", "subscription_media"]
+            };
+            pending.extend(names.iter().map(|name| root.join(name)));
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
         Ok(_) => return Err(Error::new(ErrorKind::InvalidData, "cache_root")),
         Err(e) => return Err(e),
     }
-    let names: &[&str] = if home {
-        &["home_metadata"]
-    } else {
-        &["img", "subscription_media"]
-    };
-    let mut pending: Vec<_> = names.iter().map(|name| root.join(name)).collect();
     let mut bytes = 0u64;
     while let Some(path) = pending.pop() {
         let meta = match fs::symlink_metadata(&path) {
@@ -107,6 +114,14 @@ impl ImageCacheEntry {
         let identity = match cipher["type"].as_str() {
             Some("aes-cbc") => {
                 let key = serde_json::json!(["aes-cbc", cipher["key"], cipher["iv"]]);
+                format!("{address}:decrypt:{:x}", Sha256::digest(key.to_string()))
+            }
+            Some("aes-cbc-file") => {
+                let key = serde_json::json!(["aes-cbc-file", cipher["padding"]]);
+                format!("{address}:decrypt:{:x}", Sha256::digest(key.to_string()))
+            }
+            Some("aes-ecb") => {
+                let key = serde_json::json!(["aes-ecb", cipher["key"], cipher["padding"]]);
                 format!("{address}:decrypt:{:x}", Sha256::digest(key.to_string()))
             }
             Some("xor") => {
@@ -164,6 +179,9 @@ impl ImageCacheEntry {
     ) -> Result<Option<ImageAsset>, Error> {
         if token.is_cancelled() {
             return Err(Error::Cancelled);
+        }
+        if self.limit == 0 {
+            return Ok(None);
         }
         // Writers always replace the file. The handle pins the old contents
         // even if a concurrent eviction unlinks this path during the copy.

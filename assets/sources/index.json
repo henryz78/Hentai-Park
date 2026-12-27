@@ -26,7 +26,7 @@
     {
       "key": "risu_realm",
       "name": "RisuRealm",
-      "version": "0.0.7",
+      "version": "0.0.8",
       "minAppVersion": "0.14.0",
       "type": "tavern",
       "category": "tavern",
@@ -36,7 +36,7 @@
     {
       "key": "hentaiasmr",
       "name": "Hentai ASMR",
-      "version": "0.0.6",
+      "version": "0.0.7",
       "minAppVersion": "0.13.6",
       "type": "voice",
       "category": "asmr",
@@ -96,7 +96,7 @@
     {
       "key": "eroasmr",
       "name": "EroASMR",
-      "version": "0.0.5",
+      "version": "0.0.6",
       "minAppVersion": "0.13.6",
       "type": "video",
       "category": "asmr",
@@ -116,7 +116,7 @@
     {
       "key": "feedmrds",
       "name": "每日大赛",
-      "version": "0.0.16",
+      "version": "0.0.18",
       "type": "article",
       "category": "feed",
       "file": "feedmrds.js",
@@ -136,7 +136,7 @@
     {
       "key": "pixibb",
       "name": "PixiBB",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "comic",
       "category": "gallery",
       "file": "pixibb.js",
@@ -156,7 +156,7 @@
     {
       "key": "pornpics",
       "name": "PornPics",
-      "version": "0.0.13",
+      "version": "0.0.15",
       "type": "comic",
       "category": "gallery",
       "file": "pornpics.js",
@@ -246,7 +246,7 @@
     {
       "key": "wnacg",
       "name": "绅士漫画",
-      "version": "0.0.10",
+      "version": "0.0.11",
       "type": "comic",
       "category": "doujin",
       "file": "wnacg.js",
@@ -266,7 +266,7 @@
     {
       "key": "hanime1",
       "name": "Hanime1",
-      "version": "0.0.15",
+      "version": "0.0.16",
       "type": "video",
       "category": "anime",
       "file": "hanime1.js",
@@ -286,7 +286,7 @@
     {
       "key": "rule34video",
       "name": "Rule34Video",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "video",
       "category": "anime",
       "file": "rule34video.js",
@@ -296,11 +296,11 @@
     {
       "key": "iwara",
       "name": "Iwara",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "type": "video",
       "category": "anime",
       "file": "iwara.js",
-      "description": "动画与创作视频，支持搜索、分级与多清晰度播放",
+      "description": "动画与创作视频，支持账号登录、关注动态、搜索、分级与多清晰度播放",
       "minAppVersion": "0.13.6"
     },
     {
@@ -316,7 +316,7 @@
     {
       "key": "missav",
       "name": "MissAV",
-      "version": "0.0.17",
+      "version": "0.0.19",
       "type": "video",
       "category": "jav",
       "file": "missav.js",
@@ -356,7 +356,7 @@
     {
       "key": "pornhub",
       "name": "Pornhub",
-      "version": "0.0.17",
+      "version": "0.0.19",
       "type": "video",
       "category": "adult",
       "file": "pornhub.js",
@@ -366,7 +366,7 @@
     {
       "key": "xvideos",
       "name": "XVideos",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "video",
       "category": "adult",
       "file": "xvideos.js",
@@ -376,7 +376,7 @@
     {
       "key": "xhamster",
       "name": "xHamster",
-      "version": "0.0.4",
+      "version": "0.0.5",
       "type": "video",
       "category": "adult",
       "file": "xhamster.js",
@@ -386,7 +386,7 @@
     {
       "key": "porn91",
       "name": "91视频",
-      "version": "0.0.19",
+      "version": "0.0.20",
       "type": "video",
       "category": "adult",
       "file": "porn91.js",
@@ -396,7 +396,7 @@
     {
       "key": "spankbang",
       "name": "SpankBang",
-      "version": "0.0.16",
+      "version": "0.0.17",
       "type": "video",
       "category": "adult",
       "file": "spankbang.js",
@@ -406,7 +406,7 @@
     {
       "key": "eporner",
       "name": "Eporner",
-      "version": "0.0.13",
+      "version": "0.0.14",
       "type": "video",
       "category": "adult",
       "file": "eporner.js",
@@ -536,7 +536,7 @@
     {
       "key": "huangdou",
       "name": "黄豆短剧",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "video",
       "category": "aiDrama",
       "file": "huangdou.js",
@@ -546,7 +546,7 @@
     {
       "key": "drama91",
       "name": "91短剧",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "video",
       "category": "aiDrama",
       "file": "drama91.js",
@@ -556,7 +556,7 @@
     {
       "key": "huangguo",
       "name": "黄果短剧",
-      "version": "0.0.17",
+      "version": "0.0.18",
       "type": "video",
       "category": "aiDrama",
       "file": "huangguo.js",
@@ -606,7 +606,7 @@
     {
       "key": "camwhoresbay_recording",
       "name": "CamwhoresBay 亚洲录播",
-      "version": "0.0.6",
+      "version": "0.0.7",
       "type": "video",
       "category": "recording",
       "file": "camwhoresbay_recording.js",
@@ -676,7 +676,7 @@
     {
       "key": "reddit",
       "name": "红迪",
-      "version": "0.0.17",
+      "version": "0.0.18",
       "type": "comic",
       "category": "other",
       "file": "reddit.js",
@@ -726,7 +726,7 @@
     {
       "key": "google_lens",
       "name": "谷歌智能镜头",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "comic",
       "category": "other",
       "reverseSearchCategory": "general",
@@ -825,7 +825,7 @@
       "key": "book18",
       "name": "色文网",
       "description": "中文长篇与短篇小说，支持推荐、搜索、目录和正文阅读",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "novel",
       "category": "novel",
       "file": "book18.js",
@@ -865,7 +865,7 @@
       "key": "lushstories",
       "name": "Lush Stories",
       "description": "英文小说社区，支持推荐、搜索与正文阅读",
-      "version": "0.0.10",
+      "version": "0.0.11",
       "type": "novel",
       "category": "novel",
       "file": "lushstories.js",
@@ -884,7 +884,7 @@
     {
       "key": "itchio",
       "name": "itch.io",
-      "version": "0.0.5",
+      "version": "0.0.6",
       "type": "game",
       "category": "onlineGame",
       "file": "itchio.js",
@@ -894,7 +894,7 @@
     {
       "key": "gamcore",
       "name": "Gamcore",
-      "version": "0.0.3",
+      "version": "0.0.5",
       "type": "game",
       "category": "onlineGame",
       "file": "gamcore.js",
@@ -988,7 +988,7 @@
     {
       "key": "catalog-fc2",
       "name": "FC2",
-      "version": "0.0.15",
+      "version": "0.0.16",
       "type": "video",
       "category": "jav",
       "file": "catalog-fc2.js",

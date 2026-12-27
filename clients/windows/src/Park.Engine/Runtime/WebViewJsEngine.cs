@@ -188,6 +188,8 @@ public sealed class WebViewJsEngine : IAsyncDisposable
                 {
                     AreBrowserExtensionsEnabled = false,
                 };
+                if (HttpProxy.Override is { } proxy)
+                    opts.AdditionalBrowserArguments = $"--proxy-server=\"{proxy.GetLeftPart(UriPartial.Authority)}\"";
                 _environment = await CoreWebView2Environment.CreateAsync(
                     browserExecutableFolder: null,
                     userDataFolder: AppPaths.WebViewProfilesDir,

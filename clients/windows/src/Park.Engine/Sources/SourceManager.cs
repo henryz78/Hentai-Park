@@ -60,6 +60,7 @@ public sealed partial class SourceManager
     public nint HostWindowHandle { get; set; }
 
     public event Action? SourcesChanged;
+    public event Action<string>? AccountChanged;
 
     public SourceManager(WebViewJsEngine js, ParkHttpService http, SourceCookieStore cookies)
     {
@@ -304,6 +305,36 @@ public sealed partial class SourceManager
             choices.Add(new FeedChoice(raw, label));
         }
         return choices;
+    }
+
+    public async Task<WorkPage> SiteFavoritesAsync(string source, string? folder, int page, string? cursor, CancellationToken ct)
+    {
+        var rec = RequireSource(source);
+        var request = new JsonObject { ["page"] = page };
+        if (folder != null) request["folder"] = folder;
+        if (cursor != null) request["cursor"] = cursor;
+        var raw = await InvokeRawAsync(rec, "favorites", [request], ct) as JsonObject;
+        if (raw?["items"] is not JsonArray) throw new SourceError("PARSE", "原站互动数据无效");
+        return ParseWorkPage(source, rec.Manifest.Type, raw);
+    }
+
+    public async Task<List<(string Id, string Name)>> SiteFoldersAsync(string source, CancellationToken ct)
+    {
+        var rec = RequireSource(source);
+        if (rec.Manifest.RawManifest["capabilities"]?["favoriteFolders"]?.GetValue<bool>() != true) return [];
+        var rows = await InvokeRawAsync(rec, "favoriteFolders", [], ct) as JsonArray;
+        if (rows == null) throw new SourceError("PARSE", "原站互动数据无效");
+        return rows.OfType<JsonObject>().Select(row => (row["id"]!.GetValue<string>(),row["name"]!.GetValue<string>())).ToList();
+    }
+
+    public async Task<List<(double Time, int Lane, string Text)>> TimedMessagesAsync(string source, string work, string episode, CancellationToken ct)
+    {
+        var rec = RequireSource(source);
+        var options = new JsonObject { ["episodeId"] = episode, ["context"] = new JsonObject() };
+        var result = await InvokeRawAsync(rec, "danmaku", [work, options], ct);
+        if (result?["items"] is not JsonArray items) throw new SourceError("PARSE", "原站互动数据无效");
+        return items.OfType<JsonObject>().Select(row => (row["time"]!.GetValue<double>(),
+            row["lane"]!.GetValue<int>(),row["text"]!.GetValue<string>())).ToList();
     }
 
     public async Task<WorkPage> FetchFeedAsync(
@@ -1068,6 +1099,7 @@ public sealed partial class SourceManager
         await InvokeRawAsync(source, fields is null ? "account.logout" : "account.login",
             fields is null ? [] : [fields], ct, expectedScript: hash);
         await WaitForWritesAsync();
+        AccountChanged?.Invoke(source.Key);
         return await AccountStatusAsync(source, hash, ct);
     }
 
@@ -1340,6 +1372,10 @@ public sealed partial class SourceManager
             ["gameResources"] = HasMethod("gameResources"),
             ["resolveGameResource"] = HasMethod("resolveGameResource"),
             ["comments"] = HasMethod("comments"),
+            ["interaction"] = HasMethod("interaction"),
+            ["favorites"] = HasMethod("favorites"),
+            ["favoriteFolders"] = HasMethod("favoriteFolders"),
+            ["danmaku"] = HasMethod("danmaku"),
             ["subscription"] = script.Contains("subscription:", StringComparison.Ordinal),
         };
 

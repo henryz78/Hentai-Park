@@ -2,7 +2,12 @@ use super::*;
 use park_domain::updates::Release;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write};
+use std::{
+    fs,
+    io::{Read, Seek, Write},
+    path::Path,
+    time::Instant,
+};
 
 const LATEST: &str = "https://api.github.com/repos/twobirdsfly/Hentai-Park/releases/latest";
 const RELEASES: &str = "https://api.github.com/repos/twobirdsfly/Hentai-Park/releases?per_page=100";
@@ -130,6 +135,237 @@ impl SourceService {
         })))
     }
 }
+
+// 同一时间只有一个下载者操作更新缓存，取消等待时不碰已有文件。
+static APK_DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn prune_stale_updates(directory: &Path, keep: &str) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name == keep {
+            continue;
+        }
+        // tempfile 生成的旧安装包和本应用按摘要保存的分片。不要递归清理目录。
+        let Some(id) = name.strip_prefix("update-") else {
+            continue;
+        };
+        let apk = id
+            .strip_suffix(".apk")
+            .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let part = id
+            .strip_suffix(".part")
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !(apk || part) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file()
+            && meta
+                .modified()
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= Duration::from_secs(7 * 24 * 3600))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn download_error(error: park_net::Error) -> SourceFailure {
+    use park_net::Error;
+    match error {
+        Error::Network => SourceFailure::Network,
+        Error::Connection => SourceFailure::Connection,
+        Error::Timeout => SourceFailure::Timeout,
+        Error::Dns => SourceFailure::Dns,
+        Error::FirewallBlocked => SourceFailure::FirewallBlocked,
+        Error::Cancelled => SourceFailure::Cancelled,
+        Error::Storage => SourceFailure::Storage,
+        _ => SourceFailure::AccessDenied,
+    }
+}
+
+fn check_cancelled(call: &Request) -> Result<()> {
+    if call.cancelled.is_cancelled() {
+        Err(SourceFailure::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn valid_length(headers: &http::HeaderMap, expected: u64) -> bool {
+    headers
+        .get_all(http::header::CONTENT_LENGTH)
+        .iter()
+        .all(|v| v.to_str().ok().and_then(|s| s.parse::<u64>().ok()) == Some(expected))
+}
+
+fn valid_range(headers: &http::HeaderMap, offset: u64, size: u64) -> bool {
+    let mut values = headers.get_all(http::header::CONTENT_RANGE).iter();
+    let Some(value) = values.next().and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    values.next().is_none()
+        && offset > 0
+        && offset < size
+        && value.eq_ignore_ascii_case(&format!("bytes {offset}-{}/{size}", size - 1))
+        && valid_length(headers, size - offset)
+}
+
+struct ApkDownload<'a> {
+    file: fs::File,
+    written: u64,
+    size: u64,
+    progress: &'a dyn UpdateProgress,
+    reported: Instant,
+}
+
+impl ApkDownload<'_> {
+    fn reset(&mut self) -> Result<()> {
+        self.file.set_len(0).map_err(|_| SourceFailure::Storage)?;
+        self.file.rewind().map_err(|_| SourceFailure::Storage)?;
+        self.written = 0;
+        self.progress.received(0, self.size);
+        Ok(())
+    }
+
+    async fn transfer(
+        &mut self,
+        host: &RouteHost,
+        session: &park_net::Session,
+        url: Url,
+        call: &Request,
+    ) -> Result<()> {
+        let domains = [
+            "github.com".into(),
+            "release-assets.githubusercontent.com".into(),
+            "objects.githubusercontent.com".into(),
+        ];
+        let mut retries = 0;
+        let mut restarted = false;
+        while self.written < self.size {
+            check_cancelled(call)?;
+            let mut req = request(url.clone(), true);
+            let offset = self.written;
+            if offset > 0 {
+                req.headers.insert(
+                    http::header::RANGE,
+                    http::HeaderValue::from_str(&format!("bytes={offset}-"))
+                        .map_err(|_| SourceFailure::Unsupported)?,
+                );
+            }
+            let response = host
+                .transport
+                .open(
+                    session,
+                    &domains,
+                    req,
+                    Duration::from_secs(1800),
+                    &call.cancelled,
+                )
+                .await;
+            let result = match response {
+                Err(e) => Err(download_error(e)),
+                Ok(response) => match response.status.as_u16() {
+                    200 => {
+                        if !valid_length(&response.headers, self.size) {
+                            return Err(SourceFailure::Unsupported);
+                        }
+                        if offset != 0 {
+                            self.reset()?;
+                        }
+                        self.receive(response).await
+                    }
+                    206 if valid_range(&response.headers, offset, self.size) => {
+                        self.receive(response).await
+                    }
+                    // 续传范围失效时只允许一次无 Range 的请求，避免反复请求同一错误范围。
+                    206 | 416 if offset > 0 && !restarted => {
+                        restarted = true;
+                        self.reset()?;
+                        continue;
+                    }
+                    206 | 416 => return Err(SourceFailure::Unsupported),
+                    408 | 500 | 502 | 503 | 504 => Err(SourceFailure::Unavailable),
+                    _ => return Err(SourceFailure::Unavailable),
+                },
+            };
+            match result {
+                Ok(()) => break,
+                Err(
+                    SourceFailure::Network
+                    | SourceFailure::Connection
+                    | SourceFailure::Timeout
+                    | SourceFailure::Unavailable,
+                ) if retries < 2 => {
+                    if self.written == self.size {
+                        break;
+                    }
+                    let delay = Duration::from_secs(2 << retries);
+                    retries += 1;
+                    tokio::select! {
+                        _ = call.cancelled.cancelled() => return Err(SourceFailure::Cancelled),
+                        _ = tokio::time::sleep(delay) => (),
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    async fn receive(&mut self, mut response: park_net::WireResponse) -> Result<()> {
+        while let Some(chunk) = response.next_chunk().await.map_err(download_error)? {
+            if chunk.len() as u64 > self.size - self.written {
+                return Err(SourceFailure::Unsupported);
+            }
+            self.file
+                .write_all(&chunk)
+                .map_err(|_| SourceFailure::Storage)?;
+            self.written += chunk.len() as u64;
+            if self.reported.elapsed() >= Duration::from_millis(180) || self.written == self.size {
+                self.progress.received(self.written, self.size);
+                self.reported = Instant::now();
+            }
+        }
+        if self.written < self.size {
+            return Err(SourceFailure::Network);
+        }
+        Ok(())
+    }
+
+    // 最终从磁盘校验完整文件，包含之前中断的部分和本次所有重试写入的字节。
+    fn verify(&mut self, sha256: &str, call: &Request) -> Result<()> {
+        self.file.rewind().map_err(|_| SourceFailure::Storage)?;
+        let mut digest = Sha256::new();
+        let mut buffer = vec![0; 128 * 1024];
+        let mut total = 0;
+        loop {
+            check_cancelled(call)?;
+            let n = self
+                .file
+                .read(&mut buffer)
+                .map_err(|_| SourceFailure::Storage)?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > self.size {
+                return Err(SourceFailure::Unsupported);
+            }
+            digest.update(&buffer[..n]);
+        }
+        if total != self.size || format!("{:x}", digest.finalize()) != sha256 {
+            return Err(SourceFailure::Unsupported);
+        }
+        self.file.sync_all().map_err(|_| SourceFailure::Storage)
+    }
+}
+
 #[uniffi::export]
 impl AppRelease {
     pub fn description(&self, chinese: bool, abis: Vec<String>) -> String {
@@ -172,69 +408,65 @@ impl AppRelease {
             }
             _ => return Err(SourceFailure::Storage),
         }
-        let mut temp = tempfile::Builder::new()
+        let _guard = self.host.runtime.block_on(async {
+            tokio::select! {
+                _ = call.cancelled.cancelled() => Err(SourceFailure::Cancelled),
+                guard = APK_DOWNLOAD.lock() => Ok(guard),
+            }
+        })?;
+        check_cancelled(&call)?;
+        let name = format!("update-{}.part", apk.sha256);
+        prune_stale_updates(&directory, &name);
+        let path = directory.join(name);
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                options.create_new(true);
+            }
+            _ => return Err(SourceFailure::Storage),
+        }
+        let mut file = options.open(&path).map_err(|_| SourceFailure::Storage)?;
+        let written = file
+            .seek(std::io::SeekFrom::End(0))
+            .map_err(|_| SourceFailure::Storage)?;
+        let mut download = ApkDownload {
+            file,
+            written,
+            size: apk.size,
+            progress: progress.as_ref(),
+            reported: Instant::now(),
+        };
+        if written > apk.size {
+            download.reset()?;
+        } else {
+            progress.received(written, apk.size);
+        }
+        let url = Url::parse(&apk.url).map_err(|_| SourceFailure::Unsupported)?;
+        let result = self
+            .host
+            .runtime
+            .block_on(download.transfer(&self.host, &session, url, &call))
+            .and_then(|()| download.verify(&apk.sha256, &call));
+        drop(download);
+        if matches!(result, Err(SourceFailure::Unsupported)) {
+            let _ = fs::remove_file(&path);
+        }
+        result?;
+        check_cancelled(&call)?;
+        // 安装器可能仍在读取上一次的文件，沿用原有的独立文件名。
+        let target = tempfile::Builder::new()
             .prefix("update-")
             .suffix(".apk")
             .tempfile_in(&directory)
-            .map_err(|_| SourceFailure::Storage)?;
-        let mut digest = Sha256::new();
-        self.host.runtime.block_on(async {
-            let domains = [
-                "github.com".into(),
-                "release-assets.githubusercontent.com".into(),
-                "objects.githubusercontent.com".into(),
-            ];
-            let req = request(
-                Url::parse(&apk.url).map_err(|_| SourceFailure::Unsupported)?,
-                true,
-            );
-            let mut response = self
-                .host
-                .transport
-                .open(
-                    &session,
-                    &domains,
-                    req,
-                    Duration::from_secs(1800),
-                    &call.cancelled,
-                )
-                .await
-                .map_err(net)?;
-            if response.status.as_u16() != 200 {
-                return Err(SourceFailure::Unavailable);
-            }
-            if let Some(length) = response.headers.get("content-length") {
-                if length.to_str().ok().and_then(|s| s.parse::<u64>().ok()) != Some(apk.size) {
-                    return Err(SourceFailure::Unsupported);
-                }
-            }
-            let mut count = 0u64;
-            let mut reported = std::time::Instant::now();
-            while let Some(chunk) = response.next_chunk().await.map_err(net)? {
-                count += chunk.len() as u64;
-                if count > apk.size {
-                    return Err(SourceFailure::Unsupported);
-                }
-                temp.write_all(&chunk).map_err(|_| SourceFailure::Storage)?;
-                digest.update(&chunk);
-                if reported.elapsed() >= Duration::from_millis(180) || count == apk.size {
-                    progress.received(count, apk.size);
-                    reported = std::time::Instant::now();
-                }
-            }
-            if count != apk.size || format!("{:x}", digest.finalize()) != apk.sha256 {
-                return Err(SourceFailure::Unsupported);
-            }
-            Ok(())
-        })?;
-        temp.as_file()
-            .sync_all()
-            .map_err(|_| SourceFailure::Storage)?;
-        if call.cancelled.is_cancelled() {
-            return Err(SourceFailure::Cancelled);
-        }
-        let (_, out) = temp.keep().map_err(|_| SourceFailure::Storage)?;
-        out.into_os_string()
+            .map_err(|_| SourceFailure::Storage)?
+            .into_temp_path();
+        fs::rename(&path, &target).map_err(|_| SourceFailure::Storage)?;
+        target
+            .keep()
+            .map_err(|_| SourceFailure::Storage)?
+            .into_os_string()
             .into_string()
             .map_err(|_| SourceFailure::Storage)
     }

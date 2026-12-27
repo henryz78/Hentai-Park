@@ -230,6 +230,7 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
                 strip,
                 status,
                 scope: Scope::default(),
+                cover_scope: Scope::default(),
                 state: RefCell::new(State::default()),
             });
             shelves.push(shelf);
@@ -261,6 +262,7 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
             titles.scope.cancel();
             for shelf in &shelves {
                 shelf.scope.cancel();
+                shelf.cover_scope.cancel();
             }
             return glib::ControlFlow::Break;
         }
@@ -269,11 +271,11 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
             filter_revision = revision;
             for shelf in &shelves {
                 shelf.scope.cancel();
+                shelf.cover_scope.cancel();
                 let restore_x = shelf.viewport.hadjustment().value();
                 clear(&shelf.strip);
                 clear(&shelf.status);
                 *shelf.state.borrow_mut() = State {
-                    snapshot_checked: true,
                     restore_x,
                     ..Default::default()
                 };
@@ -302,9 +304,22 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
                     reason.set_visible(!visible || network_errors.insert(reason.text()));
                 }
             }
-            let started = shelf.state.borrow().started;
+            // Ignore quick passes and allow a brief viewport exit without restarting a read.
+            let (started, settled, away) = {
+                let mut st = shelf.state.borrow_mut();
+                if visible {
+                    st.hidden_since = None;
+                    st.visible_since.get_or_insert_with(Instant::now);
+                } else {
+                    st.visible_since = None;
+                    st.hidden_since.get_or_insert_with(Instant::now);
+                }
+                (st.started,
+                 st.visible_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(250)),
+                 st.hidden_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(600)))
+            };
             if let Some(start) = started {
-                if !visible || start.elapsed() >= Duration::from_secs(50) {
+                if away || start.elapsed() >= Duration::from_secs(50) {
                     shelf.scope.cancel();
                     shelf.state.borrow_mut().started = None;
                     clear(&shelf.status);
@@ -313,7 +328,7 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
                     }
                     busy -= 1;
                 }
-            } else if busy < 3 && visible && shelf.ready() {
+            } else if busy < 3 && settled && shelf.ready() {
                 if shelf.state.borrow().snapshot_checked {
                     shelf.fetch(&s, &p);
                 } else {
@@ -438,12 +453,16 @@ struct Shelf {
     strip: gtk::Box,
     status: gtk::Box,
     scope: Scope,
+    cover_scope: Scope,
     state: RefCell<State>,
 }
 
 #[derive(Default)]
 struct State {
     snapshot_checked: bool,
+    partition: Option<String>,
+    visible_since: Option<Instant>,
+    hidden_since: Option<Instant>,
     restore_x: f64,
     seen: HashSet<String>,
     items: Vec<Value>,
@@ -517,11 +536,22 @@ impl Shelf {
         self.state.borrow_mut().started = Some(Instant::now());
         let source = string(&self.site, "key");
         let read = snapshot::reader(&shell.app, &source);
+        let (service, store) = (shell.app.service.clone(), shell.app.store.clone());
+        let private = shell.app.incognito();
+        let key = source.clone();
         let revision = shell.app.filter_revision();
         let (parent, token) = (page.scope.clone(), page.scope.token());
         let (shelf, shell) = (self.clone(), shell.clone());
         self.scope.run(
-            move |_| Ok(read()),
+            move |request| {
+                let partition = if private {
+                    None
+                } else {
+                    service.home_feed_identity(store, key, request).ok().flatten()
+                };
+                let data = partition.as_deref().and_then(read);
+                Ok((partition, data))
+            },
             move |result| {
                 if !parent.current(&token) || revision != shell.app.filter_revision() {
                     return;
@@ -531,8 +561,11 @@ impl Shelf {
                     st.snapshot_checked = true;
                     st.started = None;
                 }
-                if let Ok(Some(data)) = result {
-                    shelf.show_snapshot(&shell, source, data);
+                if let Ok((partition, data)) = result {
+                    shelf.state.borrow_mut().partition = partition;
+                    if let Some(data) = data {
+                        shelf.show_snapshot(&shell, source, data);
+                    }
                 }
             },
         );
@@ -560,7 +593,7 @@ impl Shelf {
             self.append_card(shell, item, w, h, &covers, &mut st);
         }
         drop(st);
-        browse::load_source_covers(&shell.app, &self.scope, source, covers, Default::default());
+        browse::load_source_covers(&shell.app, &self.cover_scope, source, covers, Default::default());
     }
 
     fn append_card(
@@ -628,8 +661,15 @@ impl Shelf {
         let args = {
             let mut st = self.state.borrow_mut();
             st.started = Some(Instant::now());
-            json!([self.site["entryFeed"]["key"], {"page": st.cursors.len()+1,
-                "cursor":st.cursors.last(), "options":{}, "common":{}}])
+            let entry = if shell.app.pref("homePreferLatest") == true && self.site["latestFeed"].is_object() {
+                &self.site["latestFeed"]
+            } else {
+                &self.site["entryFeed"]
+            };
+            let options: serde_json::Map<String, Value> = rows(&entry["options"]).iter()
+                .filter_map(|v| Some((v["key"].as_str()?.to_owned(), v.get("default")?.clone()))).collect();
+            json!([entry["key"], {"page": st.cursors.len()+1,
+                "cursor":st.cursors.last(), "options":options, "common":{}}])
         };
         inline_loading(&self.status, &shell.app);
         let (s, shelf) = (shell.clone(), self.clone());
@@ -666,6 +706,7 @@ impl Shelf {
                             e,
                             "需要登录" | "访问受限，请在原站检查权限" | "站点验证暂未完成"
                         ) {
+                            shelf.cover_scope.cancel();
                             clear(&shelf.strip);
                             snapshot::discard(&s.app, &source);
                             *st = State {
@@ -717,7 +758,7 @@ impl Shelf {
                 }
                 browse::load_source_covers(
                     &s.app,
-                    &shelf.scope,
+                    &shelf.cover_scope,
                     source,
                     covers,
                     Default::default(),

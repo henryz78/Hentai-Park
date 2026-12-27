@@ -104,6 +104,8 @@ Online game saves are excluded from .parkbak. The separate in-game import/export
 
 Use Issues and include the app version, site and steps to reproduce. Redact accounts, cookies, tokens, backups and full signed URLs.
 
+**Please avoid opening issues or pull requests to add or remove plugins in this repository.** Pull requests that add or remove plugins will fail the required merge check. Bug reports and fixes for existing plugins are welcome.
+
 [Log guide](DIAGNOSTICS.md)
 
 ## Star History

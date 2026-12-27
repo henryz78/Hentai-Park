@@ -55,7 +55,7 @@ node 'clients/windows/scripts/package-release.mjs' package x64
 
 - **插件沙箱与多 Profile 隔离：** 每个插件运行于独立的离屏 InPrivate WebView2 实例与虚拟来源 `https://<source>.source.park.invalid/`，启用 `default-src 'none'` CSP 并拦截全部浏览器网络请求，仅通过受控 `postMessage` 访问归属锁定的 `Park.__native` 桥。站点人工验证和网页视频分别使用一次性无痕 Profile，在线游戏使用加载前强校验名称的 `park_game_<sha256>` 持久 Profile。
 - **站点验证：** WinUI 的目录与详情请求经过插件桥和托管 HTTP 客户端。需要交互时由用户操作原站页面，见[人工验证与读取恢复](#人工验证与读取恢复)。
-- **网络、媒体代理与隐私：** Windows 客户端统一跟随系统代理，不提供应用内代理设置。启动和恢复设置时移除旧版代理字段。站点请求按目标来源查询 .NET 默认 HTTP/HTTPS 代理和绕过规则，WebView2 使用系统默认网络设置。原生播放、录制、视频下载和模型请求按实际目标查询系统代理，线路切换后重新选路。站点连接校验公网地址，通过代理时向代理提交已校验的 IP，并保留原域名的 TLS 证书校验。系统 DNS、Fake-IP 及可选的备用 DNS 遵循[原生网络规则](../DEVELOPMENT.md#页面与媒体资源)。直接输入的 IP 不享受 fake-ip 例外，跨源重定向自动剥离认证头且停止注入源 Cookie。酒馆 API 密钥经 Windows DPAPI 加密保存；防截屏使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`；自动诊断严格执行字段与文案键白名单。
+- **网络、媒体代理与隐私：** 网络设置中的手动 HTTP/HTTPS 代理单独保存在本机 `site-proxy` 文件，重启应用后同时用于站点请求、WebView2、原生播放、录制、视频下载和模型请求。留空时按目标来源查询 .NET 默认代理和绕过规则，WebView2 使用系统网络设置。启动和恢复设置时仍移除旧版代理字段。站点连接校验公网地址，通过代理时向代理提交已校验的 IP，并保留原域名的 TLS 证书校验。自定义 DoH 地址单独保存在本机 `site-doh` 文件，重启应用后生效。托管请求和原生媒体共用 Rust 的 DoH 解析器。系统 DNS、Fake-IP、自定义 DoH 及可选的备用 DNS 遵循[原生网络规则](../DEVELOPMENT.md#页面与媒体资源)。直接输入的 IP 不享受 fake-ip 例外，跨源重定向自动剥离认证头且停止注入源 Cookie。酒馆 API 密钥经 Windows DPAPI 加密保存；防截屏使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`；自动诊断严格执行字段与文案键白名单。
 - 站点管理可从用户指定的 HTTPS 清单选装第三方插件并检查已装插件的更新。安装时检查脚本标识、版本和最低客户端版本。仅从原清单更新同名插件，批量卸载前列出受影响的第三方站点。
 - **数据与备份互通：** 默认数据位于 `%LOCALAPPDATA%\HentaiPark`（可执行文件同级存在 `portable.flag` 时使用 `./data`）。`park.db` 与 `.parkbak`（`version: 1`）保持与 Android 双向兼容合并；跨平台未知设置键原样保留，本机导出目录登记 `export_directories.json` 不进入备份。
 
@@ -108,7 +108,7 @@ Windows 站内搜索框支持插件声明的 `searchSuggestions`。在线联想�
 
 ## 视频播放
 
-打开原生视频时，WebView2 从同一插件实例取出运行时清单和一次 `videos` 调用的返回值。Park.Native 把两者、站点标识、系统代理解析回调和系统信任根交给核心。核心校验授权域和请求头，选择线路，为系统播放器提供只在回环生效的会话地址。长 TS 点播按窗转封装为 fMP4。退出播放页会撤销回环地址并取消在途传输，画中画转交沿用原播放会话。
+打开原生视频时，WebView2 从同一插件实例取出运行时清单和一次 `videos` 调用的返回值。Park.Native 把两者、站点标识、代理解析回调和系统信任根交给核心。核心校验授权域和请求头，选择线路，为系统播放器提供只在回环生效的会话地址。长 TS 点播按窗转封装为 fMP4。退出播放页会撤销回环地址并取消在途传输，画中画转交沿用原播放会话。
 
 ## 既有数据目录
 

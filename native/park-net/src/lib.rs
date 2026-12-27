@@ -1,5 +1,7 @@
 pub mod chat;
 mod connect;
+mod doh;
+pub use doh::{configure_doh, current as current_doh, valid_doh};
 mod jar;
 mod model;
 mod policy;
@@ -21,6 +23,10 @@ pub fn is_public_suffix(host: &str) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("ADDRESS_REJECTED")]
+    AddressRejected,
+    #[error("PROXY")]
+    Proxy,
     #[error("BLOCKED")]
     Blocked,
     #[error("FIREWALL_BLOCKED")]

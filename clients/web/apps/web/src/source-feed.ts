@@ -64,7 +64,7 @@ export function useSourceFeed(query: Query, enabled: boolean, automatic: boolean
   const key = JSON.stringify([query, dates]);
   const entry = useMemo<Entry>(() => {
     const saved = enabled && !privateMode && tabs.get(query.source)?.get(key);
-    return saved && Date.now() - saved.touched < 900000 ? saved : { touched: Date.now() };
+    return saved && Date.now() - saved.touched < 9 * 60_000 ? saved : { touched: Date.now() };
   }, [key, enabled, privateMode, version]);
 
   async function load(more: boolean, manual = false, target?: number) {

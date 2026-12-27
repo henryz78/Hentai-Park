@@ -6,9 +6,9 @@
 ## 影响范围 / Scope of Impact
 
 <!-- 写明涉及的客户端、共享模块或站点插件。若涉及用户数据或插件契约，请说明变化。 -->
-<!-- PR 只允许修改已有站点插件，请保留脚本路径和清单中的 key、file。新增站点请提交「新站点接入请求」Issue。 -->
+<!-- 涉及插件时，只能修改已有插件。增删、移动或重命名插件的 PR 无法通过合并检查。请保留脚本路径和清单中的 key、file。 -->
 <!-- List affected clients, shared modules, or site plugins. Note any changes to user data or the plugin contract. -->
-<!-- PRs may only modify existing site plugins; keep script paths and manifest `key`/`file` unchanged. To request a new site, open a "New Site Request" issue. -->
+<!-- PRs that add, remove, move, or rename plugins will fail the required merge check. When updating existing plugins, keep script paths and manifest `key` and `file` values unchanged. -->
 
 ## 实际验证 / Verification
 

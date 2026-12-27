@@ -14,6 +14,9 @@ python tests/run_sites.py --only-review --skip-build
 
 # 仅测试指定插件
 python tests/run_sites.py --keys trace_moe,literotica,metadata-javbus --skip-build
+
+# 使用有权公开上传的测试 PNG 验证全部反搜插件，也可以加 --keys 限定反搜站点
+python tests/run_sites.py --reverse-image test/demo.png --concurrency 1
 ```
 
 需要 Python 3.10+ 和 [Android 构建环境](../docs/DEVELOPMENT.md#环境与构建)。先按开发说明安装 Web 工作区依赖。将 `ANDROID_HOME` 指向 SDK，安装 platform-tools、cmdline-tools/latest、Android Emulator 和 `system-images;android-35;google_apis;x86_64`。宿主机需支持 x86_64 模拟器加速并提供 libclang。脚本优先使用本地 Gradle 缓存，也支持 PATH 中的 Gradle。已在 Windows 上验证。
@@ -21,10 +24,12 @@ python tests/run_sites.py --keys trace_moe,literotica,metadata-javbus --skip-bui
 ## 执行过程
 
 1. 使用 `-PparkSiteTests=true -PparkAbis=x86_64` 构建独立包名的 Debug APK，核对包内清单及脚本与工作区一致，并记录 Git 提交短哈希与 APK SHA-256 前缀。普通构建不包含测试入口。
-2. 在被 Git 忽略的 `test/` 下创建临时模拟器。由系统 Instrumentation 启动 MainActivity，在新建的本地资料中确认成年，初始化系统 WebView，使用应用的 AndroidSources、Rust SourceService、插件网络声明、分站会话和自动确认流程。每次运行均从空会话开始。默认并行三个站点（`--concurrency 1..4`），每站按顺序读取。普通单步 75 秒、媒体步骤 90 秒后请求取消，单步遇瞬态网络/超时允许受控重试一次并标记 `NET_RETRY`，整轮设备测试上限一小时。
+2. 在被 Git 忽略的 `test/` 下创建临时模拟器。由系统 Instrumentation 启动 MainActivity，在新建的本地资料中确认成年，初始化系统 WebView，使用应用的 AndroidSources、Rust SourceService、插件网络声明、分站会话和自动确认流程。每次运行均从空会话开始。默认并行三个站点（`--concurrency 1..4`），每站按顺序读取。普通单步 75 秒、媒体步骤 90 秒后请求取消。启动时最多等待 90 轮检查默认网络，取得默认网络后给 Android 最多 10 秒完成联网验证。只读步骤遇瞬态网络错误、DNS 失败或超时允许受控重试一次并标记 `NET_RETRY`，整轮设备测试上限一小时。
 3. 对 [官方清单](../assets/sources/index.json) 中的每个插件执行声明能力对应的抽样：首页、排行榜（含非仅排行站点的声明榜单）、无依赖动态筛选（`filters`）、可续载时的第二页、详情（首条遇登录或受限时自动顺延尝试最多 3 条样本）、搜索（优先取样本标签/番号/作者及短词并支持次选词回退）、封面与评论结构（`comments`）。结果重复、空列表或标题缺失会影响判定。
-4. 漫画通过真实图片管线读取并解码第一页。小说检查正文，图文检查内容块，有视频时用对应块编号解析。音视频通过真实 `PlaybackSession` 本地代理验证 HLS 主/子清单与首个分段或直链首块可读字节；网页播放挂载真实 `WebVideo` 观察媒体就绪（未自动加载但无报错时记 `WEB_ONLY`）。游戏检查 HTTPS 在线入口或资源列表，不解锁、不下载。角色卡读取后不保存。资料站点按声明检查详情与磁链结构，不打开外部链接。仅有订阅功能时查询目标列表或解析演示目标。反搜只上传脚本生成的几何 PNG，有浏览器上传要求时复用客户端的 BrowserReversePage。
+4. 漫画通过真实图片管线读取并解码第一页。小说检查正文，图文检查内容块，有视频时用对应块编号解析。音视频通过真实 `PlaybackSession` 本地代理验证 HLS 主/子清单与首个分段或直链首块可读字节；网页播放挂载真实 `WebVideo`，从零秒请求播放，30 秒内收到未暂停且进度大于零的回调才通过，未观察到起播且无报错时记 `WEB_ONLY`。游戏检查 HTTPS 在线入口或资源列表，不解锁、不下载。角色卡读取后不保存。资料站点按声明检查详情与磁链结构，不打开外部链接。订阅专用插件优先查询已加入的目标。若无此入口且清单提供公开示例，验证目标解析、帖子列表、可用时的第二页及声明支持的预览封面。没有示例时仅解析演示目标。默认反搜只上传脚本绘制的 PNG，动漫类使用虚构头像，其他类型使用几何图案，有浏览器上传要求时复用客户端的 BrowserReversePage。
 5. 只允许站点序号、整数耗时、步骤枚举、结果码和浏览器事件进入结果通道。电脑端校验后按本地清单还原公开插件标识与版本，记录 UTC 起止时间与构建标识。全部站点有结果后原子替换报告。不会调用 Git 写操作，也不会自动提交。退出时关闭本轮模拟器并清理临时目录。
+
+`--reverse-image` 会把指定的 PNG（最大 16 MiB）经过 Android 客户端缩放和重新编码后上传到所选第三方反搜站点。省略 `--keys` 时选择清单中所有反搜插件。此模式不能与 `--only-review` 合用，不覆盖全量报告。图片通过标准输入送入本轮测试应用私有目录，校验 SHA-256 一致后才启动测试，读取后删除，不写入 APK 或报告。只使用允许公开上传的样图。返回候选只表示反搜链路可用，不能证明候选就是原作。按文件精确匹配的站点可能无法命中重新编码后的图片。
 
 测试会向第三方站点发出真实请求，远端可见正常网络访问元数据。请仅在已确认成年且当地允许访问的环境中运行。无需提供账号、个人图片或已有浏览器资料。脚本不会自动登录、付费、回复、写入收藏或代替用户完成手动验证。不要将设备日志、响应、截图、凭据或模拟器目录放入本目录。
 
@@ -37,7 +42,7 @@ python tests/run_sites.py --keys trace_moe,literotica,metadata-javbus --skip-bui
 | `CHALLENGE` | 浏览器识别到验证页面 |
 | `CONFIRM`、`READY` | 进入声明式确认流程、页面满足框架就绪条件 |
 | `RETRY` | 浏览器执行恢复读取。结合该步骤的业务结果判断是否恢复 |
-| `NET_RETRY` | 该步骤遇到瞬态网络或超时后执行了一次受控重试 |
+| `NET_RETRY` | 该步骤遇到瞬态网络错误、DNS 失败或超时后执行了一次受控重试 |
 | `LOGIN`、`MANUAL`、`FIREWALL` | 需要登录、需人工介入（非自动确认退化）或被防火墙拦截，归为受限 |
 | `DENIED` | 明确访问拒绝（如 HTTP 403）。发生在 `feed`/`ranking` 时归为受限，发生在媒体/详情/分页等后续步骤时归为待复查 |
 | `WEB_ONLY`、`NO_MATCH`、`NO_TARGET`、`DEMO_ONLY` | 仅解析网页入口（未自动起播）、样本无匹配、无订阅目标或仅解析演示目标，归为部分验证 |

@@ -4,7 +4,8 @@ import { throwIfAborted, withRequestTimeout } from './request-timeout.js';
 
 type FeedPage = Awaited<ReturnType<typeof api.works>>;
 type Snapshot = { pages: FeedPage[]; loading: boolean; loadingMore: boolean; error?: unknown; paused?: boolean; preview?: boolean };
-const lifetime = 15 * 60 * 1000;
+// Leave time to continue before the API's ten-minute cursor expires.
+const lifetime = 9 * 60 * 1000;
 const databaseName = 'hentai-park-home-cache';
 const databaseVersion = 2;
 const storeName = 'feeds';
@@ -175,10 +176,10 @@ export class BrowseSession {
     const current = () => generation === this.generation && !request.signal.aborted;
     this.failedMore = more;
     try {
-      if (!this.hydrated && this.key && !more) {
+      if (!manual && !this.hydrated && this.key && !more) {
         const cached = await readPersisted(this.key);
         if (!current()) return;
-        if (cached && cached.identity === this.key && Date.now() - cached.written < lifetime && cached.pages?.[0]?.items?.length) {
+        if (cached && cached.identity === this.key && cached.written <= Date.now() && Date.now() - cached.written < lifetime && cached.pages?.[0]?.items?.length) {
           this.update({pages:[previewPage(cached.pages[0])],preview:true,loading:true,loadingMore:false});
         }
       }
@@ -247,7 +248,7 @@ export function clearBrowseSessions(source?: string) {
 }
 
 export async function clearBrowserBrowseCache() {
-  for (const entry of sessions.values()) entry.reset(false);
+  for (const entry of sessions.values()) entry.reset();
   const db = await openDatabase();
   if (db) await new Promise<void>((resolve,reject)=>{
     const transaction=db.transaction(storeName,'readwrite');

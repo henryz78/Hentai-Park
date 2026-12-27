@@ -6,30 +6,26 @@ on:
         description: 两个镜像仓库的版本标签和架构均已核对
         value: ${{ jobs.publish.outputs.published }}
     inputs:
-      publish:
-        type: boolean
+      mode:
+        description: check 只构建，candidate 按摘要推送，promote 为已验收的镜像打标签，release 独立构建并发布
+        type: string
         required: true
+      build_run:
+        description: 通过全平台验收的候选运行号，仅 promote 使用
+        type: string
+        default: ''
       prerelease:
         type: boolean
         default: false
       source_tag:
         type: string
         default: ''
-      run_checks:
-        type: boolean
-        default: true
-      run_docker:
-        type: boolean
-        default: true
 permissions:
   contents: read
 concurrency:
   group: web-docker-${{ inputs.source_tag || github.ref }}
   cancel-in-progress: false
 jobs:
-  checks:
-    if: inputs.run_checks
-    uses: ./.github/workflows/web-ci.yml
   prepare:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -51,15 +47,21 @@ jobs:
       - id: metadata
         env:
           DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
-          PUBLISH_IMAGE: ${{ inputs.publish }}
+          MODE: ${{ inputs.mode }}
+          BUILD_RUN: ${{ inputs.build_run }}
+          PUBLISH_IMAGE: ${{ inputs.mode == 'release' || inputs.mode == 'promote' }}
           PRERELEASE: ${{ inputs.prerelease }}
           SOURCE_TAG: ${{ inputs.source_tag }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          RUN_DOCKER: ${{ inputs.run_docker }}
         run: |
-          if [[ "$PUBLISH_IMAGE" == "true" && "$RUN_DOCKER" != "true" ]]; then
-            echo "publish=true requires run_docker=true" >&2
-            exit 1
+          case "$MODE" in
+            promote) [[ "$BUILD_RUN" =~ ^[1-9][0-9]*$ && -n "$SOURCE_TAG" ]] ;;
+            candidate|check|release) [[ -z "$BUILD_RUN" && -z "$SOURCE_TAG" ]] ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$MODE" == candidate ]]; then
+            [[ -n "$DOCKERHUB_IMAGE" ]]
+            [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" || "$GITHUB_REF" == refs/heads/codex/release-* ]]
           fi
           revision=$(git rev-parse HEAD)
           ref=$GITHUB_REF
@@ -75,11 +77,11 @@ jobs:
           printf 'revision=%s\nimage=%s\n' "$revision" "${DOCKERHUB_IMAGE:-hentai-park/web-check}" >> "$GITHUB_OUTPUT"
           printf 'ghcr=ghcr.io/%s\n' "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
   docker:
-    needs: [checks, prepare]
+    needs: prepare
     permissions:
       contents: read
       packages: write
-    if: ${{ !cancelled() && inputs.run_docker && needs.prepare.result == 'success' && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
+    if: inputs.mode != 'promote'
     strategy:
       fail-fast: false
       matrix:
@@ -88,7 +90,7 @@ jobs:
           - {arch: arm64, runner: ubuntu-24.04-arm}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    environment: ${{ inputs.publish && 'release' || 'build' }}
+    environment: ${{ inputs.mode == 'check' && 'build' || 'release' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -96,12 +98,12 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        if: inputs.publish
+        if: inputs.mode != 'check'
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        if: inputs.publish
+        if: inputs.mode != 'check'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -112,7 +114,7 @@ jobs:
           context: .
           file: clients/web/Dockerfile
           platforms: linux/${{ matrix.arch }}
-          outputs: ${{ inputs.publish && format('type=image,"name={0},{1}",push-by-digest=true,name-canonical=true,push=true', needs.prepare.outputs.image, needs.prepare.outputs.ghcr) || '' }}
+          outputs: ${{ inputs.mode != 'check' && format('type=image,"name={0},{1}",push-by-digest=true,name-canonical=true,push=true', needs.prepare.outputs.image, needs.prepare.outputs.ghcr) || '' }}
           labels: |
             org.opencontainers.image.title=HentaiPark Web
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -121,29 +123,36 @@ jobs:
             org.opencontainers.image.licenses=AGPL-3.0-only
           cache-from: type=gha,scope=web-native-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=web-native-${{ matrix.arch }}
-      - if: inputs.publish
+      - if: inputs.mode != 'check'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
           mkdir -p test/web-digests
-          printf '%s\n' "$DIGEST" > "test/web-digests/$ARCH"
+          jq -n '{run: env.GITHUB_RUN_ID, revision: env.REVISION, version: env.VERSION, arch: env.ARCH, digest: env.DIGEST}' \
+            > "test/web-digests/$ARCH.json"
       - uses: actions/upload-artifact@v4
-        if: inputs.publish
+        if: inputs.mode != 'check'
         with:
           name: web-digest-${{ matrix.arch }}
-          path: test/web-digests/${{ matrix.arch }}
+          path: test/web-digests/${{ matrix.arch }}.json
           if-no-files-found: error
-          retention-days: 2
+          overwrite: true
+          retention-days: 7
   publish:
     needs: [prepare, docker]
     permissions:
+      actions: read
       contents: read
       packages: write
-    # Full releases skip the already completed Web checks. Require both direct
-    # dependencies explicitly so that skipped ancestor does not suppress tagging.
-    if: ${{ !cancelled() && inputs.publish && inputs.run_docker && needs.prepare.result == 'success' && needs.docker.result == 'success' }}
+    # Only promotion intentionally skips the local Docker matrix.
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      ((inputs.mode == 'promote' && needs.docker.result == 'skipped') ||
+       (inputs.mode == 'release' && needs.docker.result == 'success'))
     outputs:
       published: ${{ steps.index.outputs.published }}
     environment: release
@@ -153,9 +162,16 @@ jobs:
       IMAGE: ${{ needs.prepare.outputs.image }}
       GHCR: ${{ needs.prepare.outputs.ghcr }}
       TAGS: ${{ needs.prepare.outputs.tags }}
+      REVISION: ${{ needs.prepare.outputs.revision }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      BUILD_RUN: ${{ inputs.build_run || github.run_id }}
     steps:
       - uses: actions/download-artifact@v4
-        with: {pattern: 'web-digest-*', merge-multiple: true, path: test/web-digests}
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILD_RUN }}
+          pattern: web-digest-*
+          path: test/web-digests
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -172,25 +188,34 @@ jobs:
           set -euo pipefail
           digests=()
           for arch in amd64 arm64; do
-            digest=$(cat "test/web-digests/$arch")
+            digest=$(jq -er --arg arch "$arch" '
+              select(.run == env.BUILD_RUN and .revision == env.REVISION and
+                     .version == env.VERSION and .arch == $arch) | .digest
+            ' "test/web-digests/web-digest-$arch/$arch.json")
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
             digests+=("$digest")
           done
+          [[ "${digests[0]}" != "${digests[1]}" ]]
           IFS=, read -ra tags <<< "$TAGS"
           (( ${#tags[@]} >= 2 ))
+          # Check both registries before changing any public tag.
+          for registry in "$GHCR" "$IMAGE"; do
+            docker buildx imagetools create --dry-run "$registry@${digests[0]}" "$registry@${digests[1]}" \
+              | jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'
+          done
           for registry in "$GHCR" "$IMAGE"; do
             targets=()
             for tag in "${tags[@]}"; do
               [[ "$tag" == "$IMAGE:"* ]]
-              targets+=(--tag "$registry:${tag#*:}")
+              targets+=(--tag "$registry:${tag##*:}")
             done
             docker buildx imagetools create "${targets[@]}" "$registry@${digests[0]}" "$registry@${digests[1]}"
           done
           for tag in "${tags[@]}"; do
             docker buildx imagetools inspect --raw "$tag" > hub.json
-            docker buildx imagetools inspect --raw "$GHCR:${tag#*:}" > ghcr.json
+            docker buildx imagetools inspect --raw "$GHCR:${tag##*:}" > ghcr.json
             cmp hub.json ghcr.json
             jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]' hub.json
-            printf '%s and %s share the same multi-platform index.\n' "$tag" "$GHCR:${tag#*:}" >> "$GITHUB_STEP_SUMMARY"
+            printf '%s and %s share the same multi-platform index.\n' "$tag" "$GHCR:${tag##*:}" >> "$GITHUB_STEP_SUMMARY"
           done
           echo 'published=true' >> "$GITHUB_OUTPUT"

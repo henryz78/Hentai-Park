@@ -153,7 +153,7 @@ if (typeof window !== 'undefined') {
 }
 
 /** Registers a modal/sheet/lightbox/drawer on the mobile back-gesture dismissal stack. */
-export function useBackDismissable(active: boolean, onDismiss: () => void) {
+export function useBackDismissable(active: boolean, onDismiss: () => void, keepOpen = false) {
   const callbackRef = useRef(onDismiss);
   callbackRef.current = onDismiss;
   useEffect(() => {
@@ -163,13 +163,17 @@ export function useBackDismissable(active: boolean, onDismiss: () => void) {
     const entry: { id: string; dismiss: () => void; consumed?: boolean } = {
       id,
       dismiss: () => {
-        closedByPop = true;
+        if (keepOpen) register();
+        else closedByPop = true;
         callbackRef.current();
       },
     };
-    backDismissStack.push(entry);
-    window.history.pushState({ ...window.history.state, hpDismissId: id }, '');
-    navDepth++;
+    function register() {
+      backDismissStack.push(entry);
+      window.history.pushState({ ...window.history.state, hpDismissId: id }, '');
+      navDepth++;
+    }
+    register();
     return () => {
       const idx = backDismissStack.findIndex((item) => item.id === id);
       if (idx >= 0) backDismissStack.splice(idx, 1);
@@ -178,7 +182,7 @@ export function useBackDismissable(active: boolean, onDismiss: () => void) {
         window.history.back();
       }
     };
-  }, [active]);
+  }, [active, keepOpen]);
 }
 
 function normalizeState(value: unknown): SharedState {

@@ -168,6 +168,7 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
             return "{\"error\":\"CANCELLED\"}"
         }
         if (closed) return "{\"error\":\"CANCELLED\"}"
+        if (!AndroidSystemProxy.awaitBrowser()) return "{\"error\":\"CONFIG\"}"
         val id = input.optString("requestId")
         val result = CompletableFuture<String>()
         if (id.isNotEmpty()) {

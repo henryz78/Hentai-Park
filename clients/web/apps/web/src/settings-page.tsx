@@ -19,15 +19,15 @@ import { StorageControls } from './storage-controls.js';
 import { ActiveRoot, settingsSectionTitles } from './app/app-context.js';
 export { settingsSectionTitles };
 
-const SEED_PRESETS = ['#2f6fae', '#6366f1', '#ec4899', '#10b981', '#f59e0b', '#8b5cf6'];
+const SEED_PRESETS = ['#c96442', '#b8862f', '#5f8a62', '#4f6fb8', '#8a5c9e', '#c25878'];
 
 const settingsKeyGroups: Record<string, string[]> = {
-  appearance: ['theme', 'seedColor', 'language', 'gridColumns', 'previewColumns', 'albumColumns', 'albumCollapsed', 'homeSourceOrder', 'homeHiddenSources'],
+  appearance: ['theme', 'seedColor', 'language', 'gridColumns', 'previewColumns', 'homePreferLatest', 'albumColumns', 'albumCollapsed', 'homeSourceOrder', 'homeHiddenSources'],
   reading: [...comicKeys, ...novelKeys, 'novelSpeechRate'],
   playback: ['playbackRate', 'danmakuArea', 'voiceBackgroundPlayback'],
   shortVideo: ['shortVideoPreloadCount', 'shortVideoRetainedCount'],
   shelf: ['pdfPagesPerFile', 'askCategoryOnFavorite', 'librarySort', 'librarySortAsc', 'libraryDisplay', 'historyDisplay', 'downloadDisplay', 'libraryFilterKind', 'libraryFilterDownloaded', 'libraryFilterUnread', 'badgeUnread', 'badgeDownloaded', 'badgeSource', 'libraryUpdateHours', 'updateOnlyMultiChapter', 'updateSkipUnread', 'updateSkipNotStarted', 'autoDownloadNew', 'deleteAfterRead', 'siteConcurrency', 'taskConcurrency', 'pageConcurrency'],
-  search: ['autoTranslateContent', 'tagDownloadReminders', 'contentTranslationEnabled', 'translateTargets', 'aggregateExcluded', 'tagDownloadIgnoredSources'],
+  search: ['autoTranslateContent', 'autoTranslateSearch', 'tagDownloadReminders', 'contentTranslationEnabled', 'translateTargets', 'aggregateExcluded', 'tagDownloadIgnoredSources'],
   network: ['dataSavingMode', 'imageConcurrency', 'autoSourceUpdates'],
   privacy: ['incognito', 'onlineSearchSuggestions', 'coverBlur', 'appLockEnabled', 'appLockAfter', 'ageConfirmed'],
   subscriptions: ['subscriptionsEnabled', 'subscriptionIntervalMs', 'notificationsEnabled'],
@@ -291,29 +291,25 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
           <label>
             {t('主题强调色')}
             <div className="action-row" style={{ margin: 0 }}>
-              {SEED_PRESETS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  aria-label={hex}
-                  disabled={busy || external}
-                  onClick={() => void immediateSetting('seedColor', hexToSeedColor(hex))}
-                  style={{
-                    width: 30,
-                    height: 30,
-                    minWidth: 30,
-                    minHeight: 30,
-                    padding: 0,
-                    borderRadius: '50%',
-                    background: hex,
-                    border: seedColorToHex(settings.seedColor as number | string | undefined) === hex.toLowerCase() ? '3px solid var(--browse-text)' : '2px solid transparent',
-                  }}
-                />
-              ))}
+              {SEED_PRESETS.map((hex) => {
+                const selectedSwatch = (seedColorToHex(settings.seedColor as number | string | undefined) ?? '#c96442') === hex.toLowerCase();
+                return (
+                  <button
+                    key={hex}
+                    type="button"
+                    className="accent-swatch"
+                    aria-label={hex}
+                    aria-pressed={selectedSwatch}
+                    disabled={busy || external}
+                    onClick={() => void immediateSetting('seedColor', hexToSeedColor(hex))}
+                    style={{ background: hex }}
+                  />
+                );
+              })}
               <input
                 type="color"
                 aria-label={t('自定义强调色')}
-                value={seedColorToHex(settings.seedColor as number | string | undefined) ?? '#2f6fae'}
+                value={seedColorToHex(settings.seedColor as number | string | undefined) ?? '#c96442'}
                 disabled={busy || external}
                 onChange={(e) => void immediateSetting('seedColor', hexToSeedColor(e.target.value))}
                 style={{ width: 38, height: 34, padding: 2 }}
@@ -338,7 +334,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
           </label>
 
           <PreferenceFields
-            keys={['gridColumns', 'previewColumns', 'albumColumns', 'albumCollapsed']}
+            keys={['gridColumns', 'previewColumns', 'homePreferLatest', 'albumColumns', 'albumCollapsed']}
             settings={settings}
             onChange={(patch) => setSettings({ ...settings, ...patch })}
           />
@@ -473,14 +469,15 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
         <>
           <section className="settings-panel">
             <PreferenceFields
-              keys={['autoTranslateContent', 'tagDownloadReminders']}
+              keys={['autoTranslateContent', 'autoTranslateSearch', 'tagDownloadReminders']}
               settings={settings}
               onChange={(patch) =>
                 setSettings({ ...settings, ...patch,
-                  ...(patch.autoTranslateContent === true ? { contentTranslationEnabled: true } : {}),
+                  ...(patch.autoTranslateContent === true || patch.autoTranslateSearch === true ? { contentTranslationEnabled: true } : {}),
                   ...(patch.tagDownloadReminders === true ? { tagDownloadIgnoredSources: [] } : {}) })
               }
             />
+            <p>{t('按站点语言补充译词，无痕模式下暂停')}</p>
             <CollectionPreferences kind="languages" settings={settings} onChange={(patch) => setSettings({ ...settings, ...patch })} />
             <CollectionPreferences kind="sources" settings={settings} onChange={(patch) => setSettings({ ...settings, ...patch })} />
             {saveButton}

@@ -36,7 +36,8 @@
       if(u.protocol!=='https:'||!['reddit.com','www.reddit.com','old.reddit.com'].includes(u.hostname)||u.username||u.password)throw Park.error('CONFIG','订阅目标无效');
       const p=u.pathname.split('/').filter(Boolean); if(p[0]?.toLowerCase()!=='r'||p.length!==2)throw Park.error('CONFIG','订阅目标无效'); s=p[1];
     }
-    s=s.replace(/^r\//i,'').replace(/^u\//i,'').trim();
+    const communityPath=/^\/?r\/([^/]+)\/?$/i.exec(s);
+    s=communityPath?communityPath[1].trim():s.replace(/^u\//i,'').trim();
     if(!/^[A-Za-z0-9][A-Za-z0-9_-]{2,20}$/.test(s)||banned.has(s.toLowerCase()))throw Park.error('CONFIG','订阅目标无效');
     return {id:s.toLowerCase(),label:'r/'+s};
   }
@@ -220,7 +221,7 @@
   }
   Park.register({
     i18n:{'zh-Hant':{"红迪":"Reddit",'请先登录 Reddit':'請先登入 Reddit','Reddit 登录信息无效，请重新登录':'Reddit 登入資訊無效，請重新登入','Reddit 推荐、社区浏览与已加入社区':'Reddit 推薦、社群瀏覽與已加入社群'},ja:{"红迪":"Reddit",'请先登录 Reddit':'Reddit にログインしてください'},ko:{"红迪":"레딧",'请先登录 Reddit':'Reddit에 로그인하세요'},en:{"红迪":"Reddit",'请先登录 Reddit':'Sign in to Reddit first'},es:{"红迪":"Reddit",'请先登录 Reddit':'Inicia sesión en Reddit primero'},ru:{"红迪":"Reddit",'请先登录 Reddit':'Сначала войдите в Reddit'},ar:{"红迪":"ريديت",'请先登录 Reddit':'سجّل الدخول إلى Reddit أولاً'}},
-    key:'reddit',name:'红迪',version: '0.0.17', minAppVersion: '0.13.6',postShortVideos:true,type:'comic',category:'other',homepage:HOME,domains:['reddit.com','www.reddit.com','old.reddit.com','accounts.reddit.com','oauth.reddit.com'],network:{vpnHint:true},media:{mode:'native',scope:'session',origin:HOME,referrerDomains:['redgifs.com']},description:'Reddit 推荐、社区浏览与已加入社区',idExample:'r/AskReddit',defaultFeed:'recommended',feeds:[{key:'recommended',label:'推荐'},{key:'popular',label:'热门'}],
+    key:'reddit',name:'红迪',version: '0.0.18', minAppVersion: '0.13.6',postShortVideos:true,type:'comic',category:'other',homepage:HOME,domains:['reddit.com','www.reddit.com','old.reddit.com','accounts.reddit.com','oauth.reddit.com'],network:{vpnHint:true},media:{mode:'native',scope:'session',origin:HOME,referrerDomains:['redgifs.com']},description:'Reddit 推荐、社区浏览与已加入社区',idExample:'r/AskReddit',defaultFeed:'recommended',feeds:[{key:'recommended',label:'推荐'},{key:'popular',label:'热门'}],
     async comments(value, req = {}) {
       logged(this);
       const id = String(value), parent = req.parentId == null ? null : String(req.parentId);

@@ -531,7 +531,7 @@ fn managed(shell: &Rc<Shell>, page: &Page, container: &gtk::Box, m: &Rc<Value>, 
     container.append(&toggle);
 }
 
-fn favorites(shell: Rc<Shell>, m: Rc<Value>) {
+pub(super) fn favorites(shell: Rc<Shell>, m: Rc<Value>) {
     let page = shell.page(&shell.tr("原站收藏"), false);
     if m["capabilities"]["favoriteFolders"] == true {
         let (s, m) = (shell.clone(), m.clone());
@@ -606,6 +606,18 @@ fn start_favorites_feed(shell: Rc<Shell>, page: Page, manifest: Rc<Value>, folde
     let footer = column(8);
     footer.add_css_class("park-footer");
     footer.set_halign(gtk::Align::Center);
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some(&shell.tr("搜索已加载的收藏")));
+    let query = search.downgrade();
+    grid.set_filter_func(move |child| {
+        let Some(query) = query.upgrade() else { return true };
+        child.widget_name().to_lowercase().contains(&query.text().trim().to_lowercase())
+    });
+    let target = grid.downgrade();
+    search.connect_search_changed(move |_| {
+        if let Some(grid) = target.upgrade() { grid.invalidate_filter(); }
+    });
+    page.body.append(&search);
     page.body.append(&grid);
     page.body.append(&footer);
 
@@ -725,7 +737,10 @@ impl FavoritesFeed {
                         false,
                         &covers,
                     );
-                    state.grid.insert(&card, -1);
+                    let child = gtk::FlowBoxChild::new();
+                    child.set_widget_name(&string(item,"title"));
+                    child.set_child(Some(&card));
+                    state.grid.insert(&child, -1);
                 }
                 if !covers.borrow().is_empty() {
                     browse::load_source_covers(

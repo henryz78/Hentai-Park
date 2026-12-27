@@ -36,7 +36,8 @@ fn snapshot_path(app: &App, source: &str) -> std::path::PathBuf {
 
 fn snapshot_identity(app: &App, source: &str) -> String {
     format!(
-        "{source}|{}|{}|{}|{}",
+        "{source}|{}|{}|{}|{}|{}",
+        app.pref("homePreferLatest"),
         app.filter_revision(),
         app.pref_str("homeDimension"),
         app.pref_str("homeMedia"),
@@ -44,11 +45,12 @@ fn snapshot_identity(app: &App, source: &str) -> String {
     )
 }
 
-pub(super) fn reader(app: &App, source: &str) -> impl FnOnce() -> Option<Value> + Send + 'static {
+pub(super) fn reader(app: &App, source: &str) -> impl FnOnce(&str) -> Option<Value> + Send + 'static {
     let path = snapshot_path(app, source);
     let identity = snapshot_identity(app, source);
-    move || {
+    move |partition| {
         if writes().lock().ok()?.contains_key(&path)
+            || !fs::symlink_metadata(&path).ok()?.is_file()
             || fs::metadata(&path).ok()?.len() > MAX_BYTES as u64
         {
             return None;
@@ -57,7 +59,7 @@ pub(super) fn reader(app: &App, source: &str) -> impl FnOnce() -> Option<Value> 
         let saved = data["savedAt"].as_i64()?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
         if !(0..=900).contains(&(now.saturating_sub(saved)))
-            || data["identity"].as_str() != Some(identity.as_str())
+            || data["identity"].as_str() != Some(format!("{partition}|{identity}").as_str())
             || rows(&data["items"]).len() > MAX_ITEMS
         {
             return None;
@@ -67,13 +69,14 @@ pub(super) fn reader(app: &App, source: &str) -> impl FnOnce() -> Option<Value> 
 }
 
 pub(super) fn publish(app: &App, source: &str, state: &State) {
-    if state.items.len() > MAX_ITEMS {
+    let Some(partition) = &state.partition else { return };
+    if app.incognito() || state.items.len() > MAX_ITEMS {
         return;
     }
     schedule(
         snapshot_path(app, source),
         WriteJob::Save(Preview {
-            identity: snapshot_identity(app, source),
+            identity: format!("{partition}|{}", snapshot_identity(app, source)),
             items: state.items.clone(),
             cursors: state.cursors.clone(),
             finished: state.finished,

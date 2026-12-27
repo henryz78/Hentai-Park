@@ -57,6 +57,7 @@ pub(super) struct Shelf {
     viewport: gtk::ScrolledWindow,
     entries: RefCell<Vec<Rc<LibraryEntry>>>,
     matches: RefCell<Vec<Rc<LibraryEntry>>>,
+    source_names: RefCell<HashMap<String, String>>,
     pending: RefCell<Vec<(String, gtk::Picture, String)>>,
     loading: Cell<bool>,
 }
@@ -90,6 +91,26 @@ pub(super) fn open(shell: Rc<Shell>) {
         tavern::open(s.clone())
     }));
     page.body.append(&bar);
+    let origins = row(6);
+    let strip = gtk::ScrolledWindow::builder().child(&origins)
+        .vscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).build();
+    page.body.append(&strip);
+    let service = shell.app.service.clone();
+    let owner = shell.clone();
+    page.scope.run(
+        move |r| parse(&service.discovery_sources(r).map_err(source_error)?),
+        move |result| {
+            let Ok(data) = result else { return };
+            for site in rows(&data).iter().filter(|s| s["enabled"] != false && s["favorites"] == true) {
+                let s = owner.clone();
+                let mut manifest = site.clone();
+                manifest["capabilities"] = json!({"favoriteFolders":site["favoriteFolders"]});
+                let manifest = Rc::new(manifest);
+                let label = format!("{} · {}", owner.tr("原站收藏"), string(site, "name"));
+                origins.append(&pill_button(&label, move || site_settings::favorites(s.clone(), manifest.clone())));
+            }
+        },
+    );
 
     // The GridView must own its viewport for recycling to work.
     page.scroll.set_vscrollbar_policy(gtk::PolicyType::Never);
@@ -140,6 +161,7 @@ pub(super) fn open(shell: Rc<Shell>) {
         status,
         entries: RefCell::default(),
         matches: RefCell::default(),
+        source_names: RefCell::default(),
         pending: RefCell::default(),
         loading: Cell::new(false),
     });
@@ -311,13 +333,26 @@ impl Shelf {
         self.status.append(&dim_label(&self.shell.tr("加载中…")));
         let favorites = self.favorites.get();
         let store = self.shell.app.store.clone();
+        let service = self.shell.app.service.clone();
         let weak = Rc::downgrade(self);
         self.scope.run(
             move |request| {
+                let mut names = HashMap::new();
+                if let Ok(raw) = service.discovery_sources(request.clone()) {
+                    if let Ok(list) = parse(&raw) {
+                        for site in rows(&list) {
+                            let key = string(site, "key");
+                            let name = string(site, "name");
+                            if !key.is_empty() && !name.is_empty() {
+                                names.insert(key, name);
+                            }
+                        }
+                    }
+                }
                 let rows = store
                     .library_shelf(favorites, &request)
                     .map_err(|_| "加载失败")?;
-                Ok(rows
+                let entries = rows
                     .into_iter()
                     .map(|(work, stored)| {
                         let cover = string(&stored, "cover");
@@ -329,14 +364,18 @@ impl Shelf {
                             stored,
                         }
                     })
-                    .collect::<Vec<_>>())
+                    .collect::<Vec<_>>();
+                Ok((entries, names))
             },
             move |result| {
                 let Some(shelf) = weak.upgrade() else { return };
                 shelf.loading.set(false);
                 shelf.viewport.set_sensitive(true);
                 match result {
-                    Ok(entries) => {
+                    Ok((entries, names)) => {
+                        if !names.is_empty() {
+                            shelf.source_names.replace(names);
+                        }
                         shelf
                             .entries
                             .replace(entries.into_iter().map(Rc::new).collect());
@@ -656,6 +695,7 @@ impl Shelf {
         let data_saving = shell.app.data_saving();
         let outer = column(6);
         outer.add_css_class("park-card-box");
+        outer.set_halign(gtk::Align::Center);
         let card_w = 176;
         let card_h = 240;
 
@@ -715,7 +755,17 @@ impl Shelf {
             inner.append(&title_lbl);
         }
 
-        let mut meta_parts = vec![work.source.clone()];
+        let source_label = match work.source.as_str() {
+            "local" => shell.tr("本地"),
+            "tavern-session" => shell.tr("酒馆"),
+            key => self
+                .source_names
+                .borrow()
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| key.to_owned()),
+        };
+        let mut meta_parts = vec![source_label];
         if !work.category_names.is_empty() {
             meta_parts.push(work.category_names.join(" · "));
         } else if !favorites {
@@ -783,30 +833,61 @@ impl Shelf {
             let action = open_action.clone();
             open_btn.connect_clicked(move |_| action());
         }
-        outer.append(&open_btn);
 
-        let footer = row(6);
-        if work.favorite {
-            let (s, id) = (shell.clone(), (work.source.clone(), work.work_id.clone()));
-            let cat_btn = button(&shell.tr("分类"), move || {
-                categories::open(s.clone(), Some(id.clone()))
-            });
-            cat_btn.add_css_class("park-chip");
-            footer.append(&cat_btn);
-        }
-        if !favorites {
-            if let Some(stamp) = work.history_ms {
-                let rem = self.remove_visits(
-                    vec![(work.source.clone(), work.work_id.clone(), stamp)],
-                    false,
+        let card_overlay = gtk::Overlay::new();
+        card_overlay.set_child(Some(&open_btn));
+
+        if work.favorite || (!favorites && work.history_ms.is_some()) {
+            let pop = gtk::Popover::new();
+            let pop_box = column(2);
+            margins(&pop_box, 4);
+            if work.favorite {
+                let (s, id, p) = (
+                    shell.clone(),
+                    (work.source.clone(), work.work_id.clone()),
+                    pop.downgrade(),
                 );
-                rem.add_css_class("park-chip");
-                footer.append(&rem);
+                let cat_item = button(&shell.tr("分类"), move || {
+                    if let Some(p) = p.upgrade() {
+                        p.popdown();
+                    }
+                    categories::open(s.clone(), Some(id.clone()));
+                });
+                cat_item.add_css_class("flat");
+                cat_item.add_css_class("park-menu-btn");
+                pop_box.append(&cat_item);
             }
+            if !favorites {
+                if let Some(stamp) = work.history_ms {
+                    let rem = self.remove_visits(
+                        vec![(work.source.clone(), work.work_id.clone(), stamp)],
+                        false,
+                    );
+                    let p = pop.downgrade();
+                    rem.connect_clicked(move |_| {
+                        if let Some(p) = p.upgrade() {
+                            p.popdown();
+                        }
+                    });
+                    rem.add_css_class("flat");
+                    rem.add_css_class("park-menu-btn");
+                    pop_box.append(&rem);
+                }
+            }
+            pop.set_child(Some(&pop_box));
+            let more_btn = gtk::MenuButton::builder()
+                .icon_name("view-more-symbolic")
+                .popover(&pop)
+                .tooltip_text(&shell.tr("更多"))
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::End)
+                .margin_end(2)
+                .margin_bottom(2)
+                .build();
+            more_btn.add_css_class("flat");
+            card_overlay.add_overlay(&more_btn);
         }
-        if footer.first_child().is_some() {
-            outer.append(&footer);
-        }
+        outer.append(&card_overlay);
 
         let mut menu_item = if entry.stored.is_object() {
             entry.stored.clone()

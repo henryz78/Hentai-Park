@@ -36,6 +36,11 @@ internal class SiteDirectory(
     }
     val fields = orderedFilters(options.filter { it.optString("key") in keys })
     val parents = fields.filter { it.optString("key") != key }
+    // Only the filter form's Apply action can save a static multi-select
+    // shortcut. Browsing the directory never changes a preset.
+    val rememberSelection = !first && parents.isEmpty() && field.optString("type") == "multi" &&
+        !field.optBoolean("dynamic")
+    val presetExclusions = if (rememberSelection) emptySet() else keys.toSet()
 }
 
 internal fun siteDirectory(feed: JSONObject?, options: List<JSONObject>): SiteDirectory? {
@@ -117,7 +122,7 @@ internal fun SiteDirectoryPage(
     }
     val groups = key(tab) {
         rememberFilterChoices(directory.fields, draft) { name, parents ->
-            readFilterChoices(context, reader, prefs, source, feed, "", false, name, parents)
+            readFilterChoices(context, reader, source, feed, "", false, name, parents)
         }
     }
     val group = groups.getValue(fieldKey)
@@ -193,10 +198,15 @@ internal fun SiteDirectoryPage(
         LazyVerticalGrid(
             columns = GridCells.Adaptive(232.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)),
             state = displayList,
+            horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
+            verticalArrangement = Arrangement.spacedBy(ParkGap.s),
             contentPadding = PaddingValues(
-                top = if (!searchable && !multi && sameAsTab && directory.parents.isEmpty()) ParkGap.s else 0.dp,
+                start = ParkGap.page,
+                end = ParkGap.page,
+                top = if (!searchable && !multi && sameAsTab && directory.parents.isEmpty()) ParkGap.s else ParkGap.xs,
                 bottom = ParkGap.l,
             ),
+            modifier = Modifier.widthIn(max = 1040.dp).align(Alignment.CenterHorizontally).fillMaxSize(),
         ) {
             if (!editing && parent == null && directory.parents.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.fillMaxWidth().pageGutter().padding(top = if (searchable) 0.dp else ParkGap.m),
@@ -240,21 +250,24 @@ internal fun SiteDirectoryPage(
                                 parentKey = null
                             }
                         }
-                        ListItem(
-                            headlineContent = { translations.Label(label) { Text(it) } },
-                            trailingContent = {
-                                if (multi) Checkbox(checked, null) else Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (checked) Icon(painterResource(R.drawable.check_action), null, Modifier.size(18.dp))
-                                    Icon(painterResource(R.drawable.settings_next), null, Modifier.size(20.dp))
-                                }
-                            },
-                            colors = if (!checked || multi) ListItemDefaults.colors() else ListItemDefaults.colors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                headlineColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                trailingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            ),
-                            modifier = action.fillMaxWidth(),
-                        )
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = if (checked && !multi) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = if (checked && !multi) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            ListItem(
+                                headlineContent = { translations.Label(label) { Text(it) } },
+                                trailingContent = {
+                                    if (multi) Checkbox(checked, null) else Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (checked) Icon(painterResource(R.drawable.check_action), null, Modifier.size(18.dp))
+                                        Icon(painterResource(R.drawable.settings_next), null, Modifier.size(20.dp))
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                                modifier = action.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }

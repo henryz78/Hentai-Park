@@ -25,11 +25,11 @@ enum AppleReadOutcome: String, Sendable {
     init(error: Error) {
         switch error {
         case is CancellationError, SourceFailure.Cancelled: self = .cancelled
-        case SourceFailure.Network, SourceFailure.Connection: self = .network
+        case SourceFailure.Proxy, SourceFailure.Network, SourceFailure.Connection: self = .network
         case SourceFailure.Dns: self = .dns
         case SourceFailure.Limit: self = .limit
         case SourceFailure.Timeout, SourceFailure.ReceiveTimeout: self = .timeout
-        case SourceFailure.FirewallBlocked, SourceFailure.AccessDenied: self = .blocked
+        case SourceFailure.AddressRejected, SourceFailure.FirewallBlocked, SourceFailure.AccessDenied: self = .blocked
         case SourceFailure.Parse, SiteReadError.malformed: self = .parse
         case SourceFailure.Storage: self = .storage
         case SourceFailure.Configuration: self = .configuration

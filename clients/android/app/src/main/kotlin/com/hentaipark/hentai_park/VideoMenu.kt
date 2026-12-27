@@ -217,7 +217,7 @@ internal class VideoMenu(
             rows.add(linkRow(pal, R.drawable.video_episodes, label, null) { done(); open() })
         }
         if (actions.danmakuOn != null && actions.onDanmakuToggle != null) {
-            rows.add(toggleRow(pal, R.drawable.video_captions, tr("直播弹幕"), true, actions.danmakuOn, "", actions.onDanmakuToggle))
+            rows.add(toggleRow(pal, R.drawable.video_captions, tr("弹幕"), true, actions.danmakuOn, "", actions.onDanmakuToggle))
         }
         actions.onDanmakuArea?.let { cb ->
             rows.add(linkRow(pal, R.drawable.tune, tr("弹幕显示区域"), actions.danmakuArea) { done(); cb() })

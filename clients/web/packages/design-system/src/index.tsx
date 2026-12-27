@@ -90,6 +90,7 @@ function hslToHex(h: number, s: number, l: number): string {
 
 export function seedColorToHex(seedColor: number | string | undefined): string | undefined {
   if (typeof seedColor === 'number' && Number.isFinite(seedColor)) {
+    if (seedColor === 0) return undefined;
     return `#${(seedColor >>> 0).toString(16).padStart(8, '0').slice(-6).toLowerCase()}`;
   }
   if (typeof seedColor === 'string' && parseHexColor(seedColor)) {
@@ -101,7 +102,7 @@ export function seedColorToHex(seedColor: number | string | undefined): string |
 
 export function hexToSeedColor(hex: string): number {
   const rgb = parseHexColor(hex);
-  if (!rgb) return 0xff2f6fae;
+  if (!rgb) return 0xffc96442;
   return ((0xff000000 | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]) >>> 0);
 }
 
@@ -111,8 +112,8 @@ export function computeSeedPalette(seedColor: number | string | undefined, mode:
   const rgb = normalizedHex ? parseHexColor(normalizedHex) : null;
   if (!rgb) {
     return mode === 'dark'
-      ? { accent: '#8db7e6', accentHover: '#b4d2f1', soft: '#21344b', onAction: '#0b1522', themeMeta: '#0d1119' }
-      : { accent: '#2f6fae', accentHover: '#245b90', soft: '#e8f1fb', onAction: '#ffffff', themeMeta: '#edf1f8' };
+      ? { accent: '#d97757', accentHover: '#e59277', soft: '#33221c', onAction: '#1a1714', themeMeta: '#11100f' }
+      : { accent: '#c96442', accentHover: '#ae5234', soft: '#f4e4dd', onAction: '#ffffff', themeMeta: '#f5f3ef' };
   }
   const [h, s] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
   const sat = Math.max(0.38, Math.min(0.82, s));

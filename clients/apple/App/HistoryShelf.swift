@@ -104,6 +104,160 @@ import SwiftUI
     }
 }
 
+private extension Notification.Name {
+    static let parkSiteFavoriteChanged = Notification.Name("ParkSiteFavoriteChanged")
+}
+
+// 两个入口共用同一条规则。未声明 canUnset 的旧插件仍可取消收藏。
+private enum SiteFavoriteState: Equatable {
+    case loading, signedOut, failed, unsaved, removable, readOnly
+
+    init(_ item: ProgressSession.Interaction?) {
+        guard let item, item.type == "favorite", case .flag(let saved) = item.value else {
+            self = .failed
+            return
+        }
+        self = saved ? (item.canUnset == false ? .readOnly : .removable) : .unsaved
+    }
+
+    var saved: Bool { self == .removable || self == .readOnly }
+
+    func allows(_ change: SitePreference) -> Bool {
+        switch change {
+        case .favorite(let enabled): return enabled ? self == .unsaved : self == .removable
+        case .favoriteIn: return self == .unsaved || saved
+        default: return false
+        }
+    }
+}
+
+@MainActor struct SiteFavoriteButton: View {
+    let work: LibraryWork
+    let site: InstalledSite
+    let session: ProgressSession
+    let library: SourceLibrary
+    let tr: (String) -> String
+    let login: () -> Void
+
+    @State private var state = SiteFavoriteState.loading
+    @State private var revision = 0
+    @State private var writing = false
+    @State private var confirming = false
+    @State private var folders: [ProgressSession.SiteFolder] = []
+    @State private var choosing = false
+    @StateObject private var prompt = SitePrompt()
+
+    var body: some View {
+        Button {
+            guard !writing else { return }
+            switch state {
+            case .signedOut: login()
+            case .failed: reload()
+            case .unsaved where site.favoriteTarget:
+                let epoch = revision
+                state = .loading
+                Task { await chooseFolder(epoch: epoch) }
+            case .unsaved, .removable: confirming = true
+            case .readOnly, .loading: break
+            }
+        } label: {
+            if writing || state == .loading {
+                HStack { ProgressView().controlSize(.small); Text(tr("站点收藏")) }
+            } else if state == .signedOut {
+                Label(tr("站点收藏") + " · " + tr("去登录"), systemImage: "person.crop.circle")
+            } else if state == .failed {
+                Label(tr("站点收藏") + " · " + tr("重试"), systemImage: "arrow.clockwise")
+            } else if state == .readOnly {
+                Label(tr("原站收藏") + " · " + tr("已收藏"), systemImage: "heart.fill")
+            } else {
+                Label(tr(state == .removable ? "取消原站收藏" : "站点收藏"),
+                      systemImage: state.saved ? "heart.fill" : "heart")
+            }
+        }
+        .disabled(writing || state == .loading || state == .readOnly)
+        .confirmationDialog(tr(state.saved ? "取消原站收藏" : "原站收藏"), isPresented: $confirming, titleVisibility: .visible) {
+            if state == .removable {
+                Button(tr("取消原站收藏"), role: .destructive) { update(.favorite(enabled: false)) }
+            } else if state == .unsaved {
+                Button(tr("原站收藏")) { update(.favorite(enabled: true)) }
+            }
+            Button(tr("取消"), role: .cancel) {}
+        } message: { Text((site.name ?? site.key) + " · " + work.title) }
+        .confirmationDialog(tr("选择原站收藏夹"), isPresented: $choosing, titleVisibility: .visible) {
+            Button(tr("默认")) { update(.favorite(enabled: true)) }
+            ForEach(folders) { folder in
+                Button(folder.name) { update(.favoriteIn(folder: folder.id)) }
+            }
+            Button(tr("取消"), role: .cancel) {}
+        }
+        .siteConfirmation(prompt, tr: tr)
+        .task(id: revision) { if !writing { await perform(nil, epoch: revision) } }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
+            if event.object as? String == work.source { reload() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteFavoriteChanged)) { event in
+            if event.object as? LibraryWorkID == work.libraryID, !writing { reload() }
+        }
+    }
+
+    private func reload() {
+        confirming = false
+        choosing = false
+        folders = []
+        state = .loading
+        revision += 1
+    }
+
+    private func chooseFolder(epoch: Int) async {
+        guard epoch == revision else { return }
+        do {
+            let result = try await prompt.perform {
+                try await session.siteFavoriteFolders(library, site: site, confirmation: $0)
+            }
+            guard epoch == revision else { return }
+            folders = result
+            state = .unsaved
+            choosing = true
+        } catch {
+            guard epoch == revision else { return }
+            if case SourceFailure.LoginRequired = error { state = .signedOut }
+            else { state = .failed }
+        }
+    }
+
+    private func update(_ change: SitePreference) {
+        guard !writing, state.allows(change) else { return }
+        let epoch = revision
+        writing = true
+        Task { await perform(change, epoch: epoch) }
+    }
+
+    private func perform(_ change: SitePreference?, epoch: Int) async {
+        defer {
+            if change != nil {
+                writing = false
+                if epoch != revision { reload() }
+            }
+        }
+        guard epoch == revision, !Task.isCancelled else { return }
+        if let change, !state.allows(change) { return }
+        do {
+            let rows = try await session.siteInteractions(library, work: work, change: change)
+            guard !Task.isCancelled, epoch == revision else { return }
+            state = SiteFavoriteState(rows.first { $0.type == "favorite" })
+            guard state != .failed else { return }
+            if change != nil {
+                NotificationCenter.default.post(name: .parkSiteFavoriteChanged, object: work.libraryID,
+                                                userInfo: ["source": work.source])
+            }
+        } catch {
+            guard !Task.isCancelled, epoch == revision else { return }
+            if case SourceFailure.LoginRequired = error { state = .signedOut }
+            else { state = .failed }
+        }
+    }
+}
+
 @MainActor struct HistorySiteInteractions: View {
     @StateObject private var prompt = SitePrompt()
     let work: LibraryWork
@@ -129,14 +283,18 @@ import SwiftUI
                         Stepper(value:$rating,in:0.5...5,step:0.5) { Text(tr("原站评分") + " · " + String(rating)) }
                         Button(tr("原站评分")) { update(.rating(stars: rating)) }
                     } else if item.type == "favorite", let target {
+                        let favorite = SiteFavoriteState(item)
                         Button { choosing = true } label: {
-                            Label(tr("原站收藏"), systemImage: item.value == .flag(true) ? "heart.fill" : "heart")
+                            Label(tr("原站收藏"), systemImage: favorite.saved ? "heart.fill" : "heart")
                         }
                             .confirmationDialog(tr("选择原站收藏夹"), isPresented: $choosing, titleVisibility: .visible) {
+                                if favorite == .unsaved {
+                                    Button(tr("默认")) { update(.favorite(enabled: true)) }
+                                }
                                 ForEach(folders) { folder in
                                     Button(folder.name) { update(.favoriteIn(folder: folder.id)) }
                                 }
-                                if item.value == .flag(true) && item.canUnset != false {
+                                if favorite == .removable {
                                     Button(tr("取消原站收藏"), role: .destructive) { update(.favorite(enabled: false)) }
                                 }
                                 Button(tr("取消"), role: .cancel) {}
@@ -149,18 +307,17 @@ import SwiftUI
                                     }
                                     try Task.checkCancellation()
                                     folders = response
-                                    folderError = response.isEmpty
                                 } catch { if !Task.isCancelled { folderError = true } }
                             }
-                            .disabled(folders.isEmpty && (item.value != .flag(true) || item.canUnset == false))
+                            .disabled(folders.isEmpty && favorite == .readOnly)
                         if folderError {
                             Button(tr("操作失败，请重试")) { reload += 1 }
-                        } else if folders.isEmpty { ProgressView() }
+                        }
                     } else {
                         let active = item.value == .flag(true)
                         Toggle(tr(item.type == "like" ? "原站点赞" : "原站收藏"), isOn: Binding(get: { active },set: { on in
                             update(item.type == "like" ? .like(enabled:on) : .favorite(enabled:on))
-                        })).disabled(active && item.canUnset == false)
+                        })).disabled(item.type == "favorite" ? SiteFavoriteState(item) == .readOnly : active && item.canUnset == false)
                     }
                 }
             } else if error == nil { ProgressView() }
@@ -173,12 +330,25 @@ import SwiftUI
         .task(id: reload) { await perform(nil) }
         .siteConfirmation(prompt, tr: tr)
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
-            if event.object as? String == work.source { dismiss() }
+            if event.object as? String == work.source {
+                interactions = nil
+                choosing = false
+                folders = []
+                dismiss()
+            }
         }
     }
     private func update(_ change: SitePreference) { guard !busy else { return }; Task { await perform(change) } }
     private func perform(_ change: SitePreference?) async {
         guard !busy else { return }
+        if let change {
+            switch change {
+            case .favorite, .favoriteIn:
+                let favorite = SiteFavoriteState(interactions?.first { $0.type == "favorite" })
+                guard favorite.allows(change) else { return }
+            default: break
+            }
+        }
         busy = true; error = nil
         defer { busy = false }
         do {
@@ -189,6 +359,14 @@ import SwiftUI
             let next = try await session.siteInteractions(library,work:work,change:change)
             try Task.checkCancellation()
             interactions = next
+            if let change {
+                switch change {
+                case .favorite, .favoriteIn:
+                    NotificationCenter.default.post(name: .parkSiteFavoriteChanged, object: work.libraryID,
+                                                    userInfo: ["source": work.source])
+                default: break
+                }
+            }
             if case .number(let value) = next.first(where: { $0.type == "rating" })?.value { rating = NSDecimalNumber(decimal:value).doubleValue }
         } catch SourceFailure.Unsupported { self.error = "本站未提供原站互动" }
         catch SourceFailure.LoginRequired {
@@ -200,57 +378,7 @@ import SwiftUI
     }
 }
 
-@MainActor struct SiteFavoritesEntry: View {
-    let session: ProgressSession
-    let library: SourceLibrary
-    let locale: String
-    let incognito: Bool
-    let tr: (String) -> String
-    @State private var sites: [InstalledSite] = []
-    @State private var selected: InstalledSite?
-    @State private var revision = 0
-    @State private var failed = false
-    @State private var loaded = false
-
-    var body: some View {
-        Group {
-            if failed {
-                Button(tr("站点加载失败，请重试")) { revision += 1 }
-            } else if !loaded {
-                ProgressView()
-            } else if !sites.isEmpty {
-                Menu(tr("站点收藏")) {
-                    ForEach(sites) { site in
-                        Button(site.name ?? site.key) { selected = site }
-                    }
-                }
-            } else { EmptyView() }
-        }
-        .sheet(item: $selected) { site in
-            SiteFavoritesSheet(session: session, library: library, site: site,
-                               locale: locale, incognito: incognito, tr: tr)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { _ in
-            selected = nil
-            revision += 1
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in
-            selected = nil
-            revision += 1
-        }
-        .task(id: revision) {
-            do {
-                let result = try await session.installedSites(library)
-                try Task.checkCancellation()
-                sites = result.filter { $0.favorites && $0.detail }
-                failed = false
-                loaded = true
-            } catch { if !Task.isCancelled { failed = true } }
-        }
-    }
-}
-
-@MainActor private struct SiteFavoritesSheet: View {
+@MainActor struct SiteFavoritesShelf: View {
     @StateObject private var prompt = SitePrompt()
     let session: ProgressSession
     let library: SourceLibrary
@@ -258,7 +386,10 @@ import SwiftUI
     let locale: String
     let incognito: Bool
     let tr: (String) -> String
-    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var options: ShelfOptions
+    @ObservedObject var origin: ShelfSources
+    let width: CGFloat
+    @State private var refreshFolders = true
     @State private var folders: [ProgressSession.SiteFolder] = []
     @State private var folder: String?
     @State private var items: [SiteWork] = []
@@ -273,45 +404,41 @@ import SwiftUI
     @State private var login = false
     @StateObject private var translationPage = TranslationPage()
 
+    private var visible: [SiteWork] {
+        let term = origin.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return items }
+        return items.filter {
+            $0.title.localizedCaseInsensitiveContains(term) ||
+                $0.subtitle?.localizedCaseInsensitiveContains(term) == true
+        }
+    }
+
     var body: some View {
-        VStack {
-            HStack {
-                Button(tr("返回")) { dismiss() }
-                Text(site.name ?? site.key).font(.headline)
-                Spacer()
-                Button { request() } label: { Label(tr("刷新"), systemImage: "arrow.clockwise") }
-                    .disabled(loading)
-            }.padding(.horizontal)
-            List {
-                Picker(tr("站点收藏"), selection: $folder) {
-                    Text(tr("全部收藏")).tag(String?.none)
-                    ForEach(folders) { Text($0.name).tag(Optional($0.id)) }
-                }.pickerStyle(.menu).disabled(folders.isEmpty)
-                ForEach(items) { item in
-                    Button { selected = item } label: {
-                        ParkResultPreview(session: session, site: site, item: item, tr: tr) {
-                            RemoteText(original: item.title, dictionary: nil, session: session, library: library,
-                                       locale: locale, page: translationPage)
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                }
-                if loading {
-                    if !items.isEmpty { ProgressView().frame(maxWidth: .infinity) }
-                } else if let error {
-                    Text(tr(error))
-                    if error == "登录后可使用原站收藏" {
-                        Button(tr("去登录")) { login = true }
+        VStack(alignment: .leading, spacing: ParkGap.s) {
+            if site.favoriteFolders {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: ParkGap.s) {
+                        ParkFilterPill(label: tr("全部收藏"), selected: folder == nil) {
+                            chooseFolder(nil)
+                        }
+                        ForEach(folders) { entry in
+                            ParkFilterPill(label: entry.name, selected: folder == entry.id) {
+                                chooseFolder(entry.id)
+                            }
+                        }
                     }
-                    Button(tr("重试")) { request(append: append) }
-                } else if next {
-                    Button(tr("加载更多")) { request(append: true) }
-                } else if items.isEmpty { Text(tr("暂无内容")) }
-            }.parkPageLoading(loading && items.isEmpty)
+                    .padding(.horizontal, ParkGap.page)
+                }
+            }
+            ScrollView {
+                let matches = visible
+                results(matches)
+                footer(empty: matches.isEmpty)
+            }
+            .id(folder)
         }
-        .onChange(of: folder) { _ in
-            clearPage()
-            request()
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: origin.refresh) { _ in request() }
         .sheet(item: $selected) { work in
             SiteDetails(session: session, library: library, site: site, workId: work.id, preview: work,
                         locale: locale, incognito: incognito, tr: tr, close: { selected = nil })
@@ -320,16 +447,68 @@ import SwiftUI
             SiteSettingsPage(session: session, library: library, site: site, locale: locale,
                              tr: tr, signedIn: { login = false })
         }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteFavoriteChanged)) { event in
+            if event.userInfo?["source"] as? String == site.key { request() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
             guard event.object as? String == site.key else { return }
             selected = nil
+            origin.query = ""
             folders = []
             folder = nil
             clearPage()
             request()
         }
-        .task(id: revision) { await load() }
+        .task(id: revision) { if loading { await load() } }
         .siteConfirmation(prompt, tr: tr)
+    }
+
+    @ViewBuilder private func results(_ matches: [SiteWork]) -> some View {
+        if !matches.isEmpty {
+            ShelfLayout(options: options, containerWidth: width) {
+                ForEach(matches) { item in
+                    Button { selected = item } label: {
+                        ParkResultPreview(session: session, site: site, item: item, tr: tr,
+                                          gridAspect: options.grid ? ParkAspect.portrait : nil) {
+                            RemoteText(original: item.title, dictionary: nil, session: session,
+                                       library: library, locale: locale, page: translationPage)
+                                .frame(maxWidth: .infinity, minHeight: options.grid ? 36 : 0, alignment: .topLeading)
+                        }
+                        .padding(.vertical, options.grid ? 0 : ParkGap.s)
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if !options.grid { Divider() }
+                }
+            }
+        }
+    }
+
+    private func footer(empty: Bool) -> some View {
+        VStack(spacing: ParkGap.m) {
+            if loading {
+                ProgressView()
+            } else if let error {
+                Text(tr(error))
+                if error == "登录后可使用原站收藏" {
+                    Button(tr("去登录")) { login = true }
+                }
+                Button(tr("重试")) { request(append: append) }
+            } else {
+                if empty {
+                    ParkEmptyStateView(icon: "heart", title: tr(items.isEmpty ? "暂无内容" : "没有符合条件的作品"))
+                }
+                if next { Button(tr("加载更多")) { request(append: true) } }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, ParkGap.l)
+    }
+
+    private func chooseFolder(_ id: String?) {
+        guard folder != id else { return }
+        folder = id
+        clearPage()
+        request(refreshFolders: false)
     }
 
     private func clearPage() {
@@ -339,7 +518,8 @@ import SwiftUI
         cursor = nil
     }
 
-    private func request(append: Bool = false) {
+    private func request(append: Bool = false, refreshFolders: Bool = true) {
+        self.refreshFolders = refreshFolders
         self.append = append
         loading = true
         error = nil
@@ -350,16 +530,16 @@ import SwiftUI
         let epoch = revision
         let number = append ? page + 1 : 1
         let current = folder
-        defer { if epoch == revision { loading = false } }
+        defer { if epoch == revision && !Task.isCancelled { loading = false } }
         do {
-            if !append {
+            if !append && refreshFolders && site.favoriteFolders {
                 let result = try await prompt.perform {
                     try await session.siteFavoriteFolders(library, site: site, confirmation: $0)
                 }
                 guard epoch == revision, !Task.isCancelled else { return }
                 folders = result
                 if let current, !result.contains(where: { $0.id == current }) {
-                    folder = nil
+                    chooseFolder(nil)
                     return
                 }
             }
@@ -378,8 +558,13 @@ import SwiftUI
             page = number
         } catch {
             guard epoch == revision, !Task.isCancelled else { return }
-            if case SourceFailure.LoginRequired = error { self.error = "登录后可使用原站收藏" }
-            else { self.error = "站点加载失败，请重试" }
+            if case SourceFailure.LoginRequired = error {
+                clearPage()
+                folders = []
+                folder = nil
+                append = false
+                self.error = "登录后可使用原站收藏"
+            } else { self.error = "站点加载失败，请重试" }
         }
     }
 }
@@ -424,6 +609,8 @@ enum HistoryVisible {
     @State private var selecting = false
     @State private var selected = Set<LibraryWorkID>()
     @State private var target: LibraryWork?
+    private enum RemovalScope { case single, selection, all }
+    @State private var removalScope: RemovalScope = .all
     @State private var removal = [LibraryWork]()
     @State private var confirming = false
     @State private var revision = 0
@@ -470,8 +657,9 @@ enum HistoryVisible {
         if !selected.insert(work.libraryID).inserted { selected.remove(work.libraryID) }
     }
 
-    private func propose(_ rows: [LibraryWork]) {
+    private func propose(_ rows: [LibraryWork], scope: RemovalScope) {
         guard !rows.isEmpty else { return }
+        removalScope = scope
         removal = rows
         confirming = true
     }
@@ -492,7 +680,7 @@ enum HistoryVisible {
                             }.buttonStyle(ParkGlassPillButtonStyle()).disabled(ids.isEmpty)
                             let count = selected.intersection(ids).count
                             Button(tr("删除") + " · " + String(count), role: .destructive) {
-                                propose(visible.filter { selected.contains($0.libraryID) })
+                                propose(visible.filter { selected.contains($0.libraryID) }, scope: .selection)
                             }
                             .buttonStyle(ParkGlassPillButtonStyle())
                             .disabled(count == 0)
@@ -507,7 +695,7 @@ enum HistoryVisible {
                                         catch { failed = true }
                                     }
                                 }
-                                Button(tr("清空历史"), role: .destructive) { propose(scoped) }.disabled(scoped.isEmpty)
+                                Button(tr("清空历史"), role: .destructive) { propose(scoped, scope: .all) }.disabled(scoped.isEmpty)
                             } label: {
                                 Image(systemName: "ellipsis")
                             }
@@ -547,8 +735,23 @@ enum HistoryVisible {
                             }
                         }
                     } else {
-                        List(visible, id: \.libraryID) { work in row(work) }
-                            .parkPageSurface()
+                        List(visible, id: \.libraryID) { work in
+                            row(work)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    if !selecting {
+                                        Button(role: .destructive) { propose([work], scope: .single) } label: {
+                                            Label(tr("移除记录"), systemImage: "trash")
+                                        }
+                                        if let chapter = ProgressSession.historyResumeChapter(work, positions[work.libraryID]) {
+                                            Button { resume(work, chapter) } label: {
+                                                Label(tr("继续"), systemImage: "play.fill")
+                                            }
+                                            .tint(.accentColor)
+                                        }
+                                    }
+                                }
+                        }
+                        .parkPageSurface()
                     }
                 }
                 .padding()
@@ -576,11 +779,16 @@ enum HistoryVisible {
             } catch { if !Task.isCancelled { failed = true } }
             if !Task.isCancelled { loading = false }
         }
-        .alert(tr(selecting ? "删除选中的历史记录？" : "清空历史记录？"), isPresented: $confirming) {
+        .alert(tr(removalScope == .all ? "清空历史记录？" : "删除选中的历史记录？"), isPresented: $confirming) {
             Button(tr("取消"), role: .cancel) { removal.removeAll() }
             Button(tr("删除"), role: .destructive) {
                 let snapshot = removal
-                let valid = selecting ? visible.filter { selected.contains($0.libraryID) } : scoped
+                let valid: [LibraryWork]
+                switch removalScope {
+                case .single: valid = visible.filter { $0.libraryID == snapshot.first?.libraryID }
+                case .selection: valid = visible.filter { selected.contains($0.libraryID) }
+                case .all: valid = scoped
+                }
                 guard !snapshot.isEmpty, Set(valid.map(\.libraryID)) == Set(snapshot.map(\.libraryID)) else {
                     removal.removeAll()
                     failed = true
@@ -595,7 +803,7 @@ enum HistoryVisible {
             }
         } message: {
             let count = tr("{value0} 部作品").replacingOccurrences(of: "{value0}", with: String(removal.count))
-            let hint = !selecting && !query.isEmpty ? tr("清空范围不受搜索词限制。") + "\n" : ""
+            let hint = removalScope == .all && !query.isEmpty ? tr("清空范围不受搜索词限制。") + "\n" : ""
             Text(count + "\n" + hint + tr("从继续阅读与历史中移除，章节的已读状态会保留。"))
         }
     }

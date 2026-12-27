@@ -61,8 +61,8 @@ internal fun SiteInteractionDialog(source:String,id:String,prefs:ReaderPreferenc
                         val canChange=!now || row.optBoolean("canUnset",true)
                         TextButton(enabled=canChange,onClick={
                             val next=if(type=="like")SitePreference.Like(!now) else SitePreference.Favorite(!now)
-                            propose(next,if(now)title+" · "+prefs.tr("取消原站喜好") else title)
-                        }){Text(title+" · "+prefs.tr(if(!canChange)"已点赞，原站不支持取消" else if(now)"已保存到原站" else "未保存到原站"))}
+                            propose(next,if(now && type=="favorite")prefs.tr("取消原站收藏") else if(now)title+" · "+prefs.tr("取消原站喜好") else title)
+                        }){Text(title+" · "+prefs.tr(if(!canChange && type=="like")"已点赞，原站不支持取消" else if(now)"已保存到原站" else "未保存到原站"))}
                     }
                 }
             }

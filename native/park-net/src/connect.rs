@@ -60,7 +60,7 @@ async fn tunnel(proxy: &Url, target: &str, config: Arc<ClientConfig>) -> Result<
     let mut io: Socket = Box::new(
         TcpStream::connect((host, port))
             .await
-            .map_err(|_| Error::Network)?,
+            .map_err(|_| Error::Proxy)?,
     );
     if proxy.scheme() == "https" {
         (io, _) = tls(io, host, http1_tls_config(&config)).await?;
@@ -73,31 +73,32 @@ async fn tunnel(proxy: &Url, target: &str, config: Arc<ClientConfig>) -> Result<
     request.push_str("\r\n");
     io.write_all(request.as_bytes())
         .await
-        .map_err(|_| Error::Network)?;
+        .map_err(|_| Error::Proxy)?;
     let mut reply = Vec::new();
     while !reply.ends_with(b"\r\n\r\n") {
         if reply.len() >= 8192 {
             return Err(Error::Limit);
         }
-        reply.push(io.read_u8().await.map_err(|_| Error::Network)?);
+        reply.push(io.read_u8().await.map_err(|_| Error::Proxy)?);
     }
-    let line = reply.split(|&b| b == b'\r').next().ok_or(Error::Network)?;
+    let line = reply.split(|&b| b == b'\r').next().ok_or(Error::Proxy)?;
     let mut columns = line.split(|&b| b == b' ');
     if !matches!(columns.next(), Some(b"HTTP/1.1" | b"HTTP/1.0")) || columns.next() != Some(b"200")
     {
-        return Err(Error::Network);
+        return Err(Error::Proxy);
     }
     Ok(io)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum AddressPolicy {
+    Custom(Url),
     AllPublic,
     SiteDnsFallback,
     Model,
 }
 
-fn proxy_host_allowed(host: &str, policy: &AddressPolicy) -> bool {
+pub(crate) fn proxy_host_allowed(host: &str, policy: &AddressPolicy) -> bool {
     if host.is_empty()
         || host
             .bytes()
@@ -179,7 +180,7 @@ fn interleave_addresses(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
     out
 }
 
-async fn connect_addr(
+pub(crate) async fn connect_addr(
     address: SocketAddr,
     host: String,
     proxy: Option<Url>,
@@ -255,7 +256,18 @@ pub(crate) async fn connect(
     if !proxy_host_allowed(host, &policy) {
         return Err(Error::Blocked);
     }
-    if let Some(proxy) = proxy {
+    let resolver = match &policy {
+        AddressPolicy::Custom(resolver)
+            if pinned.is_none()
+                && https
+                && port == 443
+                && matches!(url.host(), Some(url::Host::Domain(_))) =>
+        {
+            Some(resolver)
+        }
+        _ => None,
+    };
+    if let Some(proxy) = proxy.filter(|_| resolver.is_none()) {
         let domain = matches!(url.host(), Some(url::Host::Domain(_)));
         if matches!(policy, AddressPolicy::Model) || (pinned.is_none() && domain) {
             // Send the validated hostname over CONNECT so domain-based proxy rules work
@@ -285,6 +297,8 @@ pub(crate) async fn connect(
             return Err(Error::Blocked);
         }
         vec![SocketAddr::new(ip, port)]
+    } else if let Some(endpoint) = resolver {
+        transport.resolve_doh(endpoint, host).await?
     } else {
         let mut answers: Vec<_> = lookup_host((host, port))
             .await
@@ -306,6 +320,7 @@ pub(crate) async fn connect(
                 {
                     answers = fallback::resolve(host, transport, &config).await?;
                 }
+                Err(Error::Blocked) => return Err(Error::AddressRejected),
                 result => result?,
             }
         }

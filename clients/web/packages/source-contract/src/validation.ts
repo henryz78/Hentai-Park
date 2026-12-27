@@ -422,6 +422,7 @@ export function validateManifest(input: unknown): asserts input is PluginManifes
   if (input.name !== undefined) string(input.name, 'name', 256);
   if (input.description !== undefined) string(input.description, 'description', 4096);
   if (input.searchHint !== undefined) string(input.searchHint, 'searchHint', 1024);
+  if (input.language !== undefined) string(input.language, 'language', 16);
   if (input.color !== undefined) validateColor(input.color, 'color');
   if (input.settings !== undefined) validateSettingList(input.settings, 'settings');
   if (input.i18n !== undefined) validateI18n(input.i18n);
@@ -444,6 +445,17 @@ export function validateManifest(input: unknown): asserts input is PluginManifes
       if (![16, 24, 32].includes(keyBytes) || new TextEncoder().encode(input.imageDecrypt.iv).byteLength !== 16) {
         fail('imageDecrypt key/iv must be AES-CBC lengths');
       }
+    } else if (decryptType === 'aes-cbc-file') {
+      if (input.imageDecrypt.padding !== undefined && input.imageDecrypt.padding !== 'pkcs7' && input.imageDecrypt.padding !== 'none') {
+        fail('imageDecrypt.padding is invalid');
+      }
+    } else if (decryptType === 'aes-ecb') {
+      if (input.imageDecrypt.padding !== undefined && input.imageDecrypt.padding !== 'pkcs7' && input.imageDecrypt.padding !== 'none') {
+        fail('imageDecrypt.padding is invalid');
+      }
+      string(input.imageDecrypt.key, 'imageDecrypt.key', 32);
+      const keyBytes = new TextEncoder().encode(input.imageDecrypt.key).byteLength;
+      if (![16, 24, 32].includes(keyBytes)) fail('imageDecrypt.key must be an AES key');
     } else if (decryptType === 'xor') {
       string(input.imageDecrypt.key, 'imageDecrypt.key', 256);
       const keyBytes = new TextEncoder().encode(input.imageDecrypt.key).byteLength;

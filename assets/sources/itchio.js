@@ -62,7 +62,7 @@
     return {items: rows, page, hasNext: next};
   }
   Park.register({
-    key: 'itchio', name: 'itch.io', version: '0.0.5', minAppVersion: '0.13.2',
+    key: 'itchio', name: 'itch.io', version: '0.0.6', minAppVersion: '0.13.2',
     type: 'game', category: 'onlineGame', color: '#FA5C5C',
     description: '独立网页游戏，支持语言和标签浏览', homepage: BASE, language: 'multi',
     domains: ['itch.io'], network: {mode: 'auto', vpnHint: true, confirmation: {
@@ -80,7 +80,15 @@
       },
     }},
     linkPatterns: ['https?://([a-z0-9-]+\\.itch\\.io/[a-z0-9-]+)'],
-    defaultFeed: 'popular', feeds: [{key: 'popular', label: '热门', options}],
+    defaultFeed: 'popular', feeds: [
+      {key: 'popular', label: '热门', options},
+      {key: 'html5', label: 'HTML5', options: [options[0], {key: 'sort', label: '排序', default: '', values: [
+        {value: '', label: '默认'},
+        {value: 'new-and-popular', label: '近期热门'},
+        {value: 'top-rated', label: '评分'},
+        {value: 'newest', label: '最新'},
+      ]}]},
+    ],
     searchFilters: [
       {key: 'author', label: '作者', type: 'text', default: ''},
       {key: 'genre', label: '类型', default: '', values: [
@@ -90,13 +98,13 @@
     ],
     searchHint: '原站搜索可能包含非成人网页作品',
     i18n: {
-      'zh-Hant': {'独立网页游戏，支持语言和标签浏览': '獨立網頁遊戲，支援語言和標籤瀏覽', '原站搜索可能包含非成人网页作品': '原站搜尋可能包含非成人網頁作品'},
-      ja: {'独立网页游戏，支持语言和标签浏览': '独立系ブラウザゲーム、言語とタグで閲覧', '原站搜索可能包含非成人网页作品': 'サイトの検索には成人向け以外の作品も含まれる場合があります'},
-      ko: {'独立网页游戏，支持语言和标签浏览': '독립 웹 게임, 언어 및 태그 탐색 지원', '原站搜索可能包含非成人网页作品': '원본 사이트 검색에는 성인용이 아닌 웹 작품도 포함될 수 있습니다'},
-      en: {'独立网页游戏，支持语言和标签浏览': 'Independent browser games with language and tag browsing', '原站搜索可能包含非成人网页作品': 'Site search may include non-adult browser titles'},
-      es: {'独立网页游戏，支持语言和标签浏览': 'Juegos independientes de navegador con idiomas y etiquetas', '原站搜索可能包含非成人网页作品': 'La búsqueda del sitio puede incluir obras de navegador no adultas'},
-      ru: {'独立网页游戏，支持语言和标签浏览': 'Независимые браузерные игры с выбором языка и тегов', '原站搜索可能包含非成人网页作品': 'Поиск сайта может включать браузерные работы не для взрослых'},
-      ar: {'独立网页游戏，支持语言和标签浏览': 'ألعاب متصفح مستقلة مع تصفح حسب اللغة والوسوم', '原站搜索可能包含非成人网页作品': 'قد يتضمن بحث الموقع أعمال متصفح غير مخصصة للبالغين'},
+      'zh-Hant': {"近期热门": "近期熱門", '独立网页游戏，支持语言和标签浏览': '獨立網頁遊戲，支援語言和標籤瀏覽', '原站搜索可能包含非成人网页作品': '原站搜尋可能包含非成人網頁作品'},
+      ja: {"近期热门": "最近の人気作", '独立网页游戏，支持语言和标签浏览': '独立系ブラウザゲーム、言語とタグで閲覧', '原站搜索可能包含非成人网页作品': 'サイトの検索には成人向け以外の作品も含まれる場合があります'},
+      ko: {"近期热门": "최근 인기", '独立网页游戏，支持语言和标签浏览': '독립 웹 게임, 언어 및 태그 탐색 지원', '原站搜索可能包含非成人网页作品': '원본 사이트 검색에는 성인용이 아닌 웹 작품도 포함될 수 있습니다'},
+      en: {"近期热门": "New and popular", '独立网页游戏，支持语言和标签浏览': 'Independent browser games with language and tag browsing', '原站搜索可能包含非成人网页作品': 'Site search may include non-adult browser titles'},
+      es: {"近期热门": "Nuevos y populares", '独立网页游戏，支持语言和标签浏览': 'Juegos independientes de navegador con idiomas y etiquetas', '原站搜索可能包含非成人网页作品': 'La búsqueda del sitio puede incluir obras de navegador no adultas'},
+      ru: {"近期热门": "Новые и популярные", '独立网页游戏，支持语言和标签浏览': 'Независимые браузерные игры с выбором языка и тегов', '原站搜索可能包含非成人网页作品': 'Поиск сайта может включать браузерные работы не для взрослых'},
+      ar: {"近期热门": "جديدة ورائجة", '独立网页游戏，支持语言和标签浏览': 'ألعاب متصفح مستقلة مع تصفح حسب اللغة والوسوم', '原站搜索可能包含非成人网页作品': 'قد يتضمن بحث الموقع أعمال متصفح غير مخصصة للبالغين'},
     },
     async document(url) {
       let response = this.http.ensureOk(await this.http.get(url));
@@ -115,8 +123,10 @@
     },
     async feed(key, {page = 1, options: selected = {}} = {}) {
       page = pageOf(page);
-      if (key !== 'popular' || !['', 'zh', 'en'].includes(selected.language || '') || !['', 'adult', 'hentai', 'eroge'].includes(selected.tag || '')) throw Park.error('CONFIG', '访问受限');
-      let path = '/games/html5' + (selected.language ? '/lang-' + selected.language : '') + '/nsfw';
+      if (!['html5', 'popular'].includes(key) || (key === 'html5' && selected.tag) || !['', 'zh', 'en'].includes(selected.language || '') || !['', 'adult', 'hentai', 'eroge'].includes(selected.tag || '')) throw Park.error('CONFIG', '访问受限');
+      const sort = key === 'html5' ? selected.sort || '' : '';
+      if (!['', 'new-and-popular', 'top-rated', 'newest'].includes(sort)) throw Park.error('CONFIG', '访问受限');
+      let path = '/games/' + (sort ? sort + '/' : '') + 'html5' + (selected.language ? '/lang-' + selected.language : '') + (key === 'popular' ? '/nsfw' : '');
       if (selected.tag) path += '/tag-' + selected.tag;
       const url = new URL(path, BASE);
       if (page > 1) url.searchParams.set('page', page);

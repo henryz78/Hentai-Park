@@ -23,6 +23,7 @@
   }
   async function doc(source, url) {
     safe(url);
+    // 列表与正文均为服务端 HTML。翻页时复用已加载的同源页面，避免重复等待全部子资源。
     const r = source.http.ensureOk(await source.http.get(url));
     safe(r.url || url);
     return Park.html.parse(r.body);
@@ -114,7 +115,7 @@
     },
     key: 'lushstories',
     name: 'Lush Stories',
-    version: '0.0.10', minAppVersion: '0.13.6',
+    version: '0.0.11', minAppVersion: '0.13.6',
     type: 'novel',
     category: 'novel',
     language: 'en',
@@ -122,7 +123,7 @@
     homepage: HOME,
     domains: ['www.lushstories.com'],
     description: '英文小说社区，支持推荐、搜索与正文阅读',
-    network: { mode: 'native', vpnHint: true },
+    network: { mode: 'auto', origin: HOME, vpnHint: true },
     linkPatterns: ['lushstories\\.com/stories/([^/?#]+/[^/?#]+)'],
     idPattern: '^[a-z0-9-]+/[a-z0-9-]+$',
     defaultFeed: 'recommend',

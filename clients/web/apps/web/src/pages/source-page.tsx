@@ -1,3 +1,4 @@
+import { openingFeed } from '../opening-feed.js';
 // 按站点、分区与筛选条件加载列表，验证后的重试保留已读页及滚动位置。
 import { useSearchSuggestions } from '../shared/search-suggestions.js';
 import { SuggestionList } from '../shared/suggestion-list.js';
@@ -207,9 +208,8 @@ export function withinWorkDates(work: ApiWork, from: string, to: string) {
 
 export function SourceSearchForm(props: SourceFormProps) {
   const params = new URLSearchParams(window.location.search);
-  const feeds = Array.isArray(props.manifest.feeds) ? props.manifest.feeds : [];
-  const feed = params.get('feed') ?? String(props.manifest.defaultFeed ?? feeds[0]?.key ?? '');
   const prefs = usePreferences();
+  const feed = params.get('feed') ?? openingFeed(props.manifest, prefs.settings.homePreferLatest);
   if (!prefs.ready) return null;
   return <SourceFilterFields key={JSON.stringify([props.source, feed, params.get('filters'), params.get('q'), params.get('from'), params.get('to')])}
     {...props} feedKey={feed} />;
@@ -819,26 +819,6 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
     <>
       <PageHeader title={t('站点')} description={t('安装包、权限与版本由服务端索引校验。')} />
       <MaintenanceStatus />
-      <SourcePackageControls installed={state.data ? installed : undefined} onInstalled={() => window.dispatchEvent(new Event('hp:invalidate'))} />
-      <details className="browse-tools">
-        <summary>{t('安装站点标识')}</summary>
-        <form className="form-row" onSubmit={(e) => void prepare(e)}>
-          <input
-            aria-label={t('安装站点标识')}
-            disabled={busy}
-            value={source}
-            onChange={(event) => {
-              setSource(event.target.value);
-              setReview(undefined);
-            }}
-            required
-            placeholder={t('官方索引中的站点标识')}
-          />
-          <button className="primary-link" disabled={busy || !source.trim()}>
-            {t('安装站点')}
-          </button>
-        </form>
-      </details>
       {review ? (
         <SourcePackageReview
           item={review}
@@ -905,6 +885,29 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
           })}
         </ul>
       </StateView>
+      <details className="browse-tools" open={!state.loading && installed.length === 0}>
+        <summary>{t('安装站点')}</summary>
+        <SourcePackageControls installed={state.data ? installed : undefined} onInstalled={() => window.dispatchEvent(new Event('hp:invalidate'))} />
+      </details>
+      <details className="browse-tools">
+        <summary>{t('安装站点标识')}</summary>
+        <form className="form-row" onSubmit={(e) => void prepare(e)}>
+          <input
+            aria-label={t('安装站点标识')}
+            disabled={busy}
+            value={source}
+            onChange={(event) => {
+              setSource(event.target.value);
+              setReview(undefined);
+            }}
+            required
+            placeholder={t('官方索引中的站点标识')}
+          />
+          <button className="primary-link" disabled={busy || !source.trim()}>
+            {t('安装站点')}
+          </button>
+        </form>
+      </details>
     </>
   );
 }
@@ -949,7 +952,7 @@ export function SourcePage({
   const sourceInfo = state.data;
   const feedManifest = sourceInfo?.manifest ?? {};
   const feeds: DirectoryFeed[] = Array.isArray(feedManifest.feeds) ? feedManifest.feeds : [];
-  const activeFeed = browseFeed ?? String(feedManifest.defaultFeed ?? feeds[0]?.key ?? '');
+  const activeFeed = browseFeed ?? openingFeed(feedManifest, prefs.settings.homePreferLatest);
   const selectedFeed = feeds.find(item => item.key === activeFeed);
   const directory = !browseLink && sourceInfo?.enabled && sourceInfo.installed !== false ? directoryFields(selectedFeed) : undefined;
   const scope = JSON.stringify([source, activeFeed]);
@@ -971,7 +974,9 @@ export function SourcePage({
     values: activeValues, options: declarations,
   });
   const feed = useSourceFeed(
-    { source, link: browseLink, feed: browseFeed, filters: browseFilters, cursor: browseCursor, limit: 24 },
+    // 未指定频道时由服务端用默认频道，只有“优先最新”需要写明。
+    { source, link: browseLink, feed: browseFeed ?? (prefs.settings.homePreferLatest === true ? activeFeed || undefined : undefined),
+      filters: browseFilters, cursor: browseCursor, limit: 24 },
     canLoadFeed && check.ready, prefs.settings.dataSavingMode !== 'super', prefs.settings.incognito === true, version,
     JSON.stringify([from, to]), work => withinWorkDates(work, from, to),
   );

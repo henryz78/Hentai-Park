@@ -37,7 +37,7 @@ public sealed class AppSettings
             [
                 "themeMode", "seedColor", "useSystemAccent", "language", "refreshRate",
                 "gridColumns", "previewColumns", "albumColumns", "albumCollapsed", "desktopScale",
-                "domainOrder", "homeCategories", "homeDimension", "homeMedia",
+                "domainOrder", "homeCategories", "homeDimension", "homeMedia", "homePreferLatest",
                 "homeSources", "homeSourceOrder", "homeExpandedDomains", "homeHiddenSources",
             ],
             [SettingsDomain.Reader] =
@@ -86,7 +86,7 @@ public sealed class AppSettings
             [SettingsDomain.Search] =
             [
                 "rememberedFilters", "rankingSelection", "searchHistories", "tagDownloadReminders",
-                "tagDownloadIgnoredSources", "aggregateExcluded", "autoTranslateContent",
+                "tagDownloadIgnoredSources", "aggregateExcluded", "autoTranslateContent", "autoTranslateSearch",
                 "translateEngine", "translateTargets", "onlineSearchSuggestions",
             ],
             [SettingsDomain.Filter] =
@@ -180,7 +180,7 @@ public sealed class AppSettings
         }
 
         var values = parsed as JsonObject ?? [];
-        // Windows follows the system proxy. Retire any legacy address and credentials.
+        // Retire legacy credentials. The local override lives outside portable preferences.
         var removedProxy = values.Remove("proxy");
         lock (_lock)
         {
@@ -196,6 +196,7 @@ public sealed class AppSettings
             return (_values["rememberedFilters"] as JsonObject)?[scope]?.DeepClone() as JsonObject;
     }
 
+    public bool AutoTranslateSearch { get => GetBool("autoTranslateSearch", false); set => Set("autoTranslateSearch", value); }
     public bool AutoTranslateContent { get => GetBool("autoTranslateContent", false); set => Set("autoTranslateContent", value); }
     public bool TagDownloadReminders
     {
@@ -359,6 +360,12 @@ public sealed class AppSettings
     {
         get => GetString("homeMedia", "all");
         set => Set("homeMedia", value);
+    }
+
+    public bool HomePreferLatest
+    {
+        get => GetBool("homePreferLatest", false);
+        set => Set("homePreferLatest", value);
     }
 
     public ReaderPageMode ReaderMode

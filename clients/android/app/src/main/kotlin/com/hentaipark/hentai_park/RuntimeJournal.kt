@@ -42,6 +42,8 @@ internal object RuntimeJournal {
 
     fun sourceFailure(event: Event, error: Exception) {
         val code = when (error) {
+            is uniffi.park_ffi.SourceFailure.AddressRejected -> Code.BLOCKED
+            is uniffi.park_ffi.SourceFailure.Proxy -> Code.NETWORK
             is uniffi.park_ffi.SourceFailure.FirewallBlocked, is uniffi.park_ffi.SourceFailure.AccessDenied -> Code.BLOCKED
             is kotlinx.coroutines.CancellationException, is uniffi.park_ffi.SourceFailure.Cancelled, is ManualReadDismissed -> return
             is uniffi.park_ffi.SourceFailure.Timeout, is uniffi.park_ffi.SourceFailure.ReceiveTimeout -> Code.TIMEOUT

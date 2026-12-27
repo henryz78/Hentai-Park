@@ -137,8 +137,9 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
                 ?.sortedByDescending { it.name } ?: emptyList<File>().also { error = "加载失败" }
         }
     }
+    val embedded = LocalEmbeddedSettingsPane.current
     DisposableEffect(Unit) { onDispose { active?.cancel() } }
-    BackHandler { back() }
+    BackHandler(enabled = !embedded) { back() }
     val messages = remember { SnackbarHostState() }
     LaunchedEffect(error) {
         error?.let { key ->

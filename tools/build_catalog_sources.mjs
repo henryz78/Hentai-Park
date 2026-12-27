@@ -12,7 +12,7 @@ const sites = {
   // Use the stable directory endpoint. Localized home menus only link a few featured entries.
   ixxx: {home: '/a-z', leaf: '^/(?:[a-z]{2,3}(?:-[a-zA-Z]{2,4})?/)?c/[a-zA-Z0-9_%+-]+/?$', pageMethod: 'request', absolute: true, listMethod: 'categoryListing', ranges: true},
   pornpics: {home: '/', leaf: '^/[a-z0-9][a-z0-9-]*/$', selector: '#tiles a.rel-link[href]', pageMethod: 'page', absolute: true, listMethod: 'categoryListing'},
-  spankbang: {home: '/', leaf: '^/s/[a-zA-Z0-9_%+-]+/$', index: '^/tags/?$', pageMethod: 'page', absolute: true, listMethod: 'categoryListing', ranges: true},
+  spankbang: {home: '/tags', leaf: '^/s/[a-zA-Z0-9_%+-]+/$', pageMethod: 'page', absolute: true, listMethod: 'categoryListing', ranges: true},
 };
 for (const [key, config] of Object.entries(sites)) {
   const file = new URL('assets/sources/' + key + '.js', root);

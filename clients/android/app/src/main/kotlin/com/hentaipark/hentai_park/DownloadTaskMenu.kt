@@ -44,6 +44,8 @@ internal fun downloadFailureText(code: String?, prefs: ReaderPreferences): Strin
         "CONFIGURATION" -> prefs.tr("请求参数无效")
         "CANCELLED" -> prefs.tr("已取消")
         "UNAVAILABLE" -> prefs.tr("站点加载失败，请重试")
+        "ADDRESS_REJECTED" -> prefs.tr("解析地址被安全策略拒绝，请检查 DNS 或代理")
+        "PROXY" -> prefs.tr("代理连接失败，请检查代理设置")
         "ACCESS_DENIED" -> prefs.tr("访问受限，请在原站检查权限")
         "FIREWALL_BLOCKED" -> prefs.tr("站点拒绝了当前网络的访问，请更换网络或代理后重试")
         "NOT_FOUND" -> prefs.tr("内容不存在或已被删除")

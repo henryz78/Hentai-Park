@@ -19,8 +19,10 @@ const LIBRARY: [(&str,&str);4] = [
         WHERE favorite OR reader_mode IS NOT NULL OR EXISTS(SELECT 1 FROM work_categories wc WHERE wc.source=w.source AND wc.work_id=w.id) ORDER BY w.rowid"),
     ("chapters", "SELECT json_object('source',source,'workId',work_id,'chapterId',chapter_id,'title',title,'sort',sort,
         'read',json(iif(read,'true','false')),'lastPage',last_page,'pageCount',page_count,'progressUpdatedAt',progress_updated_at,
-        'dateRead',date_read,'position',position,'duration',duration,'positionUpdatedAt',position_updated_at)
-        FROM chapters WHERE read OR progress_updated_at IS NOT NULL OR position_updated_at IS NOT NULL ORDER BY rowid"),
+        'dateRead',date_read,'position',position,'duration',duration,'positionUpdatedAt',position_updated_at,
+        'mediaKind',(SELECT CASE WHEN json_valid(w.json) THEN json_extract(w.json,'$.mediaKind') END
+            FROM works w WHERE w.source=c.source AND w.id=c.work_id))
+        FROM chapters c WHERE read OR progress_updated_at IS NOT NULL OR position_updated_at IS NOT NULL ORDER BY rowid"),
     ("history", "SELECT json_object('item',json(w.json),'source',h.source,'workId',h.work_id,'time',h.time,
         'chapterId',h.chapter_id,'chapterTitle',h.chapter_title,'page',h.page,'pageCount',h.page_count,'position',h.position)
         FROM history h JOIN works w ON w.source=h.source AND w.id=h.work_id ORDER BY h.rowid"),

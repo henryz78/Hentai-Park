@@ -94,12 +94,14 @@ public struct LibraryPrivacy: Decodable, Sendable {
     public let language: String?
     public let themeMode: Int?
     public let seedColor: UInt32?
+    public let autoTranslateSearch: Bool?
     public let autoTranslateContent: Bool?
     public let subscriptionUpdateHours: Int?
     public let subscriptionNotifications: Bool?
     public let subscriptionNotificationPreview: Bool?
     public let homeCategories: [String]?
     public let homeDimension: String?
+    public let homePreferLatest: Bool?
     public let homeMedia: String?
     public let homeExpandedDomains, homeHiddenSources: [String]?
     public let dataSavingMode: String?
@@ -480,7 +482,8 @@ public actor ProgressSession {
     public func clearCache(home: Bool) async throws {
         let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                appropriateFor: nil, create: true)
-        try await run { store, _ in try store.clearStorageCache(cacheDirectory: cache.path, home: home) }
+        let managed = SourceLibrary.persistentCache ?? cache
+        try await run { store, _ in try store.clearStorageCache(cacheDirectory: managed.path, home: home) }
     }
 
     public func deleteReadDownloads() async throws -> UInt64 {
@@ -571,7 +574,7 @@ public actor ProgressSession {
     }
 
     public func setPreference(_ name: String, json: String) async throws {
-        guard ["language", "themeMode", "seedColor", "autoTranslateContent", "homeCategories", "domainOrder", "appLockAfter", "subscriptionUpdateHours", "onboarded", "dataSavingMode", "onlineSearchSuggestions"].contains(name) else {
+        guard ["language", "themeMode", "seedColor", "autoTranslateSearch", "autoTranslateContent", "homeCategories", "homePreferLatest", "domainOrder", "appLockAfter", "subscriptionUpdateHours", "onboarded", "dataSavingMode", "onlineSearchSuggestions"].contains(name) else {
             throw CocoaError(.coderInvalidValue)
         }
         try await run { store, _ in try store.savePreference(name: name, json: json) }

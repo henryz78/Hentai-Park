@@ -1,5 +1,5 @@
 name: 功能建议与体验改进 / Feature Request & UX Improvement
-description: 建议新增功能、改进交互、支持新平台或修正文档和翻译。申请接入站点请选「新站点接入请求」。 / Suggest a new feature, UX improvement, new platform support, or documentation and translation fix. To request a new site, choose "New Site Request".
+description: 建议新增功能、改进交互、支持新平台或修正文档和翻译。请尽量不要在本仓库提出增删插件的请求。 / Suggest features, UX improvements, platform support, or documentation and translation fixes. Please avoid requests to add or remove plugins here.
 labels: [enhancement]
 body:
   - type: dropdown

@@ -56,6 +56,17 @@ public sealed class HorizontalShelfScroller : Grid
 
         _leftArrow = CreateArrowButton("\uE76B", HorizontalAlignment.Left, () => PageBy(-0.78));
         _rightArrow = CreateArrowButton("\uE76C", HorizontalAlignment.Right, () => PageBy(0.78));
+        if (_allowPlainWheelHorizontal)
+        {
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(_leftArrow, 0);
+            Grid.SetColumn(_scrollViewer, 1);
+            Grid.SetColumn(_rightArrow, 2);
+            _leftArrow.Margin = new Thickness(0, 0, 8, 0);
+            _rightArrow.Margin = new Thickness(8, 0, 0, 0);
+        }
         Children.Add(_leftArrow);
         Children.Add(_rightArrow);
 

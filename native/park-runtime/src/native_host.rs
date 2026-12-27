@@ -129,6 +129,8 @@ impl From<park_net::Error> for Error {
             park_net::Error::Storage => Self::Storage,
             park_net::Error::Connection => Self::Connection,
             park_net::Error::Dns => Self::Dns,
+            park_net::Error::AddressRejected => Self::AddressRejected,
+            park_net::Error::Proxy => Self::Proxy,
             park_net::Error::Limit => Self::Limit,
             park_net::Error::Tls | park_net::Error::Network => Self::Network,
         }

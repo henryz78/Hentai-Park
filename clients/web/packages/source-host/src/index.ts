@@ -40,6 +40,7 @@ import { configureSourceUserAgent, getSourceUserAgent, withDefaultUserAgent } fr
 
 export { backgroundRead } from './background-read.js';
 export { configureFakeIpAllowed, isFakeIpAllowed, isPrivateAddress } from './network-primitives.js';
+export { lookupSite } from './doh.js';
 export { HostError, validateNetworkUrl, type NetworkRequest, type NetworkResponse };
 export { nativeCookieJar } from './native-cookie-backup.js';
 export {
@@ -876,9 +877,9 @@ export class SourceHost {
   private idleTimer?: ReturnType<typeof setInterval>;
   private mutation: Promise<unknown> = Promise.resolve();
   private browserExecutor?: SourceBrowserExecutor;
-  // Remember hosts where native image fetch failed and browser image fetch succeeded during this runtime
+  // Remember hosts where native image/media fetch failed and the browser succeeded during this runtime
   private readonly browserImageRoutes = new Set<string>();
-  /** 普通请求被拦、但 HTTP/2 能读的图片域名，后续图片直接走 HTTP/2。 */
+  /** 普通请求被拦、但 HTTP/2 能读的图片和媒体域名，后续直接走 HTTP/2。 */
   private readonly http2ImageRoutes = new Set<string>();
   /** 连 HTTP/2 也拦的站点，到期前直接用浏览器，不再白试。 */
   private readonly http2Blocked = new Map<string, number>();
@@ -1409,7 +1410,7 @@ export class SourceHost {
 
   constructor(
     private readonly runnerPath: string,
-    private readonly appVersion = '0.18.4',
+    private readonly appVersion = '0.18.6',
     private readonly options: SourceHostOptions = {},
   ) {
     this.browserExecutor = options.browserExecutor;
@@ -1825,7 +1826,7 @@ export class SourceHost {
         await validateNetworkUrl(result.url, resource?.session || options.image ? undefined : domains);
         const bytes = Buffer.from(result.body, 'base64');
         if (options.image && result.status >= 200 && result.status < 300 && options.method !== 'HEAD') {
-          const decoded = decodeImage(bytes, r.manifest.imageDecrypt);
+          const decoded = decodeImage(bytes, r.manifest.imageDecrypt, url);
           if (imageSession && result.cookies && new URL(result.url).origin === imageOrigin?.origin) {
             await this.syncBrowserCookies(r.manifest, await this.privateState(source), result.cookies, initial, options.signal);
           }
@@ -1843,14 +1844,16 @@ export class SourceHost {
           { status: result.status, headers: result.headers },
         );
         Object.defineProperty(response, 'url', { value: result.url });
+        if (!options.image && response.ok) this.browserImageRoutes.add(routeKey);
         return response;
       } catch (error) {
         throw runnerError(options.signal?.aborted ? toAbortError(options.signal) : toPluginError(error));
       }
     };
 
-    if (!options.image && r.manifest.media?.mode === 'browser') return browser();
-    const fallback = options.image && r.manifest.imageNetwork?.mode === 'browser' && this.browserExecutor !== undefined;
+    const fallback = options.image
+      ? r.manifest.imageNetwork?.mode === 'browser' && this.browserExecutor !== undefined
+      : r.manifest.media?.mode === 'browser';
     // Align with Android ImageStore._browserRoutes: skip redundant failing native requests once browser route is proven for this host
     if (fallback && this.browserImageRoutes.has(routeKey)) {
       return browser();
@@ -1864,12 +1867,11 @@ export class SourceHost {
         allowPort: options.image === true,
         http2,
       });
-      if (!options.image) return response;
-      if (!response.ok) {
-        if (!fallback) return response;
+      if (!response.ok && fallback) {
         await response.body?.cancel();
         return;
       }
+      if (!options.image || !response.ok) return response;
       if (options.method === 'HEAD') return response;
       const reader = response.body?.getReader();
       const parts: Uint8Array[] = [];
@@ -1889,7 +1891,7 @@ export class SourceHost {
       }
       const bytes = Buffer.concat(parts);
       // Decode & decrypt once and return the ready-to-serve plaintext image (eliminates double AES decryption in MediaProxy)
-      const decoded = decodeImage(bytes, r.manifest.imageDecrypt);
+      const decoded = decodeImage(bytes, r.manifest.imageDecrypt, url);
       const outHeaders = new Headers(response.headers);
       outHeaders.set('content-type', decoded.mime);
       outHeaders.set('content-length', String(decoded.bytes.length));
@@ -1899,7 +1901,7 @@ export class SourceHost {
       return result;
     };
 
-    // 有浏览器兜底的图片依次尝试普通请求、HTTP/2、浏览器，记住该域名第一个可用的方式。
+    // 有浏览器兜底的图片和媒体依次尝试普通请求、HTTP/2、浏览器，记住该域名第一个可用的方式。
     for (const http2 of fallback ? (this.http2ImageRoutes.has(routeKey) ? [true] : [false, true]) : [false]) {
       try {
         const response = await direct(http2);

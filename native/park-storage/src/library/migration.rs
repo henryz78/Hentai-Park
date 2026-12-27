@@ -10,12 +10,18 @@ static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
 static HAN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"第\s*([零〇一二两三四五六七八九十百千]+)\s*[话話章回集篇节節部]").unwrap()
 });
-static VOLUME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)vol(?:ume)?\.?\s*\d+|第\s*\d+\s*[卷册冊]").unwrap());
+static VOLUME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)vol(?:ume)?\.?\s*\d+|第\s*[0-9零〇一二两三四五六七八九十百千]+\s*[卷册冊]")
+        .unwrap()
+});
 static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)?").unwrap());
 static SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\p{P}\p{S}]+").unwrap());
 
 fn chapter_number(title: &str) -> Option<String> {
+    // A chapter number alone cannot identify a volume. Require a full title match.
+    if VOLUME.is_match(title) {
+        return None;
+    }
     if let Some(captures) = NUMBER.captures(title) {
         return captures
             .get(1)
@@ -52,13 +58,12 @@ fn chapter_number(title: &str) -> Option<String> {
         }
         return Some(total.checked_add(digits)?.to_string());
     }
-    DIGITS
-        .find_iter(&VOLUME.replace_all(title, " "))
-        .last()?
-        .as_str()
-        .parse::<f64>()
-        .ok()
-        .map(|n| n.to_string())
+    let mut numbers = DIGITS.find_iter(title);
+    let number = numbers.next()?;
+    if numbers.next().is_some() {
+        return None;
+    }
+    number.as_str().parse::<f64>().ok().map(|n| n.to_string())
 }
 
 type Chapter = (String, String);
@@ -82,7 +87,22 @@ fn unique_indices(
 fn chapter_matches(old: &[Chapter], fresh: &[Chapter]) -> HashMap<usize, usize> {
     let mut matches = HashMap::new();
     let mut used = HashSet::new();
-    let exact = |s: &str| Some(SEPARATORS.replace_all(&s.to_lowercase(), "").into_owned());
+    let exact = |s: &str| {
+        // Preserve numeric boundaries (1.5, 15 and 1-5 are distinct titles).
+        let title = s.to_lowercase();
+        let mut key = String::new();
+        let mut end = 0;
+        for separator in SEPARATORS.find_iter(&title) {
+            let prefix = &title[end..separator.start()];
+            key.push_str(prefix);
+            end = separator.end();
+            if prefix.ends_with(char::is_numeric) && title[end..].starts_with(char::is_numeric) {
+                key.push_str(separator.as_str());
+            }
+        }
+        key.push_str(&title[end..]);
+        Some(key)
+    };
     for key in [exact as fn(&str) -> Option<String>, chapter_number] {
         let new = unique_indices(fresh, key);
         for (name, index) in unique_indices(old, key) {

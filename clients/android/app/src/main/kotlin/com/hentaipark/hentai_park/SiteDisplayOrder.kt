@@ -10,8 +10,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.park_ffi.*
 
-internal fun JSONObject.entryArguments(): String? {
-    val spec = optJSONObject("entryFeed") ?: return null
+internal fun JSONObject.homeFeedSpec(preferLatest: Boolean): JSONObject? =
+    optJSONObject("latestFeed")?.takeIf { preferLatest } ?: optJSONObject("entryFeed")
+
+internal fun JSONObject.entryArguments(preferLatest: Boolean = false): String? {
+    val spec = homeFeedSpec(preferLatest) ?: return null
     val defaults = JSONObject()
     for (option in spec.optJSONArray("options").objects()) {
         if (option.has("default")) defaults.put(option.getString("key"), option.get("default"))

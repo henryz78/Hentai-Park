@@ -4,6 +4,10 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.ViewGroup
@@ -76,6 +80,17 @@ class SiteSuite : Instrumentation() {
                 val queue = java.util.concurrent.ConcurrentLinkedQueue(selected)
                 val timer = Executors.newSingleThreadScheduledExecutor()
                 val overlayMutex = Mutex()
+                val reversePicture = if (arguments.getString("reverseImage") == "yes") {
+                    check(selected.isNotEmpty() && selected.all { n ->
+                        index.getJSONObject(n).text("reverseSearchCategory").isNotEmpty()
+                    })
+                    val file = java.io.File(targetContext.dataDir, "reverse-input")
+                    try {
+                        readSearchPicture(targetContext.contentResolver, android.net.Uri.fromFile(file))
+                    } finally {
+                        check(file.delete())
+                    }
+                } else null
                 try {
                     // At most one in-flight step per site. Match the Android browser's pool.
                     List(workers) {
@@ -87,7 +102,7 @@ class SiteSuite : Instrumentation() {
                                 events[key] = trace
                                 val probe = Probe(
                                     service, prefs.store, key, key in disabled,
-                                    trace, timer, activity, prefs, overlayMutex
+                                    trace, timer, activity, prefs, overlayMutex, reversePicture
                                 )
                                 val startedAt = SystemClock.elapsedRealtime()
                                 try { probe.run() }
@@ -106,6 +121,7 @@ class SiteSuite : Instrumentation() {
                         }
                     }.joinAll()
                 } finally {
+                    reversePicture?.bitmap?.recycle()
                     timer.shutdownNow()
                     AndroidSources.observer = null
                 }
@@ -122,6 +138,58 @@ class SiteSuite : Instrumentation() {
 
 private class Outcome(val code: String) : Exception()
 private fun requireData(value: Boolean) { if (!value) throw Outcome("EMPTY") }
+
+// A synthetic face for character recognition. The default fixture needs no user file.
+private fun drawDemoFace(bitmap: Bitmap) {
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    fun oval(left: Int, top: Int, right: Int, bottom: Int, color: Int) {
+        paint.color = color
+        canvas.drawOval(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), paint)
+    }
+    val hair = Color.rgb(52, 50, 80)
+    canvas.drawColor(Color.rgb(221, 238, 255))
+    oval(14, 0, 242, 283, hair)
+    oval(42, 14, 214, 226, Color.rgb(255, 231, 212))
+    for (x in listOf(87, 169)) {
+        oval(x - 24, 104, x + 24, 157, Color.WHITE)
+        oval(x - 17, 107, x + 17, 156, Color.rgb(23, 55, 98))
+        oval(x - 13, 112, x + 13, 152, Color.rgb(77, 150, 252))
+        oval(x - 8, 113, x + 8, 143, Color.rgb(16, 34, 67))
+        oval(x - 11, 113, x, 125, Color.WHITE)
+        oval(x - 15, 163, x + 15, 171, Color.rgb(255, 203, 190))
+        paint.style = Paint.Style.STROKE
+        paint.color = hair
+        paint.strokeWidth = 5f
+        canvas.drawArc(x - 27f, 104f, x + 27f, 162f, 188f, 162f, false, paint)
+        paint.strokeWidth = 3f
+        canvas.drawArc(x - 26f, 89f, x + 26f, 109f, 195f, 145f, false, paint)
+        paint.style = Paint.Style.FILL
+    }
+    paint.color = hair
+    canvas.drawPath(Path().apply {
+        moveTo(27f, 103f)
+        lineTo(33f, 46f)
+        lineTo(73f, 7f)
+        lineTo(183f, 3f)
+        lineTo(216f, 52f)
+        lineTo(221f, 113f)
+        lineTo(169f, 62f)
+        lineTo(151f, 87f)
+        lineTo(142f, 47f)
+        lineTo(107f, 106f)
+        lineTo(113f, 58f)
+        lineTo(58f, 110f)
+        lineTo(64f, 76f)
+        close()
+    }, paint)
+    paint.style = Paint.Style.STROKE
+    paint.color = Color.rgb(165, 69, 86)
+    paint.strokeWidth = 2f
+    canvas.drawArc(111f, 174f, 145f, 190f, 13f, 154f, false, paint)
+    canvas.drawLine(127f, 154f, 124f, 161f, paint)
+}
+
 private fun JSONArray?.rows() = if (this == null) emptyList() else
     (0 until length()).mapNotNull { optJSONObject(it) }
 private fun JSONObject.items() = optJSONArray("items").rows() +
@@ -222,6 +290,7 @@ private class Probe(
     val activity: MainActivity,
     val prefs: ReaderPreferences,
     val overlayMutex: Mutex,
+    val reversePicture: SearchPicture?,
 ) {
     val result = JSONObject()
 
@@ -268,7 +337,8 @@ private class Probe(
                 classifyException(e)
             }
             if (status == "OK") break
-            if (attempt + 1 < attempts && status in setOf("NETWORK", "TIMEOUT")) {
+            if (attempt + 1 < attempts && status in setOf("NETWORK", "TIMEOUT", "DNS")) {
+                if (status == "DNS") Thread.sleep(1000)
                 netRetried = true
                 continue
             }
@@ -339,17 +409,17 @@ private class Probe(
                                 target = target,
                                 source = key,
                                 prefs = prefs,
-                                savedPosition = null,
+                                savedPosition = 0.0,
                                 savedPaused = false,
-                                onPosition = { pos, _ ->
-                                    if (pos.isFinite() && pos >= 0.0) state.complete("OK")
+                                onPosition = { pos, paused ->
+                                    if (!paused && pos.isFinite() && pos > 0.0) state.complete("OK")
                                 },
                                 onFullscreen = {},
                                 onFailure = { state.complete("FAIL") },
                             )
                         }
                         host.addView(view)
-                        withTimeoutOrNull(20_000L) { state.await() }
+                        withTimeoutOrNull(30_000L) { state.await() }
                     } finally {
                         withContext(NonCancellable + Dispatchers.Main) {
                             host.removeView(view)
@@ -436,18 +506,19 @@ private class Probe(
         route.checkStream()
     }
 
-    private fun reverse() {
-        // Fresh geometric fixture only, no camera, gallery or local file input.
-        val bitmap = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
-        for (y in 0..255) for (x in 0..255) bitmap.setPixel(x, y, android.graphics.Color.rgb(x, y, x xor y))
-        val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    private fun reverse(category: String) {
+        val fixture = reversePicture ?: run {
+            val bitmap = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+            if (category == "anime") drawDemoFace(bitmap)
+            else for (y in 0..255) for (x in 0..255) bitmap.setPixel(x, y, Color.rgb(x, y, x xor y))
+            encodeSearchPicture(bitmap)
+        }
         step("reverse", retryOnTransient = false) { r ->
             fun inspect(q: ReverseQuery) {
                 val first = JSONArray(q.preview()).length()
                 val total = if (q.hasMore()) JSONArray(q.all(r)).length() else first
                 if (total == 0) throw Outcome("NO_MATCH")
             }
-            val fixture = SearchPicture(bitmap, png.toByteArray())
             service.reverseImage(key, fixture.png, r).use { q ->
                 if (q.browserUrl() == null) inspect(q)
                 else {
@@ -456,7 +527,7 @@ private class Probe(
                 }
             }
         }
-        bitmap.recycle()
+        if (reversePicture == null) fixture.bitmap.recycle()
     }
 
     private fun findDynamicFilter(manifest: JSONObject): Triple<String, String, String>? {
@@ -543,7 +614,7 @@ private class Probe(
         } ?: return
         val caps = m.getJSONObject("capabilities")
         fun has(name: String) = caps.optBoolean(name)
-        if (has("reverseSearch")) reverse()
+        if (has("reverseSearch")) reverse(m.text("reverseSearchCategory"))
         if (m.optBoolean("reverseSearchOnly")) return
         val ranking = m.optJSONArray("rankings").rows().firstOrNull()?.text("key")
         val feed = m.text("anonymousDefaultFeed").ifEmpty { m.text("defaultFeed") }
@@ -557,10 +628,34 @@ private class Probe(
                         JSONObject().put("mode", "page"))).getJSONArray("targets")
                     if (targets.length() == 0) throw Outcome("NO_TARGET")
                 }
-            } else step("resolve") { r ->
-                val target = JSONObject(browse(r, BrowseMethod.SUBSCRIPTION_RESOLVE, "demo"))
-                requireData(target.text("id").isNotEmpty())
-                throw Outcome("DEMO_ONLY")
+            } else {
+                val example = m.text("idExample")
+                val id = step("resolve") { r ->
+                    val target = JSONObject(browse(r, BrowseMethod.SUBSCRIPTION_RESOLVE, example.ifBlank { "demo" }))
+                    requireData(target.text("id").isNotEmpty())
+                    if (example.isEmpty()) throw Outcome("DEMO_ONLY")
+                    target.text("id")
+                } ?: return
+                fun posts(r: Request, cursor: String?) = JSONObject(browse(r, BrowseMethod.SUBSCRIPTION_POSTS,
+                    id, JSONObject().put("cursor", cursor ?: JSONObject.NULL)))
+                val first = step("feed") { r ->
+                    posts(r, null).also { page ->
+                        requireData(page.items().any { it.text("id").isNotEmpty() && it.text("title").isNotEmpty() })
+                    }
+                } ?: return
+                if (first.optBoolean("hasNext")) step("page2") { r ->
+                    val cursor = first.text("cursor")
+                    requireData(cursor.isNotEmpty())
+                    val next = posts(r, cursor).items()
+                    requireData(next.any { it.text("id").isNotEmpty() && it.text("title").isNotEmpty() })
+                    if (next.map { it.text("id") } == first.items().map { it.text("id") }) throw Outcome("REPEATED")
+                }
+                if (has("previewContent")) step("cover") { r ->
+                    val cover = first.items().flatMap { it.optJSONArray("media").rows() }
+                        .firstOrNull { it.text("type") == "image" && it.text("preview").isNotEmpty() }
+                        ?.text("preview") ?: throw Outcome("EMPTY")
+                    service.sourceImages(key, store, r).use { decode(it.load(cover, r)) }
+                }
             }
             return
         }

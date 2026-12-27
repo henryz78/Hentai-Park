@@ -51,11 +51,26 @@
       padding-inline: 48px 44px;
     }
     .app-shell[data-browse] .topbar .mobile-menu { background: transparent; border: none; box-shadow: none; }
-    .app-shell[data-browse] .mobile-nav { background: var(--mobile-nav-surface); box-shadow: none; }
-    .app-shell[data-browse] .mobile-nav .nav-link { background: transparent; border: 0; box-shadow: none; }
-    .app-shell[data-browse] .mobile-nav .nav-icon { width: 58px; height: 30px; border-radius: 16px; }
-    .app-shell[data-browse] .mobile-nav .active .nav-icon { background: var(--control-soft); color: var(--control-accent); }
-    .app-shell[data-browse] .mobile-nav .active .nav-label { font-weight: 650; }
+    .app-shell:not([data-browse]):not(.is-consuming) .topbar {
+      background: transparent;
+      border: none;
+      box-shadow: none;
+      backdrop-filter: none;
+      margin: 6px 12px 0;
+      padding: 0;
+      min-height: 44px;
+    }
+    .app-shell:not([data-browse]):not(.is-consuming) .topbar .mobile-menu {
+      background: transparent;
+      border: none;
+      box-shadow: none;
+    }
+    .app-shell .mobile-nav { background: var(--mobile-nav-surface); border-color: var(--browse-border); box-shadow: none; }
+    .app-shell .mobile-nav .nav-link { background: transparent; border: 0; box-shadow: none; color: var(--browse-muted); }
+    .app-shell .mobile-nav .nav-icon { width: 58px; height: 30px; border-radius: 16px; }
+    .app-shell .mobile-nav .active { background: transparent; color: var(--browse-text); }
+    .app-shell .mobile-nav .active .nav-icon { background: var(--control-soft); color: var(--control-accent); }
+    .app-shell .mobile-nav .active .nav-label { font-weight: 650; }
     .app-shell .page-header:has(+ .discovery-filters), .app-shell .source-toolbar {
       min-height: 48px;
       margin-bottom: 4px;
@@ -134,9 +149,9 @@
     /* Keep the search, view switch, filters and site menu within thumb reach. */
     .app-shell .source-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 0; }
     .app-shell .source-toolbar .page-header, .app-shell .source-toolbar .page-header-actions { display: contents; }
-    .app-shell .source-toolbar .page-header > div:first-child { flex: 1 1 min-content; min-width: 4rem; }
+    .app-shell .source-toolbar .page-header > div:first-child { flex: 1 1 8rem; min-width: 8rem; }
     .app-shell .source-toolbar.long-source-title .page-header > div:first-child { flex-basis: 100%; }
-    .app-shell .source-toolbar.long-source-title h1 { padding-block: 10px 2px; }
+    .app-shell .source-toolbar.long-source-title h1 { padding-block: 10px 2px; white-space: normal; }
     [dir="rtl"] .app-shell[data-browse] .desktop-back svg { transform: scaleX(-1); }
     .app-shell .source-toolbar .page-header p, .app-shell .source-toolbar .chip[aria-pressed="true"] { display: none; }
     .app-shell .source-toolbar .source-quick-actions { gap: 0; margin: 0; margin-inline-start: auto; }
@@ -145,8 +160,9 @@
     .app-shell .source-toolbar .page-header-actions > button:last-child { order: 2; }
     .app-shell .source-toolbar .page-header > div:first-child h1 {
       line-height: 1.35;
-      overflow-wrap: anywhere;
-      text-wrap: balance;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     @media (max-width: 359px) {
       .app-shell .source-toolbar h1 { font-size: 16px; }

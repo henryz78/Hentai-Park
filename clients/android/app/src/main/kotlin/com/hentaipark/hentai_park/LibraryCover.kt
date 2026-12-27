@@ -125,11 +125,30 @@ internal fun CoverPlaceholder(kind: String, description: String?, modifier: Modi
     }
 }
 
+private val siteBadgePalette = listOf(
+    Color(0xFFC96442), // terracotta
+    Color(0xFF4F6FB8), // indigo
+    Color(0xFF5F8A62), // sage
+    Color(0xFFB8862F), // amber
+    Color(0xFF8A5C9E), // plum
+    Color(0xFFC25878), // rose
+    Color(0xFF3E848C), // teal
+    Color(0xFF7B6B58), // warm umber
+    Color(0xFF5B6D92), // slate blue
+    Color(0xFF9C5E4A), // sienna
+)
+
 @Composable
 internal fun SiteMark(key: String, site: JSONObject?, prefs: ReaderPreferences, size: Dp) {
     val name = if(key=="local") prefs.tr("本地") else site?.optString("name",key) ?: key
-    val color = remember(site) { site?.optString("color")?.takeIf { it.matches(Regex("#[0-9a-fA-F]{6}")) }
-        ?.let { Color(android.graphics.Color.parseColor(it)) } } ?: MaterialTheme.colorScheme.outline
+    val fallback = remember(key) {
+        if (key == "local") null
+        else siteBadgePalette[Math.floorMod(key.hashCode(), siteBadgePalette.size)]
+    }
+    val color = remember(site, key) {
+        site?.optString("color")?.takeIf { it.matches(Regex("#[0-9a-fA-F]{6}")) }
+            ?.let { Color(android.graphics.Color.parseColor(it)) } ?: fallback
+    } ?: MaterialTheme.colorScheme.outline
     val clean = name.filter { it.isLetterOrDigit() }
     val caps = clean.filter { it in 'A'..'Z' }
     val mark = when {

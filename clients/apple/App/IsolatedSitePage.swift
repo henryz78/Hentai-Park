@@ -81,6 +81,7 @@ import WebKit
       #endif
       config.preferences.javaScriptCanOpenWindowsAutomatically = false
       config.mediaTypesRequiringUserActionForPlayback = .all
+      SiteProxy.apply(to: config)
       let view = WKWebView(frame: .zero, configuration: config)
       view.navigationDelegate = self
       Task { await prepare(view) }

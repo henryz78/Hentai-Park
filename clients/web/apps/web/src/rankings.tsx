@@ -448,9 +448,6 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
           >
             <SettingsIcon />
           </button>
-          <a className="chip" href="/discover" onClick={(event) => jump(event, '/discover', navigate)}>
-            {t('返回发现')}
-          </a>
         </div>
       </section>
 

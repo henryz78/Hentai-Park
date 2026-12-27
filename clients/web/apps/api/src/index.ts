@@ -73,8 +73,17 @@ function recordingState(raw: unknown) {
 }
 function mapDownload(row: Row) { return { taskId: row.task_id, source: row.source, workId: row.work_id, chapterId: row.chapter_id, ...recordingState(row.recording_json), mediaKind:row.media_kind,workTitle: row.work_title ?? row.work_id, chapterTitle: row.chapter_title ?? row.chapter_id, variant: row.variant, resourceKey: row.resource_key, status: row.status, completedCount: row.completed_count, totalCount: row.total_count, bytes: row.bytes, speed: row.speed ?? null, failureCode: row.failure_code ?? null, retryCount: row.retry_count, recoverable: Boolean(row.recoverable), createdAt: row.created_at, updatedAt: row.updated_at, version: row.version }; }
 function mapSubscription(row: Row,intervalMs:number|null=null) { return { subscriptionId: row.subscription_id, source: row.source, dimension: row.dimension, target: row.target, label: row.label ?? null, resourceKey: row.resource_key, enabled: Boolean(row.enabled), notify: Boolean(row.notify), baseline: row.baseline ?? null, lastSuccess: row.last_success ?? null, nextDue: row.next_due ?? null, lastCheckedAt:row.last_checked_at??null, lastError:row.last_check_success===0?row.last_error_code??'SUBSCRIPTION_CHECK_FAILED':null, intervalMs, failures: row.failures, contextHash: row.context_hash ?? null, updatedAt: row.updated_at, version: row.version }; }
-function migrationTitle(value: unknown): string { return String(value ?? '').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, ''); }
-function migrationChapterNumber(value: unknown): string | undefined { const match = String(value ?? '').match(/(?:^|[^0-9])(?:chapter|ch|episode|ep|vol|volume|part|p)?\s*(\d+(?:\.\d+)?)(?:$|[^0-9])/i); return match?.[1]; }
+function migrationTitle(value: unknown): string {
+    const title = String(value ?? '').toLowerCase();
+    return title.replace(/[\s\p{P}\p{S}]+/gu, (separator, index: number) =>
+        /\d/.test(title[index - 1] ?? '') && /\d/.test(title[index + separator.length] ?? '') ? separator : '');
+}
+function migrationChapterNumber(value: unknown): string | undefined {
+    const title = String(value ?? '');
+    if (/vol(?:ume)?\.?\s*\d+|第\s*[0-9零〇一二两三四五六七八九十百千]+\s*[卷册冊]/i.test(title)) return;
+    const numbers = title.match(/\d+(?:\.\d+)?/g);
+    return numbers?.length === 1 ? numbers[0] : undefined;
+}
 function migrationHasProgress(row: Row): boolean { return row.read_state !== 'unread' || row.page_progress !== null && row.page_progress !== undefined || row.video_position !== null && row.video_position !== undefined || row.text_offset !== null && row.text_offset !== undefined || row.progress_updated_at !== null && row.progress_updated_at !== undefined; }
 function comparisonTitle(title: string): string {
     let plain = title;
@@ -109,26 +118,43 @@ function migrateLibraryRows(db: AppDatabase, from: { source: string; workId: str
     const byKey = (rows: Row[], key: (row: Row) => string | undefined) => { const map = new Map<string, Row[]>(); for (const row of rows) { const value = key(row); if (value) map.set(value, [...(map.get(value) ?? []), row]); } return map; };
     const oldTitle = byKey(oldChapters, row => migrationTitle(row.title)); const newTitle = byKey(newChapters, row => migrationTitle(row.title));
     const oldNumber = byKey(oldChapters, row => migrationChapterNumber(row.title)); const newNumber = byKey(newChapters, row => migrationChapterNumber(row.title));
-    const matched = new Map<string, Row>(); let unmatched = 0;
+    const matched = new Map<string, Row>();
+    const used = new Set<Row>();
+    // Reserve all unambiguous title matches before considering a numeric fallback.
+    for (const [left, right] of [[oldTitle, newTitle], [oldNumber, newNumber]] as const) {
+        for (const [key, candidates] of left) {
+            const targets = right.get(key);
+            if (candidates.length !== 1 || targets?.length !== 1) continue;
+            const id = String(candidates[0]!.chapter_id);
+            const target = targets[0]!;
+            if (matched.has(id) || used.has(target)) continue;
+            matched.set(id, target);
+            used.add(target);
+        }
+    }
+    let unmatched = 0;
     for (const old of oldChapters) {
-        if (!options.progress || !(migrationHasProgress(old) || noteChapterIds.has(String(old.chapter_id)))) continue;
-        const title = migrationTitle(old.title), number = migrationChapterNumber(old.title);
-        const titleMatch = title && oldTitle.get(title)?.length === 1 && newTitle.get(title)?.length === 1 ? newTitle.get(title)![0] : undefined;
-        const numberMatch = !titleMatch && number && oldNumber.get(number)?.length === 1 && newNumber.get(number)?.length === 1 ? newNumber.get(number)![0] : undefined;
-        const target = titleMatch ?? numberMatch;
+        const id = String(old.chapter_id);
+        if (!options.progress || !(migrationHasProgress(old) || noteChapterIds.has(id))) {
+            matched.delete(id);
+            continue;
+        }
+        const target = matched.get(id);
         if (!target) { unmatched++; continue; }
-        matched.set(String(old.chapter_id), target);
-        const oldPage = old.page_progress === null || old.page_progress === undefined ? null : Number(old.page_progress), newPage = target.page_progress === null || target.page_progress === undefined ? null : Number(target.page_progress);
-        const oldPosition = old.video_position === null || old.video_position === undefined ? null : Number(old.video_position), newPosition = target.video_position === null || target.video_position === undefined ? null : Number(target.video_position);
-        const oldOffset = old.text_offset === null || old.text_offset === undefined ? null : Number(old.text_offset), newOffset = target.text_offset === null || target.text_offset === undefined ? null : Number(target.text_offset);
-        const progressAt = String(old.progress_updated_at ?? '') > String(target.progress_updated_at ?? '') ? old.progress_updated_at : target.progress_updated_at;
-        db.db.prepare('UPDATE chapters SET read_state=?,page_progress=?,video_position=?,duration=?,text_offset=?,progress_updated_at=?,version=version+1 WHERE source=? AND work_id=? AND chapter_id=?').run(old.read_state === 'read' || target.read_state === 'read' ? 'read' : String(old.read_state ?? 'unread'), newPage === null ? oldPage : oldPage === null ? newPage : Math.max(newPage, oldPage), newPosition === null ? oldPosition : oldPosition === null ? newPosition : Math.max(newPosition, oldPosition), sqlValue(target.duration ?? old.duration ?? null), newOffset === null ? oldOffset : oldOffset === null ? newOffset : Math.max(newOffset, oldOffset), sqlValue(progressAt || null), to.source, to.workId, String(target.chapter_id));
+        // Keep the entire latest snapshot, including deliberate rewinds and unread resets.
+        if (!migrationHasProgress(old) || (migrationHasProgress(target) &&
+            String(old.progress_updated_at ?? '') <= String(target.progress_updated_at ?? ''))) continue;
+        db.db.prepare('UPDATE chapters SET read_state=?,page_progress=?,video_position=?,duration=?,text_offset=?,progress_updated_at=?,version=version+1 WHERE source=? AND work_id=? AND chapter_id=?')
+            .run(String(old.read_state), sqlValue(old.page_progress), sqlValue(old.video_position),
+                sqlValue(old.duration ?? target.duration), sqlValue(old.text_offset), sqlValue(old.progress_updated_at),
+                to.source, to.workId, String(target.chapter_id));
     }
     if (options.progress) {
         const oldHistory = db.db.prepare('SELECT * FROM history WHERE source=? AND work_id=?').all(from.source, from.workId) as Row[];
         for (const history of oldHistory) {
             const target = history.chapter_id === null || history.chapter_id === undefined ? undefined : matched.get(String(history.chapter_id));
             if (history.chapter_id !== null && history.chapter_id !== undefined && !target) continue;
+            if (target && String(target.progress_updated_at ?? '') >= String(history.updated_at)) continue;
             const chapterId = target ? String(target.chapter_id) : null, scopeKey = JSON.stringify([to.source, to.workId, chapterId]);
             const current = db.db.prepare('SELECT updated_at FROM history WHERE scope_key=?').get(scopeKey) as Row | undefined;
             if (!current || String(history.updated_at) > String(current.updated_at)) db.db.prepare('INSERT INTO history(source,work_id,chapter_id,chapter_title,page,page_count,position,updated_at,scope_key) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(scope_key) DO UPDATE SET chapter_title=excluded.chapter_title,page=excluded.page,page_count=excluded.page_count,position=excluded.position,updated_at=excluded.updated_at').run(to.source, to.workId, chapterId, sqlValue(history.chapter_title ?? null), sqlValue(history.page ?? null), sqlValue(history.page_count ?? null), sqlValue(history.position ?? null), String(history.updated_at), scopeKey);
@@ -451,7 +477,8 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
           }
           const result = await catalog.reader(source, workId, chapterId, sessions.id(request), signal(request), query.preferOffline === 'true');
           const liveChatAvailable = !('offlineCandidate' in result) && catalog.manifest(source).capabilities?.liveChat === true;
-          return {...result, liveChatAvailable, requestId: request.id};
+          const danmakuAvailable = !('offlineCandidate' in result) && catalog.manifest(source).capabilities?.danmaku === true;
+          return {...result, liveChatAvailable, danmakuAvailable, requestId: request.id};
         };
         router.get('/articles/:source/:workId/media/:mediaId',async request=>{if(!catalog)throw unavailable('source host unavailable');const p=request.params as Query;const source=sourceKey(p.source),workId=stringValue(p.workId,'workId',512);await catalog.detail(source,workId,signal(request));if(isBlocked(catalog.work(source,workId))&&queryObject(request).showBlocked!=='true')throw new HttpError(403,'BLOCKED','Content blocked','validation');return {...await catalog.articleMedia(source,workId,stringValue(p.mediaId,'mediaId',512),sessions.id(request),signal(request)),requestId:request.id};});
         router.get('/reader/:source/:workId/:chapterId', reader); 

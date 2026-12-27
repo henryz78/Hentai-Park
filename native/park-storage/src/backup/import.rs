@@ -17,6 +17,62 @@ use url::Url;
 
 pub struct DecodedBackup(Value);
 
+// Early Web archives wrote milliseconds to the native section and kept
+// novel offsets only in the accompanying Web section. Native archives never
+// need this conversion. Never infer a unit from the magnitude of a position.
+fn upgrade_web_library(data: &mut Value) {
+    if data.get("webLibraryVersion").is_some()
+        || data
+            .pointer("/webBackup/manifest/format")
+            .and_then(Value::as_str)
+            != Some("hentai-park-web-backup")
+    {
+        return;
+    }
+    let mut library = data["library"].take();
+    let offsets: BTreeMap<_, _> = data["webBackup"]["chapters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some((
+                (
+                    c["source"].as_str()?,
+                    c["work_id"].as_str()?,
+                    c["chapter_id"].as_str()?,
+                ),
+                c["text_offset"].as_u64()?,
+            ))
+        })
+        .collect();
+    for section in ["chapters", "history"] {
+        for row in library
+            .get_mut(section)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            for key in ["position", "duration"] {
+                if let Some(ms) = row[key].as_u64() {
+                    row[key] = Value::from(ms.saturating_add(500) / 1000);
+                }
+            }
+            if section == "chapters" && row["lastPage"].is_null() {
+                if let (Some(src), Some(work), Some(chapter)) = (
+                    row["source"].as_str(),
+                    row["workId"].as_str(),
+                    row["chapterId"].as_str(),
+                ) {
+                    if let Some(&offset) = offsets.get(&(src, work, chapter)) {
+                        row["lastPage"] = Value::from(offset);
+                    }
+                }
+            }
+        }
+    }
+    data["library"] = library;
+}
+
 impl DecodedBackup {
     /// 在取得恢复锁之前完成身份认证，错误密码不会触碰书库或会话。
     pub fn open(path: &Path, password: Option<&str>, cancelled: impl Fn() -> bool) -> Result<Self> {
@@ -59,6 +115,7 @@ impl DecodedBackup {
                 }
             }
         }
+        upgrade_web_library(&mut data);
         Ok(Self(data))
     }
 

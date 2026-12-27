@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { confirmAction } from '@hentai-park/design-system';
 import { t } from './i18n.js';
 import { useSharedState } from './native.js';
 import { uuid } from './uuid.js';
@@ -137,7 +138,11 @@ export function FolderBooks(){
   },[current,selected]);
 
   async function remove(root:Root){
-    if(!window.confirm(t('移除文件夹引用和阅读进度？原文件会保留。')))return;
+    if(!(await confirmAction({
+      title: t('移除文件夹引用和阅读进度？原文件会保留。'),
+      confirmLabel: t('移除'),
+      danger: true,
+    })))return;
     setBusy(true);
     try{
       if(selected?.id===root.id){setCurrent(undefined);select(undefined);setBooks([]);}

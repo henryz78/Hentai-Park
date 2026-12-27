@@ -200,7 +200,7 @@ internal fun SearchField(
     }
     val colors = MaterialTheme.colorScheme
     val hintText = translatedHint ?: prefs.tr(label)
-    ParkSearchSurface(focused, Modifier.pageSearchPadding()) {
+    ParkSearchSurface(focused, Modifier.widthIn(max = 720.dp).fillMaxWidth().pageSearchPadding()) {
         BasicTextField(
             value = value,
             onValueChange = { clipboardError = null; change(it) },

@@ -47,7 +47,11 @@ docker compose -f clients/web/compose.yaml -f clients/web/compose.build.yaml up 
 
 ## 发布流水线
 
-从默认分支手动运行 `web-release.yml`。镜像版本取自 `clients/web/package.json`，与原生客户端独立。工作流先执行 Web 检查，再分别构建 linux/amd64 和 linux/arm64。关闭 `publish` 时只构建，不登录或推送。全平台发布通过 `release.yml` 调用同一个 `web-docker.yml`，候选阶段只检查，发布阶段使用已验收标签的源码。
+独立发布从默认分支手动运行 `web-release.yml`。镜像版本取自 `clients/web/package.json`，与原生客户端独立。工作流先执行 Web 检查，再分别构建 linux/amd64 和 linux/arm64。关闭 `publish` 时只构建，不登录或推送。
+
+[全平台发布](../DEVELOPMENT.md#跨平台构建与发布)在 `release.yml` 的 `build` 阶段并行运行 Web 检查、两个架构的 Docker 构建和原生端构建。候选镜像按摘要推送到两个仓库，不写入版本、提交或 `latest` 标签。即使某个平台随后失败，仓库也可能已收到无标签的镜像。候选运行将运行号、提交、版本、架构及镜像摘要分别保存为 `web-digest-amd64` 和 `web-digest-arm64` 工件，保留 7 天。
+
+`publish` 阶段通过验包后，直接读取该候选运行的两份摘要，核对来源并在两个仓库预检双架构索引。缺少工件、元数据不匹配或镜像不可用时停止发布。临时网络故障可重试发布。如果工件过期或无标签镜像已被清理，须重新构建并验收同一提交，再使用新的运行号及对应的 APK 摘要。
 
 每个架构只构建一次，按摘要推送到 Docker Hub 和 GitHub Container Registry（GHCR）。两端各自合并架构清单，发布版本号和 `sha-<完整提交号>` 标签。稳定版同时更新两端的 `latest`，体验版须勾选 `prerelease`。工作流逐个核对同名标签的镜像索引和两种 Linux 架构。任一端失败时，全平台发布不会继续创建 GitHub Release。两个仓库的写入独立，重跑前应检查已推送的标签。
 

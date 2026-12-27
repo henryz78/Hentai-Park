@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import uniffi.park_ffi.CopyCatalog
 import uniffi.park_ffi.SiteAccount
+import uniffi.park_ffi.SourceFailure
 
 // 站点设置允许用 options 作为 values 的别名，两处显示共用同一份选项。
 private fun JSONObject.settingChoices() = (optJSONArray("values") ?: optJSONArray("options")).objects()
@@ -31,6 +32,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
     val scope=rememberCoroutineScope()
     var manifest by remember {mutableStateOf<JSONObject?>(null)}
     var options by remember {mutableStateOf(JSONObject())}
+    var importedCookies by remember(source) { mutableStateOf(false) }
     var state by remember {mutableStateOf<SiteAccount?>(null)}
     var retry by remember {mutableIntStateOf(0)}
     var busy by remember {mutableStateOf(false)}
@@ -48,24 +50,32 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
         if(!disabled && manifest?.optJSONObject("capabilities")?.optBoolean("status")==true)
             state=sourceCall(context){s,r->s.siteAccount(source,r)}
     }
-    fun perform(action:suspend ()->Unit){
+    fun perform(option:String?=null, action:suspend ()->Unit){
         if(busy)return
         busy=true;error=null
         scope.launch {
             try {action()}
             catch(e:CancellationException){throw e}
-            catch(e:Exception){error=sourceMessage(e)}
+            catch(e:Exception){
+                error=when {
+                    option=="siteCookieImport" && e is SourceFailure.Configuration -> "Cookie 格式无效，请检查名称、值和长度。"
+                    option!=null && e is SourceFailure.Storage -> "保存失败，请重试"
+                    else -> sourceMessage(e)
+                }
+            }
             finally{busy=false}
         }
     }
     fun save(key:String,value:Any){
         edit=null
-        perform{
+        perform(key){
+            if(key=="siteCookieImport") importedCookies=false
             val encoded=if(value is String)JSONObject.quote(value) else value.toString()
             val result=sourceCall(context){s,r->
                 (if(disabled) s.setPluginOption(source,key,encoded,r) else s.setSourceOption(source,key,encoded,r))
                     .also { HomeSnapshots.invalidate(context, source) }
             }
+            if(key=="siteCookieImport") importedCookies=true
             onSourceChanged()
             options=JSONObject(result)
         }
@@ -154,6 +164,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
                             Text(state?.name?.takeIf{it.isNotBlank()} ?: prefs.tr("已登录"))
                             OutlinedButton(enabled=!busy,onClick={perform{
                                 sourceCall(context){s,r->s.signOut(source,r); HomeSnapshots.invalidate(context, source)}
+                                importedCookies=false
                                 onSourceChanged()
                                 state=null
                                 refreshAccount()
@@ -194,6 +205,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
                     }
                 }else{
                     val current=when{
+                        key=="siteCookieImport"->if(importedCookies) prefs.tr("已导入") else ""
                         type=="password" || spec.optBoolean("secret")->if(key in options.optJSONArray("configured").strings()) "••••••" else prefs.tr("未设置")
                         type=="select"->spec.settingChoices().find{it.opt("value")==value}?.optString("label")?.let(::label).orEmpty()
                         else->value?.takeUnless{it==JSONObject.NULL}?.toString().orEmpty()
@@ -213,7 +225,10 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
             if(choices)Column(Modifier.verticalScroll(rememberScrollState())){
                 for(choice in spec.settingChoices())
                     TextButton(onClick={save(key,choice.get("value"))}){Text(label(choice.optString("label",choice.optString("value"))))}
-            }else OptionField(draft,{draft=it},label(spec.optString("label",key)),secret)
+            }else Column {
+                if(key=="siteRequestHeaders") Text(prefs.tr("Cookie 请使用「导入本站 Cookie」，User-Agent 请使用「自定义 User-Agent」。"))
+                OptionField(draft,{draft=it},label(spec.optString("label",key)),secret)
+            }
         },confirmButton={if(!choices)TextButton(onClick={save(key,draft)}){Text(prefs.tr("保存"))}},
             dismissButton={TextButton(onClick={edit=null}){Text(prefs.tr("取消"))}})
     }

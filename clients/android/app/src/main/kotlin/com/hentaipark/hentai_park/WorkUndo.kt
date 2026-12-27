@@ -28,7 +28,8 @@ internal fun WorkUndoHost(store: ProgressStore, prefs: ReaderPreferences, conten
         Box(Modifier.fillMaxSize()) {
             content()
             SnackbarHost(undo.notices, Modifier.align(Alignment.BottomCenter).imePadding()
-                .navigationBarsPadding().widthIn(max = 560.dp).padding(horizontal = 16.dp, vertical = 12.dp))
+                .navigationBarsPadding().padding(bottom = undo.bottomClearance)
+                .widthIn(max = 560.dp).padding(horizontal = 16.dp, vertical = 12.dp))
         }
     }
 }
@@ -40,8 +41,16 @@ internal class WorkUndo(
     private val scope: CoroutineScope,
 ) {
     val notices = SnackbarHostState()
+    var bottomClearance by mutableStateOf(0.dp)
     var revision by mutableIntStateOf(0)
         private set
+
+    fun notice(message: String, translated: Boolean = false, duration: SnackbarDuration = SnackbarDuration.Short) {
+        notices.currentSnackbarData?.dismiss()
+        scope.launch {
+            notices.showSnackbar(if (translated) message else prefs.tr(message), duration = duration)
+        }
+    }
 
     private fun offer(message: String, restore: suspend () -> Boolean) {
         notices.currentSnackbarData?.dismiss()

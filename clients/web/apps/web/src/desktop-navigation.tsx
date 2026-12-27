@@ -11,7 +11,7 @@ export function DesktopBack({ location, navigate }: { location: string; navigate
   const section = kind === 'settings' && params.has('section');
   if (
     !section &&
-    !['domain', 'sites', 'source', 'work', 'read', 'watch', 'channel', 'post', 'album', 'rankings', 'reverse-search', 'history', 'offline', 'tavern', 'logs', 'licenses'].includes(
+    !['domain', 'sites', 'source', 'work', 'channel', 'post', 'album', 'rankings', 'reverse-search', 'history', 'offline', 'tavern', 'logs', 'licenses'].includes(
       kind ?? '',
     )
   ) {

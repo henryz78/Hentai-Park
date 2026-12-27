@@ -131,10 +131,12 @@ class SingleProfileService : Service() {
                 val receiver = message.replyTo
                 val socket = message.obj as ParcelFileDescriptor
                 val source = message.data.getString("source").orEmpty()
+                val proxy = message.data.getString("proxy").orEmpty()
                 io.execute {
                     runCatching {
                         socket.use {
                             val payload = it.readTextFrame()
+                            AndroidSystemProxy.applyInChild(proxy).get(5, java.util.concurrent.TimeUnit.SECONDS)
                             AndroidSources.observer = { _, stage ->
                                 runCatching { receiver?.send(Message.obtain(null, STAGE, stage.ordinal, 0)) }
                             }
@@ -249,6 +251,7 @@ internal class SingleProfileClient(
                     remote.use {
                         endpoint.send(Message.obtain(null, READ, it).apply {
                             data.putString("source", next.source)
+                            data.putString("proxy", AndroidSystemProxy.address)
                             replyTo = Messenger(Handler(main.looper) { message ->
                                 if (message.what == STAGE && current === next) {
                                     AndroidSources.Event.entries.getOrNull(message.arg1)?.let { stage ->

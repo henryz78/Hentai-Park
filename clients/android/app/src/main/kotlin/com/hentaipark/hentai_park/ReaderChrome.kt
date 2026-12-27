@@ -85,7 +85,8 @@ internal fun ReaderTheme(
     dark: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val scheme = remember(dark, prefs.accent) { parkColors(dark, prefs.accent) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scheme = remember(dark, prefs.accentSeed) { parkColors(context, dark, prefs.accentSeed) }
     MaterialTheme(colorScheme = scheme, shapes = parkShapes, content = content)
 }
 
@@ -271,7 +272,13 @@ internal fun ReaderChrome(
                     modifier = topModifier,
                     color = barColor,
                     contentColor = foreground,
-                ) { topContent() }
+                    shadowElevation = 2.dp,
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        topContent()
+                        HorizontalDivider(thickness = 0.5.dp, color = foreground.copy(alpha = 0.12f))
+                    }
+                }
             }
         }
 
@@ -696,7 +703,7 @@ internal fun ParkEmptyState(
             Spacer(Modifier.height(ParkGap.s))
             Text(
                 text = message,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(lineBreak = androidx.compose.ui.text.style.LineBreak.Heading),
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )

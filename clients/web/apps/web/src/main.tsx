@@ -819,6 +819,34 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
     setMobileOpen(false);
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      const editable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable === true;
+      const isCtrlK = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k';
+      const isSlash = event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !editable;
+      if (!isCtrlK && !isSlash) return;
+      if (isConsuming) return;
+      event.preventDefault();
+      const input = document.querySelector<HTMLInputElement>(
+        '#page-content input[type="search"], #page-content .search-box input',
+      );
+      if (input && input.offsetParent !== null) {
+        input.focus();
+        input.select();
+      } else {
+        navigate('/search');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isConsuming, navigate]);
+
   const active = window.location.pathname.startsWith('/offline/')
     ? '/downloads'
     : window.location.pathname.startsWith('/search')
@@ -942,17 +970,19 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
                       <path d="M4 6h16M4 12h16M4 18h16" />
                     </svg>
                   </button>
-                  <LocationTrail location={location} navigate={navigate} />
+                  <LocationTrail location={location} navigate={navigate} incognito={shared.incognito} />
                   <div className="top-actions">
-                    <a
-                      className="workspace-search"
-                      href="/search"
-                      onClick={(event) => navigateClick(event, navigate, '/search')}
-                      aria-label={t('全局搜索')}
-                    >
-                      <NavigationIcon name="/search" />
-                      <span>{t('搜索')}</span>
-                    </a>
+                    {active !== '/discover' && active !== '/search' ? (
+                      <a
+                        className="workspace-search"
+                        href="/search"
+                        onClick={(event) => navigateClick(event, navigate, '/search')}
+                        aria-label={t('全局搜索')}
+                      >
+                        <NavigationIcon name="/search" />
+                        <span>{t('搜索')}</span>
+                      </a>
+                    ) : null}
                     <GlobalStatus syncError={syncError} navigate={navigate} />
                     <a
                       className="chip top-preference"
@@ -1026,7 +1056,15 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
   );
 }
 
-function LocationTrail({ location, navigate }: { location: string; navigate: (url: string) => void }) {
+function LocationTrail({
+  location,
+  navigate,
+  incognito,
+}: {
+  location: string;
+  navigate: (url: string) => void;
+  incognito?: boolean;
+}) {
   const path = location.split('?')[0]!.split('#')[0]!;
   const parts = path.split('/');
   const nested = ['source', 'work', 'read', 'watch', 'channel', 'post', 'album'].includes(parts[1] ?? '');
@@ -1062,6 +1100,10 @@ function LocationTrail({ location, navigate }: { location: string; navigate: (ur
       } as Record<string, string>
     )[parts[1] ?? ''] ??
     '页面';
+  const currentTitle = t(path === '/' ? '发现' : label);
+  useEffect(() => {
+    document.title = incognito ? 'HentaiPark' : `${currentTitle} · HentaiPark`;
+  }, [currentTitle, incognito]);
   const link = (href: string, text: string) => (
     <a href={href} onClick={(event) => navigateClick(event, navigate, href)}>
       {t(text)}

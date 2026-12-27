@@ -1,3 +1,4 @@
+import { lookupSite } from './doh.js';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { HostError, isPrivateAddress } from './network-primitives.js';
@@ -51,7 +52,7 @@ export async function validateNetworkUrl(
 
   let addresses;
   try {
-    addresses = await lookup(target.hostname, { all: true });
+    addresses = await lookupSite(target.hostname, lookup);
   } catch {
     throw new HostError('NETWORK', 'host resolution failed', {
       reason: 'DNS',

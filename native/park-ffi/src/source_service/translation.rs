@@ -423,6 +423,42 @@ impl SourceService {
         Ok(())
     }
 
+    /// Called only for opt-in aggregate queries. The regular translator coalesces
+    /// simultaneous requests for the same term and language across sites.
+    pub fn search_terms(
+        &self,
+        text: String,
+        language: String,
+        request: Arc<Request>,
+    ) -> Vec<String> {
+        let mut terms = vec![text.clone()];
+        let Some(script) = park_domain::search_keyword_script(&text) else {
+            return terms;
+        };
+        for target in park_domain::site_search_targets(&language, script) {
+            if request.cancelled.is_cancelled() {
+                break;
+            }
+            let word = park_domain::curated_search_translation(&text, target)
+                .map(str::to_owned)
+                .or_else(|| {
+                    self.translate_text(text.clone(), target.into(), request.clone())
+                        .ok()
+                });
+            if let Some(word) = word {
+                let term = park_domain::normalize_search_translation(&text, target, &word);
+                if !term.is_empty()
+                    && term.len() <= 512
+                    && !term.chars().any(char::is_control)
+                    && !terms.iter().any(|old| old.eq_ignore_ascii_case(&term))
+                {
+                    terms.push(term);
+                }
+            }
+        }
+        terms
+    }
+
     pub fn translate_text(
         &self,
         text: String,

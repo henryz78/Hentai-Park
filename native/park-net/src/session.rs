@@ -414,8 +414,8 @@ impl Session {
             .get(..7)
             .filter(|p| p.eq_ignore_ascii_case("cookie:"))
             .map_or(text, |_| &text[7..]);
-        for pair in text.split(';') {
-            let (name, value) = pair.trim().split_once('=').ok_or(Error::Blocked)?;
+        for pair in text.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let (name, value) = pair.split_once('=').ok_or(Error::Blocked)?;
             if http::HeaderName::from_bytes(name.as_bytes()).is_err()
                 || !names.insert(name)
                 || names.len() > 128
@@ -430,6 +430,9 @@ impl Session {
                 .path("/")
                 .build();
             next.insert_raw(&cookie, url).map_err(|_| Error::Blocked)?;
+        }
+        if names.is_empty() {
+            return Err(Error::Blocked);
         }
         state.commit(next)
     }

@@ -15,13 +15,13 @@ Park.register({
   },
   key: 'huangguo',
   name: '黄果短剧',
-  version: '0.0.17', minAppVersion: '0.13.6',
+  version: '0.0.18', minAppVersion: '0.13.6',
   type: 'video',
   category: 'aiDrama',
   color: '#F2AD24',
   description: 'AI短剧与漫剧，支持分类、排行、搜索和分集播放',
   homepage: 'https://huangguoai.com',
-  domains: ['huangguoai.com'],
+  domains: ['huangguoai.com', 'huangguoai.io', 'huangguodrama.io', 'gcnvuvpqf.cc'],
   language: 'zh',
   linkPatterns: ['huangguoai\\.com/(?:video|detail)/(\\d+)(?:/|[?#]|$)'],
   idPattern: '^(\\d+)$',
@@ -29,7 +29,7 @@ Park.register({
   imageDecrypt: {
     type: 'aes-cbc', key: 'f5d965df75336270', iv: '97b60394abc2fbe1'
   },
-  network: { mode: 'native' },
+  network: { mode: 'native', vpnHint: true },
   media: {mode: 'native', scope: 'session', origin: 'https://huangguoai.com',
     requestHeaders: {'x-cdn-auth': {scope: 'playback-origin'}, 'x-cdn-app': {scope: 'playback-origin'}}},
   defaultFeed: 'recommend',
@@ -64,8 +64,29 @@ Park.register({
   ],
   searchHint: '搜索作品名、标签或作者',
 
-  BASE: 'https://huangguoai.com',
   COVER_ASPECT: 374 / 420,
+  mirrorOrigins: [
+    'https://huangguoai.com', 'https://huangguoai.io', 'https://huangguodrama.io',
+    'https://f17d8.gcnvuvpqf.cc', 'https://xr6w.gcnvuvpqf.cc',
+  ],
+  _resolver: null,
+  _ensureResolver() {
+    if (!this._resolver) {
+      const origins = this.mirrorOrigins;
+      this._resolver = Park.createDomainResolver({
+        initialOrigin: origins[0],
+        accept: origin => origins.includes(origin),
+        async discover() { return origins; },
+        verify(body) {
+          if (typeof body !== 'string' || body.length > 2 * 1024 * 1024) return false;
+          const doc = Park.html.parse(body);
+          return !!doc.querySelector('.hg-drama-card');
+        },
+      });
+    }
+    return this._resolver;
+  },
+  get BASE() { return this._ensureResolver().current(this); },
 
   absolute(value) {
     if (!value || typeof value !== 'string') return '';
@@ -96,8 +117,8 @@ Park.register({
   },
 
   async request(path, params) {
-    const res = await this.http.get(this.BASE + path, {
-      params, headers: { Referer: this.BASE + '/', 'Cache-Control': 'no-cache' },
+    const {response: res} = await this._ensureResolver().request(this, path, {
+      method: 'GET', params, timeout: 20000, headers: { 'Cache-Control': 'no-cache' },
     });
     if (res.status === 401) throw Park.error('LOGIN_REQUIRED', '黄果短剧需要登录后访问');
     if (res.status === 403) throw Park.error('BLOCKED', '黄果短剧访问受限');
@@ -211,7 +232,7 @@ Park.register({
     const page = this.pageNumber(req.page);
     const keyword = String(req.keyword || '').trim();
     if (!keyword) return { items: [], page, totalPages: 0, hasNext: false };
-    return this.parseList(await this.document('/search/', { keyword, page }), page);
+    return this.parseList(await this.document('/search/video/' + encodeURIComponent(keyword) + '/' + (page > 1 ? page + '/' : '')), page);
   },
 
   initialData(doc, id) {
@@ -282,13 +303,12 @@ Park.register({
   },
   async detail(value) {
     const id = this.workId(value);
-    const url = this.BASE + '/video/' + id + '/';
     const doc = await this.document('/video/' + id + '/');
     const data = this.initialData(doc, id);
     const names = Array.isArray(data.tags) ? data.tags : [];
     const tags = [...new Set(names.filter(name => typeof name === 'string' && name.trim()))].map(name => ({ name, keyword: name }));
     return {
-      id, title: data.title, url,
+      id, title: data.title, url: this.BASE + '/video/' + id + '/',
       cover: this.absolute(data.coverSrc || data.posterSrc), coverAspect: this.COVER_ASPECT,
       authors: data.author ? [String(data.author)] : [],
       description: typeof data.description === 'string' ? data.description : '',
@@ -305,8 +325,8 @@ Park.register({
     const id = this.workId(value), numericId = id;
     const ep = episodeId === '_' ? '1' : String(episodeId);
     if (!/^[1-9]\d*$/.test(ep)) throw Park.error('NOT_FOUND', 'AI短剧作品或分集不存在');
-    const response = await this.http.post(this.BASE + '/api/videos/' + numericId + '/episodes/' + ep + '/playback', {
-      json: {}, readOnly: true, headers: {Referer: this.BASE + '/', Origin: this.BASE},
+    const {response, origin} = await this._ensureResolver().request(this, '/api/videos/' + numericId + '/episodes/' + ep + '/playback', {
+      method: 'POST', json: {}, readOnly: true, allowDomainRetry: true,
     });
     if (!response.ok) throw Park.error('HTTP', 'HTTP {status}', {status: response.status, params: {status: response.status}});
     const result = response.json(), data = result?.data;
@@ -316,7 +336,7 @@ Park.register({
     let target;
     try { target = new URL(raw); } catch (_) {}
     if (!target) throw Park.error('PARSE', '媒体数据无效');
-    const headers = {Referer: this.BASE + '/'};
+    const headers = {Referer: origin + '/'};
     if (data.cdn?.m3u8Enabled) {
       if (data.cdn.authKey !== 'x-cdn-auth' || typeof data.cdn.authValue !== 'string' || !data.cdn.authValue ||
           !/^[0-9]{1,12}$/.test(String(data.cdn.app))) throw Park.error('PARSE', '媒体数据无效');

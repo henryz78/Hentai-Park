@@ -36,7 +36,7 @@ internal object HomeSnapshots {
     private fun digest(text: String) = MessageDigest.getInstance("SHA-256")
         .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 
-    private fun root(context: Context) = File(context.cacheDir, "park_cache/home_metadata")
+    private fun root(context: Context) = File(SiteCache.directory(context), "park_cache/home_metadata")
     private fun file(context: Context, source: String) = File(root(context), "entry-" + digest(source) + ".json")
 
     data class Ticket(val source: String, val version: Long, val generation: Long, val identity: String)
@@ -70,22 +70,27 @@ internal object HomeSnapshots {
         store.clearStorageCache(cache, true)
     }
 
-    suspend fun read(context: Context, ticket: Ticket): List<JSONObject> = withContext(Dispatchers.IO) {
+    data class Snapshot(val items: List<JSONObject>, val savedAt: Long, val hasNext: Boolean?) {
+        fun fresh() = System.currentTimeMillis() - savedAt in 0L until 30 * 60_000L
+    }
+
+    suspend fun read(context: Context, ticket: Ticket): Snapshot? = withContext(Dispatchers.IO) {
         val path = file(context, ticket.source)
         synchronized(lock) {
-            if (!current(ticket)) return@synchronized emptyList()
+            if (!current(ticket)) return@synchronized null
             val file = AtomicFile(path)
             try {
-                if (!path.isFile) return@synchronized emptyList()
+                if (!path.isFile) return@synchronized null
                 require(path.length() in 1..entryLimit.toLong())
                 val doc = JSONObject(file.readFully().decodeToString())
                 require(doc.getString("identity") == ticket.identity)
                 val rows = doc.getJSONArray("items").objects()
-                require(rows.size in 1..maxRows && rows.all { it.optString("id").isNotBlank() })
-                rows
+                require(rows.size in 1..maxRows && rows.all { !it.isNull("id") && it.optString("id").isNotBlank() })
+                require(rows.distinctBy { it.getString("id") }.size == rows.size)
+                Snapshot(rows, path.lastModified(), doc.opt("hasNext") as? Boolean)
             } catch (_: Exception) {
                 file.delete()
-                emptyList()
+                null
             }
         }
     }
@@ -95,6 +100,13 @@ internal object HomeSnapshots {
             val value = row.opt(key)
             if (value is String || value is Boolean || value is Number) put(key, value)
         }
+        // 详情始终用站点键和作品 ID 经插件解析。只附带公开的永久链接，不保存临时播放地址。
+        val link = row.optString("url")
+        if (link.length in 1..4096 && runCatching {
+            val uri = java.net.URI(link)
+            uri.scheme == "https" && uri.host != null && uri.rawUserInfo == null &&
+                uri.rawQuery == null && uri.rawFragment == null
+        }.getOrDefault(false)) put("url", link)
         // 保留屏蔽规则依赖的完整标签、命名空间和作者，不写入任意插件字段。
         put("tags", JSONArray(row.filterTags()))
         put("authors", JSONArray(row.filterAuthors()))
@@ -104,11 +116,16 @@ internal object HomeSnapshots {
         }
     }
 
-    suspend fun save(context: Context, ticket: Ticket, rows: List<JSONObject>) = withContext(Dispatchers.IO) {
+    suspend fun save(
+        context: Context, ticket: Ticket, rows: List<JSONObject>, hasNext: Boolean? = null,
+    ) = withContext(Dispatchers.IO) {
         try {
             val path = file(context, ticket.source)
-            val items = JSONArray(rows.take(maxRows).map(::preview))
-            val data = JSONObject().put("identity", ticket.identity).put("items", items).toString().toByteArray()
+            val items = JSONArray(rows.filter { !it.isNull("id") && it.optString("id").isNotBlank() }
+                .take(maxRows).map(::preview))
+            val document = JSONObject().put("identity", ticket.identity).put("items", items)
+            if (hasNext != null && rows.size == items.length()) document.put("hasNext", hasNext)
+            val data = document.toString().toByteArray()
             currentCoroutineContext().ensureActive()
             synchronized(lock) {
                 if (!current(ticket)) return@synchronized

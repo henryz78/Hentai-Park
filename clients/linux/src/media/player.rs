@@ -1030,16 +1030,21 @@ pub(super) fn mount(
         let weak = Rc::downgrade(&player);
         seek.set_visible(false);
         rate.set_visible(false);
+        let timed_stage = stage.clone();
+        let timed_controls = controls.clone();
         live::install(
             window,
             &panel,
             &player.app,
             &player.key,
             &player.title,
-            move |live| {
+            move |live, timed| {
                 let Some(p) = weak.upgrade().filter(|p| !p.closed.get()) else {
                     return;
                 };
+                if timed {
+                    install_messages(&p, &timed_stage, &timed_controls);
+                }
                 p.live.set(live);
                 p.seek.set_visible(!live);
                 rate.set_visible(!live);
@@ -1124,4 +1129,79 @@ pub(super) fn open_album(
     })
     .select(index, None);
     w.present();
+}
+
+fn install_messages(player: &Rc<Player>, stage: &gtk::Overlay, controls: &gtk::Box) {
+    let toggle = gtk::ToggleButton::with_label(&player.app.tr("弹幕"));
+    controls.append(&toggle);
+    let layer = gtk::Fixed::builder().can_target(false).build();
+    layer.set_overflow(gtk::Overflow::Hidden);
+    stage.add_overlay(&layer);
+    let labels: Vec<_> = (0..4).map(|lane| {
+        let label = gtk::Label::builder().visible(false).can_target(false).build();
+        label.add_css_class("osd");
+        layer.put(&label,0.0,10.0 + 32.0 * lane as f64);
+        label
+    }).collect();
+    let request = Rc::new(RefCell::new(None::<Arc<Request>>));
+    let active = request.clone();
+    toggle.connect_unrealize(move |_| {
+        if let Some(old) = active.borrow_mut().take() { old.cancel(); }
+    });
+    let owner = Rc::downgrade(player);
+    toggle.connect_toggled(move |button| {
+        if let Some(old) = request.borrow_mut().take() { old.cancel(); }
+        layer.set_visible(button.is_active());
+        let Some(player) = owner.upgrade().filter(|_|button.is_active()) else { return };
+        button.set_label(&player.app.tr("弹幕"));
+        for label in &labels { label.set_visible(false); }
+        let service = player.app.service.clone();
+        let key = player.key.clone();
+        let current = Request::new();
+        *request.borrow_mut() = Some(current.clone());
+        let (active, owner, button) = (request.clone(),owner.clone(), button.downgrade());
+        let (labels,layer) = (labels.clone(),layer.clone());
+        glib::spawn_future_local(async move {
+            let cancel = current.clone();
+            let rows = gio::spawn_blocking(move || {
+                let args = serde_json::json!([key.work_id,{"episodeId":key.chapter_id,"context":{}}]);
+                let raw = service.browse(key.source,park_ffi::BrowseMethod::Danmaku,args.to_string(),cancel).ok()?.content?;
+                let data: serde_json::Value = serde_json::from_str(&raw).ok()?;
+                Some(data["items"].as_array()?.iter().filter_map(|row| Some((
+                    row["time"].as_f64()?,row["lane"].as_u64()? as usize,row["text"].as_str()?.to_owned()
+                ))).collect::<Vec<_>>())
+            }).await;
+            let valid = move || active.borrow().as_ref().is_some_and(|v| Arc::ptr_eq(v,&current));
+            if !valid() { return; }
+            let Ok(Some(rows)) = rows else {
+                if let (Some(btn), Some(p)) = (button.upgrade(),owner.upgrade()) {
+                    btn.set_active(false);
+                    btn.set_label(&p.app.tr("重试弹幕"));
+                }
+                return;
+            };
+            if rows.is_empty() { return; }
+            glib::timeout_add_local(Duration::from_millis(33),move || {
+                let Some(p) = owner.upgrade().filter(|p| valid() && !p.closed.get()) else {
+                    return glib::ControlFlow::Break;
+                };
+                let Some(time) = p.pipeline.query_position::<gst::ClockTime>() else {
+                    return glib::ControlFlow::Continue;
+                };
+                let now = time.mseconds() as f64 / 1000.0;
+                let width = layer.width() as f64;
+                let mut shown = [false;4];
+                let start = rows.partition_point(|row| row.0 <= now - 6.0);
+                for (time,lane,text) in rows[start..].iter().take_while(|row| row.0 <= now) {
+                    let Some(label) = labels.get(*lane) else { continue };
+                    if label.text().as_str() != text { label.set_text(text); }
+                    shown[*lane] = true;
+                    let x = width - (width + label.width() as f64) * (now - time) / 6.0;
+                    layer.move_(label,x,10.0 + 32.0 * *lane as f64);
+                }
+                for (label,visible) in labels.iter().zip(shown) { label.set_visible(visible); }
+                glib::ControlFlow::Continue
+            });
+        });
+    });
 }

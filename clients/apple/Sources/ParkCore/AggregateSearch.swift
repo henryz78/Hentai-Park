@@ -119,6 +119,7 @@ extension ProgressSession {
 public struct SiteSearchSection: Identifiable, Sendable {
   public let site: InstalledSite
   public var id: String { site.key }
+  public fileprivate(set) var terms: [String] = []
   public fileprivate(set) var items: [SiteWork] = []
   public fileprivate(set) var page = 0
   fileprivate var cursor: String?
@@ -140,6 +141,7 @@ public actor AggregateSearch {
   private let library: SourceLibrary
   private let keyword: String
   private let words: [String]
+  private let autoTranslate: Bool
   private let revealBlocked: Bool
   private let referenceDomains: [String: String]
   private let order: [String]
@@ -148,7 +150,8 @@ public actor AggregateSearch {
   private var running: [String: Task<Void, Never>] = [:]
   private var closed = false
 
-  public init(session: ProgressSession, library: SourceLibrary, keyword: String, scope: SearchScope, revealBlocked: Bool = false, translatedKeywords:[String] = []) {
+  public init(session: ProgressSession, library: SourceLibrary, keyword: String, scope: SearchScope, revealBlocked: Bool = false, translatedKeywords:[String] = [], autoTranslate: Bool = false) {
+    self.autoTranslate = autoTranslate && translatedKeywords.isEmpty
     self.session = session
     self.library = library
     self.keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -201,7 +204,14 @@ public actor AggregateSearch {
     var row = previous
     do {
       var nextLanes=lanes[row.id] ?? [:], pages=[[SiteWork]](),failure:Error?
-      for word in words {
+      if row.terms.isEmpty {
+        row.terms = words
+        if autoTranslate, !row.site.searchLanguage.isEmpty,
+           let translation = try? await session.searchTerms(keyword, language: row.site.searchLanguage, library: library) {
+          row.terms = translation
+        }
+      }
+      for word in row.terms {
         var lane=nextLanes[word] ?? Lane()
         guard lane.more else{continue}
         do {
@@ -209,7 +219,7 @@ public actor AggregateSearch {
           let next=try await session.readSitePage(library,site:row.site,keyword:word,page:lane.page+1,cursor:lane.cursor,
                                             referenceDomain:referenceDomains[row.id],revealBlocked:revealBlocked,strictCursor:true)
           if let c=next.cursor,!c.isEmpty,next.hasNext,!lane.cursors.insert(c).inserted {throw SiteReadError.malformed}
-          if words.count == 1 && row.page == 0 && next.total != nil { row.total = next.total }
+          if row.terms.count == 1 && row.page == 0 && next.total != nil { row.total = next.total }
           lane.page+=1;lane.cursor=next.cursor;lane.more=next.hasNext;nextLanes[word]=lane;pages.append(next.items)
         }catch is CancellationError {throw CancellationError()}catch {failure=error}
       }
@@ -218,7 +228,7 @@ public actor AggregateSearch {
       var ids=Set(row.items.map(\.id))
       for i in 0..<(pages.map(\.count).max() ?? 0) {for group in pages where i<group.count && ids.insert(group[i].id).inserted {row.items.append(group[i])}}
       lanes[row.id]=nextLanes;row.page+=1
-      row.hasNext=words.contains{ nextLanes[$0]?.more != false }
+      row.hasNext=row.terms.contains{ nextLanes[$0]?.more != false }
     } catch { row.error = error }
     guard !closed, !Task.isCancelled else { return }
     row.busy = false

@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 660" width="1120" height="660" role="img" aria-labelledby="title desc">
+  <title id="title">手机交互方案示意</title>
+  <desc id="desc">选择后保留勾选结果和操作，搜索时可以换布局，音声筛选分为站点条件和当前结果。示例为拟议界面。</desc>
+  <defs>
+    <style>
+      text { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #25241f; font-size: 16px }
+      .section { font-size: 22px; font-weight: 650 }
+      .sub { font-size: 14px; fill: #625e57 }
+      .name { font-size: 16px; font-weight: 600 }
+      .big { font-size: 19px; font-weight: 650 }
+      .accent { fill: #8f381d; font-weight: 600 }
+      .white { fill: #fff; font-weight: 600 }
+      .thin { stroke-linejoin: round; stroke-linecap: round; stroke-width: 2; fill: none; stroke: #383530 }
+      .rule { stroke: #d9d5cd; stroke-width: 1 }
+    </style>
+    <g id="arrow" class="thin"><path d="M17 1 7 11l10 10M7 11h17"/></g>
+    <g id="back"><path class="thin" d="m6 3 15 15M6 18 21 3"/></g>
+    <g id="lens" class="thin"><circle cx="9" cy="9" r="7"/><path d="m14 14 7 7"/></g>
+    <g id="more" fill="#383530"><circle cx="3" cy="11" r="2.4"/><circle cx="11" cy="11" r="2.4"/><circle cx="19" cy="11" r="2.4"/></g>
+    <g id="tick" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m-6 0 4 4 8-9"/></g>
+    <g id="next"><path class="thin" d="m0 0 6 6-6 6"/></g>
+    <g id="grid" fill="#373533"><rect width="8" height="8" rx="1.5"/><rect x="11" width="8" height="8" rx="1.5"/><rect y="11" width="8" height="8" rx="1.5"/><rect x="11" y="11" width="8" height="8" rx="1.5"/></g>
+    <g id="lines" stroke-width="2.3" stroke="#86391f" stroke-linecap="round"><path d="M0 1h1m5 0h13M0 8h1m5 0h13M0 15h1m5 0h13"/></g>
+    <clipPath id="picture"><rect width="100" height="120" rx="6"/></clipPath>
+    <g id="pic0" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#f4c88f"/>
+      <circle cx="73" cy="30" r="15" fill="#fff6c9"/>
+      <path d="M0 84V42l25 14 32 -20 43 22V120H0Z" fill="#c96b4a"/>
+      <path d="M0 120V85l38 -24 20 7 42 -12V120Z" fill="#793b36"/>
+      <path d="M0 88q25 -12 56 4t44 1v40H0Z" fill="#363f54"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#f4c88f" stroke-width=".9" opacity=".65"/>
+    </g>
+    <g id="pic1" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#bee3e2"/>
+      <circle cx="53" cy="33" r="17" fill="#fff6d5"/>
+      <path d="M0 84V51l25 17 32 -26 43 22V120H0Z" fill="#65aa9f"/>
+      <path d="M0 120V74l38 -9 20 7 42 -8V120Z" fill="#2e797c"/>
+      <path d="M0 83q25 -5 56 4t44 1v40H0Z" fill="#154453"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#bee3e2" stroke-width=".9" opacity=".65"/>
+    </g>
+    <g id="pic2" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#d9d4ec"/>
+      <circle cx="33" cy="36" r="19" fill="#fff1ce"/>
+      <path d="M0 84V60l25 20 32 -32 43 22V120H0Z" fill="#a998bf"/>
+      <path d="M0 120V63l38 6 20 7 42 -4V120Z" fill="#706284"/>
+      <path d="M0 78q25 2 56 4t44 1v40H0Z" fill="#33334c"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#d9d4ec" stroke-width=".9" opacity=".65"/>
+    </g>
+    <g id="pic3" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#ecd89a"/>
+      <circle cx="73" cy="39" r="15" fill="#fff9d3"/>
+      <path d="M0 84V42l25 14 32 -20 43 22V120H0Z" fill="#a39d56"/>
+      <path d="M0 120V85l38 -24 20 7 42 -12V120Z" fill="#656940"/>
+      <path d="M0 88q25 -12 56 4t44 1v40H0Z" fill="#263e3d"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#ecd89a" stroke-width=".9" opacity=".65"/>
+    </g>
+    <g id="pic4" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#cbdff0"/>
+      <circle cx="53" cy="42" r="17" fill="#fff8df"/>
+      <path d="M0 84V51l25 17 32 -26 43 22V120H0Z" fill="#83a8bd"/>
+      <path d="M0 120V74l38 -9 20 7 42 -8V120Z" fill="#456f89"/>
+      <path d="M0 83q25 -5 56 4t44 1v40H0Z" fill="#30475f"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#cbdff0" stroke-width=".9" opacity=".65"/>
+    </g>
+    <g id="pic5" clip-path="url(#picture)">
+      <rect width="100" height="120" fill="#f1c6bb"/>
+      <circle cx="33" cy="45" r="19" fill="#fff0d2"/>
+      <path d="M0 84V60l25 20 32 -32 43 22V120H0Z" fill="#dc8671"/>
+      <path d="M0 120V63l38 6 20 7 42 -4V120Z" fill="#9e5056"/>
+      <path d="M0 78q25 2 56 4t44 1v40H0Z" fill="#573642"/>
+      <path d="M12 100h26m7 0h10m-25 7h45" stroke="#f1c6bb" stroke-width=".9" opacity=".65"/>
+    </g>
+  </defs>
+    <rect x="0" y="0" width="1120" height="660" rx="0" fill="#f1efe9" stroke="none" stroke-width="1"/>
+  <g transform="translate(22 0)">
+    <text x="4" y="42" text-anchor="start" class="section">选择后就能操作</text>
+    <text x="4" y="69" text-anchor="start" class="sub">操作区常驻，可继续勾选其他作品。</text>
+    <rect x="0" y="90" width="344" height="544" rx="19" fill="#fcfbf8" stroke="#d6d1c8" stroke-width="1"/>
+    <use href="#back" x="14" y="111"/>
+    <text x="58" y="129" text-anchor="start" class="big">已选 2</text>
+    <text x="323" y="128" text-anchor="end" class="accent">全选</text>
+    <path class="rule" d="M1 148h342"/>
+    <use href="#pic0" transform="translate(27 164) scale(1.26)"/>
+    <rect x="25" y="162" width="130" height="155" rx="10" fill="none" stroke="#923715" stroke-width="2.5"/>
+    <circle cx="137" cy="180" r="12" fill="#8f381d" stroke="#fff" stroke-width="1.5"/>
+    <use href="#tick" x="137" y="180"/>
+    <text x="27" y="339" text-anchor="start" class="name">最后一班渡轮</text>
+    <use href="#pic1" transform="translate(191 164) scale(1.26)"/>
+    <circle cx="301" cy="180" r="12" fill="#fff" stroke="#6c6a61" stroke-width="1.5"/>
+    <text x="191" y="339" text-anchor="start" class="name">小城夏至</text>
+    <use href="#pic2" transform="translate(27 368) scale(1.26)"/>
+    <circle cx="137" cy="384" r="12" fill="#fff" stroke="#6c6a61" stroke-width="1.5"/>
+    <text x="27" y="543" text-anchor="start" class="name">海上邮局</text>
+    <use href="#pic3" transform="translate(191 368) scale(1.26)"/>
+    <rect x="189" y="366" width="130" height="155" rx="10" fill="none" stroke="#923715" stroke-width="2.5"/>
+    <circle cx="301" cy="384" r="12" fill="#8f381d" stroke="#fff" stroke-width="1.5"/>
+    <use href="#tick" x="301" y="384"/>
+    <text x="191" y="543" text-anchor="start" class="name">夜航者日志</text>
+    <path class="rule" d="M1 560h342"/>
+    <rect x="16" y="573" width="82" height="46" rx="23.0" fill="#913b1f" stroke="none" stroke-width="1"/>
+    <text x="57.0" y="601.0" text-anchor="middle" class="white">分类</text>
+    <rect x="106" y="573" width="108" height="46" rx="23.0" fill="#e8e5de" stroke="none" stroke-width="1"/>
+    <text x="160.0" y="601.0" text-anchor="middle" class="">标为已读</text>
+    <rect x="222" y="573" width="106" height="46" rx="23.0" fill="#e8e5de" stroke="none" stroke-width="1"/>
+    <text x="275.0" y="601.0" text-anchor="middle" class="">更多操作</text>
+  </g>
+  <g transform="translate(388 0)">
+    <text x="4" y="42" text-anchor="start" class="section">搜索仍可切换视图</text>
+    <text x="4" y="69" text-anchor="start" class="sub">切换只改排版，返回时恢复原来的作品。</text>
+    <rect x="0" y="90" width="344" height="544" rx="19" fill="#fcfbf8" stroke="#d6d1c8" stroke-width="1"/>
+    <use href="#arrow" x="13" y="111"/>
+    <text x="56" y="128" text-anchor="start" class="big">潮汐画报</text>
+    <use href="#more" x="299" y="111"/>
+    <rect x="16" y="149" width="312" height="46" rx="23" fill="#ebe8e2" stroke="none" stroke-width="1"/>
+    <use href="#lens" x="31" y="161"/>
+    <text x="66" y="178" text-anchor="start" class="">海岸</text>
+    <use href="#back" x="289" y="162"/>
+    <text x="17" y="234" text-anchor="start" class="name">“海岸”的结果</text>
+    <rect x="218" y="208" width="110" height="40" rx="20" fill="#eae7e1" stroke="none" stroke-width="1"/>
+    <rect x="273" y="208" width="55" height="40" rx="20" fill="#f2d9ce" stroke="none" stroke-width="1"/>
+    <use href="#grid" x="237" y="218"/>
+    <use href="#lines" x="291" y="220"/>
+    <path class="rule" d="M16 259h312"/>
+    <use href="#pic2" transform="translate(16 274) scale(0.72)"/>
+    <text x="104" y="307" text-anchor="start" class="name">东海岸来信</text>
+    <text x="104" y="335" text-anchor="start" class="sub">漫游手记 · 全 12 章</text>
+    <use href="#next" x="310" y="311"/>
+    <path class="rule" d="M104 375h224"/>
+    <use href="#pic3" transform="translate(16 390) scale(0.72)"/>
+    <text x="104" y="423" text-anchor="start" class="name">海岸的第一班车</text>
+    <text x="104" y="451" text-anchor="start" class="sub">北岸 · 更新至第 8 章</text>
+    <use href="#next" x="310" y="427"/>
+    <path class="rule" d="M104 491h224"/>
+    <use href="#pic4" transform="translate(16 506) scale(0.72)"/>
+    <text x="104" y="539" text-anchor="start" class="name">海岸线以西</text>
+    <text x="104" y="567" text-anchor="start" class="sub">小岛画册 · 全 5 章</text>
+    <use href="#next" x="310" y="543"/>
+  </g>
+  <g transform="translate(754 0)">
+    <text x="4" y="42" text-anchor="start" class="section">一个入口，两组条件</text>
+    <text x="4" y="69" text-anchor="start" class="sub">先选站点条件，再筛已经加载的作品。</text>
+    <rect x="0" y="90" width="344" height="544" rx="19" fill="#fcfbf8" stroke="#d6d1c8" stroke-width="1"/>
+    <text x="20" y="130" text-anchor="start" class="big">筛选 · 2</text>
+    <text x="322" y="130" text-anchor="end" class="accent">取消</text>
+    <path class="rule" d="M1 149h342"/>
+    <text x="20" y="186" text-anchor="start" class="big">站点条件</text>
+    <text x="322" y="186" text-anchor="end" class="accent">清除本组</text>
+    <text x="20" y="215" text-anchor="start" class="sub">应用时重新获取作品</text>
+    <text x="20" y="257" text-anchor="start" class="">时长</text>
+    <text x="289" y="257" text-anchor="end" class="accent">30 分钟以内</text>
+    <use href="#next" x="307" y="245"/>
+    <path class="rule" d="M20 277h304"/>
+    <text x="20" y="317" text-anchor="start" class="big">当前结果</text>
+    <text x="322" y="317" text-anchor="end" class="accent">清除本组</text>
+    <text x="20" y="346" text-anchor="start" class="sub">只筛选已加载的作品</text>
+    <text x="20" y="385" text-anchor="start" class="name">媒体类型</text>
+    <rect x="19" y="401" width="68" height="38" rx="19.0" fill="#e8e5de" stroke="none" stroke-width="1"/>
+    <text x="53.0" y="425.0" text-anchor="middle" class="">全部</text>
+    <rect x="96" y="401" width="99" height="38" rx="19.0" fill="#f4dcd1" stroke="none" stroke-width="1"/>
+    <text x="145.5" y="425.0" text-anchor="middle" class="accent">✓ 纯音频</text>
+    <rect x="204" y="401" width="105" height="38" rx="19.0" fill="#e8e5de" stroke="none" stroke-width="1"/>
+    <text x="256.5" y="425.0" text-anchor="middle" class="">带视频</text>
+    <text x="20" y="482" text-anchor="start" class="">语言</text>
+    <text x="289" y="482" text-anchor="end" class="sub">全部</text>
+    <use href="#next" x="307" y="470"/>
+    <path class="rule" d="M20 506h304"/>
+    <text x="20" y="539" text-anchor="start" class="sub">作品内的曲目与字幕可在目录中选择。</text>
+    <path class="rule" d="M1 560h342"/>
+    <text x="21" y="602" text-anchor="start" class="accent">清除全部</text>
+    <rect x="136" y="573" width="192" height="46" rx="23.0" fill="#913b1f" stroke="none" stroke-width="1"/>
+    <text x="232.0" y="601.0" text-anchor="middle" class="white">应用</text>
+  </g>
+</svg>

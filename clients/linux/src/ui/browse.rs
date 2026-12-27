@@ -12,8 +12,9 @@ pub(super) mod suggestions;
 pub(super) fn site(shell: Rc<Shell>, source: String, name: String) {
     let p = shell.page(&name, false);
     manifest(shell.clone(), p.clone(), source, move |s, p, m| {
-        let feed = m["defaultFeed"]
-            .as_str()
+        let latest = ["latest", "recent", "new"].into_iter().find(|key|
+            s.app.pref("homePreferLatest") == true && rows(&m["feeds"]).iter().any(|f| f["key"] == *key));
+        let feed = latest.or_else(|| m["defaultFeed"].as_str())
             .or_else(|| m["feeds"][0]["key"].as_str())
             .unwrap_or("")
             .to_string();
@@ -2046,6 +2047,42 @@ fn render_detail(
         let mut chapters = rows(&item["chapters"]).to_vec();
         if chapters.is_empty() && (item["chapters"].is_null() || kind == "video") {
             chapters.push(json!({"id":item["singleChapterId"].as_str().filter(|s|!s.is_empty()).unwrap_or("_"),"title":item["title"]}));
+        }
+        if let Some(target_ch) = last
+            .as_ref()
+            .and_then(|lid| chapters.iter().find(|c| string(c, "id") == *lid))
+            .or_else(|| chapters.first())
+        {
+            let target_id = string(target_ch, "id");
+            if !target_id.is_empty() {
+                let target_title = string(target_ch, "title");
+                let resuming = last.as_ref() == Some(&target_id);
+                let cta_label = shell.tr(if kind == "video" {
+                    "播放"
+                } else if resuming {
+                    "继续阅读"
+                } else {
+                    "开始阅读"
+                });
+                let key = ChapterKey {
+                    source: site.clone(),
+                    work_id: string(&item, "id"),
+                    chapter_id: target_id,
+                };
+                let (s, k, t, media) = (shell.clone(), key, target_title, kind.clone());
+                let cta = button(&cta_label, move || match media.as_str() {
+                    "comic" => {
+                        reader::open_reader(&s.window, s.app.clone(), k.clone(), t.clone(), false)
+                    }
+                    "novel" => reader::novel(&s.window, s.app.clone(), k.clone(), t.clone(), false),
+                    "video" => {
+                        crate::media::open_video(&s.window, s.app.clone(), k.clone(), t.clone())
+                    }
+                    _ => {}
+                });
+                cta.add_css_class("suggested-action");
+                actions.prepend(&cta);
+            }
         }
         let marks =
             (!shell.app.incognito() && kind != "video" && !chapters.is_empty()).then(|| {

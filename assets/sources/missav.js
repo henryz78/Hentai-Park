@@ -1,38 +1,41 @@
 /* MissAV: only parse page data. Packed media strings are decoded without eval. */
 Park.register({
   i18n: {
-    "zh-Hant": {"MissAV 返回 HTTP {value0}": "MissAV 傳回 HTTP {value0}", "发行日期": "發行日期", "收藏最多": "收藏最多", "真人成人视频，支持多清晰度播放与安卓离线下载": "真人成人影片，支援多畫質播放與 Android 離線下載"},
-    "ja": {"MissAV 返回 HTTP {value0}": "MissAV が HTTP {value0} を返しました", "发行日期": "発売日", "收藏最多": "お気に入り数順", "真人成人视频，支持多清晰度播放与安卓离线下载": "実写の成人向け動画。複数画質での再生と Android のオフラインダウンロードに対応"},
-    "ko": {"MissAV 返回 HTTP {value0}": "MissAV가 HTTP {value0}을 반환했습니다", "发行日期": "출시일", "收藏最多": "즐겨찾기 많은 순", "真人成人视频，支持多清晰度播放与安卓离线下载": "실사 성인 동영상, 여러 화질 재생 및 Android 오프라인 다운로드 지원"},
-    "en": {"MissAV 返回 HTTP {value0}": "MissAV returned HTTP {value0}", "发行日期": "Release date", "收藏最多": "Most saved", "真人成人视频，支持多清晰度播放与安卓离线下载": "Live-action adult videos with multiple playback resolutions and Android offline downloads"},
-    "es": {"MissAV 返回 HTTP {value0}": "MissAV devolvió HTTP {value0}", "发行日期": "Fecha de lanzamiento", "收藏最多": "Más guardados", "真人成人视频，支持多清晰度播放与安卓离线下载": "Videos para adultos de acción real con varias resoluciones y descargas sin conexión en Android"},
-    "ru": {"MissAV 返回 HTTP {value0}": "MissAV вернул HTTP {value0}", "发行日期": "Дата выпуска", "收藏最多": "Больше всего добавлений в избранное", "真人成人视频，支持多清晰度播放与安卓离线下载": "Видео для взрослых с реальными актёрами, выбором качества и офлайн-загрузкой на Android"},
-    "ar": {"MissAV 返回 HTTP {value0}": "أعاد MissAV حالة HTTP {value0}", "发行日期": "تاريخ الإصدار", "收藏最多": "الأكثر حفظًا", "真人成人视频，支持多清晰度播放与安卓离线下载": "فيديوهات للبالغين بممثلين حقيقيين، مع خيارات متعددة للجودة والتنزيل دون اتصال على Android"},
+    "zh-Hant": {"MissAV 返回 HTTP {value0}": "MissAV 傳回 HTTP {value0}", "发行日期": "發行日期", "收藏最多": "收藏最多", "中文字幕": "中文字幕", "无码流出": "無碼流出", "真人成人视频，支持多清晰度播放与安卓离线下载": "真人成人影片，支援多畫質播放與 Android 離線下載"},
+    "ja": {"MissAV 返回 HTTP {value0}": "MissAV が HTTP {value0} を返しました", "发行日期": "発売日", "收藏最多": "お気に入り数順", "中文字幕": "中国語字幕", "无码流出": "無修正流出", "真人成人视频，支持多清晰度播放与安卓离线下载": "実写の成人向け動画。複数画質での再生と Android のオフラインダウンロードに対応"},
+    "ko": {"MissAV 返回 HTTP {value0}": "MissAV가 HTTP {value0}을 반환했습니다", "发行日期": "출시일", "收藏最多": "즐겨찾기 많은 순", "中文字幕": "중국어 자막", "无码流出": "무수정 유출", "真人成人视频，支持多清晰度播放与安卓离线下载": "실사 성인 동영상, 여러 화질 재생 및 Android 오프라인 다운로드 지원"},
+    "en": {"MissAV 返回 HTTP {value0}": "MissAV returned HTTP {value0}", "发行日期": "Release date", "收藏最多": "Most saved", "中文字幕": "Chinese subtitles", "无码流出": "Uncensored leak", "真人成人视频，支持多清晰度播放与安卓离线下载": "Live-action adult videos with multiple playback resolutions and Android offline downloads"},
+    "es": {"MissAV 返回 HTTP {value0}": "MissAV devolvió HTTP {value0}", "发行日期": "Fecha de lanzamiento", "收藏最多": "Más guardados", "中文字幕": "Subtítulos en chino", "无码流出": "Filtración sin censura", "真人成人视频，支持多清晰度播放与安卓离线下载": "Videos para adultos de acción real con varias resoluciones y descargas sin conexión en Android"},
+    "ru": {"MissAV 返回 HTTP {value0}": "MissAV вернул HTTP {value0}", "发行日期": "Дата выпуска", "收藏最多": "Больше всего добавлений в избранное", "中文字幕": "Китайские субтитры", "无码流出": "Утечка без цензуры", "真人成人视频，支持多清晰度播放与安卓离线下载": "Видео для взрослых с реальными актёрами, выбором качества и офлайн-загрузкой на Android"},
+    "ar": {"MissAV 返回 HTTP {value0}": "أعاد MissAV حالة HTTP {value0}", "发行日期": "تاريخ الإصدار", "收藏最多": "الأكثر حفظًا", "中文字幕": "ترجمة صينية", "无码流出": "تسريب بدون رقابة", "真人成人视频，支持多清晰度播放与安卓离线下载": "فيديوهات للبالغين بممثلين حقيقيين، مع خيارات متعددة للجودة والتنزيل دون اتصال على Android"},
   },
   key: 'missav',
   name: 'MissAV',
-  version: '0.0.17', minAppVersion: '0.13.6',
+  version: '0.0.19', minAppVersion: '0.13.6',
   type: 'video',
   category: 'jav',
   color: '#EF4444',
   description: '真人成人视频，支持多清晰度播放与安卓离线下载',
   homepage: 'https://missav.ai',
-  domains: ['missav.ai'],
+  domains: ['missav.ai', 'client-rapi-missav.recombee.com'],
   language: 'zh',
   linkPatterns: ['missav\\.ai/(?:dm\\d*/)?(?:(?:cn|ja|en|ko|zh)/)?([a-z0-9][a-z0-9-]*)(?:[?#]|$)'],
   idPattern: '^[a-z0-9][a-z0-9-]{1,120}$',
   idExample: 'bank-250',
   imageHeaders: {Referer: 'https://missav.ai/'},
   network: {mode: 'browser', origin: 'https://missav.ai', vpnHint: true},
-  media: {mode: 'native', scope: 'session', origin: 'https://missav.ai'},
+  media: {mode: 'browser', scope: 'session', origin: 'https://missav.ai'},
   settings: [{key: 'quality', type: 'select', label: '默认清晰度', default: '1080', options: [
     {value: '1080', label: '1080P'}, {value: '720', label: '720P'}, {value: '480', label: '480P'},
   ]}],
   rankings: [{key: 'today-hot', label: '今日热门', category: 'jav', section: 'site', metric: '站内热门', feed: 'today-hot'},
-    {key: 'weekly-hot', label: '本周热门', category: 'jav', section: 'site', metric: '站内热门', feed: 'weekly-hot'}],
-  defaultFeed: 'today-hot',
-  feeds: [{key: 'new', label: '最近更新'}, {key: 'release', label: '最新上市'},
-    {key: 'today-hot', label: '今日热门'}, {key: 'weekly-hot', label: '本周热门'},
+    {key: 'weekly-hot', label: '本周热门', category: 'jav', section: 'site', metric: '站内热门', feed: 'weekly-hot'},
+    {key: 'monthly-hot', label: '本月热门', category: 'jav', section: 'site', metric: '站内热门', feed: 'monthly-hot'}],
+  defaultFeed: 'recommend',
+  feeds: [{key: 'recommend', label: '推荐'}, {key: 'today-hot', label: '今日热门'},
+    {key: 'weekly-hot', label: '本周热门'}, {key: 'monthly-hot', label: '本月热门'},
+    {key: 'new', label: '最近更新'}, {key: 'release', label: '最新上市'},
+    {key: 'chinese-subtitle', label: '中文字幕'}, {key: 'uncensored-leak', label: '无码流出'},
     {key: 'categories', label: '分类', directory: {option: 'category', mode: 'page'}, options: [{key: 'category', label: '分类', default: '', dynamic: true, values: []}]}],
   searchHint: '搜索番号、作品名或演员',
   searchFilters: [{key: 'sort', label: '排序', default: 'released_at', values: [
@@ -98,18 +101,44 @@ Park.register({
     type: 'cookies', title: '登录', hint: '登录后可使用原站收藏',
     loginUrl: 'https://missav.ai', cookieUrl: 'https://missav.ai', fields: [],
     async login(values) {
+      this.store.set('accountProbe', null);
       await this.cookies.set(this.BASE, values);
       const status = await this.account.status.call(this);
       if (!status.loggedIn) throw Park.error('LOGIN_REQUIRED', '请先登录');
       return {name: status.name};
     },
-    async logout() { await this.cookies.clear(this.BASE); },
+    async logout() {
+      this.store.set('accountProbe', null);
+      await this.cookies.clear(this.BASE);
+    },
     async status() {
-      const {doc} = await this.getPage('/cn/new');
-      const item = this.cards(doc)[0];
-      if (!item) throw Park.error('PARSE', '原站互动数据无效');
-      const state = await this.interactionState(item.id);
-      return {loggedIn: !!state.user, name: String(state.user?.username || state.user?.name || '')};
+      // 只复用已验证的公开查询入口。每次都由原站判断当前会话，验证页和网络异常交给宿主重试。
+      const probe = this.store.get('accountProbe');
+      let state;
+      if (typeof probe === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(probe)) {
+        try { state = await this.viewState(probe); }
+        catch (error) {
+          if (error.code !== 'NOT_FOUND' && error.status !== 404 && error.code !== 'PARSE') throw error;
+          this.store.set('accountProbe', null);
+        }
+      }
+      if (!state) {
+        const {doc} = await this.getPage('/cn/new');
+        const item = this.cards(doc)[0];
+        if (!item) throw Park.error('PARSE', '原站互动数据无效');
+        state = await this.interactionState(item.id);
+      }
+      if (state.user === null) {
+        this.store.set('accountProbe', null);
+        return {loggedIn: false, name: ''};
+      }
+      const user = state.user;
+      if (!user || typeof user !== 'object' || Array.isArray(user) ||
+          ![user.id, user.username, user.name].some(v => (typeof v === 'string' && v.trim()) || (typeof v === 'number' && v > 0))) {
+        throw Park.error('PARSE', '原站互动数据无效');
+      }
+      if (probe !== state.item) this.store.set('accountProbe', state.item);
+      return {loggedIn: true, name: String(user.username || user.name || '')};
     },
   },
 
@@ -117,9 +146,13 @@ Park.register({
     const {html} = await this.getPage('/cn/' + this.validId(id));
     const match = /\/api\/items\/([a-zA-Z0-9_-]+)\/view/.exec(html);
     if (!match) throw Park.error('PARSE', '原站互动数据无效');
-    const state = await this.http.json(this.BASE + '/api/items/' + match[1] + '/view');
-    if (typeof state.saved !== 'boolean') throw Park.error('PARSE', '原站互动数据无效');
-    return {item: match[1], user: state.user, saved: state.saved};
+    return this.viewState(match[1]);
+  },
+
+  async viewState(item) {
+    const state = await this.http.json(this.BASE + '/api/items/' + item + '/view');
+    if (typeof state?.saved !== 'boolean') throw Park.error('PARSE', '原站互动数据无效');
+    return {item, user: state.user, saved: state.saved};
   },
 
   async interaction(id, req = {}) {
@@ -226,6 +259,23 @@ Park.register({
   async feed(key, req) {
     if (key === 'categories') return this.categoryFeed(req);
     if (!this.feeds.some(feed => feed.key === key)) throw Park.error('CONFIG', '未知视频列表');
+    if (key === 'recommend') {
+      const page = Math.max(1, Number(req.page) || 1);
+      if (page === 1) {
+        const res = await this.listing('/cn', {page: 1});
+        if (res.items.length) {
+          return {items: res.items, page: 1, totalPages: Math.max(res.totalPages, 2), hasNext: true};
+        }
+        const monthly = await this.listing('/cn/monthly-hot', {page: 1});
+        return {...monthly, cursor: monthly.hasNext ? 'monthly' : null};
+      }
+      if (req.cursor === 'monthly') {
+        const monthly = await this.listing('/cn/monthly-hot', {page});
+        return {...monthly, cursor: monthly.hasNext ? 'monthly' : null};
+      }
+      const next = await this.listing('/cn/monthly-hot', {page: page - 1});
+      return {items: next.items, page, totalPages: next.totalPages + 1, hasNext: next.hasNext};
+    }
     return this.listing('/cn/' + key, req);
   },
 
@@ -292,7 +342,7 @@ Park.register({
     const r = await this.http.get(script);
     if (!r.ok || r.body.length > 4 * 1024 * 1024) return null;
     const m = /\.ApiClient\("([a-z0-9-]{1,64})","([A-Za-z0-9]{16,128})",\{baseUri:"([a-z0-9-]+\.recombee\.com)"\}/.exec(r.body);
-    if (!m) return null;
+    if (!m || m[3] !== 'client-rapi-missav.recombee.com') return null;
     this.recombeeClient = {script, database: m[1], token: m[2], base: 'https://' + m[3]};
     return this.recombeeClient;
   },
@@ -308,32 +358,49 @@ Park.register({
   },
 
   async relatedItems(doc, id) {
-    const client = await this.recombee(doc);
-    if (!client) return [];
-    // Same request and signature as the site's recombee-js-api-client RecommendItemsToItem.
-    let path = `/${client.database}/recomms/items/${encodeURIComponent(id)}/items/?frontend_timestamp=${Math.floor(Date.now() / 1000)}`;
-    path += '&frontend_sign=' + await this.hmacSha1Hex(client.token, path);
-    const r = await this.http.post(client.base + path, {mode: 'native', json: {
-      targetUserId: this.recombeeUser || (this.recombeeUser = await Park.crypto.uuid()),
-      count: 16, scenario: 'mobile-watch-next', returnProperties: true,
-      includedProperties: ['title_cn', 'duration'], cascadeCreate: true,
-    }});
-    this.http.ensureOk(r);
-    if (r.body.length > 1024 * 1024) throw Park.error('PARSE', '站点返回了无效结果');
-    let data;
-    try { data = JSON.parse(r.body); } catch (_) { throw Park.error('PARSE', '站点返回了无效结果'); }
-    if (!Array.isArray(data?.recomms)) throw Park.error('PARSE', '站点返回了无效结果');
-    const out = [];
-    for (const recomm of data.recomms.slice(0, 50)) {
-      const itemId = String(recomm && recomm.id || '').toLowerCase(), values = recomm && recomm.values || {};
-      if (!/^[a-z0-9][a-z0-9-]{1,120}$/.test(itemId) || itemId === id || out.some(item => item.id === itemId)) continue;
-      const code = itemId.toUpperCase().replace(/-(?:UNCENSORED-LEAK|CHINESE-SUBTITLE|ENGLISH-SUBTITLE)$/, '');
-      const seconds = Number(values.duration) || 0;
-      out.push({id: itemId, title: values.title_cn ? `${code} ${values.title_cn}` : code, ...this.identity(itemId),
-        cover: `https://fourhoi.com/${itemId}/cover-t.jpg`, coverAspect: 16 / 9,
-        duration: seconds ? `${Math.floor(seconds/3600)}:${String(Math.floor(seconds/60)%60).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}` : ''});
+    try {
+      const client = await this.recombee(doc);
+      if (client) {
+        // Same request and signature as the site's recombee-js-api-client RecommendItemsToItem.
+        let path = `/${client.database}/recomms/items/${encodeURIComponent(id)}/items/?frontend_timestamp=${Math.floor(Date.now() / 1000)}`;
+        path += '&frontend_sign=' + await this.hmacSha1Hex(client.token, path);
+        // 按作品匿名查询，不发送用户标识，也不在推荐服务创建用户或作品。
+        const r = await this.http.post(client.base + path, {mode: 'native', readOnly: true, json: {
+          count: 16, scenario: 'mobile-watch-next', returnProperties: true,
+          includedProperties: ['title_cn', 'duration'], cascadeCreate: false,
+        }});
+        this.http.ensureOk(r);
+        if (r.body.length <= 1024 * 1024) {
+          const data = JSON.parse(r.body);
+          if (Array.isArray(data?.recomms)) {
+            const out = [];
+            for (const recomm of data.recomms.slice(0, 50)) {
+              const itemId = String(recomm && recomm.id || '').toLowerCase(), values = recomm && recomm.values || {};
+              if (!/^[a-z0-9][a-z0-9-]{1,120}$/.test(itemId) || itemId === id || out.some(item => item.id === itemId)) continue;
+              const code = itemId.toUpperCase().replace(/-(?:UNCENSORED-LEAK|CHINESE-SUBTITLE|ENGLISH-SUBTITLE)$/, '');
+              const seconds = Number(values.duration) || 0;
+              out.push({id: itemId, title: values.title_cn ? `${code} ${values.title_cn}` : code, ...this.identity(itemId),
+                cover: `https://fourhoi.com/${itemId}/cover-t.jpg`, coverAspect: 16 / 9,
+                duration: seconds ? `${Math.floor(seconds/3600)}:${String(Math.floor(seconds/60)%60).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}` : ''});
+            }
+            if (out.length) return out;
+          }
+        }
+      }
+    } catch (error) {
+      if (error?.code === 'CANCELLED') throw error;
     }
-    return out;
+    const cards = this.cards(doc).filter(item => item.id !== id);
+    if (cards.length) return cards;
+    // 部分详情页只渲染推荐占位符，改用同系列或同演员的公开列表。
+    const paths = [...doc.querySelectorAll('.space-y-2 a[href]')]
+      .map(a => Park.url.parse(a.getAttribute('href'), this.BASE, ['missav.ai']))
+      .filter(u => u?.origin === this.BASE && /^\/(?:dm\d*\/)?cn\/(?:series|actresses)\/[^/]+\/?$/.test(u.pathname))
+      .map(u => u.pathname);
+    const path = paths.find(p => p.includes('/series/')) || paths[0];
+    if (!path) return [];
+    const related = await this.listing(path, {page: 1});
+    return related.items.filter(item => item.id !== id).slice(0, 16);
   },
 
   async related(value, req = {}) {

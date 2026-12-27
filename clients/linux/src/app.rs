@@ -289,6 +289,7 @@ async fn initialize() -> Result<App, &'static str> {
     let tmp = cache.clone();
     gio::spawn_blocking(move || {
         install_device_key()?;
+        std::sync::LazyLock::force(&ACTIVE_PROXY);
         for dir in [root, tmp] {
             fs::DirBuilder::new()
                 .recursive(true)
@@ -353,6 +354,7 @@ async fn initialize() -> Result<App, &'static str> {
     .await
     .map_err(|_| COMPONENTS)?
     .map_err(|_: ()| COMPONENTS)?;
+    park_ffi::configure_site_doh(saved_doh());
     service.set_site_dns_fallback(preferences["siteDnsFallback"] == true);
     let (filter, filter_revision) = build_filter(&preferences).map_err(|_| DATA)?;
     let copy = catalog(&preferences);
@@ -477,6 +479,7 @@ pub fn run() -> glib::ExitCode {
             .default_width(650)
             .default_height(450)
             .build();
+        window.set_titlebar(Some(&gtk::HeaderBar::new()));
         window.set_icon_name(Some("io.github.twobirdsfly.HentaiPark"));
         let spinner = gtk::Spinner::new();
         spinner.set_halign(gtk::Align::Center);
@@ -539,11 +542,73 @@ pub fn run() -> glib::ExitCode {
     result
 }
 
+// Keep the route fixed for the lifetime of WebKit sessions and the native pool.
+pub(crate) static ACTIVE_PROXY: std::sync::LazyLock<Option<String>> =
+    std::sync::LazyLock::new(|| parse_proxy(&saved_proxy()).ok().flatten());
+
+fn proxy_path() -> PathBuf {
+    glib::user_config_dir().join("hentai-park/site-proxy")
+}
+
+pub(crate) fn saved_proxy() -> String {
+    fs::read_to_string(proxy_path()).unwrap_or_default()
+}
+
+pub(crate) fn parse_proxy(raw: &str) -> Result<Option<String>, ()> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let full = if raw.contains("://") {
+        raw.to_owned()
+    } else {
+        format!("http://{raw}")
+    };
+    let (_, authority) = full.split_once("://").ok_or(())?;
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    let (host, port) = authority.rsplit_once(':').ok_or(())?;
+    if host.is_empty()
+        || host.contains(['/', '\\', '@', '?', '#', '%'])
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !port.bytes().all(|b| b.is_ascii_digit())
+        || port.parse::<u16>().unwrap_or_default() == 0
+    {
+        return Err(());
+    }
+    let url = url::Url::parse(&full).map_err(|_| ())?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err(());
+    }
+    Ok(Some(full))
+}
+
+pub(crate) fn save_proxy(value: &str) -> io::Result<()> {
+    save_route(proxy_path(), value)
+}
+
+pub(crate) fn saved_doh() -> String {
+    fs::read_to_string(proxy_path().with_file_name("site-doh")).unwrap_or_default()
+}
+pub(crate) fn save_doh(value: &str) -> io::Result<()> {
+    save_route(proxy_path().with_file_name("site-doh"), value)
+}
+
+fn save_route(path: PathBuf, value: &str) -> io::Result<()> {
+    let folder = path.parent().unwrap();
+    fs::create_dir_all(folder)?;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(value.as_bytes())?;
+    file.persist(path)?;
+    Ok(())
+}
+
 struct SystemProxy;
 
 impl park_ffi::SystemProxyResolver for SystemProxy {
     fn resolve(&self, origin: String) -> Option<String> {
         use gtk::gio::prelude::ProxyResolverExt;
+        if let Some(proxy) = ACTIVE_PROXY.as_ref() {
+            return Some(proxy.clone());
+        }
         // Use the same desktop resolver (including bypass rules) as WebKitGTK.
         let routes = gio::ProxyResolver::default()
             .lookup(&origin, None::<&gio::Cancellable>)

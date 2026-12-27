@@ -17,6 +17,7 @@ internal static class SiteInteractionDialog
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(new TextBlock { Text = L.Tr("使用当前登录账号，保存到原站用于表达喜好"), TextWrapping = TextWrapping.Wrap });
+        body.Children.Add(new TextBlock { Text = (sources.GetSource(work.Source)?.Manifest.Name ?? work.Source) + " · " + work.Title, TextWrapping = TextWrapping.Wrap });
         body.Children.Add(controls);
         body.Children.Add(status);
         var dialog = new ContentDialog { XamlRoot = root, Title = L.Tr("原站互动"), Content = body, CloseButtonText = L.Tr("关闭") };
@@ -51,7 +52,25 @@ internal static class SiteInteractionDialog
                         var toggle = new CheckBox { Content = label, IsChecked = row.Enabled, IsEnabled = row.CanUnset || row.Enabled != true };
                         toggle.Click += async (_, _) =>
                         {
-                            if (!writing) await LoadAsync(new JsonObject { ["type"] = row.Type, ["value"] = toggle.IsChecked == true });
+                            if (writing) return;
+                            var enabled = toggle.IsChecked == true;
+                            toggle.IsChecked = row.Enabled;
+                            if (!enabled && !row.CanUnset) return;
+                            var confirm = new StackPanel { Spacing = 8, Padding = new Thickness(8) };
+                            confirm.Children.Add(new TextBlock { Text = (row.Type == "favorite" && !enabled ? L.Tr("取消原站收藏") : label) + " · " + work.Title, TextWrapping = TextWrapping.Wrap });
+                            var submit = new Button { Content = L.Tr("确定") };
+                            var cancel = new Button { Content = L.Tr("取消") };
+                            confirm.Children.Add(submit);
+                            confirm.Children.Add(cancel);
+                            var flyout = new Flyout { Content = confirm };
+                            cancel.Click += (_, _) => flyout.Hide();
+                            submit.Click += async (_, _) =>
+                            {
+                                flyout.Hide();
+                                if (!writing && !scope.IsCancellationRequested)
+                                    await LoadAsync(new JsonObject { ["type"] = row.Type, ["value"] = enabled });
+                            };
+                            flyout.ShowAt(toggle);
                         };
                         controls.Children.Add(toggle);
                     }

@@ -1,8 +1,8 @@
 use crate::{
-    prepare, BrowserFetcher, Error, ImageAsset, ImageKey, ImagePool, ImageTicket, PageFile,
-    Priority, Route,
+    BrowserFetcher, Error, ImageAsset, ImageKey, ImagePool, ImageTicket, PageFile, Priority, Route,
+    prepare,
 };
-use http::{header, HeaderMap, Method};
+use http::{HeaderMap, Method, header};
 use park_net::{Request, Session, Transport};
 use std::collections::HashSet;
 use std::io::Write;
@@ -22,8 +22,10 @@ impl ResolvedImage {
         page: &serde_json::Value,
         headers: &[&serde_json::Value],
     ) -> Result<Self, Error> {
-        let mut urls = vec![Url::parse(page["url"].as_str().ok_or(Error::Unavailable)?)
-            .map_err(|_| Error::Unavailable)?];
+        let mut urls = vec![
+            Url::parse(page["url"].as_str().ok_or(Error::Unavailable)?)
+                .map_err(|_| Error::Unavailable)?,
+        ];
         if let Some(fallbacks) = page["fallbacks"].as_array() {
             for value in fallbacks {
                 urls.push(
@@ -48,6 +50,8 @@ impl ResolvedImage {
 }
 enum ImageCipher {
     AesCbc { key: Vec<u8>, iv: Vec<u8> },
+    AesCbcFile { padding: bool },
+    AesEcb { key: Vec<u8>, padding: bool },
     Xor { key: Vec<u8>, bytes: Option<usize> },
     BaseEnvelope,
 }
@@ -56,6 +60,12 @@ impl ImageCipher {
         if value.is_null() || value.as_object().is_some_and(|v| v.is_empty()) {
             return Ok(None);
         }
+        let padding = match value.get("padding") {
+            None => true,
+            Some(v) if v == "pkcs7" => true,
+            Some(v) if v == "none" => false,
+            _ => return Err(Error::Unavailable),
+        };
         match value["type"].as_str() {
             Some("aes-cbc") => {
                 let key = value["key"].as_str().ok_or(Error::Unavailable)?.as_bytes();
@@ -66,6 +76,17 @@ impl ImageCipher {
                 Ok(Some(Self::AesCbc {
                     key: key.to_vec(),
                     iv: iv.to_vec(),
+                }))
+            }
+            Some("aes-cbc-file") => Ok(Some(Self::AesCbcFile { padding })),
+            Some("aes-ecb") => {
+                let key = value["key"].as_str().ok_or(Error::Unavailable)?.as_bytes();
+                if !matches!(key.len(), 16 | 24 | 32) {
+                    return Err(Error::Unavailable);
+                }
+                Ok(Some(Self::AesEcb {
+                    key: key.to_vec(),
+                    padding,
                 }))
             }
             Some("xor") => {
@@ -92,16 +113,39 @@ impl ImageCipher {
             _ => Err(Error::Unavailable),
         }
     }
+    fn filename_md5(url: Option<&Url>) -> Result<Vec<u8>, Error> {
+        use md5::{Digest as _, Md5};
+        let url = url.ok_or(Error::InvalidImage)?;
+        let name = url
+            .path_segments()
+            .and_then(|mut segments| segments.next_back())
+            .unwrap_or("");
+        let stem = name.split('.').next().unwrap_or(name);
+        if stem.is_empty() {
+            return Err(Error::InvalidImage);
+        }
+        Ok(Md5::digest(stem.as_bytes()).to_vec())
+    }
+
+    #[cfg(test)]
     fn decode(&self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        self.decode_with_url(bytes, None)
+    }
+
+    fn decode_with_url(&self, bytes: &[u8], url: Option<&Url>) -> Result<Vec<u8>, Error> {
         use base64::{
-            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
             Engine,
+            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
         };
         use cbc::cipher::{
-            block_padding::Pkcs7, BlockDecrypt, BlockDecryptMut, KeyInit, KeyIvInit,
+            BlockDecrypt, BlockDecryptMut, KeyInit, KeyIvInit,
+            block_padding::{NoPadding, Pkcs7},
         };
         use sha2::{Digest, Sha256};
 
+        if bytes.is_empty() {
+            return Err(Error::InvalidImage);
+        }
         if image::guess_format(bytes).is_ok() {
             return Ok(bytes.to_vec());
         }
@@ -123,6 +167,58 @@ impl ImageCipher {
                     _ => return Err(Error::InvalidImage),
                 };
                 buf.truncate(plain_len);
+                Ok(buf)
+            }
+            Self::AesCbcFile { padding } => {
+                let key = Self::filename_md5(url)?;
+                let mut buf = bytes.to_vec();
+                macro_rules! decrypt {
+                    ($padding:ty) => {
+                        cbc::Decryptor::<aes::Aes128>::new_from_slices(&key, &key)
+                            .map_err(|_| Error::InvalidImage)?
+                            .decrypt_padded_mut::<$padding>(&mut buf)
+                            .map_err(|_| Error::InvalidImage)
+                    };
+                }
+                let plain_len = if *padding {
+                    decrypt!(Pkcs7)?.len()
+                } else {
+                    decrypt!(NoPadding)?.len()
+                };
+                buf.truncate(plain_len);
+                Ok(buf)
+            }
+            Self::AesEcb { key, padding } => {
+                if bytes.len() % 16 != 0 {
+                    return Err(Error::InvalidImage);
+                }
+                let mut buf = bytes.to_vec();
+                macro_rules! decrypt {
+                    ($aes:ty) => {{
+                        let cipher = <$aes as KeyInit>::new_from_slice(key)
+                            .map_err(|_| Error::InvalidImage)?;
+                        for block in buf.chunks_exact_mut(16) {
+                            cipher.decrypt_block(block.into());
+                        }
+                    }};
+                }
+                match key.len() {
+                    16 => decrypt!(aes::Aes128),
+                    24 => decrypt!(aes::Aes192),
+                    32 => decrypt!(aes::Aes256),
+                    _ => return Err(Error::InvalidImage),
+                }
+                if *padding {
+                    let len = buf.len();
+                    let pad = buf[len - 1] as usize;
+                    if pad == 0 || pad > 16 || pad > len {
+                        return Err(Error::InvalidImage);
+                    }
+                    if buf[len - pad..].iter().any(|&b| b as usize != pad) {
+                        return Err(Error::InvalidImage);
+                    }
+                    buf.truncate(len - pad);
+                }
                 Ok(buf)
             }
             Self::Xor { key, bytes: limit } => {
@@ -555,13 +651,21 @@ impl RemoteImages {
         let response = match result {
             Ok(r) if r.status.is_success() => r,
             Ok(r) if matches!(r.status.as_u16(), 401 | 403 | 404 | 410 | 509) => {
-                return Err(Error::AccessDenied)
+                return Err(Error::AccessDenied);
             }
             Ok(r) if r.status.as_u16() == 429 => return Err(Error::Limit),
             Err(park_net::Error::Cancelled) => return Err(Error::Cancelled),
             _ => return Err(Error::Unavailable),
         };
-        Self::prepare_bytes(loader, response.body.as_ref(), strips, crop, disk, token)
+        Self::prepare_bytes(
+            loader,
+            response.body.as_ref(),
+            strips,
+            crop,
+            disk,
+            token,
+            url,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -599,7 +703,7 @@ impl RemoteImages {
             Err(park_net::Error::Cancelled) => return Err(Error::Cancelled),
             _ => return Err(Error::Unavailable),
         };
-        Self::prepare_bytes(loader, &response.body, strips, crop, disk, token)
+        Self::prepare_bytes(loader, &response.body, strips, crop, disk, token, url)
     }
 
     fn prepare_bytes(
@@ -609,12 +713,13 @@ impl RemoteImages {
         crop: bool,
         disk: Option<&crate::image_disk::ImageCacheEntry>,
         token: &CancellationToken,
+        url: &Url,
     ) -> Result<ImageAsset, Error> {
         let mut file =
             tempfile::NamedTempFile::new_in(&loader.cache).map_err(|_| Error::Storage)?;
         let decrypted;
         let data = if let Some(cipher) = &loader.cipher {
-            decrypted = cipher.decode(raw)?;
+            decrypted = cipher.decode_with_url(raw, Some(url))?;
             decrypted.as_slice()
         } else {
             raw
@@ -818,10 +923,12 @@ mod tests {
     #[test]
     fn image_cipher_decodes_xor_and_base_envelope() {
         use base64::{
-            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
             Engine,
+            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
         };
-        use cbc::cipher::{BlockEncrypt, KeyInit};
+        use cbc::cipher::{
+            BlockEncrypt, BlockEncryptMut, KeyInit, KeyIvInit, block_padding::Pkcs7,
+        };
         use sha2::{Digest, Sha256};
 
         let sample = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x02\x03\x04\x05\x06\x07";
@@ -860,6 +967,42 @@ mod tests {
         assert!(env_cipher.decode(b"base:k:jpg:not-valid:extra").is_err());
         assert!(env_cipher.decode(b"other:k:jpg:AAAA").is_err());
         assert!(env_cipher.decode(b"base::jpg:AAAA").is_err());
+        // AES-ECB with no padding (fixed key).
+        let sixteen = &sample[..16];
+        let ecb_key = b"0123456789abcdef";
+        let ecb_cipher = aes::Aes128::new_from_slice(ecb_key).unwrap();
+        let mut ecb_payload = sixteen.to_vec();
+        ecb_cipher.encrypt_block(ecb_payload.as_mut_slice().into());
+        let ecb = ImageCipher::parse(&serde_json::json!({
+            "type": "aes-ecb", "key": "0123456789abcdef", "padding": "none"
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(ecb.decode(&ecb_payload).unwrap(), sixteen);
+
+        // AES-128-CBC with key/IV derived from the filename stem.
+        let file_key = md5::Md5::digest(b"photo");
+        let mut cbc_buf = vec![0u8; sample.len() + 16];
+        cbc_buf[..sample.len()].copy_from_slice(sample);
+        let cbc_payload = cbc::Encryptor::<aes::Aes128>::new_from_slices(&file_key, &file_key)
+            .unwrap()
+            .encrypt_padded_mut::<Pkcs7>(&mut cbc_buf, sample.len())
+            .unwrap()
+            .to_vec();
+        let cbc = ImageCipher::parse(&serde_json::json!({"type": "aes-cbc-file"}))
+            .unwrap()
+            .unwrap();
+        let url = Url::parse("https://img.example/photo.jpg").unwrap();
+        assert_eq!(
+            cbc.decode_with_url(&cbc_payload, Some(&url)).unwrap(),
+            sample
+        );
+        assert!(cbc.decode(&cbc_payload).is_err());
+        assert!(ecb.decode(&[]).is_err());
+        assert!(
+            ImageCipher::parse(&serde_json::json!({"type":"aes-cbc-file","padding":"bad"}))
+                .is_err()
+        );
     }
 
     #[test]

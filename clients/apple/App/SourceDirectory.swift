@@ -98,13 +98,10 @@ enum InstalledSources {
         tr: tr, startInSearch: searchOnly
       ) { self.chosen = nil; searchOnly = false }.id(chosen.id)
     } else {
-      VStack(alignment: .leading) {
-        HStack {
-          Button(tr("返回"), action: close)
-          Text(tr("全部站点")).font(.headline)
-          Spacer()
+      VStack(alignment: .leading, spacing: 0) {
+        ParkSubpageHeader(title: tr("全部站点"), backLabel: tr("返回"), back: close) {
           Button(tr("站点管理")) { managing = true }
-        }.padding()
+        }
         if failed {
           Button(tr("站点加载失败，请重试")) { retry += 1 }.padding()
         } else if let sites {
@@ -2345,18 +2342,41 @@ private enum DetailDestination: Hashable, Identifiable {
     .frame(maxWidth: .infinity, maxHeight: coverHeight, alignment: .topLeading)
   }
 
+  // Live rooms have no chapter list or resumable reading position.
+  private var liveKey: ChapterKey? {
+    guard let work, work.contentDomain == "live", work.media == "video", site.nativeVideo else { return nil }
+    return ChapterKey(source: site.key, workId: work.workId, chapterId: "_")
+  }
+
+  @ViewBuilder private func detailCover(_ image: CGImage, obscure: Bool, width: CGFloat? = nil) -> some View {
+    let poster = Image(decorative: image, scale: 1)
+      .resizable()
+      .scaledToFit()
+      .frame(width: width)
+      .frame(maxHeight: width == nil ? 300 : nil)
+      .blur(radius: obscure ? 18 : 0)
+      .clipShape(RoundedRectangle(cornerRadius: width == nil ? 14 : 12, style: .continuous))
+    if let liveKey {
+      Button { chapter = liveKey } label: {
+        poster.overlay {
+          Image(systemName: "play.circle.fill").font(.largeTitle)
+            .foregroundStyle(.white).shadow(radius: 4)
+        }
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(Text(tr("播放")))
+    } else {
+      poster
+    }
+  }
+
   @ViewBuilder private func detailHeader(_ detail: SiteWork, width: CGFloat) -> some View {
     let obscure = blurCovers || detail.coverBlurred == true || preview?.coverBlurred == true
     let isLandscape = (detail.coverAspect ?? preview?.coverAspect).map { $0 > 1.0 }
       ?? (cover.map { Double($0.width) > Double($0.height) } ?? (site.mediaType == "video"))
     if isLandscape || detailTextSize.isAccessibilityCategory || width < 300 {
       if let cover {
-        Image(decorative: cover, scale: 1)
-          .resizable()
-          .scaledToFit()
-          .frame(maxHeight: 300)
-          .blur(radius: obscure ? 18 : 0)
-          .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        detailCover(cover, obscure: obscure)
           .frame(maxWidth: .infinity)
       } else if imageFailed {
         Button(tr("重试")) { imageAttempt += 1 }.buttonStyle(ParkGlassPillButtonStyle())
@@ -2365,12 +2385,7 @@ private enum DetailDestination: Hashable, Identifiable {
     } else {
       HStack(alignment: .top, spacing: ParkGap.l) {
         if let cover {
-          Image(decorative: cover, scale: 1)
-            .resizable()
-            .scaledToFit()
-            .frame(width: min(184, width * 0.30))
-            .blur(radius: obscure ? 18 : 0)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+          detailCover(cover, obscure: obscure, width: min(184, width * 0.30))
         } else if imageFailed {
           Button(tr("重试")) { imageAttempt += 1 }.buttonStyle(ParkGlassPillButtonStyle())
         }
@@ -2432,7 +2447,12 @@ private enum DetailDestination: Hashable, Identifiable {
             if let work {
               ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                  if let first = work.chapters.first {
+                  if let liveKey {
+                    Button { chapter = liveKey } label: {
+                      Label(tr("播放"), systemImage: "play.fill")
+                    }
+                    .buttonStyle(ParkPrimaryPillButtonStyle())
+                  } else if let first = work.chapters.first {
                     let resume = work.chapters.first { $0.id == resumedChapter }
                     Button {
                       chapter = ChapterKey(source: site.key, workId: work.workId, chapterId: (resume ?? first).id)
@@ -2500,6 +2520,11 @@ private enum DetailDestination: Hashable, Identifiable {
                       self.work?.favorite = saved
                       favoriteReadFailed = false
                     } catch { if !Task.isCancelled { favoriteReadFailed = true } }
+                  }
+                  if site.favorites && site.interaction {
+                    SiteFavoriteButton(work: work, site: site, session: session, library: library, tr: tr, login: { showLogin = true })
+                      .id(work.libraryID)
+                      .buttonStyle(ParkGlassPillButtonStyle())
                   }
                   if !work.chapters.isEmpty && work.contentDomain != "live" && (work.media == "comic" || work.media == "novel" || work.media == "video" && site.nativeVideo) {
                     Button { downloadSheet = true } label: {

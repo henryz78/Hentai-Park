@@ -476,29 +476,31 @@ internal fun ComicStrip(
             if (index != null) currentOnVisible(index)
         }
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        state = scroll,
-        userScrollEnabled = canScroll,
-        verticalArrangement = Arrangement.spacedBy(prefs.comicOptions.amount("readerGap").dp),
-    ) {
-        items(aspects.size, key = { it }) { index ->
-            ReaderPageImage(
-                pages = pages,
-                cache = cache,
-                index = index,
-                count = aspects.size,
-                knownAspect = aspects.getOrElse(index) { 0.7 },
-                crop = prefs.crop,
-                prefs = prefs,
-                filter = filter,
-                foreground = foreground,
-                fillHeight = false,
-                retrySeed = retry,
-                onAspect = { onAspect(index, it) },
-            )
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
+            state = scroll,
+            userScrollEnabled = canScroll,
+            verticalArrangement = Arrangement.spacedBy(prefs.comicOptions.amount("readerGap").dp),
+        ) {
+            items(aspects.size, key = { it }) { index ->
+                ReaderPageImage(
+                    pages = pages,
+                    cache = cache,
+                    index = index,
+                    count = aspects.size,
+                    knownAspect = aspects.getOrElse(index) { 0.7 },
+                    crop = prefs.crop,
+                    prefs = prefs,
+                    filter = filter,
+                    foreground = foreground,
+                    fillHeight = false,
+                    retrySeed = retry,
+                    onAspect = { onAspect(index, it) },
+                )
+            }
+            item(key = "chapter-end") { end() }
         }
-        item(key = "chapter-end") { end() }
     }
 }
 

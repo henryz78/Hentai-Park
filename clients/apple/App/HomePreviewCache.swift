@@ -33,14 +33,25 @@ actor HomePreviewCache {
         prefix + site.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
     }
 
+    func clearAll() {
+        let defaults = UserDefaults.standard
+        for name in defaults.dictionaryRepresentation().keys where name.hasPrefix(prefix) {
+            defaults.removeObject(forKey: name)
+        }
+    }
+
     func clear(site: String) { UserDefaults.standard.removeObject(forKey: key(site)) }
 
     func load(site: String, identity: String) -> [SiteWork] {
         guard !Task.isCancelled,
               let data = UserDefaults.standard.data(forKey: key(site)),
+              data.count <= 1_048_576,
               let record = try? JSONDecoder().decode(HomePreviewRecord<SiteWork>.self, from: data),
               record.identity == identity,
-              Date().timeIntervalSince(record.savedAt) <= 15 * 60 else { return [] }
+              (0...900).contains(Date().timeIntervalSince(record.savedAt)),
+              record.items.count <= 40,
+              record.items.allSatisfy({ !$0.id.isEmpty }),
+              Set(record.items.map { $0.id }).count == record.items.count else { return [] }
         return Array(record.items.prefix(40))
     }
 
@@ -52,7 +63,8 @@ actor HomePreviewCache {
                 mediaKind: $0.mediaKind, badge: $0.badge,
                 badgeColor: $0.badgeColor, uploaded: $0.uploaded)
         }
-        guard let data = try? JSONEncoder().encode(HomePreviewRecord(savedAt: Date(), identity: identity, items: items)) else { return }
+        guard let data = try? JSONEncoder().encode(HomePreviewRecord(savedAt: Date(), identity: identity, items: items)),
+              data.count <= 1_048_576 else { clear(site: site); return }
         UserDefaults.standard.set(data, forKey: key(site))
     }
 }

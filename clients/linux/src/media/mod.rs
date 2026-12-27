@@ -7,7 +7,7 @@ pub use sequence::{author_list, paged_short_videos};
 mod voice;
 
 pub(crate) use downloads::{download_limits,downloads_changed};
-pub use downloads::{enqueue, enqueue_game, open_downloads, start_queue, stop_queue};
+pub use downloads::{enqueue, enqueue_game, mount_downloads, start_queue, stop_queue};
 pub use player::open_video;
 pub use voice::attachments;
 pub use voice::open_voice;
@@ -36,6 +36,7 @@ fn child(
         .default_width(width)
         .default_height(height)
         .build();
+    window.set_titlebar(Some(&gtk::HeaderBar::new()));
     window.set_application(parent.application().as_ref());
     let child = window.downgrade();
     parent.connect_close_request(move |_| {

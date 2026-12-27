@@ -62,24 +62,44 @@ public sealed class MainWindow : Window
     private sealed class WorkspacePanel : Panel
     {
         private readonly ScaleTransform transform = new();
+        private double scale = 1.0;
 
         public void ApplyScale()
         {
-            transform.ScaleX = transform.ScaleY = AppSettings.Instance.DesktopScale / 100.0;
-            Children[0].RenderTransform = transform;
+            scale = AppSettings.Instance.DesktopScale / 100.0;
+            if (Math.Abs(scale - 1.0) < 0.001)
+            {
+                scale = 1.0;
+                if (Children.Count > 0) Children[0].RenderTransform = null;
+            }
+            else
+            {
+                transform.ScaleX = transform.ScaleY = scale;
+                if (Children.Count > 0) Children[0].RenderTransform = transform;
+            }
             InvalidateMeasure();
         }
 
         protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size size)
         {
             var child = Children[0];
-            child.Measure(new(size.Width / transform.ScaleX, size.Height / transform.ScaleY));
-            return new(child.DesiredSize.Width * transform.ScaleX, child.DesiredSize.Height * transform.ScaleY);
+            if (scale == 1.0)
+            {
+                child.Measure(size);
+                return child.DesiredSize;
+            }
+            child.Measure(new(size.Width / scale, size.Height / scale));
+            return new(child.DesiredSize.Width * scale, child.DesiredSize.Height * scale);
         }
 
         protected override Windows.Foundation.Size ArrangeOverride(Windows.Foundation.Size size)
         {
-            Children[0].Arrange(new(0, 0, size.Width / transform.ScaleX, size.Height / transform.ScaleY));
+            if (scale == 1.0)
+            {
+                Children[0].Arrange(new(0, 0, size.Width, size.Height));
+                return size;
+            }
+            Children[0].Arrange(new(0, 0, size.Width / scale, size.Height / scale));
             return size;
         }
     }
@@ -90,10 +110,10 @@ public sealed class MainWindow : Window
     internal static readonly object LocalSearchPage = new();
     private Button _globalSearchAction = null!;
     private AutoSuggestBox _globalSearchBox = null!;
-    private Border _incognitoPill = null!;
+    private Button _incognitoPill = null!;
     private NavigationView _navView = null!;
-    private Border _tabStripContainer = null!;
-    private StackPanel _tabStripRow = null!;
+    private TabView _tabView = null!;
+    private bool _syncingTabView;
     private Grid _tabsContentHost = null!;
     private Border _primaryStageHost = null!;
     private Border _toastHost = null!;
@@ -101,15 +121,26 @@ public sealed class MainWindow : Window
     private InfoBar? _browserNotice;
     private InfoBar? _browserProgress;
     private readonly Dictionary<Guid, string> _browserSteps = new();
+    private readonly HashSet<Guid> _visibleSteps = new();
 
     private void OnBrowserProgress(Guid request, string? stage)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        DispatcherQueue.TryEnqueue(async () =>
         {
             if (_browserProgress is not { } bar || !OpenWindows.Contains(this)) return;
-            if (stage == null) _browserSteps.Remove(request);
+            if (stage == null)
+            {
+                _browserSteps.Remove(request);
+                _visibleSteps.Remove(request);
+            }
+            else if (_browserSteps.TryAdd(request, stage))
+            {
+                await Task.Delay(2500);
+                if (!OpenWindows.Contains(this) || !_browserSteps.ContainsKey(request)) return;
+                _visibleSteps.Add(request);
+            }
             else _browserSteps[request] = stage;
-            var current = stage ?? _browserSteps.Values.FirstOrDefault();
+            var current = _browserSteps.FirstOrDefault(pair => _visibleSteps.Contains(pair.Key)).Value;
             bar.IsOpen = current != null;
             if (current != null) bar.Message = L.Tr(current);
         });
@@ -283,7 +314,9 @@ public sealed class MainWindow : Window
         var c = ParkTheme.Current;
         _rootGrid = new Grid
         {
-            Background = c.Surface,
+            Background = SystemBackdrop is not null && !ParkTheme.HighContrast
+                ? new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+                : c.Surface,
             FlowDirection = L.IsRtl ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
         };
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
@@ -363,6 +396,60 @@ public sealed class MainWindow : Window
             }
         };
         _rootGrid.KeyboardAccelerators.Add(ctrlW);
+
+        var ctrlF = new KeyboardAccelerator { Key = VirtualKey.F, Modifiers = VirtualKeyModifiers.Control };
+        ctrlF.Invoked += (_, e) =>
+        {
+            if (IsGated || CurrentActiveView is ReaderSurface) return;
+            e.Handled = true;
+            FocusGlobalSearch();
+        };
+        _rootGrid.KeyboardAccelerators.Add(ctrlF);
+
+        var ctrlComma = new KeyboardAccelerator { Key = (VirtualKey)0xBC, Modifiers = VirtualKeyModifiers.Control };
+        ctrlComma.Invoked += (_, e) =>
+        {
+            if (IsGated || _standaloneWork is not null) return;
+            e.Handled = true;
+            SelectPrimarySection("settings", null);
+            if (_navView is not null)
+            {
+                _restoringNavigation = true;
+                try
+                {
+                    _navView.SelectedItem = _navView.FooterMenuItems.OfType<NavigationViewItem>()
+                        .FirstOrDefault(item => Equals(item.Tag, "settings"));
+                }
+                finally { _restoringNavigation = false; }
+            }
+        };
+        _rootGrid.KeyboardAccelerators.Add(ctrlComma);
+
+        void CycleTab(int delta)
+        {
+            if (IsGated || _tabs.Count <= 1) return;
+            var currentIndex = _tabs.IndexOf(_activeTab);
+            var nextIndex = (currentIndex + delta + _tabs.Count) % _tabs.Count;
+            SwitchToTab(_tabs[nextIndex]);
+        }
+        var ctrlTab = new KeyboardAccelerator { Key = VirtualKey.Tab, Modifiers = VirtualKeyModifiers.Control };
+        ctrlTab.Invoked += (_, e) => { if (!IsGated && _tabs.Count > 1) { e.Handled = true; CycleTab(1); } };
+        _rootGrid.KeyboardAccelerators.Add(ctrlTab);
+        var ctrlShiftTab = new KeyboardAccelerator { Key = VirtualKey.Tab, Modifiers = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift };
+        ctrlShiftTab.Invoked += (_, e) => { if (!IsGated && _tabs.Count > 1) { e.Handled = true; CycleTab(-1); } };
+        _rootGrid.KeyboardAccelerators.Add(ctrlShiftTab);
+        for (int tabIndex = 0; tabIndex < 9; tabIndex++)
+        {
+            var captured = tabIndex;
+            var jumpTab = new KeyboardAccelerator { Key = VirtualKey.Number1 + captured, Modifiers = VirtualKeyModifiers.Control };
+            jumpTab.Invoked += (_, e) =>
+            {
+                if (IsGated || _tabs.Count <= 1 || captured >= _tabs.Count) return;
+                e.Handled = true;
+                SwitchToTab(_tabs[captured]);
+            };
+            _rootGrid.KeyboardAccelerators.Add(jumpTab);
+        }
 
         // Mouse back/forward side buttons (XButton1 / XButton2) per WINDOWS.md
         _rootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
@@ -575,6 +662,18 @@ public sealed class MainWindow : Window
 
     private void UpdateGlobalSearch(bool expanded = false)
     {
+        var immersiveReader = CurrentActiveView is ReaderSurface;
+        if (_navView is not null)
+        {
+            _navView.IsPaneVisible = !immersiveReader;
+            if (immersiveReader) _navView.IsPaneOpen = false;
+        }
+        if (immersiveReader)
+        {
+            _globalSearchAction.Visibility = Visibility.Collapsed;
+            _globalSearchBox.Visibility = Visibility.Collapsed;
+            return;
+        }
         var local = !expanded && ReferenceEquals(CurrentActiveView?.Tag, LocalSearchPage);
         _globalSearchAction.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
         _globalSearchBox.Visibility = local ? Visibility.Collapsed : Visibility.Visible;
@@ -645,9 +744,9 @@ public sealed class MainWindow : Window
             Child = new TextBlock
             {
                 Text = "P",
-                FontFamily = ParkTheme.SerifFont,
+                FontFamily = ParkTheme.SansFont,
                 FontSize = 13,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
                 Foreground = c.OnPrimary,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -656,8 +755,8 @@ public sealed class MainWindow : Window
         var brandTitle = new TextBlock
         {
             Text = "HentaiPark",
-            FontFamily = ParkTheme.SerifFont,
-            FontSize = 15,
+            FontFamily = ParkTheme.SansFont,
+            FontSize = 14,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = c.OnSurface,
             VerticalAlignment = VerticalAlignment.Center,
@@ -726,15 +825,18 @@ public sealed class MainWindow : Window
         Grid.SetColumn(searchContainer, 2);
         bar.Children.Add(searchContainer);
 
-        // Incognito status capsule in titlebar (non-layout-shifting!)
-        _incognitoPill = new Border
+        // Incognito status capsule in titlebar (focusable native Button!)
+        _incognitoPill = new Button
         {
             Background = c.SecondaryContainer,
+            Foreground = c.OnSecondaryContainer,
+            BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(10, 4, 10, 4),
+            MinHeight = 28,
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = AppSettings.Instance.Incognito ? Visibility.Visible : Visibility.Collapsed,
-            Child = new StackPanel
+            Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 Spacing = 6,
@@ -744,6 +846,7 @@ public sealed class MainWindow : Window
                     new TextBlock
                     {
                         Text = L.Tr("无痕浏览"),
+                        FontFamily = ParkTheme.SansFont,
                         FontSize = 12,
                         FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                         Foreground = c.OnSecondaryContainer,
@@ -751,7 +854,13 @@ public sealed class MainWindow : Window
                 },
             },
         };
-        _incognitoPill.PointerPressed += (_, _) => AppSettings.Instance.Incognito = false;
+        _incognitoPill.Resources["ButtonBackgroundPointerOver"] = c.SecondaryContainerPointerOver;
+        _incognitoPill.Resources["ButtonBackgroundPressed"] = c.SecondaryContainerPressed;
+        _incognitoPill.Resources["ButtonForegroundPointerOver"] = c.OnSecondaryContainer;
+        _incognitoPill.Resources["ButtonForegroundPressed"] = c.OnSecondaryContainer;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_incognitoPill, L.Tr("无痕浏览"));
+        ToolTipService.SetToolTip(_incognitoPill, L.Tr("无痕浏览"));
+        _incognitoPill.Click += (_, _) => AppSettings.Instance.Incognito = false;
         Grid.SetColumn(_incognitoPill, 3);
         bar.Children.Add(_incognitoPill);
 
@@ -826,37 +935,53 @@ public sealed class MainWindow : Window
         nav.SelectionChanged += (_, args) => OpenSection(args.SelectedItemContainer as NavigationViewItem, false);
         nav.ItemInvoked += (_, args) => OpenSection(args.InvokedItemContainer as NavigationViewItem, true);
 
-        // Multi-tab workspace: auto-hides the 38px tab strip when only 1 tab is open,
-        // and keeps each tab's StageHost permanently mounted (Visibility toggled, zero spurious Unloaded).
-        var workspaceRoot = new Grid { Background = c.Workspace };
+        // Multi-tab workspace: native WinUI TabView strip (auto-hides when only 1 tab is open),
+        // keeping each tab's StageHost permanently mounted for zero spurious Unloaded events.
+        var workspaceRoot = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         workspaceRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         workspaceRoot.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        _tabStripRow = new StackPanel
+        _tabView = new TabView
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            Padding = new Thickness(12, 6, 12, 6),
-        };
-        var tabStripScroll = new HorizontalShelfScroller(allowPlainWheelHorizontal: true)
-        {
-            ShelfContent = _tabStripRow,
-        };
-        _tabStripContainer = new Border
-        {
-            Background = c.Surface,
-            BorderBrush = c.OutlineVariant,
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Child = tabStripScroll,
+            IsAddTabButtonVisible = false,
+            CanDragTabs = true,
+            CanReorderTabs = true,
+            TabWidthMode = TabViewWidthMode.SizeToContent,
             Visibility = Visibility.Collapsed,
+            Padding = new Thickness(4, 2, 4, 0),
         };
-        Grid.SetRow(_tabStripContainer, 0);
-        workspaceRoot.Children.Add(_tabStripContainer);
+        _tabView.SelectionChanged += (_, _) =>
+        {
+            if (_syncingTabView) return;
+            if (_tabView.SelectedItem is TabViewItem { Tag: WorkspaceTab tab })
+                SwitchToTab(tab);
+        };
+        _tabView.TabCloseRequested += (_, args) =>
+        {
+            if (args.Tab.Tag is WorkspaceTab tab) CloseTab(tab);
+        };
+        _tabView.TabItemsChanged += (_, _) =>
+        {
+            if (_syncingTabView) return;
+            var reordered = _tabView.TabItems.OfType<TabViewItem>()
+                .Select(item => item.Tag as WorkspaceTab)
+                .OfType<WorkspaceTab>()
+                .ToList();
+            if (reordered.Count == _tabs.Count)
+            {
+                _tabs.Clear();
+                _tabs.AddRange(reordered);
+            }
+        };
+        Grid.SetRow(_tabView, 0);
+        workspaceRoot.Children.Add(_tabView);
 
         _tabsContentHost = new Grid
         {
             Background = c.Workspace,
-            CornerRadius = new CornerRadius(12, 0, 0, 0),
+            BorderBrush = c.OutlineVariant,
+            BorderThickness = new Thickness(1, 1, 0, 0),
+            CornerRadius = new CornerRadius(8, 0, 0, 0),
         };
         Grid.SetRow(_tabsContentHost, 1);
         workspaceRoot.Children.Add(_tabsContentHost);
@@ -864,7 +989,7 @@ public sealed class MainWindow : Window
         _primaryStageHost = new Border
         {
             Background = c.Workspace,
-            CornerRadius = new CornerRadius(12, 0, 0, 0),
+            CornerRadius = new CornerRadius(8, 0, 0, 0),
         };
         var primaryTab = new WorkspaceTab
         {
@@ -885,77 +1010,41 @@ public sealed class MainWindow : Window
 
     private void RebuildTabStrip()
     {
-        if (_tabStripContainer is null || _tabStripRow is null) return;
-        _tabStripContainer.Visibility = _tabs.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-        _tabStripRow.Children.Clear();
-        if (_tabs.Count <= 1) return;
-
-        var c = ParkTheme.Current;
-        foreach (var tab in _tabs)
+        if (_tabView is null) return;
+        _syncingTabView = true;
+        try
         {
-            var captured = tab;
-            var isSelected = ReferenceEquals(tab, _activeTab);
-            var fg = isSelected ? c.OnSecondaryContainer : c.OnSurfaceVariant;
+            _tabView.Visibility = _tabs.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            _tabView.TabItems.Clear();
+            if (_tabs.Count <= 1) return;
 
-            var inner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-            inner.Children.Add(new FontIcon { Glyph = tab.Glyph, FontSize = 12, Foreground = fg });
-            inner.Children.Add(new TextBlock
+            TabViewItem? activeItem = null;
+            foreach (var tab in _tabs)
             {
-                Text = tab.Title.Length > 26 ? tab.Title[..26] + "…" : tab.Title,
-                FontFamily = ParkTheme.SansFont,
-                FontSize = 12.5,
-                FontWeight = isSelected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
-                Foreground = fg,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-
-            if (!tab.IsPrimary)
-            {
-                var closeBtn = new Button
+                var captured = tab;
+                var item = new TabViewItem
                 {
-                    Content = new FontIcon { Glyph = "\uE711", FontSize = 10, Foreground = fg },
-                    Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
-                    BorderThickness = new Thickness(0),
-                    Padding = new Thickness(3),
-                    MinWidth = 20,
-                    MinHeight = 20,
-                    CornerRadius = new CornerRadius(4),
+                    Header = tab.Title.Length > 26 ? tab.Title[..26] + "…" : tab.Title,
+                    IconSource = new FontIconSource { Glyph = tab.Glyph },
+                    IsClosable = !tab.IsPrimary,
+                    Tag = tab,
                 };
-                ToolTipService.SetToolTip(closeBtn, L.Tr("关闭"));
-                closeBtn.Click += (_, _) => CloseTab(captured);
-                inner.Children.Add(closeBtn);
-            }
-
-            var tabBtn = new Button
-            {
-                Content = inner,
-                Background = isSelected ? c.SecondaryContainer : c.ContainerHigh,
-                Foreground = fg,
-                BorderBrush = isSelected ? c.OutlineVariant : new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 4, tab.IsPrimary ? 10 : 6, 4),
-                MinHeight = 30,
-            };
-            tabBtn.Resources["ButtonBackgroundPointerOver"] = isSelected ? c.SecondaryContainerPointerOver : c.ContainerHighestPointerOver;
-            tabBtn.Resources["ButtonBackgroundPressed"] = isSelected ? c.SecondaryContainerPressed : c.ContainerHighestPressed;
-            tabBtn.Resources["ButtonForegroundPointerOver"] = fg;
-            tabBtn.Resources["ButtonForegroundPressed"] = fg;
-            ToolTipService.SetToolTip(tabBtn, tab.Title);
-
-            tabBtn.Click += (_, _) => SwitchToTab(captured);
-            if (!tab.IsPrimary)
-            {
-                tabBtn.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
+                ToolTipService.SetToolTip(item, tab.Title);
+                if (!tab.IsPrimary)
                 {
-                    if (!e.GetCurrentPoint(tabBtn).Properties.IsMiddleButtonPressed) return;
-                    e.Handled = true;
-                    CloseTab(captured);
-                }), handledEventsToo: true);
+                    item.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
+                    {
+                        if (!e.GetCurrentPoint(item).Properties.IsMiddleButtonPressed) return;
+                        e.Handled = true;
+                        CloseTab(captured);
+                    }), handledEventsToo: true);
+                }
+                _tabView.TabItems.Add(item);
+                if (ReferenceEquals(tab, _activeTab)) activeItem = item;
             }
-
-            _tabStripRow.Children.Add(tabBtn);
+            if (activeItem is not null) _tabView.SelectedItem = activeItem;
         }
+        finally { _syncingTabView = false; }
     }
 
     private void SwitchToTab(WorkspaceTab tab)
@@ -995,7 +1084,7 @@ public sealed class MainWindow : Window
         {
             Content = L.Tr("发现"),
             Tag = "discover",
-            Icon = new FontIcon { Glyph = "\uE805" },
+            Icon = new FontIcon { Glyph = "\uE80F" },
             SelectsOnInvoked = true,
         };
 
@@ -1321,7 +1410,7 @@ public sealed class MainWindow : Window
         panel.Children.Add(new TextBlock
         {
             Text = L.Tr("HentaiPark 已锁定"),
-            FontFamily = ParkTheme.SerifFont,
+            FontFamily = ParkTheme.SansFont,
             FontSize = 24,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = c.OnSurface,
@@ -1458,6 +1547,12 @@ public sealed class MainWindow : Window
     {
         SystemBackdrop = !ParkTheme.HighContrast && MicaController.IsSupported()
             ? new MicaBackdrop { Kind = MicaKind.BaseAlt } : null;
+        if (_rootGrid is not null)
+        {
+            _rootGrid.Background = SystemBackdrop is not null && !ParkTheme.HighContrast
+                ? new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+                : ParkTheme.Current.Surface;
+        }
     }
 
     private void OnContrastChanged(Microsoft.UI.System.ThemeSettings settings, object args)
@@ -1506,7 +1601,13 @@ public sealed class MainWindow : Window
     private void RefreshWindowTheme()
     {
         ParkTheme.Refresh();
-        _rootGrid.RequestedTheme = ParkTheme.Current.IsDark ? ElementTheme.Dark : ElementTheme.Light;
+        var targetTheme = ParkTheme.Current.IsDark ? ElementTheme.Dark : ElementTheme.Light;
+        // Toggle theme cleanly so WinUI re-evaluates updated ThemeDictionary accent brushes on live controls.
+        _rootGrid.RequestedTheme = targetTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
+        _rootGrid.RequestedTheme = targetTheme;
+        _rootGrid.Background = SystemBackdrop is not null && !ParkTheme.HighContrast
+            ? new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+            : ParkTheme.Current.Surface;
         NativeWindowHelper.ConfigureCustomTitleBar(this, _titleBarDragRegion, ParkTheme.Current.IsDark);
         RebuildTabStrip();
     }
@@ -1523,7 +1624,9 @@ public sealed class MainWindow : Window
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_globalSearchBox, L.Tr("全局搜索"));
             ParkKit.SetTonalButtonLabel(_globalSearchAction, L.Tr("全局搜索"));
             ToolTipService.SetToolTip(_globalSearchAction, _globalSearchBox.PlaceholderText);
-            ((StackPanel)_incognitoPill.Child).Children.OfType<TextBlock>().Single().Text = L.Tr("无痕浏览");
+            ((StackPanel)_incognitoPill.Content).Children.OfType<TextBlock>().Single().Text = L.Tr("无痕浏览");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_incognitoPill, L.Tr("无痕浏览"));
+            ToolTipService.SetToolTip(_incognitoPill, L.Tr("无痕浏览"));
 
             if (_standaloneWork is null)
             {

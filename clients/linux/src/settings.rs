@@ -40,34 +40,12 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
         .modal(true)
         .destroy_with_parent(true)
         .title(app.tr("设置"))
-        .default_width(620)
-        .default_height(680)
+        .default_width(820)
+        .default_height(620)
         .build();
 
-    let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .build();
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    body.set_margin_start(22);
-    body.set_margin_end(22);
-    body.set_margin_top(18);
-    body.set_margin_bottom(18);
-    scroll.set_child(Some(&body));
-    outer.append(&scroll);
-
-    // Sticky bottom action bar
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    footer.set_margin_start(22);
-    footer.set_margin_end(22);
-    footer.set_margin_top(10);
-    footer.set_margin_bottom(12);
-    let status = gtk::Label::new(None);
-    status.set_xalign(0.0);
-    status.set_wrap(true);
-    status.set_hexpand(true);
-    status.add_css_class("dim-label");
+    let header = gtk::HeaderBar::new();
+    header.set_show_title_buttons(true);
     let cancel_btn = gtk::Button::with_label(&app.tr("取消"));
     {
         let w = win.downgrade();
@@ -79,45 +57,94 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     }
     let save = gtk::Button::with_label(&app.tr("保存"));
     save.add_css_class("suggested-action");
-    let index = gtk::MenuButton::builder().label(app.tr("目录")).build();
-    let menu = gtk::Popover::new();
-    let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let list = gtk::ScrolledWindow::builder()
+    header.pack_start(&cancel_btn);
+    header.pack_end(&save);
+    win.set_titlebar(Some(&header));
+
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let split = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    split.set_vexpand(true);
+
+    let nav_items = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    nav_items.add_css_class("park-sidebar");
+    let nav_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(360)
-        .child(&items)
+        .vexpand(true)
+        .child(&nav_items)
         .build();
-    menu.set_child(Some(&list));
-    index.set_popover(Some(&menu));
-    footer.append(&index);
-    footer.append(&status);
+    nav_scroll.set_width_request(200);
+    split.append(&nav_scroll);
+    split.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+
+    let stack = gtk::Stack::new();
+    stack.set_hexpand(true);
+    stack.set_vexpand(true);
+    stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    stack.set_transition_duration(120);
+    split.append(&stack);
+    outer.append(&split);
+
+    let status = gtk::Label::new(None);
+    status.set_xalign(0.0);
+    status.set_wrap(true);
+    status.set_margin_start(16);
+    status.set_margin_end(16);
+    status.set_margin_top(6);
+    status.set_margin_bottom(8);
+    status.add_css_class("dim-label");
+    status.set_visible(false);
+    status.connect_label_notify(|lbl| {
+        lbl.set_visible(!lbl.text().is_empty());
+    });
+    outer.append(&status);
+    win.set_child(Some(&outer));
+
+    let nav_buttons: Rc<std::cell::RefCell<Vec<gtk::Button>>> = Rc::default();
     let group = |key: &str| {
         let title = app.tr(key);
-        let card = section(&body, &title);
-        let jump = gtk::Button::with_label(&title);
+        let page_body = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        page_body.set_margin_start(22);
+        page_body.set_margin_end(22);
+        page_body.set_margin_top(18);
+        page_body.set_margin_bottom(22);
+        let card = section(&page_body, &title);
+        let page_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&page_body)
+            .build();
+        page_scroll.add_css_class("park-workspace");
+        stack.add_child(&page_scroll);
+
+        let nav_lbl = gtk::Label::new(Some(&title));
+        nav_lbl.set_xalign(0.0);
+        nav_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let jump = gtk::Button::builder().child(&nav_lbl).build();
         jump.add_css_class("flat");
-        let (target, menu, scroll) = (card.downgrade(), menu.downgrade(), scroll.downgrade());
-        jump.connect_clicked(move |_| {
-            if let Some(menu) = menu.upgrade() {
-                menu.popdown();
+        jump.add_css_class("park-sidebar-row");
+        let is_first = nav_buttons.borrow().is_empty();
+        if is_first {
+            jump.add_css_class("park-sidebar-active");
+            stack.set_visible_child(&page_scroll);
+        }
+        nav_buttons.borrow_mut().push(jump.clone());
+        let (target_page, target_stack, all_btns) = (
+            page_scroll.downgrade(),
+            stack.downgrade(),
+            nav_buttons.clone(),
+        );
+        jump.connect_clicked(move |clicked| {
+            for btn in all_btns.borrow().iter() {
+                btn.remove_css_class("park-sidebar-active");
             }
-            if let (Some(target), Some(scroll)) = (target.upgrade(), scroll.upgrade()) {
-                if let Some(parent) = target.parent() {
-                    if let Some(bounds) = target.compute_bounds(&parent) {
-                        scroll.vadjustment().set_value(f64::from(bounds.y()));
-                    }
-                }
+            clicked.add_css_class("park-sidebar-active");
+            if let (Some(page), Some(stack)) = (target_page.upgrade(), target_stack.upgrade()) {
+                stack.set_visible_child(&page);
             }
         });
-        items.append(&jump);
+        nav_items.append(&jump);
         card
     };
-    footer.append(&cancel_btn);
-    footer.append(&save);
-    outer.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    outer.append(&footer);
-    win.set_child(Some(&outer));
 
     // Close on Escape
     let keys = gtk::EventControllerKey::new();
@@ -180,6 +207,10 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
         .unwrap_or(6);
     preview.set_value(current_preview as f64);
     field_row(&appearance, &app.tr("每行预览数"), &preview);
+
+    let prefer_latest = gtk::CheckButton::with_label(&app.tr("优先最新"));
+    prefer_latest.set_active(app.pref("homePreferLatest") == true);
+    appearance.append(&prefer_latest);
 
     let interests = gtk::Expander::new(Some(&app.tr("首页兴趣")));
     let flow = gtk::FlowBox::builder()
@@ -465,14 +496,39 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     let notify = gtk::CheckButton::with_label(&app.tr("订阅通知"));
     notify.set_active(app.pref_bool("subscriptionNotifications"));
     subscriptions.append(&notify);
+    let proxy = gtk::Entry::new();
+    let saved_proxy = crate::app::saved_proxy();
+    proxy.set_text(&saved_proxy);
+    proxy.set_placeholder_text(Some("192.168.1.1:8080"));
+    stacked_row(&network, &app.tr("HTTP 代理"), &proxy);
+    let proxy_note = gtk::Label::new(Some(&app.tr("填写主机:端口，留空跟随系统。重启应用后生效。")));
+    proxy_note.set_wrap(true);
+    network.append(&proxy_note);
+    let doh = gtk::Entry::new();
+    let saved_doh = crate::app::saved_doh();
+    doh.set_text(&saved_doh);
+    doh.set_placeholder_text(Some("https://dns.google/dns-query"));
+    stacked_row(&network, &app.tr("自定义 DoH"), &doh);
+    let hint = gtk::Label::new(Some(
+        &app.tr("优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。"),
+    ));
+    hint.set_wrap(true);
+    network.append(&hint);
     let dns = gtk::CheckButton::with_label(&app.tr("备用 DNS"));
     dns.set_active(app.pref_bool("siteDnsFallback"));
+    dns.set_sensitive(saved_doh.is_empty());
+    let fallback = dns.clone();
+    doh.connect_changed(move |field| fallback.set_sensitive(field.text().trim().is_empty()));
     network.append(&dns);
     let note = gtk::Label::new(Some(
         &app.tr("原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。"),
     ));
     note.set_wrap(true);
     network.append(&note);
+    let translate_search = gtk::CheckButton::with_label(&app.tr("自动翻译搜索关键词"));
+    translate_search.set_active(app.pref_bool("autoTranslateSearch"));
+    translate_search.set_tooltip_text(Some(&app.tr("按站点语言补充译词，无痕模式下暂停")));
+    network.append(&translate_search);
     let auto_translate = gtk::CheckButton::with_label(&app.tr("自动翻译可见内容"));
     auto_translate.set_active(app.pref_bool("autoTranslateContent"));
     network.append(&auto_translate);
@@ -532,7 +588,20 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 lock_pin_confirmation.grab_focus();
                 return;
             }
-            let needs_restart_note = new_lang != old_lang;
+            let endpoint = doh.text().trim().to_owned();
+            if !park_ffi::valid_site_doh(endpoint.clone()) {
+                status.set_label(&app.tr("请输入有效的公网 HTTPS DoH 地址"));
+                doh.grab_focus();
+                return;
+            }
+            let address = proxy.text().trim().to_owned();
+            if crate::app::parse_proxy(&address).is_err() {
+                status.set_label(&app.tr("代理地址格式无效，请填写主机:端口"));
+                proxy.grab_focus();
+                return;
+            }
+            let proxy_changed = address != saved_proxy;
+            let needs_restart_note = new_lang != old_lang || proxy_changed;
 
             let mut prefs: Vec<(String, Value)> = vec![
                 ("keepScreenOn".into(), json!(comic_awake.is_active())),
@@ -573,6 +642,10 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 ),
                 ("autoDownloadNew".into(), json!(auto_new.is_active())),
                 ("siteDnsFallback".into(), json!(dns.is_active())),
+                (
+                    "autoTranslateSearch".into(),
+                    json!(translate_search.is_active()),
+                ),
                 ("autoTranslateContent".into(), json!(auto_translate.is_active())),
             ];
             if categories
@@ -599,6 +672,9 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
             }
             if i64::from(preview.value_as_int()) != current_preview {
                 prefs.push(("previewColumns".into(), json!(preview.value_as_int())));
+            }
+            if prefer_latest.is_active() != (app.pref("homePreferLatest") == true) {
+                prefs.push(("homePreferLatest".into(), json!(prefer_latest.is_active())));
             }
             let mut excluded = app.exclusions.borrow().clone();
             let mut sites_changed = false;
@@ -656,6 +732,11 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                         .map_err(|_| "操作失败，请重试")?;
                     park_storage::backup::set_preferences(&root, prefs_for_disk.into_iter())
                         .map_err(|_| "操作失败，请重试")?;
+                    crate::app::save_doh(&endpoint).map_err(|_| "操作失败，请重试")?;
+                    park_ffi::configure_site_doh(endpoint);
+                    if proxy_changed {
+                        crate::app::save_proxy(&address).map_err(|_| "操作失败，请重试")?;
+                    }
                     Ok(())
                 })
                 .await;
@@ -667,7 +748,7 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                         }
                         app_ref.apply_preferences(prefs);
                         let msg = if needs_restart_note {
-                            app_ref.tr("已保存。语言改动将在下次启动生效。")
+                            app_ref.tr("已保存。重启应用后生效。")
                         } else {
                             app_ref.tr("已保存")
                         };

@@ -39,6 +39,25 @@ export function registerContentRoutes(app:FastifyInstance,catalog:SourceCatalog,
  app.get('/api/v1/works/:source/:workId/content',async request=>({...catalog.contentDetails(source(request),id(request),options.sessionId(request)),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/navigation/:chapterId',async request=>({...catalog.readingNavigation(source(request),id(request),contentText(p(request).chapterId,512),q(request).cursor===undefined?undefined:contentText(q(request).cursor,16)),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/comments',async request=>({...await catalog.comments(source(request),id(request),params(request),options.sessionId(request),s(request)),requestId:request.id}));
+ app.get('/api/v1/works/:source/:workId/danmaku', async request => {
+   const episodeId = contentText(q(request).episodeId, 512);
+   const result = contentObject(await catalog.invoke(source(request),'danmaku',{id:id(request), request:{episodeId,context:{}}},s(request)));
+   return {items:result.items, requestId:request.id};
+ });
+ app.get('/api/v1/sources/:source/favorite-folders', async request => {
+   const rows = await catalog.invoke(source(request),'favoriteFolders',{},s(request));
+   if (!Array.isArray(rows) || rows.length > 1000) throw contentError('PARSE',502);
+   return {items:rows.map(row => ({id:contentText(row.id,512),name:contentText(row.name,512)})),requestId:request.id};
+ });
+ app.get('/api/v1/sources/:source/favorites', async request => {
+   const key=source(request), query=q(request);
+   const input={...params(request), ...(query.folder === undefined ? {} : {folder:contentText(query.folder,512)})};
+   const result=contentObject(await catalog.invoke(key,'favorites',input,s(request)));
+   if (!Array.isArray(result.items) || result.items.length > 1000) throw contentError('PARSE',502);
+   const items=result.items.map(row => catalog.presentWork(catalog.persistWork(key,row),options.sessionId(request)));
+   return {items:options.visible?.(items) ?? items, hasNext:result.hasNext===true,
+     cursor:result.cursor==null ? undefined : contentText(result.cursor,16384), requestId:request.id};
+ });
  app.get('/api/v1/works/:source/:workId/related', async request => {
    const result = await catalog.related(source(request), id(request), params(request), options.sessionId(request), s(request));
    return {...result, items: options.visible?.(result.items) ?? result.items, requestId: request.id};

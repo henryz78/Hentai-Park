@@ -48,6 +48,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextIndent
@@ -89,10 +93,18 @@ internal fun String.safeOffset(position: Int): Int {
     return if (at in 1 until length && this[at].isLowSurrogate()) at - 1 else at
 }
 
-/**
- * Formats a slice of novel text with paragraph spacing, paragraph-start indentation (`\n\n` only,
- * matching v0.15.6 `novelParagraphStart`), and inline highlight spans for saved annotations.
- */
+// A Compose ParagraphStyle boundary already starts a new line. A literal LF at
+// that boundary would add another empty line to the preceding paragraph.
+// Keep one code unit per LF for pagination, selection and saved offsets.
+internal fun novelLayout(text: AnnotatedString) = VisualTransformation {
+    TransformedText(text, OffsetMapping.Identity)
+}
+
+private val novelLineHeight = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Proportional,
+    trim = LineHeightStyle.Trim.None,
+)
+
 internal fun novelPage(
     text: String,
     start: Int,
@@ -103,22 +115,24 @@ internal fun novelPage(
     highlightColor: Color = Color.Transparent,
 ): AnnotatedString {
     val content = text.substring(start, end)
-    val result = AnnotatedString.Builder(content)
+    val result = AnnotatedString.Builder(content.replace('\n', '\u2060'))
     var at = 0
     while (at < content.length) {
         val newline = content.indexOf('\n', at)
-        val until = if (newline < 0) content.length else newline + 1
+        var until = if (newline < 0) content.length else newline + 1
         if (newline == at) {
             val height = gap.coerceAtLeast(0.1f).sp
-            result.addStyle(SpanStyle(fontSize = height), at, until)
-            result.addStyle(ParagraphStyle(lineHeight = height), at, until)
-        } else if (indent) {
+            result.addStyle(SpanStyle(fontSize = 0.1f.sp), at, until)
+            result.addStyle(ParagraphStyle(lineHeight = height, lineHeightStyle = novelLineHeight), at, until)
+        } else {
+            if (gap <= 0f) while (until < content.length && content[until] == '\n') until++
             val globalAt = start + at
             val isParagraphStart = globalAt == 0 ||
                 (globalAt >= 2 && text[globalAt - 1] == '\n' && text[globalAt - 2] == '\n')
-            if (isParagraphStart) {
-                result.addStyle(ParagraphStyle(textIndent = TextIndent(firstLine = 2.em)), at, until)
-            }
+            result.addStyle(ParagraphStyle(
+                textIndent = if (indent && isParagraphStart) TextIndent(firstLine = 2.em) else null,
+                lineHeightStyle = novelLineHeight,
+            ), at, until)
         }
         at = until
     }
@@ -289,20 +303,18 @@ private fun NovelChapter(
         }
     }
 
-    // Only set icon colors when our paper actually extends under the bars.
-    val drawsBehindBars = !LocalInsetReader.current && android.os.Build.VERSION.SDK_INT >= 35
     val sheetOpen = typography || contents || showNotes || searchChapter || translatingSelection != null
-    DisposableEffect(activity, controls, sheetOpen, drawsBehindBars, isLightPalette, windowFocusCount) {
+    DisposableEffect(activity, controls, sheetOpen, isLightPalette, bgColor, windowFocusCount) {
+        activity?.novelSystemBarLight = isLightPalette
+        activity?.novelSystemBarColor = bgColor
         val window = activity?.window
         val bars = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         val types = WindowInsetsCompat.Type.systemBars()
         val prevBehavior = bars?.systemBarsBehavior
-        val prevLightStatus = bars?.isAppearanceLightStatusBars?.takeIf { drawsBehindBars }
-        val prevLightNav = bars?.isAppearanceLightNavigationBars?.takeIf { drawsBehindBars }
-        if (drawsBehindBars) {
-            bars?.isAppearanceLightStatusBars = isLightPalette
-            bars?.isAppearanceLightNavigationBars = isLightPalette
-        }
+        val prevLightStatus = bars?.isAppearanceLightStatusBars
+        val prevLightNav = bars?.isAppearanceLightNavigationBars
+        bars?.isAppearanceLightStatusBars = isLightPalette
+        bars?.isAppearanceLightNavigationBars = isLightPalette
         if (controls || sheetOpen) {
             bars?.show(types)
         } else {
@@ -310,6 +322,8 @@ private fun NovelChapter(
             bars?.hide(types)
         }
         onDispose {
+            activity?.novelSystemBarLight = null
+            activity?.novelSystemBarColor = null
             bars?.show(types)
             if (prevBehavior != null) bars.systemBarsBehavior = prevBehavior
             if (prevLightStatus != null) bars.isAppearanceLightStatusBars = prevLightStatus
@@ -593,9 +607,7 @@ private fun NovelChapter(
                     horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    val label = if (translated.failed) {
-                        "翻译或保存失败，已保留原文和已译内容"
-                    } else if (translationMode == ChapterTranslationMode.FULL) {
+                    val label = translated.error ?: if (translationMode == ChapterTranslationMode.FULL) {
                         "正在翻译全文（{done}/{total}）"
                     } else {
                         "正在翻译阅读位置附近的内容（{done}/{total}）"
@@ -1061,7 +1073,9 @@ private fun NovelChapter(
                                             val annotated = remember(shown, slice, indent, gap, highlightRanges, highlightColor) {
                                                 novelPage(shown, slice.start, slice.end, indent, gap, highlightRanges, highlightColor)
                                             }
-                                            var field by remember(annotated, slice.start) { mutableStateOf(TextFieldValue(annotated)) }
+                                            var field by remember(shown, slice) {
+                                                mutableStateOf(TextFieldValue(shown.substring(slice.start, slice.end)))
+                                            }
                                             Column(
                                                 Modifier
                                                     .fillMaxSize()
@@ -1070,6 +1084,7 @@ private fun NovelChapter(
                                             ) {
                                                 BasicTextField(
                                                     value = field,
+                                                    visualTransformation = remember(annotated) { novelLayout(annotated) },
                                                     onValueChange = { value ->
                                                         field = value
                                                         val sel = value.selection

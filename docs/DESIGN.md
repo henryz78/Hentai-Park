@@ -10,9 +10,10 @@
 | --- | --- | --- |
 | [公共设计准则](DESIGN.md) | 内容与任务、操作语义、状态连续性、反馈和设计方法 | 各平台共同遵循 |
 | [安卓设计准则](design/ANDROID.md) | Android 手机与平板的视觉令牌、组件、页面与设备交互 | 当前已整理的具体设计基线；验收以实际覆盖范围为准 |
-| [iOS 设计准则](design/IOS.md) | iPhone、iPad 的导航适配、分屏和安全区 | 其余交互结合公共准则与 Apple 平台规范核对 |
+| [iOS 设计准则](design/IOS.md) | iPhone、iPad 与 macOS 的导航适配、语义色与窗口交互 | 其余交互结合公共准则与 Apple 平台规范核对 |
 | [Web 设计准则](design/WEB.md) | Web 平台的具体设计 | 已整合 Web 设计基线；验收范围见 Web 开发说明 |
 | [Windows 设计准则](design/WINDOWS.md) | Windows 桌面客户端（WinUI 3）的材质令牌、键鼠窗口交互与系统行为 | 已建立桌面设计准则；验收以 Windows 真实运行证据为准 |
+| [Linux 设计准则](design/LINUX.md) | Linux 桌面客户端（GTK 4）的 CSD 窗口、侧栏导航与 GNOME 交互 | 已建立桌面设计准则；验收以 Linux 真实运行证据为准 |
 | [开发说明](DEVELOPMENT.md) | 构建、实现机制、资源生命周期、持久化与验证方法 | 工程事实与约束 |
 | [插件协议](SOURCE_API.md) | 站点能力声明、输入输出、媒体与网络契约 | 插件契约 |
 | [AGENTS.md](../AGENTS.md) | 代理执行任务的权限、工程基线、安全与交付约束 | 执行约束，不承载设计理念 |

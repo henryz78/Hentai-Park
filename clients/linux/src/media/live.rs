@@ -34,7 +34,7 @@ pub(super) fn install(
     app: &Rc<App>,
     key: &ChapterKey,
     title: &str,
-    ready: impl FnOnce(bool) + 'static,
+    ready: impl FnOnce(bool, bool) + 'static,
 ) {
     let title = title.to_owned();
     let service = app.service.clone();
@@ -52,11 +52,13 @@ pub(super) fn install(
         let available = gio::spawn_blocking(move || {
             let manifest = lookup.source_manifest(site, request).ok()?;
             let site: serde_json::Value = serde_json::from_str(&manifest).ok()?;
-            (site["category"] == "live").then(|| site["capabilities"]["liveChat"] == true)
+            Some((site["category"] == "live", site["capabilities"]["liveChat"] == true,
+                site["capabilities"]["danmaku"] == true))
         })
         .await;
-        ready(matches!(available, Ok(Some(_))));
-        let Ok(Some(chat)) = available else { return };
+        let (live,chat,timed) = available.ok().flatten().unwrap_or_default();
+        ready(live,!live && timed);
+        if !live { return; }
         let (Some(window), Some(root)) = (weak.upgrade(), root.upgrade()) else {
             return;
         };

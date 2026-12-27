@@ -47,8 +47,9 @@ export class Maintenance {
      await rename(temp,join(dir,filename));
    }catch(error){await unlink(temp).catch(()=>{});throw error;}
    // 旧明文备份保留给用户单独处理，只轮换本版自动归档。
-   const files=(await readdir(dir)).filter(name=>/^backup-\d+-[a-f0-9-]+\.hpenc$/.test(name)).sort().reverse();
-   for(const name of files.slice(Number(this.read('autoBackupKeep',3))))await unlink(join(dir,name));
+   const files=(await readdir(dir)).filter(name=>name!==filename && /^backup-\d+-[a-f0-9-]+\.hpenc$/.test(name)).sort().reverse();
+   const keep=Number(this.read('autoBackupKeep',3));
+   for(const name of files.slice(Number.isSafeInteger(keep) && keep>0 ? keep-1 : 2))await unlink(join(dir,name));
    return {filename,bytes:body.length};
  }
 }

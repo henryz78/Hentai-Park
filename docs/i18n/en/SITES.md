@@ -48,6 +48,18 @@ When you sign in to PicACG (哔咔漫画) manually, the app keeps a session toke
 
 Rule34Video opens on the ratings chart. You can also browse the latest or most popular videos, or explore by category.
 
+CamwhoresBay offers latest, most viewed, top rated, categories, tags and playlists. Rankings cover today, this week, this month or all time.
+
+MissAV opens with recommendations, followed by the monthly chart. Chinese subtitles and uncensored leaks have separate sections. If recommendations fail, related titles may come from the same series or feature the same performer.
+
+Hanime1 search and categories support combined tags, publication dates and duration filters. Iwara offers latest and trending videos, content ratings and a subscriptions feed after sign-in. Filtering by the site's ratings can shorten search pages.
+
+Eporner and Rule34Video offer sorting by duration. Pornhub and PornPics offer chart periods, XVideos lists new uploads, and EroASMR has a top 100. Book18 sorts by views or likes. Gamcore has new releases and charts by period. The itch.io HTML5 chart also includes general-audience games.
+
+91, Huangdou and Huangguo short dramas use the main site first and try mirrors on certain network errors.
+
+SpankBang opens on trending videos by default. If the site denies access to recommendations on your network, you can still try the trending list, the tag directory or search independently.
+
 xHamster and KoreanBJ.club recordings use native playback first. For formats supported only by the site player, the app opens the playback page. In-app downloads are unavailable during web playback.
 
 Shuishi Games supports editor picks, resource updates, tag filters and game search. Resource links open the original download page, where users complete the math challenge and Turnstile (when enabled). The app does not resolve or store temporary file URLs.
@@ -83,7 +95,7 @@ The selected image is uploaded to a search service only after you start the sear
 | --- | --- |
 | JavBus · JavDB | Work information, preview images, magnets |
 
-Use Search work information on a category page to access its market-ranking providers and additional sites such as JavBus and JavDB. Market information providers offer search, filters and details in the app. Studio works retain their site identity; public catalog searches may be slower. Ranking details prefer the original provider by default, with an option to select another provider. Search can use all sites, the category preference or one site. JAV details offer code copying and copying or opening magnets. Choose detail and search providers in the ranking settings at the top right, separately from content filters. FC2 may require login for search and details.
+Use Search work information on a category page to access its market-ranking providers and additional sites such as JavBus and JavDB. Market information providers offer search, filters and details in the app. Studio works retain their site identity; public catalog searches may be slower. Ranking details prefer the original provider by default, with an option to select another provider. Search can use all sites, the category preference or one site. JAV details offer code copying and copying or opening magnets. Choose detail and search providers in the ranking settings at the top right, separately from content filters. FC2 may require login for search and details. The public FC2 search form no longer offers a type filter.
 
 Only information supplied by the provider is shown; images and magnets may be unavailable. Magnets require a compatible external app; this app does not download torrent content. JavBus may require a VPN or proxy and regional age verification inside the app.
 

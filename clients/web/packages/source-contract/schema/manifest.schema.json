@@ -228,6 +228,9 @@
           "metadataDetail",
           "metadataMagnets",
           "comments",
+          "favoriteFolders",
+          "favorites",
+          "danmaku",
           "interaction",
           "related",
           "resolveLink",
@@ -669,6 +672,25 @@
               "minLength": 16,
               "maxLength": 16
             }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "aes-cbc-file"},
+            "padding": {"enum": ["pkcs7", "none"]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "key"],
+          "properties": {
+            "type": {"const": "aes-ecb"},
+            "key": {"type": "string", "minLength": 1, "maxLength": 32},
+            "padding": {"enum": ["pkcs7", "none"]}
           },
           "additionalProperties": false
         },

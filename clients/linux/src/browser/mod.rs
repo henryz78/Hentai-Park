@@ -43,7 +43,7 @@ struct Config {
     cache: PathBuf,
     private: bool,
     jobs: Mutex<Jobs>,
-    steps: Mutex<HashMap<u64, &'static str>>,
+    steps: Mutex<HashMap<u64, (Instant, &'static str)>>,
 }
 
 #[derive(Clone)]
@@ -65,7 +65,7 @@ struct VerificationStep(Host, u64);
 impl VerificationStep {
     fn set(&self, stage: &'static str) {
         if let Ok(mut steps) = self.0.0.steps.lock() {
-            steps.insert(self.1, stage);
+            steps.entry(self.1).or_insert_with(|| (Instant::now(), stage)).1 = stage;
         }
     }
 }
@@ -80,7 +80,10 @@ impl Drop for VerificationStep {
 
 impl Host {
     pub fn progress(&self) -> Option<&'static str> {
-        self.0.steps.lock().ok()?.values().next().copied()
+        self.0.steps.lock().ok()?.values()
+            .filter(|(start, _)| start.elapsed() >= Duration::from_millis(2500))
+            .min_by_key(|(start, _)| *start)
+            .map(|(_, stage)| *stage)
     }
 
     pub fn new(data: PathBuf, cache: PathBuf, private: bool) -> Self {
@@ -135,6 +138,13 @@ impl Host {
     }
 
     fn view(&self, session: &NetworkSession, user_agent: Option<&str>) -> WebView {
+        if let Some(proxy) = crate::app::ACTIVE_PROXY.as_deref() {
+            let settings = webkit6::NetworkProxySettings::new(
+                Some(proxy),
+                &["localhost", "127.0.0.1", "::1"],
+            );
+            session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&settings));
+        }
         let view = WebView::builder().network_session(session).build();
         if let Some(settings) = WebViewExt::settings(&view) {
             settings.set_user_agent(user_agent);

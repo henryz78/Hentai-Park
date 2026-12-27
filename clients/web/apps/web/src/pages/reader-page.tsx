@@ -13,6 +13,7 @@ import { ImageReaderLayout } from '../image-reader-layout.js';
 import { cropComicMargins, restoreImage } from '../image-transform.js';
 import { DiscoveryTitle } from '../discovery-translation.js';
 import { SelectedTextTranslation, TranslateText, TranslatedTag } from '../language-tools.js';
+import { TimedMessages } from '../timed-messages.js';
 import { LiveChat } from '../live-chat.js';
 import { loadHls, playerModuleError } from '../load-hls.js';
 import { useMediaGrant } from '../media-grant.js';
@@ -565,6 +566,7 @@ export function ReaderContent({
   const pages = reader.pages ?? [];
   const [rate, setRate] = useState(1);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const [timed,setTimed] = useState(false);
 
   useEffect(() => {
     const preferred = reader.category === 'live' ? 1 : Number(prefs.settings.playbackRate);
@@ -791,6 +793,8 @@ export function ReaderContent({
           settings={
             <>
               <div className="reader-controls">
+                {!audio && reader.category !== 'live' && reader.danmakuAvailable && token &&
+                  <button className="chip" aria-pressed={timed} onClick={() => setTimed(!timed)}>{t('弹幕')}</button>}
                 {reader.category !== 'live' && <label>
                   {t('播放速度')}
                   <select
@@ -844,9 +848,12 @@ export function ReaderContent({
                 {subtitleTracks}
               </audio>
             ) : (
+              <>
               <video ref={attachMedia} controls preload="metadata" playsInline aria-label={t('作品视频播放器')} onError={onMediaError}>
                 {subtitleTracks}
               </video>
+              {timed && reader.danmakuAvailable && <TimedMessages reader={reader} media={mediaRef} />}
+              </>
             )
           ) : (
             <StatusMessage title={t('正在加载播放内容')}>{t('正在准备播放，请稍候。')}</StatusMessage>

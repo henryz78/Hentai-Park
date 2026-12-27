@@ -157,9 +157,12 @@ internal fun NovelScrollContent(
         items(starts.size, key = { starts[it] }) { index ->
             val start = starts[index]
             val piece = remember(text, index, indent, gap, highlights, highlightColor) { content(index) }
-            var field by remember(piece) { mutableStateOf(TextFieldValue(piece)) }
+            var field by remember(text, start) {
+                mutableStateOf(TextFieldValue(text.substring(start, start + piece.length)))
+            }
             BasicTextField(
                 value = field,
+                visualTransformation = remember(piece) { novelLayout(piece) },
                 onValueChange = { next ->
                     field = next
                     val selected = next.selection

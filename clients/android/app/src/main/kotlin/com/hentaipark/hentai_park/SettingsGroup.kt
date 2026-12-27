@@ -93,14 +93,22 @@ internal fun SettingAction(
     subtitle: String? = null,
     enabled: Boolean = true,
     icon: Int? = null,
+    selected: Boolean = false,
     open: () -> Unit,
 ) {
+    val palette = MaterialTheme.colorScheme
     ListItem(
         leadingContent = icon?.let { { SettingsIcon(it) } },
         headlineContent = { Text(title) },
         supportingContent = subtitle?.let { { Text(it) } },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        trailingContent = { SettingChevron() },
+        colors = if (selected) {
+            ListItemDefaults.colors(
+                containerColor = palette.secondaryContainer,
+                headlineColor = palette.onSecondaryContainer,
+                supportingColor = palette.onSecondaryContainer.copy(alpha = 0.8f),
+            )
+        } else ListItemDefaults.colors(containerColor = Color.Transparent),
+        trailingContent = if (selected) null else ({ SettingChevron() }),
         modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = open),
     )
 }

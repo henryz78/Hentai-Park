@@ -1,6 +1,8 @@
 package com.hentaipark.hentai_park
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
@@ -18,6 +20,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -83,8 +88,13 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
     var detail by rememberSaveable { mutableStateOf(false) }
     var backups by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf<String?>(null) }
+    val configuration = LocalConfiguration.current
+    val wideSettings = configuration.screenWidthDp >= 840 && configuration.smallestScreenWidthDp >= 600
+    val settingsNavigation = remember { SettingsNavigation() }
+    var tabletSettingsSection by rememberSaveable { mutableStateOf("外观") }
     var siteOrder by rememberSaveable { mutableStateOf(false) }
     var plugins by rememberSaveable { mutableStateOf(false) }
+    var siteShelf by rememberSaveable { mutableStateOf(false) }
     var shelfUpdates by rememberSaveable { mutableStateOf(false) }
     var authorPlaylists by rememberSaveable { mutableStateOf(false) }
     var libraryUpdates by rememberSaveable { mutableStateOf(false) }
@@ -174,7 +184,9 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
     val downloadListVisible = tab == 2 && !detail && chapterId == null && settings == null &&
         !discover && !recordings && !exportFiles && !folderLibrary && !categories && !backups &&
         !subscriptions && !plugins && !siteOrder && !libraryUpdates && !authorPlaylists && !tavern && session == null
-    val undoRevision = workUndoRevision()
+    val undo = LocalWorkUndo.current
+    val haptics = LocalHapticFeedback.current
+    val undoRevision = undo.revision
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val downloadRevision = DownloadChanges.revision
     // 首页先展示书库，再在后台准备收藏统计。下载页频繁变动时不反复聚合所有章节。
@@ -229,26 +241,22 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
             retry++
         } else { detail = false; source = null; workId = null }
     }
-    BackHandler(true) {
+    val canHandleBack = siteOrder || settings != null || openingDownload || detail ||
+        chapterId != null || history || selectionMode || tab != 0 || homeDomain.isNotEmpty()
+    BackHandler(enabled = canHandleBack) {
         when {
             siteOrder -> siteOrder = false
             settings != null -> settings = null
             openingDownload || detail || chapterId != null -> back()
             history -> history = false
             selectionMode -> if (!bulkWorking) { selectionMode = false; selectedWorks = emptySet(); favoriteAction = "" }
-            tab != 0 -> tab = 0
+            tab != 0 -> settingsNavigation.navigate { tab = 0 }
             homeDomain.isNotEmpty() -> homeDomain = ""
-            else -> {
-                val now = SystemClock.elapsedRealtime()
-                if (lastBackAt != 0L && now - lastBackAt < 2_000L) activity?.finish() else {
-                    lastBackAt = now
-                    activity?.let { android.widget.Toast.makeText(it, prefs.tr("再按一次返回键退出"), android.widget.Toast.LENGTH_SHORT).show() }
-                }
-            }
         }
     }
     ClientUpdates(prefs,manualUpdate,appUpdateCheck,homeVisible=!discover && !plugins && !libraryUpdates && !authorPlaylists && !subscriptions && !backups && settings == null && !tavern && session==null && !detail && chapterId==null,
-        pluginsVisible=plugins,aboutVisible=settings=="关于",onReview={incomingChanges=it;plugins=true})
+        pluginsVisible=plugins,aboutVisible=settings=="关于" ||
+            (settings == null && wideSettings && tab == 3 && tabletSettingsSection == "关于" && !siteOrder && !plugins),onReview={incomingChanges=it;plugins=true})
     if (authorPlaylists) {
         SavedAuthorPlaylists(store, prefs) { authorPlaylists = false }
         return
@@ -445,8 +453,11 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
             val activeFavoriteFilters = if (tab == 1) prefs.activeFavoriteFilters() else emptyList()
             val filtered = filters.active || activeFavoriteFilters.isNotEmpty()
             var clearingFilters by remember { mutableStateOf(false) }
-            fun toggleSelection(row: LibraryWork) {
+            fun toggleSelection(row: LibraryWork, fromLongPress: Boolean = false) {
                 if (bulkWorking) return
+                haptics.performHapticFeedback(
+                    if (fromLongPress) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+                )
                 val key = keyOf(row)
                 selectedWorks = if (key in selectedWorks) selectedWorks - key else selectedWorks + key
                 if (tab == 1 && selectedWorks.isEmpty()) selectionMode = false
@@ -480,6 +491,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 if(refreshing)return
                 if(tab==0) {
                     if (prefs.dataSaver) return
+                    shelves.refreshAfter = System.currentTimeMillis()
                     shelves.previews.clear();shelves.catalog=null;shelves.revision++;retry++
                     return
                 }
@@ -497,7 +509,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(_:Exception){prefs.tr("站点加载失败，请重试")}
                     finally {refreshing=false;retry++}
-                    android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_LONG).show()
+                    undo.notice(message, translated = true, duration = SnackbarDuration.Long)
                 }
             }
             val isGrid = if (tab == 2) prefs.downloadsGrid else prefs.favoritesGrid
@@ -517,8 +529,8 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (_: Exception) { null }
             }
-            val configuration=LocalConfiguration.current
             val phoneLibrary=configuration.smallestScreenWidthDp < 600 && tab in 1..2
+            val phoneSelectionBottomBar = phoneLibrary && selectionMode
             val columns = adaptiveGridColumns(configuration.screenWidthDp, configuration.fontScale,
                 prefs.gridColumns, landscape = false)
             if(tab==1 && filters.advanced) FavoriteOptions(prefs,tabRows){filters.advanced=false}
@@ -585,8 +597,80 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
             fun openShelf(site: String, item: org.json.JSONObject?) {
                 openDiscovery(site, item?.getString("id"), preview = item)
             }
-            RootNavigation(tab, prefs, { lastBackAt = 0L; tab = it }, badges = listOf(0, unseenChapters, 0, 0)) {
+            val selectionBottomBar: (@Composable () -> Unit)? = if (!phoneSelectionBottomBar) null else {
+                {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = ParkGap.s, vertical = ParkGap.xs)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                if (tab == 1) {
+                                    FavoriteSelectionActions(
+                                        prefs, ready && !bulkWorking && selectedRows.isNotEmpty(), wide = false,
+                                        categorize = { favoriteAction = "categories" },
+                                        markRead = {
+                                            if (!prefs.incognito) scope.launch {
+                                                runBulk { row -> store.markFavoriteRead(row.source, row.workId, row.media in setOf("video", "voice")) }
+                                            }
+                                        },
+                                        migrate = { migration = selectedRows.toList() },
+                                        remove = { favoriteAction = "remove" },
+                                    )
+                                } else {
+                                    for (resume in listOf(false, true)) {
+                                        val rows = selectedRows.filter {
+                                            it.source != "local" && if (resume) it.downloadStatus in listOf(2, 4) else it.downloadStatus in listOf(0, 1)
+                                        }
+                                        if (rows.isNotEmpty()) ParkTool(
+                                            prefs.tr(if (resume) "继续" else "暂停") + " · " + rows.size,
+                                            if (resume) R.drawable.play_action else R.drawable.pause_action,
+                                            !bulkWorking,
+                                        ) {
+                                            scope.launch {
+                                                runBulk(rows, keepSelection = true) { store.setDownloadQueued(it.source, it.workId, resume) }
+                                                DownloadChanges.notifyQueued()
+                                            }
+                                        }
+                                    }
+                                    ParkTool(
+                                        prefs.tr("删除") + " · " + selectedRows.size,
+                                        R.drawable.delete_action,
+                                        enabled = !bulkWorking && selectedRows.isNotEmpty(),
+                                    ) {
+                                        individualDelete = false
+                                        confirmingDownloads = selectedRows
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val tabAlpha = remember { Animatable(1f) }
+            val allowTabMotion = motionAllowed()
+            LaunchedEffect(tab) {
+                if (allowTabMotion) {
+                    tabAlpha.snapTo(0.82f)
+                    tabAlpha.animateTo(1f, tween(130))
+                } else {
+                    tabAlpha.snapTo(1f)
+                }
+            }
+            RootNavigation(tab, prefs, { next ->
+                if (next != tab) settingsNavigation.navigate { lastBackAt = 0L; tab = next }
+            }, badges = listOf(0, unseenChapters, 0, 0), bottomBarOverride = selectionBottomBar) {
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = tabAlpha.value }) {
                 LoadHomeSites(shelves,prefs,tab != 3 && chapterId == null)
+                if (tab == 1 && siteShelf) {
+                    SiteFavorites(store, prefs, shelves.catalog.orEmpty(), { siteShelf = false }, ::openShelf)
+                    return@Box
+                }
                 if (tab == 1 && shelfUpdates) {
                     LibraryUpdates(store, prefs, { retry++ },
                         { s, id ->
@@ -598,12 +682,12 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                             else openDiscovery(s, id, episode)
                         },
                         subscriptions={ subscriptionEvents=true; subscriptions=true }) { shelfUpdates=false }
-                    return@RootNavigation
+                    return@Box
                 }
                 if (tab == 1 && favoriteStats == null) {
                     if (favoriteData?.isFailure == true) Failure("加载失败", prefs::tr) { retry++ }
                     else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                    return@RootNavigation
+                    return@Box
                 }
                 val openRankings = { openDiscovery(special = "排行榜") }
                 val openReverseSearch = { openDiscovery(special = "图片反搜") }
@@ -612,11 +696,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 val toggleBlocked = {
                     val next = !shelves.showBlocked
                     shelves.showBlocked = next
-                    android.widget.Toast.makeText(
-                        context,
-                        prefs.tr(if (next) "已显示屏蔽内容" else "已隐藏屏蔽内容"),
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
+                    undo.notice(if (next) "已显示屏蔽内容" else "已隐藏屏蔽内容")
                 }
                 @Composable
                 fun DiscoveryToolbar(tabs: (@Composable () -> Unit)? = null) {
@@ -755,7 +835,83 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                             }
                         }
                     }
-                    return@RootNavigation
+                    return@Box
+                }
+                if (tab == 3 && wideSettings) {
+                    Row(Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = lists[3],
+                            modifier = Modifier.width(if (configuration.screenWidthDp >= 960) 368.dp else 340.dp).fillMaxHeight(),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+                        ) {
+                            item {
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ParkBarTitle(prefs.tr(rootLabels[3]))
+                                    Text(
+                                        text = "HentaiPark",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontFamily = FontFamily.Serif,
+                                    )
+                                }
+                            }
+                            for ((group, sections) in settingsGroups) {
+                                item(key = "settings-wide/$group") {
+                                    Box(Modifier.fillMaxWidth().padding(horizontal = ParkGap.page).padding(top = ParkGap.l)) {
+                                        SettingsGroup(prefs.tr(group)) {
+                                            sections.forEachIndexed { index, section ->
+                                                if (index > 0) SettingsDivider()
+                                                val summary = if (section == "站点") enabledSiteCount?.let {
+                                                    prefs.tr("{count} 个站点已启用", mapOf("count" to it.toString()))
+                                                } else prefs.sectionSummary(section)
+                                                SettingAction(
+                                                    title = prefs.tr(section),
+                                                    subtitle = summary?.takeIf(String::isNotBlank),
+                                                    icon = settingsIcon(section),
+                                                    selected = section != "站点" && section == tabletSettingsSection,
+                                                ) {
+                                                    if (section != tabletSettingsSection) settingsNavigation.navigate {
+                                                        if (section == "站点") siteOrder = true
+                                                        else tabletSettingsSection = section
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        VerticalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            CompositionLocalProvider(
+                                LocalEmbeddedSettingsPane provides true,
+                                LocalSettingsNavigation provides settingsNavigation,
+                            ) {
+                                key(tabletSettingsSection) {
+                                    when (tabletSettingsSection) {
+                                        "存储" -> StoragePage(store, prefs, {
+                                            shelves.previews.clear()
+                                            shelves.revision++
+                                            retry++
+                                        }) { retry++ }
+                                        "备份" -> Backups(store, prefs, restored) { retry++ }
+                                        else -> SettingsPage(
+                                            prefs, tabletSettingsSection, appUpdateCheck,
+                                            back = {},
+                                            backups = { tabletSettingsSection = "备份" },
+                                            updates = { libraryUpdates = true },
+                                            subscriptions = { subscriptions = true },
+                                            categories = { categories = true },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return@Box
                 }
                 val palette=MaterialTheme.colorScheme
                 val libraryGrid = tab in 1..2 && isGrid
@@ -936,14 +1092,14 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                         toggleSelection(row)
                                     } else Modifier.combinedClickable(
                                         onClick = { open(row) }, onLongClickLabel = prefs.tr("批量选择"),
-                                        onLongClick = { selectionMode = true; toggleSelection(row) })
+                                        onLongClick = { selectionMode = true; toggleSelection(row, fromLongPress = true) })
                                     Column(Modifier.weight(1f).then(action).semantics {
                                         val summary = if (favorite) listOf(readLabel, progressLabel).filter { it.isNotEmpty() }.joinToString(", ") else downloadLabel
                                         if (summary.isNotBlank()) stateDescription = summary
                                     }) {
                                         val coverClick = if (favorite || selectionMode) Modifier else Modifier.combinedClickable(
                                             onClick = { openDownload(row,true) },
-                                            onLongClick = { selectionMode = true; toggleSelection(row) })
+                                            onLongClick = { selectionMode = true; toggleSelection(row, fromLongPress = true) })
                                         val jacket = favorite && row.media == "novel" && stats != null &&
                                             (stats.opt("cover") as? String).isNullOrBlank() &&
                                             !stats.optBoolean("coverBlurred") && !prefs.blurCovers
@@ -988,14 +1144,14 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                 repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
-                        tab != 0 -> libraryRows(store, prefs, entries, ::open, selectionMode, selectedWorks, ::toggleSelection,
+                        tab != 0 -> libraryRows(store, prefs, entries, ::open, selectionMode, selectedWorks, { toggleSelection(it) },
                             filters.translation.enabled(prefs), if(tab==1)favoriteStats else null,
                             downloadOpen=if(tab==2) { row, direct -> if(direct || row.media=="bundle")openDownload(row,true) else openDetails(row) } else null,
                             queueOnline=queueOnline,
                             menu=if(tab==2) { row, info -> DownloadTaskMenu(store,row,info,prefs,
                                 chapters={openDownload(row,true)},delete={individualDelete=true;confirmingDownloads=listOf(row)},
                                 changed={retry++}) } else null, sites=siteByKey) { row ->
-                            selectionMode=true;toggleSelection(row)
+                            selectionMode=true;toggleSelection(row, fromLongPress = true)
                         }
                     }
                     if (tab == 0) {
@@ -1013,7 +1169,10 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 if (tab == 1) {
                     Column(Modifier.fillMaxSize()) {
                         if (selectionMode) {
-                            LibrarySelectionHeader(prefs, selectedRows.size, entries.size, !bulkWorking, ::clearSelection, ::selectAll) {
+                            LibrarySelectionHeader(
+                                prefs, selectedRows.size, entries.size, !bulkWorking,
+                                ::clearSelection, ::selectAll, showActions = !phoneSelectionBottomBar,
+                            ) {
                                 FavoriteSelectionActions(prefs, ready && !bulkWorking && selectedRows.isNotEmpty(), wide = it,
                                     categorize = { favoriteAction = "categories" },
                                     markRead = {
@@ -1027,6 +1186,8 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                             content()
                         } else {
                             val actions = buildList<Pair<String, () -> Unit>> {
+                                if (shelves.catalog.orEmpty().any { it.optBoolean("favorites") && it.optBoolean("enabled",true) })
+                                    add("原站收藏" to { siteShelf = true })
                                 add("播放列表" to { authorPlaylists = true })
                                 if (filters.uncategorized || filters.category.isNotEmpty()) add("检查当前分类的更新" to { refresh() })
                                 add("检查全部更新" to { refresh(allFavorites = true) })
@@ -1061,7 +1222,10 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                 "导出文件" to { exportFiles=true },
                                 "下载并发设置" to { concurrencySheet=true }, "管理分类" to { categories=true },
                                 "录制分卷" to { recordings=true }), select = beginSelection)
-                        } else LibrarySelectionHeader(prefs, selectedRows.size, entries.size, !bulkWorking, ::clearSelection, ::selectAll) {
+                        } else LibrarySelectionHeader(
+                            prefs, selectedRows.size, entries.size, !bulkWorking,
+                            ::clearSelection, ::selectAll, showActions = !phoneSelectionBottomBar,
+                        ) {
                             for (resume in listOf(false, true)) {
                                 val rows = selectedRows.filter {
                                     it.source != "local" && if (resume) it.downloadStatus in listOf(2, 4) else it.downloadStatus in listOf(0, 1)
@@ -1092,6 +1256,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                     PullToRefreshBox(isRefreshing=refreshing,onRefresh={ refresh() },modifier=Modifier.weight(1f)) { content() }
                 } else if(tab==0) PullToRefreshBox(isRefreshing=refreshing,onRefresh={ refresh() },modifier=Modifier.fillMaxSize()) { content() }
                 else content()
+                }
             }
         }
     }
@@ -1229,8 +1394,12 @@ internal fun LibraryEmptyState(prefs: ReaderPreferences, icon: Int, title: Strin
                 letterSpacing=if(LocalConfiguration.current.smallestScreenWidthDp >= 600) 0.sp else if(LocalDensity.current.fontScale > 1f) .07.sp else .035.sp,
                 textAlign=androidx.compose.ui.text.style.TextAlign.Center)
             Spacer(Modifier.height(8.dp))
-            Text(prefs.tr(hint),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+            Text(
+                prefs.tr(hint),
+                style = MaterialTheme.typography.bodyMedium.copy(lineBreak = androidx.compose.ui.text.style.LineBreak.Heading),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
             if (action != null) {
                 Spacer(Modifier.height(24.dp))
                 action()

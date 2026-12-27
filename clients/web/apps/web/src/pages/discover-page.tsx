@@ -4,7 +4,6 @@ import { api, historyScopeKey, type ApiWork, type HistoryEntry, type Source } fr
 import { SourceCatalog, navigateClick } from '../app/app-context.js';
 import { FeatureIcon, NavigationIcon, categoryInScope, categoryLabels, domainHref, domainOrder } from '../browse-ui.js';
 import { refreshBrowseSessions } from '../browse-session-cache.js';
-import { clearCoverImages } from '../cover-image.js';
 import { HomeSourcePicker, useHomePreferences } from '../home-preferences.js';
 import { siteResponseTimes } from '../site-speed.js';
 import { HomeSource } from '../home-source.js';
@@ -288,7 +287,6 @@ export function DiscoverPage({
     if (refreshing || !prefs.ready || prefs.settings.dataSavingMode !== 'off') return;
     setRefreshing(true);
     try {
-      clearCoverImages();
       const partial = await refreshBrowseSessions();
       setRetries((v) => v + 1);
       if (partial) showToast(t('部分站点暂不可用'), 'danger');

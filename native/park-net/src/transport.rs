@@ -84,6 +84,7 @@ struct PoolKey {
     port: u16,
     pinned: Option<IpAddr>,
     fallback: bool,
+    resolver: Option<Url>,
 }
 
 struct H1Entry {
@@ -352,12 +353,12 @@ impl Transport {
         )
         .await
         .map_err(|_| Error::Timeout)?
-        .map_err(|_| Error::Network)?
-        .ok_or(Error::Network)?;
+        .map_err(|_| Error::Proxy)?
+        .ok_or(Error::Proxy)?;
         if value.is_empty() {
             return Ok(None);
         }
-        let p = Url::parse(&value).map_err(|_| Error::Blocked)?;
+        let p = Url::parse(&value).map_err(|_| Error::Proxy)?;
         if !matches!(p.scheme(), "http" | "https")
             || p.host().is_none()
             || p.path() != "/"
@@ -366,7 +367,7 @@ impl Transport {
             || p.query().is_some()
             || p.fragment().is_some()
         {
-            return Err(Error::Blocked);
+            return Err(Error::Proxy);
         }
         Ok(Some(p))
     }
@@ -718,13 +719,18 @@ impl Transport {
             } else {
                 None
             };
-            let fallback = matches!(
+            let site_request = matches!(
                 session.purpose(),
                 Purpose::Source | Purpose::Media | Purpose::ExternalImage | Purpose::Translation
-            ) && self
-                .site_dns_fallback
-                .load(std::sync::atomic::Ordering::Acquire);
-            let addresses = if fallback {
+            );
+            let resolver = site_request.then(crate::doh::current).flatten();
+            let fallback = site_request
+                && self
+                    .site_dns_fallback
+                    .load(std::sync::atomic::Ordering::Acquire);
+            let addresses = if let Some(endpoint) = &resolver {
+                AddressPolicy::Custom(endpoint.clone())
+            } else if fallback {
                 AddressPolicy::SiteDnsFallback
             } else {
                 AddressPolicy::AllPublic
@@ -784,6 +790,7 @@ impl Transport {
                 host: host_str,
                 port,
                 pinned,
+                resolver,
                 fallback,
             };
 
@@ -829,9 +836,15 @@ impl Transport {
                     let sender_choice = match pooled.take() {
                         Some(s) => s,
                         None => {
-                            let (socket, is_h2) =
-                                connect(self, url, pinned, proxy.as_ref(), tls.clone(), addresses)
-                                    .await?;
+                            let (socket, is_h2) = connect(
+                                self,
+                                url,
+                                pinned,
+                                proxy.as_ref(),
+                                tls.clone(),
+                                addresses.clone(),
+                            )
+                            .await?;
                             if is_h2 {
                                 let (sender, connection) =
                                     hyper::client::conn::http2::Builder::new(TokioExecutor::new())
@@ -1064,6 +1077,7 @@ mod tests {
             port: 443,
             pinned: None,
             fallback: false,
+            resolver: None,
         };
         let key2 = PoolKey {
             partition: 2,

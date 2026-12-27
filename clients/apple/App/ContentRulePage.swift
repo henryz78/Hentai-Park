@@ -18,6 +18,7 @@ private struct AppleRuleConfirmation:Identifiable {
     let session:ProgressSession
     let tr:(String)->String
     let back:()->Void
+    var hideHeader = false
     @State private var rules:AppleRuleList?
     @State private var editor:AppleRuleDraft?
     @State private var confirm:AppleRuleConfirmation?
@@ -27,12 +28,11 @@ private struct AppleRuleConfirmation:Identifiable {
 
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
-            HStack {
-                Button(tr("返回"),action:back)
-                Text(tr("内容过滤")).font(.headline)
-                Spacer()
-                Button(tr("刷新")) {tick += 1}
-            }.padding(.horizontal).disabled(busy)
+            if !hideHeader {
+                ParkSubpageHeader(title: tr("内容过滤"), backLabel: tr("返回"), back: back) {
+                    Button(tr("刷新")) { tick += 1 }.disabled(busy)
+                }
+            }
             if let failed { Text(tr(failed)).padding(.horizontal) }
             if let rules { list(rules) }
             else if failed == nil { ParkPageLoading() }

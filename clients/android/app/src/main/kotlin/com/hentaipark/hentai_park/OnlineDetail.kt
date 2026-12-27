@@ -156,14 +156,15 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
     var selected by rememberSaveable {mutableStateOf<Int?>(null)}
     var favorite by remember {mutableStateOf(false)}
     // 收藏按钮所在的列表项可能已经滚出屏幕，撤销后在页面级重新核对状态。
-    val undoRevision = workUndoRevision()
+    val undo = LocalWorkUndo.current
+    val undoRevision = undo.revision
     val initialRevision = remember(source, id) { undoRevision }
     LaunchedEffect(undoRevision) {
         if (undoRevision != initialRevision && !metadata && state.detail != null) {
             try {
                 favorite = withContext(Dispatchers.IO) { store.isFavorite(source, id) }
             } catch (_: StorageException) {
-                android.widget.Toast.makeText(context, prefs.tr("加载失败"), android.widget.Toast.LENGTH_SHORT).show()
+                undo.notice("加载失败")
             }
         }
     }
@@ -246,7 +247,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
     fun reveal(value: Boolean) {
         revealed = value
         showBlocked = value
-        android.widget.Toast.makeText(context,prefs.tr(if(value) "已显示屏蔽内容" else "已隐藏屏蔽内容"),android.widget.Toast.LENGTH_SHORT).show()
+        undo.notice(if(value) "已显示屏蔽内容" else "已隐藏屏蔽内容")
     }
     val visibilityAction: @Composable () -> Unit = {
         IconButton(onClick={ reveal(!revealed) }) {
@@ -480,7 +481,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
                 }
             Button(modifier = modifier.heightIn(min = 48.dp), contentPadding = ButtonDefaults.ContentPadding,
                 enabled = lastChapter?.isSuccess == true, onClick = { watching = (resume ?: episodes.first()).id }) {
-                    Icon(androidx.compose.ui.res.painterResource(if(isVideo) R.drawable.play_action else R.drawable.read_action),null,Modifier.size(18.dp))
+                    Icon(androidx.compose.ui.res.painterResource(if(isVideo) R.drawable.play_action else R.drawable.auto_stories),null,Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                 Text(label, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }
@@ -517,7 +518,12 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
                 } else if (episodes.isNotEmpty() && (isComic || isNovel || isVideo && capabilities?.optBoolean("videos") == true)) {
                     DetailDownload(store,book,episodes,prefs)
                 }
-                DetailMoreActions(source,id,item,prefs,favorite,capabilities?.optBoolean("interaction")==true,
+                if (capabilities?.optBoolean("favorites") == true && capabilities.optBoolean("interaction")) {
+                    var original by remember(source,id) { mutableStateOf(false) }
+                    FilledTonalButton(onClick = { original = true }) { Text(prefs.tr("原站收藏")) }
+                    if (original) SiteInteractionDialog(source,id,prefs) { original = false }
+                }
+                DetailMoreActions(source,id,item,prefs,favorite,capabilities?.optBoolean("interaction")==true && !capabilities.optBoolean("favorites"),
                     search={keyword->navigate(JSONObject().put("type","allSites").put("keyword",keyword))},migrate={migrating=true})
             }
         }

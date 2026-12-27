@@ -138,9 +138,8 @@ public static class WorkDetailAndReadersViews
                     var rightCol = new StackPanel { Spacing = 14 };
                     var title = new TextBlock
                     {
-                        Text = detail.Item.Title, FontFamily = ParkTheme.SerifFont, FontSize = 28, FontWeight = FontWeights.SemiBold,
+                        Text = detail.Item.Title, FontFamily = ParkTheme.SansFont, FontSize = 26, FontWeight = FontWeights.SemiBold,
                         Foreground = c.OnSurface, TextWrapping = TextWrapping.Wrap,
-                        MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis,
                     };
                     void FullText(TextBlock block)
                     {
@@ -250,6 +249,16 @@ public static class WorkDetailAndReadersViews
                         finally { favBtn.IsEnabled = true; }
                     };
                     actionRow.Children.Add(favBtn);
+                    if (srcRec?.Manifest.Capabilities.Interaction == true &&
+                        srcRec.Manifest.RawManifest["capabilities"]?["favorites"]?.GetValue<bool>() == true)
+                    {
+                        var original = ParkKit.TonalButton(L.Tr("原站收藏"));
+                        original.Click += async (_, _) =>
+                        {
+                            if (original.XamlRoot is { } root) await SiteInteractionDialog.ShowAsync(root, detail.Item);
+                        };
+                        actionRow.Children.Add(original);
+                    }
                     if (detail.Chapters is { Count: > 0 } && detail.CanSubscribeWork)
                     {
                         var subscribe=ParkKit.TonalButton(L.Tr("订阅作品更新"));

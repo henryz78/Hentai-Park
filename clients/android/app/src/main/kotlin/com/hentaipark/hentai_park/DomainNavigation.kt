@@ -97,22 +97,13 @@ internal fun HomeBar(
                 )
             }
             if (tabs != null) Box(Modifier.weight(1f)) { tabs() }
-            if (showSubscriptionLabel) {
-                TextButton(
-                    onClick = onSubscriptions,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = ParkGap.s),
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant),
-                ) {
-                    Icon(painterResource(R.drawable.subscription_alert), null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(ParkGap.xs))
-                    Text(subscriptions, style = labelStyle, maxLines = 1)
-                }
-            } else {
-                IconButton(onClick = onSubscriptions) {
-                    Icon(painterResource(R.drawable.subscription_alert), subscriptions, Modifier.size(20.dp),
-                        tint = colors.onSurfaceVariant)
-                }
+            IconButton(onClick = onSubscriptions) {
+                Icon(
+                    painterResource(R.drawable.subscription_alert),
+                    contentDescription = subscriptions,
+                    modifier = Modifier.size(20.dp),
+                    tint = colors.onSurfaceVariant,
+                )
             }
             if (showShortcuts) IconButton(onClick = onRankings) {
                 Icon(
@@ -131,19 +122,12 @@ internal fun HomeBar(
                 )
             }
             IconButton(onClick = onSearch) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .background(colors.surfaceContainer, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painterResource(R.drawable.search_action),
-                        contentDescription = prefs.tr("搜索"),
-                        modifier = Modifier.size(18.dp),
-                        tint = colors.onSurface,
-                    )
-                }
+                Icon(
+                    painterResource(R.drawable.search_action),
+                    contentDescription = prefs.tr("搜索"),
+                    modifier = Modifier.size(21.dp),
+                    tint = colors.onSurface,
+                )
             }
             Box {
                 IconButton(onClick = { menuExpanded = true }) {

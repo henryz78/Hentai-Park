@@ -237,6 +237,20 @@ pub(crate) fn searchable(site: &Value) -> bool {
         && site["rankingOnly"] != true
 }
 
+fn insert_search_group(out: &gtk::Box, child: &impl IsA<gtk::Widget>, rank: u8) {
+    child.set_widget_name(&format!("search-group-{rank}"));
+    let mut last = out.last_child();
+    while let Some(widget) = last.as_ref() {
+        if !widget.widget_name().starts_with("search-group-")
+            || widget.widget_name() <= child.widget_name()
+        {
+            break;
+        }
+        last = widget.prev_sibling();
+    }
+    out.insert_child_after(child, last.as_ref());
+}
+
 pub(super) fn search_next(
     shell: Rc<Shell>,
     page: Page,
@@ -251,6 +265,7 @@ pub(super) fn search_next(
     let name = string(&site, "name");
     let service = shell.app.service.clone();
     let query = word.clone();
+    let translate = shell.app.pref_bool("autoTranslateSearch") && !shell.app.incognito();
     page.scope.clone().run(
         move |request| {
             if site["accountRequired"] == true
@@ -261,30 +276,51 @@ pub(super) fn search_next(
             {
                 return Err("需要登录");
             }
-            let reply = service
-                .browse(
+            let terms = if translate {
+                service.search_terms(query, string(&site, "language"), request.clone())
+            } else {
+                vec![query]
+            };
+            let mut items = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut loaded = Vec::new();
+            for term in terms {
+                let reply = service.browse(
                     key.clone(),
                     BrowseMethod::Search,
-                    json!([{"keyword":query,"page":1,"filters":{}}]).to_string(),
+                    json!([{"keyword":term,"page":1,"filters":{}}]).to_string(),
                     request.clone(),
-                )
-                .map_err(source_error)?;
-            let data = parse(&reply.content.ok_or("站点验证暂未完成")?)?;
+                );
+                let data = match reply
+                    .map_err(source_error)
+                    .and_then(|r| parse(&r.content.ok_or("站点验证暂未完成")?))
+                {
+                    Ok(data) => data,
+                    Err(_) if !loaded.is_empty() => continue,
+                    Err(e) => return Err(e),
+                };
+                loaded.push(term);
+                items.extend(
+                    rows(&data["items"])
+                        .iter()
+                        .filter(|item| seen.insert(string(item, "id")))
+                        .cloned(),
+                );
+            }
             let manifest = parse(
                 &service
                     .source_manifest(key.clone(), request)
                     .map_err(source_error)?,
             )?;
-            let items = rows(&data["items"]).to_vec();
-            Ok((manifest, items))
+            Ok((manifest, items, loaded))
         },
         {
             let site_name = name;
-            move |result: UiResult<(Value, Vec<Value>)>| {
+            move |result: UiResult<(Value, Vec<Value>, Vec<String>)>| {
                 match result {
-                    Ok((manifest, items)) => {
+                    Ok((manifest, items, terms)) => {
                         let total = items.len();
-                        let items = items
+                        let mut items = items
                             .into_iter()
                             .filter(|item| {
                                 !crate::media::is_blocked(
@@ -294,18 +330,43 @@ pub(super) fn search_next(
                                 )
                             })
                             .collect::<Vec<_>>();
+                        let rank = |row: &Value| -> u8 {
+                            let title = string(row, "title").to_lowercase();
+                            let tags = row["tags"].to_string().to_lowercase();
+                            terms
+                                .iter()
+                                .map(|term| {
+                                    let key = term.to_lowercase();
+                                    if title == key
+                                        || string(row, "id") == *term
+                                        || string(row, "workCode") == *term
+                                    {
+                                        0
+                                    } else if title.contains(&key) || tags.contains(&key) {
+                                        1
+                                    } else {
+                                        2
+                                    }
+                                })
+                                .min()
+                                .unwrap_or(2)
+                        };
+                        items.sort_by_cached_key(rank);
+                        let priority = items.first().map(rank).unwrap_or(3);
                         let name = string(&manifest, "name");
                         let section =
                             gtk::Expander::new(Some(&format!("{name} ({})", items.len())));
                         let list = column(4);
                         let manifest = Rc::new(manifest);
-                        browse::term(
-                            &list,
-                            shell.clone(),
-                            manifest.clone(),
-                            &shell.tr("搜索站点"),
-                            json!({"keyword":word}),
-                        );
+                        for term in &terms {
+                            browse::term(
+                                &list,
+                                shell.clone(),
+                                manifest.clone(),
+                                &shell.tr("搜索站点"),
+                                json!({"keyword":term}),
+                            );
+                        }
                         if total > items.len() {
                             list.append(&dim_label(
                                 &shell
@@ -320,10 +381,14 @@ pub(super) fn search_next(
                         }
                         section.set_expanded(true);
                         section.set_child(Some(&list));
-                        out.append(&section);
+                        insert_search_group(&out, &section, priority);
                     }
                     Err(key) => {
-                        out.append(&label(&format!("{} · {}", site_name, shell.tr(key))));
+                        insert_search_group(
+                            &out,
+                            &label(&format!("{} · {}", site_name, shell.tr(key))),
+                            4,
+                        );
                     }
                 }
                 search_next(shell, page, out, word, sites);

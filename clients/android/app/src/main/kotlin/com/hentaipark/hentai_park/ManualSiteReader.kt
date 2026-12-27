@@ -35,8 +35,11 @@ internal class ManualSiteReader {
         verificationHost(url)?.let { "https://$it" }
     }.getOrNull()
 
-    suspend fun read(context: Context, load: (SourceService, Request) -> BrowseResult): String {
-        return resolve(context, interactive = true) { deliver ->
+    suspend fun read(context: Context, load: (SourceService, Request) -> BrowseResult): String =
+        read(context, true, load)
+
+    suspend fun read(context: Context, interactive: Boolean, load: (SourceService, Request) -> BrowseResult): String {
+        return resolve(context, interactive) { deliver ->
             sourceCall(context) { service, request -> deliver(load(service, request)) }
         }
     }

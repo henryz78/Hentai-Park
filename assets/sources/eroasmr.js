@@ -8,14 +8,14 @@ Park.register({
     ru: {'真人 ASMR 视频，支持浏览和搜索': 'Просмотр и поиск ASMR-видео с актёрами'},
     ar: {'真人 ASMR 视频，支持浏览和搜索': 'تصفح فيديوهات ASMR الحية والبحث فيها'},
   },
-  key: 'eroasmr', name: 'EroASMR', version: '0.0.5', minAppVersion: '0.13.6',
+  key: 'eroasmr', name: 'EroASMR', version: '0.0.6', minAppVersion: '0.13.6',
   type: 'video', category: 'asmr', color: '#6B5676',
   description: '真人 ASMR 视频，支持浏览和搜索',
   homepage: 'https://eroasmr.com', domains: ['eroasmr.com'],
   network: {vpnHint: true},
   media: {mode: 'native', scope: 'session', origin: 'https://eroasmr.com'},
   imageHeaders: {Referer: 'https://eroasmr.com/'},
-  defaultFeed: 'latest', feeds: [{key: 'latest', label: '最新', directory: {option: 'category', mode: 'shortcut'}, options: [{key: 'category', label: '分类', default: '', dynamic: true, values: []}]}],
+  defaultFeed: 'ranking', feeds: [{key: 'ranking', label: '排行榜'}, {key: 'latest', label: '最新', directory: {option: 'category', mode: 'shortcut'}, options: [{key: 'category', label: '分类', default: '', dynamic: true, values: []}]}],
   searchFilters: [{key: 'category', label: '分类', default: '', dynamic: true, values: []}],
   linkPatterns: ['eroasmr\\.com/video/([a-z0-9-]+)(?:/|[?#]|$)'],
   idPattern: '^[a-z0-9][a-z0-9-]{0,199}$',
@@ -75,7 +75,14 @@ Park.register({
     return {items, page, hasNext};
   },
 
-  async feed(key, req) {
+  async feed(key, req = {}) {
+    if (key === 'ranking') {
+      if (Number(req.page) > 1) return {items: [], page: Number(req.page), hasNext: false};
+      const doc = await this.page('/top-100-porn-asmr-videos-of-all-times/');
+      const items = this.cards(doc);
+      if (!items.length) throw Park.error('PARSE', '媒体数据无效');
+      return {items, page: 1, hasNext: false};
+    }
     if (key === 'latest') {
       const category = String(req.options?.category || '');
       if (!category) return this.listing(req, {post_type: 'viem_video'});

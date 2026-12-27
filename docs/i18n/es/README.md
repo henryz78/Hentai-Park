@@ -104,6 +104,8 @@ Las partidas en línea no se incluyen en .parkbak. La importación y exportació
 
 Usa Issues e indica versión, sitio y pasos. Oculta cuentas, cookies, tokens, copias y URL firmadas completas.
 
+**Procura no abrir issues ni pull requests para añadir o eliminar complementos en este repositorio.** Los pull requests que añadan o eliminen complementos no pasarán la comprobación obligatoria para la fusión. Agradecemos los informes de errores y las correcciones de los complementos existentes.
+
 [Guía de registros](DIAGNOSTICS.md)
 
 ## Star History

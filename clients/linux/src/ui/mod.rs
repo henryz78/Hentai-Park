@@ -83,6 +83,8 @@ fn source_error(error: SourceFailure) -> &'static str {
     match error {
         SourceFailure::LoginRequired => "需要登录",
         SourceFailure::ConfirmationRequired | SourceFailure::FirewallBlocked => "站点验证暂未完成",
+        SourceFailure::AddressRejected => "解析地址被安全策略拒绝，请检查 DNS 或代理",
+        SourceFailure::Proxy => "代理连接失败，请检查代理设置",
         SourceFailure::AccessDenied => "访问受限，请在原站检查权限",
         SourceFailure::Network | SourceFailure::Dns | SourceFailure::Connection => "网络连接失败",
         SourceFailure::ReceiveTimeout | SourceFailure::Timeout => "请求超时",
@@ -158,29 +160,38 @@ fn pill_button(text: &str, action: impl Fn() + 'static) -> gtk::Button {
 
 fn semantic_icon(domain: &str, media_kind: &str) -> &'static str {
     match domain {
-        "asmr" => "🎧",
-        "novel" | "doujin" | "gallery" | "illustration" => "📖",
-        "game" | "onlineGame" => "🎮",
-        "anime" | "jav" | "adult" | "shortvideo" | "aiDrama" | "recording" | "live" => "🎬",
-        "feed" => "📰",
+        "asmr" => "audio-headphones-symbolic",
+        "novel" | "doujin" | "gallery" | "illustration" => "accessories-dictionary-symbolic",
+        "game" | "onlineGame" => "input-gaming-symbolic",
+        "anime" | "jav" | "adult" | "shortvideo" | "aiDrama" | "recording" | "live" => {
+            "video-x-generic-symbolic"
+        }
+        "feed" => "text-x-generic-symbolic",
         _ => match media_kind {
-            "voice" => "🎧",
-            "novel" | "comic" => "📖",
-            "game" => "🎮",
-            "video" => "🎬",
-            "article" => "📰",
-            _ => "📖",
+            "voice" => "audio-headphones-symbolic",
+            "novel" | "comic" => "accessories-dictionary-symbolic",
+            "game" => "input-gaming-symbolic",
+            "video" => "video-x-generic-symbolic",
+            "article" => "text-x-generic-symbolic",
+            _ => "accessories-dictionary-symbolic",
         },
     }
 }
 
-fn make_cover_placeholder(width: i32, height: i32, domain: &str, media_kind: &str) -> gtk::Label {
-    let ph = gtk::Label::new(Some(semantic_icon(domain, media_kind)));
-    ph.set_size_request(width, height);
-    ph.set_halign(gtk::Align::Center);
-    ph.set_valign(gtk::Align::Center);
-    ph.add_css_class("park-placeholder");
-    ph
+fn make_cover_placeholder(width: i32, height: i32, domain: &str, media_kind: &str) -> gtk::Box {
+    let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    container.set_size_request(width, height);
+    container.set_halign(gtk::Align::Center);
+    container.set_valign(gtk::Align::Center);
+    container.add_css_class("park-placeholder");
+    let icon = gtk::Image::from_icon_name(semantic_icon(domain, media_kind));
+    icon.set_pixel_size((width.min(height) / 3).clamp(20, 42));
+    icon.set_hexpand(true);
+    icon.set_vexpand(true);
+    icon.set_halign(gtk::Align::Center);
+    icon.set_valign(gtk::Align::Center);
+    container.append(&icon);
+    container
 }
 
 fn grid_columns(app: &App, automatic: u32) -> u32 {
@@ -231,6 +242,7 @@ impl Scope {
 enum Tab {
     Discover,
     Library,
+    Downloads,
     Sites,
     More,
 }
@@ -296,9 +308,9 @@ impl Shell {
         let current = self.active_tab.get();
         for (&tab, btn) in self.tab_buttons.borrow().iter() {
             if tab == current {
-                btn.add_css_class("park-tab-active");
+                btn.add_css_class("park-sidebar-active");
             } else {
-                btn.remove_css_class("park-tab-active");
+                btn.remove_css_class("park-sidebar-active");
             }
         }
     }
@@ -424,6 +436,11 @@ impl Shell {
         match tab {
             Tab::Discover => sites::discover(self.clone()),
             Tab::Library => library::open(self.clone()),
+            Tab::Downloads => {
+                let page = self.page(&self.tr("下载"), true);
+                page.scroll.set_vscrollbar_policy(gtk::PolicyType::Never);
+                crate::media::mount_downloads(&self.window, self.app.clone(), &page.body);
+            }
             Tab::Sites => sites::manage(self.clone()),
             Tab::More => collections::open(self.clone()),
         }
@@ -818,24 +835,40 @@ pub fn open(application: &gtk::Application, state: Rc<App>) {
     window.set_icon_name(Some("io.github.twobirdsfly.HentaiPark"));
 
     let overlay = gtk::Overlay::new();
-    let layout = column(0);
+    let layout = row(0);
     let bar = gtk::HeaderBar::new();
+    let sidebar_toggle = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-symbolic")
+        .active(true)
+        .tooltip_text(&state.tr("导航"))
+        .build();
+    bar.pack_start(&sidebar_toggle);
     let back = gtk::Button::from_icon_name("go-previous-symbolic");
     back.set_tooltip_text(Some(&state.tr("返回")));
     bar.pack_start(&back);
     window.set_titlebar(Some(&bar));
 
-    let nav = row(8);
-    nav.add_css_class("park-nav-bar");
-    let nav_scroll = gtk::ScrolledWindow::builder()
-        .child(&nav)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .propagate_natural_height(true)
-        .build();
-    layout.append(&nav_scroll);
+    let sidebar = column(4);
+    sidebar.add_css_class("park-sidebar");
+    sidebar.set_width_request(200);
+    sidebar.set_hexpand_set(true);
+    sidebar.set_hexpand(false);
+    sidebar.set_vexpand(true);
+    let sidebar_sep = gtk::Separator::new(gtk::Orientation::Vertical);
+    {
+        let sb = sidebar.clone();
+        let sep = sidebar_sep.clone();
+        sidebar_toggle.connect_toggled(move |btn| {
+            let visible = btn.is_active();
+            sb.set_visible(visible);
+            sep.set_visible(visible);
+        });
+    }
+    layout.append(&sidebar);
+    layout.append(&sidebar_sep);
 
     let stack = gtk::Stack::new();
+    stack.set_hexpand(true);
     stack.set_vexpand(true);
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     stack.set_transition_duration(120);
@@ -904,6 +937,7 @@ pub fn open(application: &gtk::Application, state: Rc<App>) {
                 .title(app.tr("解锁"))
                 .default_width(360)
                 .build();
+            dialog.set_titlebar(Some(&gtk::HeaderBar::new()));
             let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
             body.set_margin_start(24);
             body.set_margin_end(24);
@@ -1041,22 +1075,54 @@ pub fn open(application: &gtk::Application, state: Rc<App>) {
     let s = shell.clone();
     back.connect_clicked(move |_| s.pop());
 
-    for (tab, key) in [
-        (Tab::Discover, "发现"),
-        (Tab::Library, "书库"),
-        (Tab::Sites, "站点管理"),
-        (Tab::More, "更多"),
+    for (tab, key, icon) in [
+        (Tab::Discover, "发现", "view-grid-symbolic"),
+        (Tab::Library, "书库", "starred-symbolic"),
+        (Tab::Downloads, "下载", "folder-download-symbolic"),
+        (Tab::Sites, "站点管理", "preferences-system-network-symbolic"),
+        (Tab::More, "更多", "view-more-symbolic"),
     ] {
         let s = shell.clone();
-        let btn = pill_button(&shell.tr(key), move || s.switch_tab(tab));
+        let item = row(10);
+        let img = gtk::Image::from_icon_name(icon);
+        img.set_pixel_size(16);
+        let text = gtk::Label::new(Some(&shell.tr(key)));
+        text.set_xalign(0.0);
+        item.append(&img);
+        item.append(&text);
+        let btn = gtk::Button::builder().child(&item).build();
+        btn.set_hexpand(false);
+        btn.add_css_class("flat");
+        btn.add_css_class("park-sidebar-row");
+        btn.connect_clicked(move |_| s.switch_tab(tab));
         shell.tab_buttons.borrow_mut().insert(tab, btn.clone());
-        nav.append(&btn);
-        if tab == Tab::Library {
-            let s_dl = shell.clone();
-            nav.append(&pill_button(&shell.tr("下载"), move || {
-                crate::media::open_downloads(&s_dl.window, s_dl.app.clone())
-            }));
-        }
+        sidebar.append(&btn);
+    }
+
+    let sidebar_spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_spacer.set_vexpand(true);
+    sidebar.append(&sidebar_spacer);
+    sidebar.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    {
+        let s = shell.clone();
+        let item = row(10);
+        let img = gtk::Image::from_icon_name("preferences-system-symbolic");
+        img.set_pixel_size(16);
+        let text = gtk::Label::new(Some(&shell.tr("设置")));
+        text.set_xalign(0.0);
+        item.append(&img);
+        item.append(&text);
+        let settings_side = gtk::Button::builder()
+            .child(&item)
+            .tooltip_text(&format!("{} (Ctrl+,)", shell.tr("设置")))
+            .build();
+        settings_side.set_hexpand(false);
+        settings_side.add_css_class("flat");
+        settings_side.add_css_class("park-sidebar-row");
+        settings_side.connect_clicked(move |_| {
+            crate::settings::open(&s.window, s.app.clone());
+        });
+        sidebar.append(&settings_side);
     }
 
     let s = shell.clone();
@@ -1077,13 +1143,6 @@ pub fn open(application: &gtk::Application, state: Rc<App>) {
         }
     });
     bar.pack_end(&search_quick);
-
-    let s = shell.clone();
-    let settings_btn = button(&shell.tr("设置"), move || {
-        crate::settings::open(&s.window, s.app.clone())
-    });
-    settings_btn.set_tooltip_text(Some(&format!("{} (Ctrl+,)", shell.tr("设置"))));
-    bar.pack_end(&settings_btn);
 
     // Mouse Back button (button 8)
     let mouse_back = gtk::GestureClick::new();
@@ -1107,8 +1166,6 @@ pub fn open(application: &gtk::Application, state: Rc<App>) {
         let ctrl = mods == gdk::ModifierType::CONTROL_MASK;
         let alt = mods == gdk::ModifierType::ALT_MASK;
         let none = mods.is_empty();
-        let in_text = gtk::prelude::GtkWindowExt::focus(&s.window)
-            .is_some_and(|w| w.is::<gtk::Editable>() || w.is::<gtk::TextView>());
 
         if alt && key == gdk::Key::Left {
             s.pop();
@@ -1127,10 +1184,6 @@ pub fn open(application: &gtk::Application, state: Rc<App>) {
                 s.window.unfullscreen();
                 return glib::Propagation::Stop;
             }
-            if !in_text {
-                s.pop();
-                return glib::Propagation::Stop;
-            }
             return glib::Propagation::Proceed;
         }
         if none && key == gdk::Key::F5 {
@@ -1143,7 +1196,7 @@ pub fn open(application: &gtk::Application, state: Rc<App>) {
         }
         if ctrl {
             match key.to_unicode() {
-                Some('f' | 'F') => {
+                Some('f' | 'F' | 'k' | 'K') => {
                     if let Some(page) = s.current_page() {
                         if let Some(f) = page.focus_search.borrow().clone() {
                             f();
@@ -1179,7 +1232,7 @@ pub fn open(application: &gtk::Application, state: Rc<App>) {
                     return glib::Propagation::Stop;
                 }
                 Some('3') => {
-                    crate::media::open_downloads(&s.window, s.app.clone());
+                    s.switch_tab(Tab::Downloads);
                     return glib::Propagation::Stop;
                 }
                 Some('4') => {

@@ -52,7 +52,7 @@
       "ru": {"3D漫画": "3D-комиксы", "AI图集": "Галереи ИИ", "CG画集": "Сборники CG-иллюстраций", "今年": "В этом году", "单行本": "Тома манги", "单行本（日文）": "Тома манги (японский)", "单行本（汉化）": "Тома манги (перевод на китайский)", "单行本（英文）": "Тома манги (английский)", "可搜索作品名、作者；支持 tag:标签 和 WNACG 编号直达。输入 tag:全彩 tag:原創 可同时匹配两个标签。": "Ищите по названию или автору; используйте tag:тег для поиска по тегу или ID WNACG для прямого открытия произведения. Введите tag:全彩 tag:原創 для поиска по обоим тегам.", "同人志（日文）": "Додзинси (японский)", "同人志（汉化）": "Додзинси (перевод на китайский)", "同人志（英文）": "Додзинси (английский)", "汉化漫画与图集，支持多话合集和自动切换线路": "Комиксы в переводе на китайский и галереи, сборники из нескольких глав и автоматическое переключение серверов", "短篇（日文）": "Короткие истории (японский)", "短篇（汉化）": "Короткие истории (перевод на китайский)", "短篇（英文）": "Короткие истории (английский)", "绅士漫画": "WNACG", "韩漫合集": "Сборники манхвы"},
       "ar": {"3D漫画": "قصص مصورة ثلاثية الأبعاد", "AI图集": "معارض صور بالذكاء الاصطناعي", "CG画集": "مجموعات رسومات CG", "今年": "هذا العام", "单行本": "مجلدات مانغا", "单行本（日文）": "مجلدات مانغا (اليابانية)", "单行本（汉化）": "مجلدات مانغا (مترجمة إلى الصينية)", "单行本（英文）": "مجلدات مانغا (الإنجليزية)", "可搜索作品名、作者；支持 tag:标签 和 WNACG 编号直达。输入 tag:全彩 tag:原創 可同时匹配两个标签。": "ابحث بالعنوان أو المؤلف؛ استخدم tag:وسم للبحث بالوسوم أو معرّف WNACG لفتح العمل مباشرة. اكتب ‎tag:全彩 tag:原創‎ لمطابقة الوسمين.", "同人志（日文）": "دوجينشي (اليابانية)", "同人志（汉化）": "دوجينشي (مترجم إلى الصينية)", "同人志（英文）": "دوجينشي (الإنجليزية)", "汉化漫画与图集，支持多话合集和自动切换线路": "قصص مصورة مترجمة إلى الصينية ومعارض صور، مع مجموعات متعددة الفصول وتبديل تلقائي للخوادم", "短篇（日文）": "قصص قصيرة (اليابانية)", "短篇（汉化）": "قصص قصيرة (مترجمة إلى الصينية)", "短篇（英文）": "قصص قصيرة (الإنجليزية)", "绅士漫画": "WNACG", "韩漫合集": "مجموعات مانهوا"},
     },
-    key: 'wnacg', name: '绅士漫画', version: '0.0.10', minAppVersion: '0.9.2', type: 'comic', category: 'doujin', color: '#E86F9C',
+    key: 'wnacg', name: '绅士漫画', version: '0.0.11', minAppVersion: '0.9.2', type: 'comic', category: 'doujin', color: '#E86F9C',
     description: '汉化漫画与图集，支持多话合集和自动切换线路',
     homepage: 'https://www.wnacg.com', language: 'multi',
     domains: ['wnacg.com', 'wnacg.ru', 'wn001.cfd', 'wn002.cfd', 'wn10.cfd', 'wnacg01.link', 'wnacg02.link'],
@@ -295,6 +295,37 @@
       return { thumbnails: this.thumbs(doc, origin, page * (this.thumbSizes.get(id) || 12)), ...pageInfo(doc, origin, page + 1) };
     },
 
+    // The desktop single-page reader lists the actual photo IDs in reading order.
+    // They need not be consecutive, even in a single album.
+    async photoIds(id, count) {
+      const first = await this.request(`/photos-index-aid-${id}.html`, (html) => {
+        const doc = Park.html.parse(html);
+        if (!doc.querySelector(`a[href="/photos-slide-aid-${id}.html"]`)) throw missing();
+        const href = doc.querySelector('.pic_box a[href*="photos-view-id-"]')?.getAttribute('href');
+        const pid = /^\/photos-view-id-(\d+)\.html$/.exec(href || '')?.[1];
+        if (!pid) throw error();
+        return pid;
+      });
+      return this.request(`/photos-view-id-${first}.html`, (html) => {
+        const doc = Park.html.parse(html);
+        const ids = [...doc.querySelectorAll('select.pageselect option')].map((option) => option.getAttribute('value'));
+        if (ids.length !== count || ids[0] !== first || new Set(ids).size !== count ||
+            !ids.every((pid) => /^\d+$/.test(pid)) || !doc.querySelector(`a[href="/photos-index-aid-${id}.html"]`)) throw error();
+        return ids;
+      });
+    },
+
+    async photo(id, pid) {
+      return this.request(`/photos-view-id-${pid}.html`, (html, origin) => {
+        const doc = Park.html.parse(html);
+        if (!doc.querySelector(`a[href="/photos-index-aid-${id}.html"]`) ||
+            !doc.querySelector(`input[name="pid"][value="${pid}"]`)) throw missing();
+        const url = imageUrl(doc.querySelector('#picarea')?.getAttribute('src'), origin);
+        if (!url) throw error();
+        return { url, headers: { Referer: origin + '/' } };
+      });
+    },
+
     async imagePages(value, refresh = false) {
       const id = idOf(value);
       if (this.pageRequests.has(id)) return this.pageRequests.get(id);
@@ -323,11 +354,18 @@
           data = JSON.parse(raw.replace(/"(?:[^"\\]|\\.)*"|,\s*(?=[}\]])/g, (token) => token.startsWith('"') ? token : ''));
         } catch (_) { throw error(); }
         if (!Array.isArray(data.page_url) || !data.page_url.length) throw missing();
-        return data.page_url.map((rawUrl, index) => {
-          const url = imageUrl(rawUrl, origin);
-          if (!url) throw error();
+        // Slide mode may supply only the first three links but dimensions for every page.
+        const count = Math.max(data.page_url.length, Array.isArray(data.page_size) ? data.page_size.length : 0);
+        let ids;
+        const resolve = async (index) => {
+          ids ??= this.photoIds(id, count).catch((e) => { ids = null; throw e; });
+          return this.photo(id, (await ids)[index]);
+        };
+        return Array.from({ length: count }, (_, index) => {
+          const url = imageUrl(data.page_url[index], origin);
           const size = data.page_size?.[index];
-          return { url, headers: { Referer: origin + '/' }, width: Number(size?.[0]) || undefined, height: Number(size?.[1]) || undefined, cacheKey: `wnacg:${id}:${index}` };
+          const link = url ? { url, headers: { Referer: origin + '/' } } : { resolve };
+          return { ...link, width: Number(size?.[0]) || undefined, height: Number(size?.[1]) || undefined, cacheKey: `wnacg:${id}:${index}` };
         });
       });
       this.pageRequests.set(id, pending);
@@ -351,7 +389,8 @@
       if (!Number.isInteger(page) || page < 0) throw missing();
       const pages = await this.imagePages(chapterId || id, retry > 0);
       if (!pages[page]) throw missing();
-      return pages[page];
+      const { resolve, ...info } = pages[page];
+      return resolve ? { ...info, ...await resolve(page) } : info;
     },
   });
 })();

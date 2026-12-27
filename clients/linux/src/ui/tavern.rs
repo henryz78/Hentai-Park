@@ -386,6 +386,7 @@ async fn edit_message(shell: &Shell, original: &str) -> Option<String> {
         .default_width(480)
         .default_height(320)
         .build();
+    dialog.set_titlebar(Some(&gtk::HeaderBar::new()));
     let body = column(12);
     margins(&body, 16);
     let view = gtk::TextView::builder()

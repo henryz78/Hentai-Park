@@ -15,7 +15,8 @@ pub(super) fn detail(shell: Rc<Shell>, page: &Page, manifest: Rc<Value>, item: R
     );
     if manifest["capabilities"]["interaction"] == true {
         let (s, site, id) = (shell.clone(), string(&manifest, "key"), string(&item, "id"));
-        bar.append(&button(&shell.tr("原站喜好"), move || {
+        let label = if manifest["capabilities"]["favorites"] == true { "原站收藏" } else { "原站喜好" };
+        bar.append(&button(&shell.tr(label), move || {
             let p = s.page(&s.tr("原站喜好"), false);
             preferences(s.clone(), p, site.clone(), id.clone(), None);
         }));

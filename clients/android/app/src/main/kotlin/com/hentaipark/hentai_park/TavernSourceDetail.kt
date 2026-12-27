@@ -143,14 +143,16 @@ internal fun TavernSourceDetail(store: ProgressStore, source: String, id: String
     var showEntries by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
     if(editing) {
+        UseReaderToolbar()
         TavernCard(store,prefs,"$source:$id",if(character) "character" else "lorebook",{
             editing=false;attempt++
         },asset)
         return
     }
     if(showEntries) {
+        UseReaderToolbar()
         androidx.activity.compose.BackHandler { showEntries=false }
-        Column {
+        Column(Modifier.fillMaxSize().systemBarsPadding()) {
             TavernBar(prefs, prefs.tr("世界书词条"), { showEntries = false })
             LazyColumn(contentPadding=PaddingValues(16.dp)) {
                 items(entries) { entry ->

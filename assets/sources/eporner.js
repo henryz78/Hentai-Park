@@ -1,23 +1,23 @@
 /* Eporner：公开目录 API 与多清晰度 MP4。 */
 Park.register({
   i18n: {
-    "zh-Hant": {"成人视频目录、搜索与多清晰度 MP4": "成人影片目錄、搜尋與多畫質 MP4"},
-    ja: {"成人视频目录、搜索与多清晰度 MP4": "成人動画の一覧・検索・複数画質 MP4"},
-    ko: {"成人视频目录、搜索与多清晰度 MP4": "성인 동영상 카탈로그, 검색 및 다중 화질 MP4"},
-    en: {"成人视频目录、搜索与多清晰度 MP4": "Adult video catalog, search and multi-quality MP4"},
-    es: {"成人视频目录、搜索与多清晰度 MP4": "Catálogo de vídeos para adultos, búsqueda y MP4 multicalidad"},
-    ru: {"成人视频目录、搜索与多清晰度 MP4": "Каталог видео для взрослых, поиск и MP4 разных качеств"},
-    ar: {"成人视频目录、搜索与多清晰度 MP4": "دليل فيديو للبالغين مع البحث وملفات MP4 متعددة الجودة"},
+    "zh-Hant": {"时长从长到短": "時長從長到短", "时长从短到长": "時長從短到長", "成人视频目录、搜索与多清晰度 MP4": "成人影片目錄、搜尋與多畫質 MP4"},
+    ja: {"时长从长到短": "再生時間が長い順", "时长从短到长": "再生時間が短い順", "成人视频目录、搜索与多清晰度 MP4": "成人動画の一覧・検索・複数画質 MP4"},
+    ko: {"时长从长到短": "재생 시간 긴순", "时长从短到长": "재생 시간 짧은순", "成人视频目录、搜索与多清晰度 MP4": "성인 동영상 카탈로그, 검색 및 다중 화질 MP4"},
+    en: {"时长从长到短": "Longest first", "时长从短到长": "Shortest first", "成人视频目录、搜索与多清晰度 MP4": "Adult video catalog, search and multi-quality MP4"},
+    es: {"时长从长到短": "Mayor duración primero", "时长从短到长": "Menor duración primero", "成人视频目录、搜索与多清晰度 MP4": "Catálogo de vídeos para adultos, búsqueda y MP4 multicalidad"},
+    ru: {"时长从长到短": "Сначала длинные", "时长从短到长": "Сначала короткие", "成人视频目录、搜索与多清晰度 MP4": "Каталог видео для взрослых, поиск и MP4 разных качеств"},
+    ar: {"时长从长到短": "الأطول أولًا", "时长从短到长": "الأقصر أولًا", "成人视频目录、搜索与多清晰度 MP4": "دليل فيديو للبالغين مع البحث وملفات MP4 متعددة الجودة"},
   },
-  key: 'eporner', name: 'Eporner', version: '0.0.13', minAppVersion: '0.13.6', type: 'video', category: 'adult', language: 'en',
+  key: 'eporner', name: 'Eporner', version: '0.0.14', minAppVersion: '0.13.6', type: 'video', category: 'adult', language: 'en',
   color: '#e84b39', homepage: 'https://www.eporner.com/', description: '成人视频目录、搜索与多清晰度 MP4',
   domains: ['eporner.com'], network: {mode: 'native', vpnHint: true},
   media: {mode: 'native', scope: 'session', origin: 'https://www.eporner.com'},
   imageNetwork: {mode: 'browser', origin: 'https://www.eporner.com', domains: ['eporner.com']},
   imageHeaders: {Referer: 'https://www.eporner.com/'},
-  idPattern: '^[A-Za-z0-9]{1,32}$', defaultFeed: 'recommended', feeds: [{key: 'recommended', label: '推荐', options: [{key: 'sort', label: '排序', default: 'top-weekly', values: [{value: 'top-weekly', label: '本周热门'}, {value: 'top-rated', label: '评分'}, {value: 'latest', label: '最新'}, {value: 'most-popular', label: '热门'}]}]},
+  idPattern: '^[A-Za-z0-9]{1,32}$', defaultFeed: 'recommended', feeds: [{key: 'recommended', label: '推荐', options: [{key: 'sort', label: '排序', default: 'top-weekly', values: [{value: 'top-weekly', label: '本周热门'}, {value: 'top-monthly', label: '本月热门'}, {value: 'longest', label: '时长从长到短'}, {value: 'shortest', label: '时长从短到长'}, {value: 'top-rated', label: '评分'}, {value: 'latest', label: '最新'}, {value: 'most-popular', label: '热门'}]}]},
     {key: 'categories', label: '分类', directory: {option: 'category', mode: 'page'}, options: [{key: 'category', label: '分类', default: 'all', dynamic: true, values: []}]}],
-  searchFilters: [{key: 'sort', label: '排序', default: 'top-weekly', values: [{value: 'top-weekly', label: '本周热门'}, {value: 'top-rated', label: '评分'}, {value: 'latest', label: '最新'}, {value: 'most-popular', label: '热门'}]}],
+  searchFilters: [{key: 'sort', label: '排序', default: 'top-weekly', values: [{value: 'top-weekly', label: '本周热门'}, {value: 'top-monthly', label: '本月热门'}, {value: 'longest', label: '时长从长到短'}, {value: 'shortest', label: '时长从短到长'}, {value: 'top-rated', label: '评分'}, {value: 'latest', label: '最新'}, {value: 'most-popular', label: '热门'}]}],
   API: 'https://www.eporner.com/api/v2/video',
   validId(value) { const id = String(value || ''); if (!/^[A-Za-z0-9]{1,32}$/.test(id)) throw Park.error('NOT_FOUND', '视频编号无效'); return id; },
   async api(path, params) {
@@ -33,7 +33,7 @@ Park.register({
   async listing(req = {}, keyword) {
     const page = Math.max(1, Math.floor(Number(req.page) || 1));
     const order = String((keyword === undefined ? req.options : req.filters)?.sort || 'top-weekly');
-    if (!['top-weekly', 'top-rated', 'latest', 'most-popular'].includes(order)) throw Park.error('CONFIG', '筛选参数无效');
+    if (!['top-weekly', 'top-monthly', 'longest', 'shortest', 'top-rated', 'latest', 'most-popular'].includes(order)) throw Park.error('CONFIG', '筛选参数无效');
     const data = await this.api('/search/', {query: keyword === undefined ? 'all' : String(keyword).slice(0, 100), per_page: 20, page, order});
     if (!Array.isArray(data?.videos)) throw Park.error('PARSE', 'Eporner 返回的数据无效');
     const rows = data.videos;

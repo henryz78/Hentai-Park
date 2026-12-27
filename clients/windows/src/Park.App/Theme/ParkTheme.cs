@@ -106,7 +106,9 @@ public static class ParkTheme
         var palette = _palette ??= new ParkBrushScheme();
         if (!HighContrast)
         {
-            palette.Apply(BuildScheme(IsEffectiveDark(), ResolveSeedColor()));
+            var scheme = BuildScheme(IsEffectiveDark(), ResolveSeedColor());
+            palette.Apply(scheme);
+            ApplyControlResources(Application.Current?.Resources, scheme);
             return palette;
         }
         var ui = new UISettings();
@@ -117,6 +119,80 @@ public static class ParkTheme
         palette.Apply(new ParkColorScheme(bg.R + bg.G + bg.B < 382, bg, bg, bg, bg, bg, fg, fg, fg, fg,
             selected, onSelected, selected, onSelected, fg, bg));
         return palette;
+    }
+
+    internal static void ApplyControlResources(ResourceDictionary? resources, ParkColorScheme? scheme = null)
+    {
+        if (resources is null || HighContrast) return;
+        var colors = scheme ?? BuildScheme(IsEffectiveDark(), ResolveSeedColor());
+        var primary = colors.Primary;
+        var hover = ShiftTone(primary, colors.IsDark ? 0.06 : -0.06);
+        var pressed = ShiftTone(primary, colors.IsDark ? -0.06 : -0.12);
+        var light1 = ShiftTone(primary, 0.08);
+        var light2 = ShiftTone(primary, 0.16);
+        var light3 = ShiftTone(primary, 0.24);
+        var dark1 = ShiftTone(primary, -0.08);
+        var dark2 = ShiftTone(primary, -0.16);
+        var dark3 = ShiftTone(primary, -0.24);
+
+        void ApplyTo(ResourceDictionary dict)
+        {
+            dict["SystemAccentColor"] = primary;
+            dict["SystemAccentColorLight1"] = light1;
+            dict["SystemAccentColorLight2"] = light2;
+            dict["SystemAccentColorLight3"] = light3;
+            dict["SystemAccentColorDark1"] = dark1;
+            dict["SystemAccentColorDark2"] = dark2;
+            dict["SystemAccentColorDark3"] = dark3;
+
+            dict["AccentFillColorDefaultBrush"] = new SolidColorBrush(primary);
+            dict["AccentFillColorSecondaryBrush"] = new SolidColorBrush(hover);
+            dict["AccentFillColorTertiaryBrush"] = new SolidColorBrush(pressed);
+            dict["AccentTextFillColorPrimaryBrush"] = new SolidColorBrush(primary);
+            dict["AccentTextFillColorSecondaryBrush"] = new SolidColorBrush(hover);
+            dict["AccentTextFillColorTertiaryBrush"] = new SolidColorBrush(pressed);
+            dict["TextOnAccentFillColorPrimaryBrush"] = new SolidColorBrush(colors.OnPrimary);
+            dict["TextOnAccentFillColorSecondaryBrush"] = new SolidColorBrush(colors.OnPrimary);
+
+            dict["NavigationViewSelectionIndicatorForeground"] = new SolidColorBrush(primary);
+            dict["CheckBoxCheckBackgroundFillChecked"] = new SolidColorBrush(primary);
+            dict["CheckBoxCheckBackgroundFillCheckedPointerOver"] = new SolidColorBrush(hover);
+            dict["CheckBoxCheckBackgroundFillCheckedPressed"] = new SolidColorBrush(pressed);
+            dict["CheckBoxCheckBackgroundStrokeChecked"] = new SolidColorBrush(primary);
+            dict["CheckBoxCheckBackgroundStrokeCheckedPointerOver"] = new SolidColorBrush(hover);
+            dict["CheckBoxCheckBackgroundStrokeCheckedPressed"] = new SolidColorBrush(pressed);
+            dict["CheckBoxCheckGlyphForegroundChecked"] = new SolidColorBrush(colors.OnPrimary);
+            dict["CheckBoxCheckGlyphForegroundCheckedPointerOver"] = new SolidColorBrush(colors.OnPrimary);
+            dict["CheckBoxCheckGlyphForegroundCheckedPressed"] = new SolidColorBrush(colors.OnPrimary);
+
+            dict["ToggleSwitchFillOn"] = new SolidColorBrush(primary);
+            dict["ToggleSwitchFillOnPointerOver"] = new SolidColorBrush(hover);
+            dict["ToggleSwitchFillOnPressed"] = new SolidColorBrush(pressed);
+            dict["ToggleSwitchKnobFillOn"] = new SolidColorBrush(colors.OnPrimary);
+            dict["ToggleSwitchKnobFillOnPointerOver"] = new SolidColorBrush(colors.OnPrimary);
+            dict["ToggleSwitchKnobFillOnPressed"] = new SolidColorBrush(colors.OnPrimary);
+
+            dict["TextControlBorderBrushFocused"] = new SolidColorBrush(primary);
+            dict["SliderTrackValueFill"] = new SolidColorBrush(primary);
+            dict["SliderTrackValueFillPointerOver"] = new SolidColorBrush(hover);
+            dict["SliderTrackValueFillPressed"] = new SolidColorBrush(pressed);
+            dict["SliderThumbBackground"] = new SolidColorBrush(primary);
+            dict["SliderThumbBackgroundPointerOver"] = new SolidColorBrush(hover);
+            dict["SliderThumbBackgroundPressed"] = new SolidColorBrush(pressed);
+            dict["ProgressBarForeground"] = new SolidColorBrush(primary);
+            dict["AccentButtonBackground"] = new SolidColorBrush(primary);
+            dict["AccentButtonBackgroundPointerOver"] = new SolidColorBrush(hover);
+            dict["AccentButtonBackgroundPressed"] = new SolidColorBrush(pressed);
+            dict["AccentButtonForeground"] = new SolidColorBrush(colors.OnPrimary);
+            dict["AccentButtonForegroundPointerOver"] = new SolidColorBrush(colors.OnPrimary);
+            dict["AccentButtonForegroundPressed"] = new SolidColorBrush(colors.OnPrimary);
+        }
+
+        ApplyTo(resources);
+        foreach (var entry in resources.ThemeDictionaries)
+        {
+            if (entry.Value is ResourceDictionary themed) ApplyTo(themed);
+        }
     }
 
     internal static (Brush Background, Brush Ink) NovelPaper()
@@ -154,7 +230,7 @@ public static class ParkTheme
 
     public static Color ResolveSeedColor()
     {
-        if (AppSettings.Instance.UseSystemAccent)
+        if (AppSettings.Instance.UseSystemAccent || AppSettings.Instance.SeedColor == 0)
         {
             try
             {
@@ -163,6 +239,7 @@ public static class ParkTheme
             catch { /* fallback */ }
         }
         var argb = AppSettings.Instance.SeedColor;
+        if (argb == 0) argb = 0xFFC96442;
         return Color.FromArgb(
             255,
             (byte)((argb >> 16) & 0xFF),
@@ -240,10 +317,10 @@ public static class ParkTheme
 
     public static FontFamily SerifFont => new(L.CurrentLocale switch
     {
-        "ja" => "Source Han Serif JP, Noto Serif CJK JP, Yu Mincho, Georgia",
-        "ko" => "Source Han Serif KR, Noto Serif CJK KR, Batang, Georgia",
-        "zh-Hant" => "Source Han Serif TC, Noto Serif CJK TC, PMingLiU, Georgia",
-        _ => "Source Han Serif SC, Noto Serif CJK SC, Georgia, SimSun",
+        "ja" => "Source Han Serif JP, Noto Serif CJK JP, Yu Mincho, Georgia, Yu Gothic UI",
+        "ko" => "Source Han Serif KR, Noto Serif CJK KR, Batang, Georgia, Malgun Gothic",
+        "zh-Hant" => "Source Han Serif TC, Noto Serif CJK TC, DFKai-SB, Georgia, Microsoft JhengHei UI",
+        _ => "Source Han Serif SC, Noto Serif CJK SC, FangSong, Georgia, Microsoft YaHei UI",
     });
 
     public static FontFamily MonoFont => new("Cascadia Mono, Consolas, Courier New");
@@ -348,12 +425,47 @@ public static class ParkKit
     public static TextBlock SerifHeader(string text, double size = 26) => new()
     {
         Text = text,
-        FontFamily = ParkTheme.SerifFont,
+        FontFamily = ParkTheme.SansFont,
         FontSize = size,
         FontWeight = FontWeights.SemiBold,
         Foreground = ParkTheme.Current.OnSurface,
         TextWrapping = TextWrapping.Wrap,
     };
+
+    public static Button TabButton(string label, bool selected = false, Action? onClick = null)
+    {
+        var c = ParkTheme.Current;
+        var fg = selected ? c.Primary : c.OnSurfaceVariant;
+        var stack = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
+        stack.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontFamily = ParkTheme.SansFont,
+            FontSize = 14,
+            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = fg,
+        });
+        stack.Children.Add(new Border
+        {
+            Height = 2.5,
+            CornerRadius = new CornerRadius(1.5),
+            Background = selected ? c.Primary : new SolidColorBrush(Color.FromArgb(0, 0, 0, 0)),
+        });
+
+        var btn = new Button
+        {
+            Content = stack,
+            Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0)),
+            Foreground = fg,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 6, 10, 2),
+            MinHeight = 34,
+        };
+        ApplyButtonStateResources(btn, c.ContainerHigh, c.ContainerHighest, selected ? c.Primary : c.OnSurface);
+        if (onClick is not null) btn.Click += (_, _) => onClick();
+        return btn;
+    }
 
     private static void ApplyButtonStateResources(
         Button btn,
@@ -626,7 +738,7 @@ public static class ParkKit
         sp.Children.Add(new TextBlock
         {
             Text = title,
-            FontFamily = ParkTheme.SerifFont,
+            FontFamily = ParkTheme.SansFont,
             FontSize = 20,
             FontWeight = FontWeights.SemiBold,
             Foreground = c.OnSurface,

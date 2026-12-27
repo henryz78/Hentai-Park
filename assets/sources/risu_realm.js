@@ -125,7 +125,9 @@
       seen.add(item.id);
       items.push(item);
     }
-    if (!items.length && body.length > 10000) {
+    // 空搜索页也包含完整的站点脚本。只有服务端明确返回空卡片列表才算无匹配。
+    if (!items.length && !(keyword && !doc.querySelector('a[href^="/character/"]') &&
+        /\bdata:\s*\{\s*cards:\s*\[\s*\],\s*page:\s*1\s*,/.test(body))) {
       throw Park.error('PARSE', '站点返回了无效结果');
     }
     return {items, page: 1, hasNext: false};
@@ -217,7 +219,7 @@
     },
     key: 'risu_realm',
     name: 'RisuRealm',
-    version: '0.0.7',
+    version: '0.0.8',
     minAppVersion: '0.14.0',
     type: 'tavern',
     category: 'tavern',

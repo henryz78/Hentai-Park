@@ -199,3 +199,31 @@ extension ProgressSession {
         }
     }
 }
+
+extension ProgressSession {
+    public struct TimedMessage: Decodable, Identifiable, Sendable {
+        public let id: String
+        public let text: String
+        public let time: Double
+        public let lane: Int
+    }
+
+    public func supportsTimedMessages(_ library: SourceLibrary, source: String) async throws -> Bool {
+        let root = directory
+        return try await run { _, request in
+            let raw = try library.service(directory: root, request: request).sourceManifest(source: source, request: request)
+            let row = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
+            let caps = row?["capabilities"] as? [String: Any]
+            return caps?["danmaku"] as? Bool == true
+        }
+    }
+
+    public func timedMessages(_ library: SourceLibrary, key: ChapterKey) async throws -> [TimedMessage] {
+        struct ResultPage: Decodable { let items: [TimedMessage] }
+        let options: [String: Any] = ["episodeId": key.chapterId, "context": [String: String]()]
+        let arguments = try JSONSerialization.data(withJSONObject: [key.workId, options] as [Any])
+        let raw = try await siteRead(library, site: key.source, method: .danmaku,
+                                     arguments: String(decoding: arguments, as: UTF8.self), confirmation: nil)
+        return try JSONDecoder().decode(ResultPage.self, from: Data(raw.utf8)).items
+    }
+}

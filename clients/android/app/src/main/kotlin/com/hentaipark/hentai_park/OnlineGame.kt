@@ -194,6 +194,31 @@ private class GameKeys {
     }
 }
 
+// Overview mode fits width only. A legacy fixed-size stage can still extend
+// below a landscape viewport. Leave responsive pages and multi-stage games alone.
+internal const val fitLegacyGameStage = """
+(() => {
+  if (document.querySelector('meta[name="viewport"],style[data-park-stage]')) return;
+  const selector = 'object,embed,ruffle-object,ruffle-embed';
+  const stages = [...document.querySelectorAll(selector)].filter(el => !el.parentElement?.closest(selector));
+  if (stages.length !== 1) return;
+  const stage = stages[0];
+  // A wrapper with visible controls or other content must keep its own layout.
+  for (let el = stage; el && el !== document.body; el = el.parentElement) {
+    if ([...el.parentElement.children].some(other =>
+      other !== el && other.offsetWidth && other.offsetHeight)) return;
+  }
+  const width = Number(stage.getAttribute('width')), height = Number(stage.getAttribute('height'));
+  if (!(width >= 240 && height >= 160 && width <= 8192 && height <= 8192)) return;
+  const css = document.createElement('style');
+  css.dataset.parkStage = '';
+  css.textContent = selector + '{position:fixed!important;inset:0!important;margin:auto!important;' +
+    'width:min(100vw,' + (100 * width / height) + 'vh)!important;' +
+    'height:min(100vh,' + (100 * height / width) + 'vw)!important}';
+  document.head.appendChild(css);
+})();
+"""
+
 private fun rufflePage(target: OnlineGameInterface): String {
     fun literal(value: String) = JSONObject.quote(value).replace("<", "\\u003c")
     return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -590,6 +615,10 @@ internal fun GameBrowser(
                         setBackgroundColor(android.graphics.Color.BLACK)
                         settings.apply {
                             javaScriptEnabled = true
+                            // Fixed-width HTML wrappers need an overview viewport. The
+                            // built-in Flash player already sizes itself to the window.
+                            useWideViewPort = flash == null
+                            loadWithOverviewMode = flash == null
                             domStorageEnabled = true
                             allowContentAccess = false
                             allowFileAccess = false
@@ -648,6 +677,7 @@ internal fun GameBrowser(
                                     return
                                 }
                                 ready = view === keys.view && view.url == url && game.allowsDocument(url)
+                                if (ready && flash == null) view.evaluateJavascript(fitLegacyGameStage, null)
                             }
 
                             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {

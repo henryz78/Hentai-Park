@@ -228,7 +228,7 @@ impl SourceService {
         };
         let cache = self.routes.cache.clone();
         let disk = park_media::image_disk::ImageCacheEntry::new(
-            &cache,
+            self.persistent_cache.get().unwrap_or(&self.routes.cache),
             &source,
             &identity,
             &Value::Null,

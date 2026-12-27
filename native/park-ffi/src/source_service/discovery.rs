@@ -21,6 +21,7 @@ pub enum BrowseMethod {
     Detail,
     Related,
     Comments,
+    Danmaku,
     Ranking,
     RankingOptions,
     MetadataSearch,
@@ -71,6 +72,7 @@ impl BrowseMethod {
             Self::Detail => ("detail", 1, 2),
             Self::Related => ("related", 2, 2),
             Self::Comments => ("comments", 2, 2),
+            Self::Danmaku => ("danmaku", 2, 2),
             Self::Ranking => ("ranking", 2, 2),
             Self::RankingOptions => ("rankingOptions", 1, 1),
             Self::MetadataSearch => ("metadataSearch", 1, 2),
@@ -194,7 +196,10 @@ impl SourceService {
         Ok(data.to_string())
     }
     pub fn discovery_sources(&self, request: Arc<Request>) -> Result<String> {
-        let sites = self.catalog.discovery_sites(&self.routes.cache, plugins::budget(&request))?;
+        let sites = self.catalog.discovery_sites(
+            self.persistent_cache.get().unwrap_or(&self.routes.cache),
+            plugins::budget(&request),
+        )?;
         serde_json::to_string(&sites).map_err(|_| SourceFailure::Parse)
     }
     /// Only the opaque cache partition crosses the host boundary. Never persist
@@ -303,7 +308,7 @@ impl SourceService {
             pool: store.images.clone(),
             headers: manifest["imageHeaders"].clone(),
             source,
-            cache: self.routes.cache.clone(),
+            cache: self.persistent_cache.get().unwrap_or(&self.routes.cache).clone(),
             cipher: manifest["imageDecrypt"].clone(),
             limit: store.image_cache_limit,
         });

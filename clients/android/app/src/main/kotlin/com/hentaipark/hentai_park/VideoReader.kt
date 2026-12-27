@@ -93,6 +93,16 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
     val windowFocusCount = LocalWindowFocusCount.current
     val scope = rememberCoroutineScope()
     val key = remember { ChapterKey(work.source, work.workId, chapter.id) }
+    var timedAvailable by remember { mutableStateOf(false) }
+    var timedEnabled by remember { mutableStateOf(false) }
+    LaunchedEffect(work.source) {
+        if (work.downloaded || work.contentDomain == "live") return@LaunchedEffect
+        try {
+            val manifest = sourceCall(context) { s,r -> s.sourceManifest(work.source,r) }
+            timedAvailable = JSONObject(manifest).optJSONObject("capabilities")?.optBoolean("danmaku") == true
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { timedAvailable = false }
+    }
     val writer = remember { PositionWriter(context, key, chapter.title, prefs.incognito || queue?.canSave?.invoke() == false) }
     val queueActions by rememberUpdatedState(queue)
     val selectChapter by rememberUpdatedState(select)
@@ -630,6 +640,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                         }, update = { view ->
                             view.controls?.apply {
                                 setColors(menuColors)
+                                setDanmaku(timedAvailable,timedEnabled,{ timedEnabled = !timedEnabled })
                                 setTitle(work.title)
                                 setEpisodes(chapterTitles, chapterIndex)
                                 setQualities(if (lines != null) qualityLabels else emptyList(), line)
@@ -647,6 +658,8 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                             it.onTouchDown = null
                             it.controls?.release()
                         }, modifier = Modifier.fillMaxSize())
+                        if (timedAvailable && timedEnabled && !appLocked)
+                            TimedMessages(player, work.source, work.workId, chapter.id, prefs)
                     }
                     if (!fullscreen) detailsBody()
                 }

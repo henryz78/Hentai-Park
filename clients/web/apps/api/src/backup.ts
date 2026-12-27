@@ -696,28 +696,34 @@ export function encodeParkbak(webBackup: Row): Buffer {
         })
         .filter((w) => w.favorite || w.categories.length > 0 || w.readerMode !== null);
 
-    const androidChapters = (Array.isArray(webBackup.chapters) ? (webBackup.chapters as Row[]) : [])
-        .filter((c) => c.source !== '_local' && (c.read_state !== 'unread' || c.progress_updated_at !== null))
-        .map((c) => ({
-            source: String(c.source),
-            workId: String(c.work_id),
-            chapterId: String(c.chapter_id),
-            title: String(c.title),
-            sort: Math.max(0, Math.round(Number(c.sort ?? 0))),
-            read: c.read_state === 'read',
-            lastPage: c.page_progress !== null && c.page_progress !== undefined ? Math.max(0, Math.round(Number(c.page_progress))) : null,
-            pageCount: null,
-            progressUpdatedAt: toEpochMs(c.progress_updated_at),
-            dateRead: c.read_state === 'read' ? toEpochMs(c.progress_updated_at) : null,
-            position: c.video_position !== null && c.video_position !== undefined ? Math.max(0, Math.round(Number(c.video_position) * 1000)) : null,
-            duration: c.duration !== null && c.duration !== undefined ? Math.max(0, Math.round(Number(c.duration) * 1000)) : null,
-            positionUpdatedAt: c.video_position !== null && c.video_position !== undefined ? toEpochMs(c.progress_updated_at) : null,
-        }));
-
     const worksMap = new Map<string, Row>();
     for (const w of Array.isArray(webBackup.works) ? (webBackup.works as Row[]) : []) {
         worksMap.set(`${w.source}\0${w.work_id}`, w);
     }
+
+    // The shared library uses whole seconds. Only the timestamps use milliseconds.
+    const seconds = (value: unknown) => value == null ? null : Math.max(0, Math.round(Number(value)));
+    const androidChapters = (Array.isArray(webBackup.chapters) ? (webBackup.chapters as Row[]) : [])
+        .filter((c) => c.source !== '_local' && (c.read_state !== 'unread' || c.progress_updated_at !== null))
+        .map((c) => {
+            const novel = worksMap.get(`${c.source}\0${c.work_id}`)?.media_kind === 'novel';
+            const page = novel || c.text_offset != null ? c.text_offset : c.page_progress;
+            return {
+                source: String(c.source),
+                workId: String(c.work_id),
+                chapterId: String(c.chapter_id),
+                title: String(c.title),
+                sort: Math.max(0, Math.round(Number(c.sort ?? 0))),
+                read: c.read_state === 'read',
+                lastPage: page == null ? null : Math.max(0, Math.round(Number(page))),
+                pageCount: null,
+                progressUpdatedAt: toEpochMs(c.progress_updated_at),
+                dateRead: c.read_state === 'read' ? toEpochMs(c.progress_updated_at) : null,
+                position: seconds(c.video_position),
+                duration: seconds(c.duration),
+                positionUpdatedAt: c.video_position != null ? toEpochMs(c.progress_updated_at) : null,
+            };
+        });
 
     const androidHistory = (Array.isArray(webBackup.history) ? (webBackup.history as Row[]) : [])
         .filter((h) => h.source !== '_local' && worksMap.has(`${h.source}\0${h.work_id}`))
@@ -738,7 +744,7 @@ export function encodeParkbak(webBackup: Row): Buffer {
                 chapterTitle: h.chapter_title ?? null,
                 page: h.page !== null && h.page !== undefined ? Math.max(0, Math.round(Number(h.page))) : null,
                 pageCount: h.page_count !== null && h.page_count !== undefined ? Math.max(0, Math.round(Number(h.page_count))) : null,
-                position: h.position !== null && h.position !== undefined ? Math.max(0, Math.round(Number(h.position) * 1000)) : null,
+                position: seconds(h.position),
             };
         });
 
@@ -753,6 +759,7 @@ export function encodeParkbak(webBackup: Row): Buffer {
             chapters: androidChapters,
             history: androidHistory,
         },
+        webLibraryVersion: 2,
         webBackup,
     };
     // 通用书库与 Web 分区可能重复收录作品，归档解压后也必须满足导入上限。
@@ -917,6 +924,7 @@ export function normalizeIncomingBackup(input: unknown, db?: DatabaseSync): Row 
         if (cid) {
             const cKey = `${h.source}\0${h.workId}\0${cid}`;
             if (!chaptersMap.has(cKey)) {
+                const novel = worksMap.get(`${h.source}\0${h.workId}`)?.media_kind === 'novel';
                 chaptersMap.set(cKey, {
                     source: h.source,
                     work_id: h.workId,
@@ -924,10 +932,10 @@ export function normalizeIncomingBackup(input: unknown, db?: DatabaseSync): Row 
                     title: typeof h.chapterTitle === 'string' && h.chapterTitle ? h.chapterTitle : cid,
                     sort: 0,
                     read_state: 'reading',
-                    page_progress: typeof h.page === 'number' ? Math.max(0, Math.round(h.page)) : null,
-                    video_position: typeof h.position === 'number' ? Math.max(0, h.position / 1000) : null,
+                    page_progress: !novel && typeof h.page === 'number' ? Math.max(0, Math.round(h.page)) : null,
+                    video_position: typeof h.position === 'number' ? Math.max(0, h.position) : null,
                     duration: null,
-                    text_offset: null,
+                    text_offset: novel && typeof h.page === 'number' ? Math.max(0, Math.round(h.page)) : null,
                     node_type: null,
                     node_metadata_json: '{}',
                     progress_updated_at: fromEpoch(h.time, createdAtIso),
@@ -943,7 +951,7 @@ export function normalizeIncomingBackup(input: unknown, db?: DatabaseSync): Row 
             chapter_title: typeof h.chapterTitle === 'string' ? h.chapterTitle : null,
             page: typeof h.page === 'number' ? Math.max(0, Math.round(h.page)) : null,
             page_count: typeof h.pageCount === 'number' && h.pageCount > 0 ? Math.round(h.pageCount) : null,
-            position: typeof h.position === 'number' ? Math.max(0, h.position / 1000) : null,
+            position: typeof h.position === 'number' ? Math.max(0, h.position) : null,
             updated_at: fromEpoch(h.time, createdAtIso),
             scope_key: scopeKey,
         });
@@ -959,8 +967,10 @@ export function normalizeIncomingBackup(input: unknown, db?: DatabaseSync): Row 
             typeof c.chapterId !== 'string' ||
             !c.chapterId
         ) invalid('library.chapters');
-        ensureAndroidWork(c.source, c.workId, { id: c.workId, title: c.workId });
+        // Chapters can outlive their history entry and need not belong to a favorite.
+        ensureAndroidWork(c.source, c.workId, { id: c.workId, title: c.workId, mediaKind: c.mediaKind });
         const cKey = `${c.source}\0${c.workId}\0${c.chapterId}`;
+        const novel = worksMap.get(`${c.source}\0${c.workId}`)?.media_kind === 'novel';
         const updatedEpoch = Math.max(Number(c.progressUpdatedAt ?? 0), Number(c.positionUpdatedAt ?? 0), Number(c.dateRead ?? 0));
         chaptersMap.set(cKey, {
             source: c.source,
@@ -969,10 +979,10 @@ export function normalizeIncomingBackup(input: unknown, db?: DatabaseSync): Row 
             title: typeof c.title === 'string' && c.title ? c.title.slice(0, 2048) : c.chapterId,
             sort: typeof c.sort === 'number' && Number.isFinite(c.sort) ? Math.max(0, c.sort) : 0,
             read_state: c.read === true ? 'read' : c.lastPage !== null || c.position !== null ? 'reading' : 'unread',
-            page_progress: typeof c.lastPage === 'number' ? Math.max(0, Math.round(c.lastPage)) : null,
-            video_position: typeof c.position === 'number' ? Math.max(0, c.position / 1000) : null,
-            duration: typeof c.duration === 'number' ? Math.max(0, c.duration / 1000) : null,
-            text_offset: null,
+            page_progress: !novel && typeof c.lastPage === 'number' ? Math.max(0, Math.round(c.lastPage)) : null,
+            video_position: typeof c.position === 'number' ? Math.max(0, c.position) : null,
+            duration: typeof c.duration === 'number' ? Math.max(0, c.duration) : null,
+            text_offset: novel && typeof c.lastPage === 'number' ? Math.max(0, Math.round(c.lastPage)) : null,
             node_type: null,
             node_metadata_json: '{}',
             progress_updated_at: updatedEpoch > 0 ? fromEpoch(updatedEpoch, createdAtIso) : null,

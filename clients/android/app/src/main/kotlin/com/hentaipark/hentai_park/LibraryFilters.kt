@@ -116,7 +116,7 @@ internal fun rememberLibraryFilters() = rememberSaveable(saver = LibraryFilters.
 @Composable
 internal fun LibrarySelectionHeader(
     prefs: ReaderPreferences, count: Int, total: Int, enabled: Boolean, cancel: () -> Unit,
-    selectAll: (Boolean) -> Unit, actions: @Composable (wide: Boolean) -> Unit,
+    selectAll: (Boolean) -> Unit, showActions: Boolean = true, actions: @Composable (wide: Boolean) -> Unit,
 ) {
     val all = total > 0 && count == total
     @Composable fun title(modifier: Modifier) {
@@ -131,7 +131,9 @@ internal fun LibrarySelectionHeader(
     }
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = ParkGap.iconEdge)) {
-            if (maxWidth >= 720.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale) {
+            if (!showActions) {
+                title(Modifier.fillMaxWidth())
+            } else if (maxWidth >= 720.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     title(Modifier.weight(1f))
                     FlowRow(Modifier.widthIn(max = this@BoxWithConstraints.maxWidth * .66f)) { actions(true) }

@@ -175,8 +175,21 @@ impl Editor {
         let input = gtk::SearchEntry::new();
         if values.len() > 8 {
             self.prepare_lookup(&input, opt);
+            input.set_hexpand(false);
+            input.set_width_request(320);
+            input.set_halign(gtk::Align::Start);
             field.append(&input);
         }
+        let grid = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(true)
+            .min_children_per_line(1)
+            .max_children_per_line(4)
+            .column_spacing(10)
+            .row_spacing(10)
+            .build();
+        grid.add_css_class("park-directory-grid");
+        field.append(&grid);
         let mut choices = Vec::new();
         for choice in values {
             let name = string(choice, "label");
@@ -194,6 +207,7 @@ impl Editor {
                 editor.change(&k, value.clone());
                 editor.results(&caption);
             });
+            open.add_css_class("park-directory-item");
             open.set_halign(gtk::Align::Fill);
             if let Some(text) = open.child().and_downcast::<gtk::Label>() {
                 text.set_wrap(true);
@@ -204,8 +218,10 @@ impl Editor {
                 .bind_property("sensitive", &open, "sensitive")
                 .sync_create()
                 .build();
-            field.append(&open);
-            choices.push((title.to_lowercase(), open));
+            let child = gtk::FlowBoxChild::new();
+            child.set_child(Some(&open));
+            grid.insert(&child, -1);
+            choices.push((title.to_lowercase(), child));
         }
         attach_lookup(&self.catalog.shell, &input, field, choices);
     }

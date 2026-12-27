@@ -63,7 +63,11 @@ impl SourceCatalog {
                         .ok_or(Error::Config)?;
                     self.sessions
                         .partition(key, park_net::Purpose::Source)?
-                        .import_cookie_header(&target, &domains, text)?;
+                        .import_cookie_header(&target, &domains, text)
+                        .map_err(|error| match error {
+                            park_net::Error::Blocked => Error::Config,
+                            other => Error::from(other),
+                        })?;
                 }
                 "siteUserAgent" | "siteRequestHeaders" => {
                     let mut settings = state.snapshot()["settings"].clone();

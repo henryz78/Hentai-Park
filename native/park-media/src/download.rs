@@ -472,6 +472,28 @@ fn subdirectory(dir: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(path)
 }
+// A VOD playlist can be re-issued with a new expiry or token. Only ignore
+// these fields for a saved line selection. All segment and key URLs, including
+// their queries, remain part of the identity; requests always use the full URL.
+fn playlist_identity(url: &url::Url, selection: Option<&Value>) -> url::Url {
+    let mut identity = url.clone();
+    if selection.is_some_and(|line| line["address"].is_string()) && url.query().is_some() {
+        let fields: Vec<_> = url
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .filter(|field| {
+                !matches!(
+                    field.split_once('=').map(|(key, _)| key),
+                    Some("expires" | "exp" | "token" | "signature" | "sig")
+                )
+            })
+            .collect();
+        identity.set_query((!fields.is_empty()).then(|| fields.join("&")).as_deref());
+    }
+    identity
+}
+
 fn signature(url: &url::Url, segments: &[&hls::Segment], selection: Option<&Value>) -> String {
     let mut values = vec![json!(url.as_str()), json!(selection)];
     for segment in segments {
@@ -512,19 +534,37 @@ async fn track(
     let base = format!("{name}.part.hls");
     let pieces = subdirectory(dir, &base)?;
     let segments: Vec<_> = list.initialization.iter().chain(&list.segments).collect();
-    let signature = signature(url, &segments, selection);
+    let identity = playlist_identity(url, selection);
+    let digest = signature(&identity, &segments, selection);
     let receipt = file(&pieces, "state.json")?;
     let previous: Value = fs::File::open(&receipt)
         .ok()
         .and_then(|f| serde_json::from_reader(f.take(16 * 1024 * 1024)).ok())
         .unwrap_or(Value::Null);
-    let old_hashes = (previous["signature"] == signature)
-        .then(|| previous["segments"].as_object())
-        .flatten();
-    // 每个定长槽位只属于当前播放列表签名，恢复时仍校验分片文件的 SHA-256。
     let records = file(&pieces, "segment-digests")?;
-    if !segment_journal::matches(&records, &signature).map_err(|_| Error::Storage)? {
-        atomic(&pieces, "segment-digests", signature.as_bytes())?;
+    let current = io(segment_journal::matches(&records, &digest))?;
+    let legacy = (&identity != url && (!current && records.exists() || previous.is_object()))
+        .then(|| signature(url, &segments, selection));
+    let old_hashes = (previous["signature"] == digest
+        || legacy
+            .as_ref()
+            .is_some_and(|old| previous["signature"] == *old))
+    .then(|| previous["segments"].as_object())
+    .flatten();
+    // 每个定长槽位只属于当前播放列表签名，恢复时仍校验分片文件的 SHA-256。
+    if !current {
+        let prior = legacy
+            .as_ref()
+            .map(|old| segment_journal::matches(&records, old))
+            .transpose();
+        if io(prior)? == Some(true) {
+            // Upgrade only the validated header. Each segment is verified again below.
+            let mut file = io(fs::OpenOptions::new().write(true).open(&records))?;
+            io(file.write_all(digest.as_bytes()))?;
+            io(file.sync_data())?;
+        } else {
+            atomic(&pieces, "segment-digests", digest.as_bytes())?;
+        }
     }
     let mut journal = io(segment_journal::Journal::open(&records))?;
     let mut local = format!(

@@ -77,6 +77,8 @@
 
 插件当次 `videos().headers` 中经 manifest `media.requestHeaders` 声明的 `playback-origin` 专用头，绑定该次返回节点的独立内存 `mediaContext`。该内部上下文不下发网页、不写数据库、checkpoint、备份或普通日志，也不以来源加 URL 的全局槽位共享凭据。API 的授权闭包和 worker 持有各自上下文，HLS 主/子清单、分片、MAP 与密钥仅在与初始媒体相同 origin 时继承专用头，跨 origin 不传；新播放或刷新返回新上下文，不能覆盖并发播放的凭据。未声明头被过滤，未声明域仍然拒绝，即使 URL 出现在插件结果中也不扩大域权限；停用来源、释放宿主或上下文过期后撤销该授权。无专用头的字符串图片页不需要额外上下文授权，仍受相同域名和公网边界约束。
 
+图片另支持 `aes-cbc-file` 与 `aes-ecb`，密钥、填充及格式校验详见[插件协议](../SOURCE_API.md)。
+
 图片统一在宿主校验格式与 20 MiB 上限；声明 `imageDecrypt` 时先识别明文，否则按声明执行固定 UTF-8 密钥 AES-CBC（严格 PKCS7）、循环 XOR（`type: 'xor'`：省略 `bytes` 时对 Base64 文本整段循环异或，出现 `bytes` 时对原始二进制前 N 字节循环异或；`bytes` 出现时包括 `null` 必须是 1–20971520 的整数，否则视为无效配置），或 `base:<key>:<mime>:<urlsafe-base64-ct>` 文本信封解密（`type: 'base-envelope'`，SHA-256 派生 AES-256-ECB/PKCS7 密钥）。解密失败不能作为有效图片返回。原生视频、音声和 HLS 使用媒体代理；媒体代理仅对 HLS 清单授权的 `.ts` 分片兼容已确认的 CDN 误报类型 `text/vnd.trolltech.linguist`（归一化为二进制），其余未知类型与 HTML 错误页继续拦截；只声明 `webVideo` 的站点使用独立受限网页播放器，不伪装原生媒体或下载能力。`reader` 在该分支返回 `webPlayer:{playerId,frameUrl,audioUrl,controlUrl,statusUrl,expiresAt}`，地址全部是当前实例下不透明播放器资源，不下发原站脚本或远程控制对象。
 
 受限播放器使用 `/api/v1/web-player/:id/status`、`/frames`、`/audio` 和 POST `/control`。控制 action 仅为 `play | pause | seek | rate | click | key | close`，请求携带 requestKey 并检查会话身份。导航与 frame 域须是 manifest 已声明集合的子集；空闲过期、源停用/版本变化、会话撤销、关闭或连接中断释放浏览器资源。普通 worker 导航测试仍不能单独作为这条实际播放、音轨、交互与释放路径的验收证据；真实站点挑战与凭据条件须另行说明。
@@ -238,6 +240,8 @@ legacy参数仅在source-runtime单一适配器转换：metadataDetail接收(id,
 - 验证窗口打开后最长可操作 15 分钟。搜索专用重读游标、触发验证的站点列表和音声目录游标从出现验证起保留 30 分钟，以覆盖等待和操作时间。普通分页游标的有效期不变。
 - 人工验证复用 `/source-logins/:id` 的 `frame`、`status`、`control`、`complete` 和 DELETE。拖动使用 `fromX/fromY`、`toX/toY`。完成时检查主文档、站点声明的就绪条件和 Cookie，成功返回 `verification: "completed"`，发送 `account.updated` 事件并标明 `operation: "sources.verify-browser"`。原读取由发起页面恢复一次。取消不导入会话。
 - GET/PATCH /sources/:key/settings 为实际Host设置，PATCH带settings、version、requestKey。GET /sources/:key/account、POST logout/managed；managed必须confirmed。网页登录使用login-browser及source-logins下的frame/control/complete/DELETE，只导入声明的Cookie和localStorage键。
+- `GET /sources/:source/favorite-folders` 读取原站收藏夹，`GET /sources/:source/favorites` 接收 `folder`、`page` 和 `cursor`，返回原站作品页。需要对应的站点能力和登录会话。
+- `GET /works/:source/:workId/danmaku?episodeId=…` 读取分集的只读时间轴弹幕。仅在用户开启时请求，不用于直播。
 - GET /works/:source/:workId/content、comments、related、thumbnails、magnets、interaction、media-choices/:chapterId、navigation/:chapterId 消费公开详情。原站互动POST必须confirmed，应用收藏保持独立。
 - channels下的normalize、targets、saved、posts与独立albums分别提供；posts/:source/:workId不假定普通detail存在。游戏、酒馆与live-chat使用各自受控服务，不把秘密描述符交给浏览器。
 - POST /media/:token/renew按服务器资源身份重新解析并续期，返回token/expiresAt/changed。源写入、锁定和注销撤销旧授权与在途请求；HLS只能读取注册子资源。

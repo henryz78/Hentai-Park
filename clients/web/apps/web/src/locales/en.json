@@ -1,4 +1,11 @@
 {
+  "弹幕": "Danmaku",
+  "重试弹幕": "Retry live chat",
+  "原站收藏": "Site favorites",
+  "本地收藏": "Local favorites",
+  "搜索已加载的收藏": "Search loaded favorites",
+  "原站点赞": "Like on site",
+  "优先最新": "Latest first",
   "正在重新请求内容": "Retrying content request",
   "正在自动处理人机验证": "Verifying automatically",
   "正在处理站点确认": "Completing site confirmation",
@@ -2270,5 +2277,7 @@
   "查看新版": "View latest version",
   "关": "Off",
   "在{category}中搜索": "Search in {category}",
-  "在此站点搜索": "Search this site"
+  "在此站点搜索": "Search this site",
+  "自动翻译搜索关键词": "Auto-translate search keywords",
+  "按站点语言补充译词，无痕模式下暂停": "Add translations in each site’s language. Paused in private mode."
 }

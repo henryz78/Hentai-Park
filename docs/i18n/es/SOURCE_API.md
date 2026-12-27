@@ -225,7 +225,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### Red
 
 - `network.mode: 'auto'` (por defecto): primero usa HTTP nativo. En solicitudes GET/HEAD HTTPS del mismo origen sin cuerpo, los desafíos de Cloudflare, HTTP 403, 429 o errores de conexión recuperables activan un único reintento en el navegador. DNS, TLS, tiempos de espera, errores de flujo de respuesta y respuestas 5xx normales no activan el navegador para evitar latencia adicional. El destino debe estar dentro de los dominios declarados por la fuente y se mantienen las restricciones de mismo origen y redirección.
-- `network.mode: 'native'`: Fuerza HTTP nativo con cookies persistentes. Las aplicaciones nativas usan el proxy y las excepciones del sistema para cada destino. La versión web usa la configuración del servidor. Una comprobación de Cloudflare devuelve `CLOUDFLARE` para reintentar en la app; si el error incluye una URL de verificación del sitio, el usuario puede abrir su página de confirmación.
+- `network.mode: 'native'`: Fuerza HTTP nativo con cookies persistentes. Las aplicaciones nativas usan el proxy configurado en la aplicación. Si el campo está vacío, usan el proxy y las excepciones del sistema para cada destino. La versión web usa la configuración del servidor. Una comprobación de Cloudflare devuelve `CLOUDFLARE` para reintentar en la app; si el error incluye una URL de verificación del sitio, el usuario puede abrir su página de confirmación.
 
   Los documentos navegan entre dominios declarados con el mismo protocolo y puerto. Si no se indica, el `origin` de la petición se obtiene de la URL del sitio de destino. La respuesta conserva la `url` final.
 
@@ -240,7 +240,9 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### Imágenes
 
 - `imageNetwork: { mode: 'browser', origin, domains }`: Los dominios y subdominios de imágenes son independientes de las cookies del sitio. `origin` puede pertenecer al sitio o a imágenes. Usa HTTPS 443 y cabeceras permitidas, con la sesión del navegador para imágenes del mismo origen si origin pertenece al sitio; las imágenes de otro origen, los orígenes externos y los vídeos no envían credenciales, y admite redirecciones entre dominios autorizados. Se mantienen el límite de 20 MiB, descifrado, formato, decodificación y caché por sitio. Sin declaración se usa transporte nativo. Consulte los permisos de medios para las limitaciones de redirección del navegador por plataforma.
-- `imageDecrypt` admite tres modos sin listas de dominios: AES-CBC con `key`/`iv` UTF-8 fijos (PKCS#7 estricto), XOR cíclico (`type: 'xor'`, clave UTF-8 de 1–256 bytes; con `bytes` omitido se aplica XOR cíclico a todo el texto Base64, y con `bytes` presente solo a los primeros N bytes del binario original) y el sobre `base:<key>:<mime>:<urlsafe-base64-ct>` (`type: 'base-envelope'`, AES-256-ECB/PKCS#7 con clave SHA-256). Si `bytes` está presente (incluido `null`), debe ser un entero entre 1 y 20971520; los valores no enteros, de tipo no numérico o fuera de rango no son configuración válida. Las imágenes normales pasan directamente; el resto se descifra y valida como imagen antes de guardarlo en caché.
+- `imageDecrypt` admite cinco modos sin listas de dominios: AES-CBC con `key`/`iv` UTF-8 fijos (PKCS#7 estricto), XOR cíclico (`type: 'xor'`, clave UTF-8 de 1–256 bytes; con `bytes` omitido se aplica XOR cíclico a todo el texto Base64, y con `bytes` presente solo a los primeros N bytes del binario original) y el sobre `base:<key>:<mime>:<urlsafe-base64-ct>` (`type: 'base-envelope'`, AES-256-ECB/PKCS#7 con clave SHA-256). Si `bytes` está presente (incluido `null`), debe ser un entero entre 1 y 20971520; los valores no enteros, de tipo no numérico o fuera de rango no son configuración válida. Las imágenes normales pasan directamente; el resto se descifra y valida como imagen antes de guardarlo en caché.
+- `aes-cbc-file` — Calcula el MD5 del texto UTF-8 anterior al primer punto del último segmento de la ruta de la URL. Usa los 16 bytes del resumen como clave e IV de AES-128-CBC.
+- `aes-ecb` — Usa una clave UTF-8 fija de 16, 24 o 32 bytes. El relleno predeterminado de ambos modos es `padding: "pkcs7"`. Con `padding: "none"`, el tamaño del texto cifrado debe ser múltiplo de 16 bytes.
 
 ```js
 imageDecrypt: {
@@ -739,6 +741,12 @@ searchLink(url, request) // WorkPage
 `Park.comments.html(html, baseUrl)` crea fragmentos seguros conservando texto, saltos, enlaces, imágenes y citas, y elimina contenido ejecutable. `Park.comments.text(text)` separa las URL HTTP(S) explícitas del texto. `Park.comments.url(value, baseUrl)` devuelve una URL HTTP(S) válida o null. Las URL de avatar, perfil y cuerpo no contienen userinfo. El marco muestra datos estructurados y nunca ejecuta HTML del sitio. El complemento analiza los campos propios del sitio y usa `this.http` para las solicitudes.
 
 `resolveContentLink` reconoce hosts exactos, rutas y parámetros verificados; devuelve null para destinos ajenos. Use `type: 'work'` para obras, `type: 'search'` para búsquedas originales y, opcionalmente, `type: 'external'` para otras páginas seguras. Los perfiles, anclas de comentarios, fechas, números de comentario y marcas de reproducción no son obras. `searchLink` recibe la URL original completa y devuelve WorkPage conservando palabras clave, filtros, categorías y paginación. No extraiga solo palabras clave descartando otros parámetros ni acceda a puntos de escritura. Los enlaces no reconocidos mantienen la opción de abrir la página original.
+
+## Comentarios sincronizados de solo lectura
+
+`capabilities.danmaku` · `danmaku(workId, {episodeId, context})` → `{items: [{id, time, text, likes?}]}`
+
+El reproductor integrado solo solicita los mensajes por obra y episodio cuando se activan. El tiempo se mide en segundos desde el inicio del episodio. Devuelve hasta 10 000 mensajes con identificadores de texto estables y texto plano de hasta 256 unidades UTF-16. Si falla la lectura, lanza un error. El cliente ordena por tiempo, elimina duplicados y muestra hasta cuatro mensajes a la vez.
 
 ## Chat en directo de solo lectura
 

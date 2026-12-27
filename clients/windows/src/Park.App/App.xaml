@@ -8,6 +8,26 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <Color x:Key="SystemAccentColor">#FFD97757</Color>
+                    <Color x:Key="SystemAccentColorLight1">#FFE38E72</Color>
+                    <Color x:Key="SystemAccentColorLight2">#FFECA78F</Color>
+                    <Color x:Key="SystemAccentColorLight3">#FFF5C2B0</Color>
+                    <Color x:Key="SystemAccentColorDark1">#FFC96442</Color>
+                    <Color x:Key="SystemAccentColorDark2">#FFA84F32</Color>
+                    <Color x:Key="SystemAccentColorDark3">#FF823B24</Color>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <Color x:Key="SystemAccentColor">#FFC96442</Color>
+                    <Color x:Key="SystemAccentColorLight1">#FFD97757</Color>
+                    <Color x:Key="SystemAccentColorLight2">#FFE38E72</Color>
+                    <Color x:Key="SystemAccentColorLight3">#FFECA78F</Color>
+                    <Color x:Key="SystemAccentColorDark1">#FFA84F32</Color>
+                    <Color x:Key="SystemAccentColorDark2">#FF823B24</Color>
+                    <Color x:Key="SystemAccentColorDark3">#FF632B19</Color>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

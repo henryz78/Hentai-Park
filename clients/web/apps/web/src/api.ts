@@ -257,6 +257,7 @@ export type ReaderPayload = ApiChapter & {
   offlineTaskId?: string;
   partialOfflineTaskId?: string;
   liveChatAvailable?: boolean;
+  danmakuAvailable?: boolean;
   webPlayer?: WebPlayer;
   blocks?: ArticleBlock[];
   tagLinks?: Array<{ name: string; url: string }>;
@@ -555,7 +556,7 @@ function watchRead(path: string, id: string) {
   const delay = window.setTimeout(() => {
     pendingReads.add(id);
     if (pendingReads.size === 1) void checkProgress();
-  }, 1200);
+  }, 2500);
   return () => {
     window.clearTimeout(delay);
     pendingReads.delete(id);

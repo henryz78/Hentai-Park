@@ -11,7 +11,7 @@ Park.register({
     ru: {'综合成人视频，支持推荐、搜索和多清晰度播放': 'Видео для взрослых с рекомендациями, поиском и выбором качества'},
     ar: {'综合成人视频，支持推荐、搜索和多清晰度播放': 'فيديوهات للبالغين مع توصيات وبحث وخيارات جودة متعددة'},
   },
-  key: 'xhamster', name: 'xHamster', version: '0.0.4', minAppVersion: '0.13.6',
+  key: 'xhamster', name: 'xHamster', version: '0.0.5', minAppVersion: '0.13.6',
   type: 'video', category: 'adult', language: 'en', color: '#F15B2A',
   homepage: 'https://xhamster.com', description: '综合成人视频，支持推荐、搜索和多清晰度播放',
   domains: ['xhamster.com'], network: {mode: 'auto', vpnHint: true},
@@ -66,7 +66,8 @@ Park.register({
     let data;
     try { data = JSON.parse(match?.[1] || ''); } catch (_) { throw Park.error('PARSE', '成人视频详情解析失败'); }
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw Park.error('PARSE', '成人视频详情解析失败');
-    return {data, url: finalUrl.href};
+    const directVideo = doc.querySelector('video.video_container__no-script-video[src]')?.getAttribute('src');
+    return {data, url: finalUrl.href, directVideo};
   },
   items(rows) {
     const items = [], seen = new Set();
@@ -211,7 +212,7 @@ Park.register({
     return !url.hash && /\.(?:m3u8|mp4)$/i.test(url.pathname) ? url.href : '';
   },
   async videos(value) {
-    const id = this.validId(value), referer = this.BASE + '/videos/' + id, {data} = await this.page(referer);
+    const id = this.validId(value), referer = this.BASE + '/videos/' + id, {data, directVideo} = await this.page(referer);
     const infoId = this.itemId(data.xplayerSettings?.videoInfo?.url);
     if (!infoId || infoId.split('-').pop() !== id.split('-').pop()) throw Park.error('PARSE', '媒体数据无效');
     const sources = data.xplayerSettings?.sources, result = [], seen = new Set();
@@ -227,6 +228,13 @@ Park.register({
       add(hls.url, 1080, 'hls', true);
       add(hls.fallback, 1080, 'hls');
       if (result.length) break;
+    }
+    // 仅取当前详情页明确标记的无脚本播放器，避免把相关推荐的预告片当成正片。
+    if (!result.length && typeof directVideo === 'string') {
+      const file = Park.url.parse(directVideo, referer, ['xhcdn.com']);
+      if (file && !directVideo.includes('#') && /\.mp4$/i.test(file.pathname)) {
+        add(file.href, 0, 'mp4', true);
+      }
     }
     if (!result.length) {
       const encoded = value => typeof value === 'string' && /^[A-Za-z0-9_-]{80,4096}$/.test(value) &&

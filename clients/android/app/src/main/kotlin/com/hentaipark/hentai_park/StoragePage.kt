@@ -19,7 +19,7 @@ import uniffi.park_ffi.StorageUsage
 internal fun StoragePage(store: ProgressStore, prefs: ReaderPreferences, changed: () -> Unit, back: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val cache = context.cacheDir.absolutePath
+    val cache = SiteCache.directory(context).absolutePath
     val covers = LocalDecodedCovers.current
     var usage by remember { mutableStateOf<StorageUsage?>(null) }
     var revision by remember { mutableIntStateOf(0) }
@@ -57,7 +57,8 @@ internal fun StoragePage(store: ProgressStore, prefs: ReaderPreferences, changed
         prefs.tr("缓存已清除")
     }
     fun bytes(value: ULong?) = value?.let { Formatter.formatShortFileSize(context, it.toLong()) } ?: prefs.tr("计算中…")
-    BackHandler { if (!busy) back() }
+    val embedded = LocalEmbeddedSettingsPane.current
+    BackHandler(enabled = !embedded) { if (!busy) back() }
     SettingsLayout(prefs, prefs.tr("存储空间"), back, backEnabled = !busy) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = ParkGap.page, vertical = ParkGap.s),
             verticalArrangement = Arrangement.spacedBy(ParkGap.l)) {

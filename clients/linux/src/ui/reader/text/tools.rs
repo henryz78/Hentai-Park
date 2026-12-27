@@ -12,6 +12,7 @@ fn dialog(view: &gtk::TextView, title: &str) -> Option<(gtk::Window, gtk::Box, S
         .default_width(600)
         .default_height(460)
         .build();
+    window.set_titlebar(Some(&gtk::HeaderBar::new()));
     let body = column(8);
     margins(&body, 10);
     window.set_child(Some(&gtk::ScrolledWindow::builder().child(&body).build()));

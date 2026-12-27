@@ -1,4 +1,5 @@
 import CoreFoundation
+import CryptoKit
 import Foundation
 
 public struct PlaybackPageError: Error {
@@ -7,12 +8,40 @@ public struct PlaybackPageError: Error {
 
 /// 同一应用的窗口共用站点服务。资源文件与脚本均来自当前安装包。
 public final class SourceLibrary: BundledScripts, @unchecked Sendable {
+  // Only bounded cover data and discovery metadata survive OS cache eviction.
+  // Resolve once so the service and storage settings always use the same root.
+  static let persistentCache: URL? = {
+    let manager = FileManager.default
+    do {
+      var root = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                 appropriateFor: nil, create: true)
+      #if os(macOS)
+      guard let id = Bundle.main.bundleIdentifier, !id.isEmpty else { return nil }
+      root.appendPathComponent(id, isDirectory: true)
+      #endif
+      root.appendPathComponent("SiteCache", isDirectory: true)
+      try manager.createDirectory(at: root, withIntermediateDirectories: true)
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try root.setResourceValues(values)
+      let old = try manager.url(for: .cachesDirectory, in: .userDomainMask,
+                                appropriateFor: nil, create: true).appendingPathComponent("park_cache")
+      let target = root.appendingPathComponent("park_cache")
+      if manager.fileExists(atPath: old.path) && !manager.fileExists(atPath: target.path) {
+        guard try old.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { return nil }
+        try manager.moveItem(at: old, to: target)
+      }
+      return root
+    } catch { return nil }
+  }()
+
   let resources: URL
   private let cache: URL
   private let lock = NSLock()
   private var active: (directory: URL, service: SourceService)?
 
   public init(resources: URL, cache: URL) {
+    _ = configureSiteDoh(endpoint: UserDefaults.standard.string(forKey: "siteDoh") ?? "")
     self.resources = resources
     self.cache = cache
   }
@@ -64,6 +93,9 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
     let service = try SourceService.newWithBrowser(
       support: directory.path, cacheDirectory: cache.path, polyfills: script, proxy: AppleSystemProxy(),
       systemRoots: [], browser: AppleSourceBrowser())
+    if let directory = Self.persistentCache {
+      service.setPersistentCacheDirectory(directory: directory.path)
+    }
     service.setSiteDnsFallback(enabled: useFallback)
     try service.setAppVersion(version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0")
     try service.loadBundledPlugins(index: index, assets: self, request: request)
@@ -79,6 +111,7 @@ public struct InstalledSite: Identifiable, Sendable {
   }
   public let key: String
   public let name: String?
+  public let searchLanguage: String
   public let category: String?
   public let mediaType: String?
   public let browseLayout: String?
@@ -90,7 +123,7 @@ public struct InstalledSite: Identifiable, Sendable {
   public let entryFeed: Feed?
   public let search: Bool?
   public let searchSuggestions: Bool
-  let searchEnabled: Bool
+  public let searchEnabled: Bool
   let workIDPattern: String?
   public let detail: Bool
   public let comments: Bool
@@ -130,6 +163,7 @@ public struct InstalledSite: Identifiable, Sendable {
     guard let id = site["key"] as? String, !id.isEmpty else { throw SiteReadError.malformed }
     key = id
     name = site["name"] as? String
+    searchLanguage = site["language"] as? String ?? ""
     category = site["category"] as? String
     mediaType = site["type"] as? String
     browseLayout = site["browseLayout"] as? String
@@ -214,6 +248,13 @@ extension ProgressSession {
     return try await run { store, _ in
       guard let bytes = try store.installedDictionary(source: source, locale: locale) else { return nil }
       return try SearchDictionary(bytes: bytes, source: source, locale: locale)
+    }
+  }
+
+  func searchTerms(_ text: String, language: String, library: SourceLibrary) async throws -> [String] {
+    let root = directory
+    return try await run { _, request in
+      try library.service(directory: root, request: request).searchTerms(text: text, language: language, request: request)
     }
   }
 
@@ -881,13 +922,18 @@ extension ProgressSession {
   }
 
   public func installedSites(_ library: SourceLibrary) async throws -> [InstalledSite] {
+    let latest = try await privacySettings().homePreferLatest == true
     let root = directory
     return try await run { _, request in
       let service = try library.service(directory: root, request: request)
       let value = try service.discoverySources(request: request)
       guard let rows = try JSONSerialization.jsonObject(with: Data(value.utf8)) as? [[String: Any]]
       else { throw SiteReadError.malformed }
-      return try rows.map(InstalledSite.init)
+      return try rows.map { row in
+        var site = row
+        if latest, let feed = row["latestFeed"] as? [String: Any] { site["entryFeed"] = feed }
+        return try InstalledSite(site)
+      }
     }
   }
 
@@ -1008,6 +1054,29 @@ extension ProgressSession {
     let args = String(decoding: try JSONEncoder().encode([reference]), as: UTF8.self)
     let target = try await siteRead(library, site: site.key, method: .resolveLink, arguments: args, confirmation: confirmation)
     return try checkedReference(JSONDecoder().decode(String.self, from: Data(target.utf8)))
+  }
+
+  public func previewPartition(_ library: SourceLibrary, source: String) async throws -> String? {
+    let root = directory
+    return try await run { store, request in
+      let service = try library.service(directory: root, request: request)
+      guard let context = try service.homeFeedIdentity(store: store, source: source, request: request)
+      else { return nil }
+      let file = root.appendingPathComponent("park/settings.json")
+      let settings: [String: Any]
+      do {
+        guard let object = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        else { return nil }
+        settings = object
+      } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        settings = [:]
+      }
+      let keys = ["blockedWorks", "blockedAuthors", "blockedTags", "blockedTagAliases", "blockPresets"]
+      let filters = settings.filter { keys.contains($0.key) }
+      let data = try JSONSerialization.data(withJSONObject: [context, blockVocabulary(), filters] as [Any],
+                                            options: [.sortedKeys])
+      return Data(SHA256.hash(data: data)).base64EncodedString()
+    }
   }
 
   public func sitePage(

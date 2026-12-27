@@ -96,17 +96,16 @@ internal fun DetailComments(source: String, id: String, detail: JSONObject, site
     } }
     TranslationPage(page) {
         state.SaveableStateProvider(page.parent?.let { "reply:$it" } ?: "root") {
-            Column(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                    val heading = page.total?.let {
-                        prefs.tr(if (page.parent == null) "评论 · {count}" else "回复 · {count}", mapOf("count" to it.toString()))
-                    } ?: prefs.tr(if (page.parent == null) "评论" else "回复")
-                    ParkBarTitle(heading)
-                    PageTranslationAction(prefs,page.translationOverride,true) { page.translationOverride=it }
-                    IconButton(onClick = { page.refresh(page.order) }) {
-                        Icon(painterResource(R.drawable.refresh_action), prefs.tr("刷新"))
-                    }
+            val heading = page.total?.let {
+                prefs.tr(if (page.parent == null) "评论 · {count}" else "回复 · {count}", mapOf("count" to it.toString()))
+            } ?: prefs.tr(if (page.parent == null) "评论" else "回复")
+            DetailBarActions(heading) {
+                PageTranslationAction(prefs,page.translationOverride,true) { page.translationOverride=it }
+                IconButton(onClick = { page.refresh(page.order) }) {
+                    Icon(painterResource(R.drawable.refresh_action), prefs.tr("刷新"))
                 }
+            }
+            Column(Modifier.fillMaxSize()) {
                 PullToRefreshBox(isRefreshing=page.pulling,
                     onRefresh={page.refresh(page.order, fromPull=true)}, modifier=Modifier.fillMaxSize()) {
                     val initialLoad = page.loading && page.rows.isEmpty() && !page.pulling
@@ -133,7 +132,7 @@ internal fun DetailComments(source: String, id: String, detail: JSONObject, site
                             page.loading -> if (!page.pulling && !initialLoad) InlineLoading()
                             page.failure!=null -> SourceReadFailure(source,page.failure!!,prefs){ if(page.more)page.request() else page.refresh(page.order) }
                             page.more -> TextButton(onClick={page.request()}){Text(prefs.tr("加载更多"))}
-                            page.rows.isEmpty() -> Text(prefs.tr("暂无评论"))
+                            page.rows.isEmpty() -> LibraryEmptyState(prefs, R.drawable.comment_action, "暂无评论", "")
                         } }
                     }
                     if (initialLoad) PageLoading()

@@ -675,8 +675,8 @@ internal class VideoControls(
                 if (sheet != null) sheet() else view.post { showEpisodePicker(anchor) }
             }) else null,
             queue = queue?.let { (label, open) -> label to { open() } },
-            danmakuOn = if (live && danmakuAvailable) danmakuOn else null,
-            onDanmakuToggle = if (live && danmakuAvailable) danmakuToggle else null,
+            danmakuOn = if (danmakuAvailable) danmakuOn else null,
+            onDanmakuToggle = if (danmakuAvailable) danmakuToggle else null,
             danmakuArea = if (live && danmakuAvailable && danmakuOn) danmakuAreaLabel else null,
             onDanmakuArea = if (live && danmakuAvailable && danmakuOn) danmakuAreaClick else null,
             recordLabel = if (live) recordLabel else null,

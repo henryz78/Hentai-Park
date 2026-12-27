@@ -302,9 +302,10 @@ pub(super) fn open(c: Rc<Catalog>) {
         .destroy_with_parent(true)
         .modal(true)
         .title(c.shell.tr("筛选"))
-        .default_width(440)
-        .default_height(520)
+        .default_width(460)
+        .default_height(540)
         .build();
+    dialog.set_titlebar(Some(&gtk::HeaderBar::new()));
     let panel = column(8);
     margins(&panel, 12);
     let scroll = gtk::ScrolledWindow::builder()
