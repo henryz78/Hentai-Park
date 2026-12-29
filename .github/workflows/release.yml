@@ -6,52 +6,90 @@ on:
     inputs:
       action:
         type: choice
-        options: [build, publish]
+        description: build 仅构建，build-and-publish 验包后自动发布，publish 发布已验收的候选包
+        options: [build, build-and-publish, publish]
+        default: build
         required: true
       prerelease:
         description: 发布为 GitHub 体验版，保留 Docker latest 标签
         type: boolean
         default: false
       release_tag:
-        description: 已签收的标签（从默认分支执行发布时填写）
+        description: 仅 publish 从默认分支运行时填写已签收的标签
         type: string
       run:
-        description: 已签收的构建运行号（发布时填写）
+        description: 仅 publish 填写已签收的构建运行号
         type: string
       arm64:
-        description: arm64-v8a 已验包 SHA-256
+        description: 仅 publish 填写 arm64-v8a 已验包 SHA-256
         type: string
       armv7:
-        description: armeabi-v7a 已验包 SHA-256
+        description: 仅 publish 填写 armeabi-v7a 已验包 SHA-256
         type: string
       x64:
-        description: x86_64 已验包 SHA-256
+        description: 仅 publish 填写 x86_64 已验包 SHA-256
         type: string
 permissions:
   contents: read
+# 串行发布，避免两个版本交错更新 latest。仅构建的运行彼此独立。
+concurrency:
+  group: native-release-${{ (inputs.action == 'build-and-publish' || inputs.action == 'publish') && 'publish' || github.run_id }}
+  cancel-in-progress: false
 jobs:
+  prepare:
+    if: github.event_name == 'push' || inputs.action == 'build' || inputs.action == 'build-and-publish'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 确认构建模式和发布入口
+        env:
+          MODE: ${{ inputs.action || 'build' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MANUAL_INPUTS: ${{ inputs.release_tag || inputs.run || inputs.arm64 || inputs.armv7 || inputs.x64 }}
+        run: |
+          echo "构建模式 $MODE，提交 $GITHUB_SHA"
+          if [[ "$MODE" == build ]]; then exit 0; fi
+          [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" && -z "$MANUAL_INPUTS" ]] || {
+            echo '::error::自动发布须从默认分支运行，标签、运行号和 APK 摘要请留空'
+            exit 1
+          }
+      - uses: actions/checkout@v4
+        if: inputs.action == 'build-and-publish'
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 预检版本、标签和发布说明
+        if: inputs.action == 'build-and-publish'
+        run: |
+          version=$(node -p "require('./clients/web/package.json').version")
+          GITHUB_REF_TYPE=tag GITHUB_REF_NAME="v$version" node tools/platform_build.mjs metadata
+          node tools/platform_build.mjs notes docs/RELEASE_NOTES.md
+          if git show-ref --verify --quiet "refs/tags/v$version"; then
+            echo "::error::v$version 已存在，自动发布不会覆盖标签"
+            exit 1
+          fi
   checks:
-    if: github.event_name == 'push' || inputs.action == 'build'
+    needs: prepare
     uses: ./.github/workflows/check.yml
   native:
-    if: github.event_name == 'push' || inputs.action == 'build'
+    needs: prepare
     uses: ./.github/workflows/build.yml
     with:
-      matrix: '{"include":[{"platform":"android","os":"ubuntu-24.04","arch":"arm64-armv7-x64"},{"platform":"apple","os":"macos-15","arch":"universal"}]}'
+      matrix: '{"include":[{"platform":"android","os":"ubuntu-24.04","arch":"arm64-armv7-x64"},{"platform":"apple","os":"xcode-27","arch":"universal"}]}'
       release: true
     secrets: inherit
   windows:
-    if: github.event_name == 'push' || inputs.action == 'build'
+    needs: prepare
     uses: ./.github/workflows/windows-release.yml
     secrets: inherit
   linux:
-    if: github.event_name == 'push' || inputs.action == 'build'
+    needs: prepare
     uses: ./.github/workflows/linux-release.yml
   web-checks:
-    if: github.event_name == 'push' || inputs.action == 'build'
+    needs: prepare
     uses: ./.github/workflows/web-ci.yml
   web-build:
-    if: github.event_name == 'push' || inputs.action == 'build'
+    needs: prepare
     permissions:
       contents: read
       packages: write
@@ -61,26 +99,38 @@ jobs:
       mode: candidate
     secrets: inherit
   verify:
-    if: inputs.action == 'publish' && (github.ref_type == 'tag' || (inputs.release_tag != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    needs: [checks, native, windows, linux, web-checks, web-build]
+    # publish 复用历史候选，只有该模式允许跳过本次构建。
+    if: >-
+      !cancelled() && (
+        (inputs.action == 'build-and-publish' &&
+         needs.checks.result == 'success' && needs.native.result == 'success' &&
+         needs.windows.result == 'success' && needs.linux.result == 'success' &&
+         needs.web-checks.result == 'success' && needs.web-build.result == 'success') ||
+        (inputs.action == 'publish' && (github.ref_type == 'tag' ||
+         (inputs.release_tag != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))))
+      )
     runs-on: ubuntu-24.04
     environment: release
-    concurrency: native-publish-${{ inputs.release_tag || github.ref_name }}
     permissions:
       actions: read
       contents: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
+      run: ${{ steps.meta.outputs.run }}
     env:
       GH_TOKEN: ${{ github.token }}
       SOURCE_TAG: ${{ inputs.release_tag }}
-      RUN: ${{ inputs.run }}
+      AUTO_PUBLISH: ${{ inputs.action == 'build-and-publish' }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      RUN: ${{ inputs.action == 'build-and-publish' && github.run_id || inputs.run }}
       ARM64: ${{ inputs.arm64 }}
       ARMV7: ${{ inputs.armv7 }}
       X64: ${{ inputs.x64 }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ inputs.action == 'build-and-publish' && github.sha || (inputs.release_tag && format('refs/tags/{0}', inputs.release_tag)) || github.ref }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with: {node-version: '22'}
@@ -89,13 +139,20 @@ jobs:
         run: |
           [[ "$RUN" =~ ^[0-9]+$ ]]
           revision=$(git rev-parse HEAD)
-          tag=${SOURCE_TAG:-$GITHUB_REF_NAME}
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$revision"
-          git merge-base --is-ancestor "$revision" origin/main
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg rev "$revision" \
-            '.head_sha == $rev and .path == ".github/workflows/release.yml" and (.event == "workflow_dispatch" or .event == "push") and .conclusion == "success"'
-          GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$tag" node tools/platform_build.mjs metadata
+          git merge-base --is-ancestor "$revision" "origin/$DEFAULT_BRANCH"
+          if [[ "$AUTO_PUBLISH" == true ]]; then
+            test "$revision" = "$GITHUB_SHA"
+            test "$RUN" = "$GITHUB_RUN_ID"
+            node tools/platform_build.mjs metadata
+          else
+            tag=${SOURCE_TAG:-$GITHUB_REF_NAME}
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$revision"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg rev "$revision" \
+              '.head_sha == $rev and .path == ".github/workflows/release.yml" and (.event == "workflow_dispatch" or .event == "push") and .conclusion == "success"'
+            GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$tag" node tools/platform_build.mjs metadata
+          fi
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
           gh run download "$RUN" --name distribution-android --dir test/release
           gh run download "$RUN" --name distribution-apple --dir test/apple
           gh run download "$RUN" --name distribution-windows-x64 --dir test/windows
@@ -125,8 +182,11 @@ jobs:
               armeabi-v7a) hash="$ARMV7"; code=$((1000 + NUMBER));;
               x86_64) hash="$X64"; code=$((4000 + NUMBER));;
             esac
-            [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
             file="HentaiPark-$VERSION-$NUMBER-android-$abi.apk"
+            if [[ "$AUTO_PUBLISH" == true ]]; then
+              hash=$(cut -d' ' -f1 "$file.sha256")
+            fi
+            [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
             printf '%s  %s\n' "$hash" "$file" | sha256sum --check -
             test "$(cat "$file.sha256")" = "$hash  $file"
             "$tools/apksigner" verify --verbose --print-certs "$file" > "$RUNNER_TEMP/apk-signature"
@@ -135,17 +195,34 @@ jobs:
             "$tools/aapt" dump badging "$file" > "$RUNNER_TEMP/badging"
             grep -F "name='com.hentaipark.hentai_park' versionCode='$code' versionName='$VERSION'" "$RUNNER_TEMP/badging"
             grep -E "^native-code:[[:space:]]+'${abi}'[[:space:]]*$" "$RUNNER_TEMP/badging"
+            echo "$hash  $file" >> "$GITHUB_STEP_SUMMARY"
           done
-      - name: 发布已签收的原文件
+      - name: 核对 Apple 和 Windows 分发文件及发布说明
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          NUMBER: ${{ steps.meta.outputs.build_number }}
         run: |
           node tools/platform_build.mjs notes docs/RELEASE_NOTES.md
-          (cd test/apple && sha256sum --check --strict -- *.sha256)
-          (cd test/windows && sha256sum --check --strict -- *.sha256)
-          test "$(find test/apple -maxdepth 1 -name '*.ipa' | wc -l)" -eq 1
-          test "$(find test/apple -maxdepth 1 -name '*-macos-*.zip' | wc -l)" -eq 1
+          prefix="HentaiPark-$VERSION-$NUMBER"
+          shopt -s nullglob dotglob
+          check_pair() {
+            local file=$1
+            test -s "$file"
+            test -s "$file.sha256"
+            (cd "${file%/*}" && sha256sum "${file##*/}" | cmp - "${file##*/}.sha256")
+          }
+          apple=(test/apple/*)
+          windows=(test/windows/*)
+          test "${#apple[@]}" -eq 4
+          test "${#windows[@]}" -eq 8
+          check_pair "test/apple/$prefix-ios-arm64-unsigned.ipa"
+          check_pair "test/apple/$prefix-macos-universal-adhoc.zip"
           for arch in x64 arm64; do
-            compgen -G "test/windows/*-windows-$arch-setup*.exe"
-            compgen -G "test/windows/*-windows-$arch-portable*.zip"
+            base="test/windows/$prefix-windows-$arch"
+            suffix=''
+            if [[ -f "$base-setup-unsigned.exe" ]]; then suffix=-unsigned; fi
+            check_pair "$base-setup$suffix.exe"
+            check_pair "$base-portable$suffix.zip"
           done
           mv test/apple/* test/windows/* test/linux/* test/release/
       - uses: actions/upload-artifact@v4
@@ -157,8 +234,27 @@ jobs:
             test/release-notes.md
           if-no-files-found: error
           retention-days: 1
-  web-publish:
+  tag:
     needs: verify
+    if: "!cancelled() && needs.verify.result == 'success' && inputs.action == 'build-and-publish'"
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: 为已验收提交创建新标签
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+  web-publish:
+    needs: [verify, tag]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      ((inputs.action == 'publish' && needs.tag.result == 'skipped') ||
+       (inputs.action == 'build-and-publish' && needs.tag.result == 'success'))
     permissions:
       actions: read
       contents: read
@@ -166,7 +262,7 @@ jobs:
     uses: ./.github/workflows/web-docker.yml
     with:
       mode: promote
-      build_run: ${{ inputs.run }}
+      build_run: ${{ needs.verify.outputs.run }}
       prerelease: ${{ inputs.prerelease }}
       source_tag: ${{ needs.verify.outputs.tag }}
     secrets: inherit
@@ -181,6 +277,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ needs.verify.outputs.tag }}
       PRERELEASE: ${{ inputs.prerelease }}
+      AUTO_PUBLISH: ${{ inputs.action == 'build-and-publish' }}
     steps:
       - name: 确认两个镜像仓库均已发布
         env:
@@ -190,7 +287,7 @@ jobs:
         with: {name: verified-distribution, path: test}
       - name: 发布已签收的原文件
         run: |
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [[ "$AUTO_PUBLISH" != true ]] && gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" test/release/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             flags=()

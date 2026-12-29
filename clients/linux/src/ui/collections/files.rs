@@ -73,10 +73,15 @@ fn archive_folder(
     Ok(archive)
 }
 
-pub(crate) fn download_imports(window: &gtk::ApplicationWindow, app: &Rc<App>, body: &gtk::Box) {
+pub(crate) fn download_imports(
+    window: &gtk::ApplicationWindow,
+    app: &Rc<App>,
+    body: &gtk::Box,
+) -> gtk::Box {
     let lifetime = Scope::default();
-    imports(window, app, body, &lifetime);
+    let toolbar = imports(window, app, body, &lifetime, false);
     body.connect_unmap(move |_| lifetime.cancel());
+    toolbar
 }
 
 fn imports(
@@ -84,8 +89,9 @@ fn imports(
     app: &Rc<App>,
     body: &gtk::Box,
     lifetime: &Scope,
+    grouped: bool,
 ) -> gtk::Box {
-    let line = row(6);
+    let line = if grouped { action_group() } else { row(6) };
     let status = label("");
     status.set_visible(false);
     for folder in [false, true] {
@@ -96,7 +102,7 @@ fn imports(
         };
         let (s, scope, msg) = (app.clone(), lifetime.clone(), status.clone());
         let owner = window.downgrade();
-        line.append(&button(&app.tr(key), move || {
+        let import = button(&app.tr(key), move || {
             let Some(parent) = owner.upgrade() else {
                 return;
             };
@@ -104,6 +110,17 @@ fn imports(
                 .title(s.tr(key))
                 .modal(true)
                 .build();
+            if !folder {
+                let archives = gtk::FileFilter::new();
+                archives.set_name(Some(&s.tr("导入 CBZ / ZIP")));
+                for suffix in ["cbz", "zip"] {
+                    archives.add_suffix(suffix);
+                }
+                let filters = gio::ListStore::new::<gtk::FileFilter>();
+                filters.append(&archives);
+                dlg.set_filters(Some(&filters));
+                dlg.set_default_filter(Some(&archives));
+            }
             let (s, scope, msg) = (s.clone(), scope.clone(), msg.clone());
             let token = scope.token();
             glib::spawn_future_local(async move {
@@ -166,19 +183,31 @@ fn imports(
                     }));
                 }
             });
-        }));
+        });
+        if grouped {
+            let icon = if folder {
+                "folder-new-symbolic"
+            } else {
+                "document-open-symbolic"
+            };
+            append_action(&line, &import, icon);
+        } else {
+            if !folder {
+                import.add_css_class("suggested-action");
+            }
+            line.append(&import);
+        }
     }
     body.append(&line);
     body.append(&status);
     line
 }
 
-pub(super) fn controls(shell: Rc<Shell>, page: Page) {
-    let line = imports(&shell.window, &shell.app, &page.body, &page.scope);
+pub(super) fn controls(shell: Rc<Shell>, page: Page, body: &gtk::Box) {
+    let line = imports(&shell.window, &shell.app, body, &page.scope, true);
     let (s, p) = (shell.clone(), page.clone());
-    line.append(&button(&shell.tr("导出"), move || {
-        export(s.clone(), p.clone())
-    }));
+    let action = button(&shell.tr("导出"), move || export(s.clone(), p.clone()));
+    append_action(&line, &action, "document-save-symbolic");
 }
 
 fn export(shell: Rc<Shell>, _: Page) {
@@ -248,7 +277,10 @@ fn export(shell: Rc<Shell>, _: Page) {
                     }));
             }
             if count == 0 {
-                page.body.append(&label(&shell.tr("暂无内容")));
+                page.body.append(&crate::ui::page_message(
+                    "folder-symbolic",
+                    &shell.tr("暂无内容"),
+                ));
             }
         },
     );

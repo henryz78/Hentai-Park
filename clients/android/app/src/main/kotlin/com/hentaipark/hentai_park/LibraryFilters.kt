@@ -176,18 +176,20 @@ internal fun FavoriteSelectionActions(
 @Composable
 internal fun LibraryHeader(title: String, prefs: ReaderPreferences, filters: LibraryFilters, grid: Boolean, enabled: Boolean,
                           toggleGrid: () -> Unit, actions: List<Pair<String, () -> Unit>>, onUpdates: (() -> Unit)? = null,
-                          select: (() -> Unit)? = null) {
+                          select: (() -> Unit)? = null, showTools: Boolean = true) {
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         if (!compactSearchIme()) Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=16.dp, end=4.dp), verticalAlignment=Alignment.CenterVertically) {
             if (onUpdates != null) ShelfSegments(prefs, false, onUpdates, Modifier.weight(1f))
             else ParkBarTitle(prefs.tr(title))
-            PageTranslationAction(prefs, filters.translation, true) { filters.translation=it }
-            IconButton(enabled=enabled, onClick=toggleGrid) {
-                Icon(painterResource(if (grid) R.drawable.list_action else R.drawable.grid_action), prefs.tr(if (grid) "切换为列表" else "切换为网格"))
-            }
-            IconToggleButton(checked=filters.advanced, enabled=enabled, onCheckedChange={ filters.advanced=it }) {
-                Icon(painterResource(R.drawable.tune), prefs.tr(if (onUpdates != null) "筛选与排序" else "筛选"))
+            if (showTools) {
+                PageTranslationAction(prefs, filters.translation, true) { filters.translation=it }
+                IconButton(enabled=enabled, onClick=toggleGrid) {
+                    Icon(painterResource(if (grid) R.drawable.list_action else R.drawable.grid_action), prefs.tr(if (grid) "切换为列表" else "切换为网格"))
+                }
+                IconToggleButton(checked=filters.advanced, enabled=enabled, onCheckedChange={ filters.advanced=it }) {
+                    Icon(painterResource(R.drawable.tune), prefs.tr(if (onUpdates != null) "筛选与排序" else "筛选"))
+                }
             }
             Box {
                 IconButton(enabled=enabled, onClick={ menu=true }) { Icon(painterResource(R.drawable.more_action), prefs.tr("更多")) }
@@ -196,7 +198,7 @@ internal fun LibraryHeader(title: String, prefs: ReaderPreferences, filters: Lib
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().pageSearchPadding(trailingAction = true),
+        if (showTools) Row(Modifier.fillMaxWidth().pageSearchPadding(trailingAction = true),
             horizontalArrangement = Arrangement.spacedBy(ParkGap.xs),
             verticalAlignment = Alignment.CenterVertically) {
             ParkSearchInput(filters.query, { filters.query = it }, prefs.tr(if (onUpdates != null) "搜索书架" else "搜索书库"),

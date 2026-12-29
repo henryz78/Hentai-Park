@@ -228,8 +228,12 @@ button.park-directory-item:hover {{
 }}
 
 checkbutton {{
-    margin-start: 0;
     padding: 4px 0;
+}}
+
+window.park-fullscreen-video,
+.park-video-picture {{
+    background-color: black;
 }}
 
 .park-workspace {{
@@ -443,6 +447,21 @@ button.park-card:hover {{
     color: #403d43;
 }}
 
+.park-action-group {{
+    background-color: {card};
+    border: 1px solid {outline};
+    border-radius: 12px;
+}}
+
+.park-action-group > button {{
+    padding: 10px 16px;
+    min-height: 28px;
+}}
+
+.park-action-group > separator {{
+    margin: 0 14px;
+}}
+
 .park-section {{
     background-color: {card};
     border: 1px solid {outline};
@@ -454,6 +473,22 @@ button.park-card:hover {{
     color: {on_surface};
     font-size: 15px;
     font-weight: 600;
+}}
+
+.park-message-icon {{
+    color: {accent};
+}}
+
+.park-audio-art {{
+    color: {accent_soft_fg};
+    background-color: {accent_soft};
+    padding: 24px;
+    border-radius: 16px;
+}}
+
+button.park-audio-play {{
+    padding: 0;
+    border-radius: 999px;
 }}
 
 .park-hero {{

@@ -28,7 +28,7 @@ export function ImageCropModal({
   };
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
-  const dragStart = useRef<{ x: number; y: number } | null>(null);
+  const dragStart = useRef<{ id: number; x: number; y: number; before: CropRect; aspect: typeof aspect } | null>(null);
 
   useBackDismissable(open, cancel);
 
@@ -124,7 +124,7 @@ export function ImageCropModal({
       <p className="muted" style={{ marginTop: 0 }}>
         {t('在画面上拖拽框选需要检索的主体，去除多余黑边或拼图背景可显著提升反搜准确度。')}
       </p>
-      <div className="action-row">
+      <div className="action-row crop-presets">
         {(
           [
             ['free', '自由框选'],
@@ -150,28 +150,35 @@ export function ImageCropModal({
           ref={stageRef}
           className="crop-canvas-stage"
           onPointerDown={(e) => {
-            if (saving) return;
+            if (saving || dragStart.current || e.button !== 0) return;
             const bounds = e.currentTarget.getBoundingClientRect();
             const x = Math.max(0, Math.min(1, (e.clientX - bounds.left) / bounds.width));
             const y = Math.max(0, Math.min(1, (e.clientY - bounds.top) / bounds.height));
             e.currentTarget.setPointerCapture(e.pointerId);
-            dragStart.current = { x, y };
-            setAspect('free');
-            setRect({ x, y, w: 0.02, h: 0.02 });
+            dragStart.current = { id: e.pointerId, x, y, before: rect, aspect };
           }}
           onPointerMove={(e) => {
-            if (saving || !dragStart.current) return;
+            if (saving || dragStart.current?.id !== e.pointerId) return;
             const bounds = e.currentTarget.getBoundingClientRect();
             const cx = Math.max(0, Math.min(1, (e.clientX - bounds.left) / bounds.width));
             const cy = Math.max(0, Math.min(1, (e.clientY - bounds.top) / bounds.height));
-            const x = Math.min(dragStart.current.x, cx);
-            const y = Math.min(dragStart.current.y, cy);
+            if (Math.hypot((cx - dragStart.current.x) * bounds.width, (cy - dragStart.current.y) * bounds.height) < 4) return;
+            setAspect('free');
+            const x = Math.min(0.95, dragStart.current.x, cx);
+            const y = Math.min(0.95, dragStart.current.y, cy);
             const w = Math.max(0.05, Math.abs(cx - dragStart.current.x));
             const h = Math.max(0.05, Math.abs(cy - dragStart.current.y));
             setRect({ x, y, w: Math.min(1 - x, w), h: Math.min(1 - y, h) });
           }}
-          onLostPointerCapture={() => {
+          onPointerUp={e => {
+            if (dragStart.current?.id === e.pointerId) dragStart.current = null;
+          }}
+          onLostPointerCapture={e => {
+            const drag = dragStart.current;
+            if (drag?.id !== e.pointerId) return;
             dragStart.current = null;
+            setRect(drag.before);
+            setAspect(drag.aspect);
           }}
         >
           <img ref={imgRef} src={previewUrl} alt={t('本次反搜图片预览')} />

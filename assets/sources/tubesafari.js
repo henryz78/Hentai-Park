@@ -9,10 +9,10 @@ Park.register({
     "ru": {"综合成人视频搜索，常见来源优先原生播放，其他来源使用网页播放": "Поиск видео для взрослых: нативное воспроизведение популярных поддерживаемых источников, веб-плеер для остальных", "高清": "Высокое качество", "标清": "Стандартное качество"},
     "ar": {"综合成人视频搜索，常见来源优先原生播放，其他来源使用网页播放": "بحث فيديوهات للبالغين؛ تشغيل أصلي للمصادر الشائعة المدعومة وتشغيل ويب للمصادر الأخرى", "高清": "جودة عالية", "标清": "جودة قياسية"},
   },
-  key: 'tubesafari', name: 'TubeSafari', version: '0.0.12', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#21B7B5',
+  key: 'tubesafari', name: 'TubeSafari', version: '0.0.13', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#21B7B5',
   description: '综合成人视频搜索，常见来源优先原生播放，其他来源使用网页播放', homepage: 'https://tubesafari.com', language: 'en',
   domains: ['tubesafari.com', 'xhcdn.com', 'nv7s.com', 'others-cdn.com', 'txxx.tube', 'phncdn.com'],
-  network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: 'https://tubesafari.com/'},
+  network: {mode: 'auto', vpnHint: true}, imageHeaders: {Referer: 'https://tubesafari.com/'},
   media: {mode: 'native', scope: 'session', origin: 'https://tubesafari.com', referrerDomains: ['pornhub.com', 'txxx.me', 'pornl.com']},
   linkPatterns: ['tubesafari\\.com/video\\?(?:[^#\\s]*&)?id=([a-zA-Z0-9_-]+)(?:[&#]|$)'],
   idPattern: '^([a-zA-Z0-9_-]{1,128})$',
@@ -26,7 +26,14 @@ Park.register({
   },
   coverUrl(value) { return !!this.mediaLink(value); },
   async getPage(url) {
-    const r = await this.http.get(url, {timeout: 30000});
+    const challenge = body => body.length < 4096 && /document\.cookie\s*=/.test(body) && /location\.reload\s*\(/.test(body);
+    let r = await this.http.get(url, {timeout: 30000});
+    if (r.ok && challenge(r.body)) {
+      const target = new URL(url);
+      if (target.origin !== this.BASE) throw Park.error('BLOCKED', '访问受限');
+      r = await this.http.get(target.href, {mode: 'browser', origin: this.BASE, document: target.pathname !== '/api', timeout: 20000});
+      if (challenge(r.body)) throw Park.error('BLOCKED', '访问受限');
+    }
     if (r.status === 404) throw Park.error('NOT_FOUND', '影片不存在');
     if (!r.ok) throw Park.error('HTTP', '成人视频请求失败');
     const final = new URL(r.url || url);

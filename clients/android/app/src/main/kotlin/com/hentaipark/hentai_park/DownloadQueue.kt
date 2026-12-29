@@ -196,7 +196,7 @@ class DownloadService : Service() {
         return NotificationCompat.Builder(this, CHANNEL).setContentTitle(title).setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_download).setContentIntent(open).setOnlyAlertOnce(true)
             .setOngoing(true).setCategory(Notification.CATEGORY_PROGRESS)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setProgress(100, percent ?: 0, percent == null).build()
     }
 

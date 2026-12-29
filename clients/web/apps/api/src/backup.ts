@@ -284,16 +284,50 @@ function checkReferences(db: DatabaseSync, name: string, row: Row) {
     if (name === 'eventReadStates')
         require('domain_events', ['event_id'], [row.event_id]);
 }
-function upsert(db: DatabaseSync, descriptor: Table, row: Row) {
+// park-daemon adds independent page and position clocks to file databases.
+// Keep the v1 envelope readable on installations without that extension.
+function hasProgressClocks(db: DatabaseSync) {
+    return db.prepare("SELECT 1 FROM pragma_table_info('chapters') WHERE name='page_updated_ms'").get() !== undefined;
+}
+
+function upsert(db: DatabaseSync, descriptor: Table, row: Row, clocks: boolean) {
     if(['worldbook_term_packs','tavern_connections'].includes(descriptor.table)){
         const key=descriptor.key[0]!,prior=db.prepare(`SELECT * FROM ${descriptor.table} WHERE ${key}=?`).get(String(row[key]));
         if(prior&&String(row.updated_at)>=String(prior.updated_at)){const changed=Object.keys(descriptor.fields).some(field=>![key,'version','updated_at'].includes(field)&&row[field]!==prior[field]);row.version=Math.max(Number(row.version),Number(prior.version)+(changed?1:0));}
     }
     if (descriptor.table === 'chapters') {
         const prior = db.prepare('SELECT * FROM chapters WHERE source=? AND work_id=? AND chapter_id=?').get(String(row.source), String(row.work_id), String(row.chapter_id)) as Row | undefined;
-        if (prior && String(prior.progress_updated_at ?? '') > String(row.progress_updated_at ?? ''))
-            for (const field of ['read_state', 'page_progress', 'video_position', 'duration', 'text_offset','progress_updated_at'])
-                row[field] = prior[field];
+        const imported = JSON.parse(String(row.node_metadata_json ?? '{}'));
+        const count = Number.isSafeInteger(imported?.progressPageCount) && imported.progressPageCount > 0
+            ? imported.progressPageCount : null;
+        const at = row.progress_updated_at ? Date.parse(String(row.progress_updated_at)) : null;
+        const times = imported?.progressTimes;
+        const validTimes = at != null && times?.at === at && [times.page, times.position].every(
+            v => v == null || (Number.isSafeInteger(v) && v >= 0 && v <= at));
+        const pageTime = validTimes ? times.page ?? null : row.page_progress != null || row.text_offset != null ? at : null;
+        const videoTime = validTimes ? times.position ?? null : row.video_position != null ? at : null;
+        // The current directory owns its title, ordering, type and visibility.
+        if (prior) {
+            if (String(prior.progress_updated_at ?? '') >= String(row.progress_updated_at ?? '')) return;
+            const metadata = JSON.parse(String(prior.node_metadata_json ?? '{}'));
+            if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+                if (count != null) metadata.progressPageCount = count;
+                if (validTimes) metadata.progressTimes = times;
+                else delete metadata.progressTimes;
+            }
+            db.prepare('UPDATE chapters SET read_state=?,page_progress=?,video_position=?,duration=coalesce(?,duration),text_offset=?,progress_updated_at=?,node_metadata_json=?,version=version+1 WHERE source=? AND work_id=? AND chapter_id=?')
+              .run(...[row.read_state,row.page_progress,row.video_position,row.duration,row.text_offset,row.progress_updated_at,
+                  JSON.stringify(metadata),row.source,row.work_id,row.chapter_id] as SQLInputValue[]);
+        } else {
+            const columns = Object.keys(descriptor.fields);
+            db.prepare('INSERT INTO chapters ('+columns.join(',')+') VALUES ('+columns.map(()=>'?').join(',')+')')
+                .run(...columns.map(key=>row[key]) as SQLInputValue[]);
+        }
+        if (clocks) {
+            db.prepare('UPDATE chapters SET page_count=coalesce(?,page_count),page_updated_ms=?,position_updated_ms=? WHERE source=? AND work_id=? AND chapter_id=?')
+                .run(count, pageTime, videoTime, String(row.source), String(row.work_id), String(row.chapter_id));
+        }
+        return;
     }
     if (descriptor.table === 'source_settings' || descriptor.table === 'source_accounts') {
         const field = descriptor.table === 'source_settings' ? 'settings_json' : 'account_json';
@@ -378,7 +412,10 @@ function buildBackup(db: DatabaseSync, include: string[], conversation?: { id: s
             continue;
         }
         const descriptor = tables[name]!;
-        const select = `SELECT ${Object.keys(descriptor.fields).join(',')} FROM ${descriptor.table}`;
+        const clocks = name === 'chapters' && hasProgressClocks(db);
+        const columns = Object.keys(descriptor.fields);
+        if (clocks) columns.push('page_count','page_updated_ms','position_updated_ms');
+        const select = 'SELECT ' + columns.join(',') + ' FROM ' + descriptor.table;
         const rows:Row[] = conversation && name === 'tavernAssets'
             ? db.prepare(select + ' WHERE asset_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(conversation.assets))
             : conversation && name === 'tavernConversations'
@@ -386,6 +423,18 @@ function buildBackup(db: DatabaseSync, include: string[], conversation?: { id: s
             : name==='accounts'&&privateSnapshots?Object.entries(privateSnapshots).map(([source,state])=>({source,account_json:JSON.stringify(state),updated_at:new Date().toISOString()})):name==='sourceSettings'&&sourceSettingsSnapshots?Object.entries(sourceSettingsSnapshots).map(([source,state])=>({source,settings_json:JSON.stringify(state.settings),updated_at:state.updatedAt})):db.prepare(select).all() as unknown as Row[];
         payload[name] = rows.filter(row => name !== 'settings' || !String(row.key).startsWith('__') && !sensitive.test(String(row.key))).filter(row => name !== 'eventReadStates' || !!db.prepare('SELECT 1 FROM subscription_events WHERE event_id=?').get(String(row.event_id))).map(row => {
             const result:Row = { ...row };
+            if (clocks) {
+                const metadata = JSON.parse(String(row.node_metadata_json ?? '{}'));
+                if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+                    if (Number(row.page_count) > 0) metadata.progressPageCount = row.page_count;
+                    metadata.progressTimes = {at: Date.parse(String(row.progress_updated_at)),
+                        page: row.page_updated_ms, position: row.position_updated_ms};
+                    result.node_metadata_json = JSON.stringify(metadata);
+                }
+                delete result.page_count;
+                delete result.page_updated_ms;
+                delete result.position_updated_ms;
+            }
             if(name==='works' && result.category==='') result.category=portableCategory(String(result.source));
             if(name==='accounts'&&!privateSnapshots) result.account_json=volumeKey(db).open('account_json:'+row.source,String(row.account_json));
             if(name==='sourceSettings'&&!sourceSettingsSnapshots) result.settings_json=volumeKey(db).open('settings_json:'+row.source,String(row.settings_json));
@@ -460,6 +509,7 @@ function mergeBackup(db: DatabaseSync, value: unknown, observe?: (name:string,be
     timestamp(manifestValue.createdAt, 'manifest.createdAt');
     const names = Object.keys(backup).filter(key => key !== 'manifest');
     const selected = includes(names);
+    const clocks = hasProgressClocks(db);
     if (manifestValue.includes !== undefined) {
         const declared = includes(manifestValue.includes);
         if (declared.length !== selected.length || declared.some(name => !selected.includes(name)))
@@ -560,7 +610,7 @@ function mergeBackup(db: DatabaseSync, value: unknown, observe?: (name:string,be
                     db.prepare('INSERT INTO source_accounts(source,account_json,updated_at) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET account_json=excluded.account_json,updated_at=excluded.updated_at').run(String(row.source), volumeKey(db).seal('account_json:'+row.source,JSON.stringify({ ...account, cookies: row.cookies })), String(row.updated_at));
                 }
                 else {
-                    if(name!=='subscriptionEvents'||!retainedEvents.has(String(row.event_id)))upsert(db, descriptor!, row);
+                    if(name!=='subscriptionEvents'||!retainedEvents.has(String(row.event_id)))upsert(db, descriptor!, row, clocks);
                     if (name === 'subscriptionEvents' && !db.prepare('SELECT 1 FROM domain_events WHERE event_id=?').get(String(row.event_id))) {
                         const sequence = Number((db.prepare('SELECT COALESCE(MAX(sequence),0)+1 AS n FROM domain_events').get() as Row).n);
                         const eventVersion = Number((db.prepare("SELECT COALESCE(MAX(event_version),0)+1 AS n FROM domain_events WHERE aggregate_type='subscription' AND aggregate_id=?").get(String(row.subscription_id)) as Row).n);
@@ -627,20 +677,76 @@ function hasConflict(name:string,before:Row,incoming:Row):boolean{
     });
 }
 /** Read-only snapshot: merge simulation never writes a page, WAL frame or event to the real database. */
-function previewDatabase(db:DatabaseSync):DatabaseSync{
+function previewDatabase(db: DatabaseSync, value: unknown): DatabaseSync {
+    // Prepare a read set, not an entire copy of the user's library. mergeBackup
+    // still performs the normal field, reference and uniqueness checks below.
+    const backup = object(value, 'backup');
+    const rows = (name: string) => Array.isArray(backup[name]) ? backup[name] as Row[] : [];
+    const works = new Map<string, string[]>();
+    const chapters = new Map<string, string[]>();
+    const history = new Map<string, string[]>();
+    let total = 0;
+    for (const name of ['works','chapters','library','history','novelNotes','downloads']) {
+        for (const row of rows(name)) {
+            if (++total > maxRows || !row || typeof row !== 'object') invalid(name);
+            const pair = [String(row.source), String(row.work_id)];
+            works.set(JSON.stringify(pair),pair);
+            if (row.chapter_id != null) {
+                const triple = [...pair,String(row.chapter_id)];
+                chapters.set(JSON.stringify(triple),triple);
+            }
+            if (name === 'history') history.set(String(row.scope_key),[String(row.scope_key)]);
+        }
+    }
+    const targeted = new Map<string, [string, Map<string,string[]>]>([
+        ['works',['source=? AND work_id=?',works]],
+        ['work_collections',['source=? AND work_id=?',works]],
+        ['chapters',['source=? AND work_id=? AND chapter_id=?',chapters]],
+        ['history',['scope_key=?',history]],
+    ]);
+    const includeEvents = ['subscriptionEvents','eventReadStates','subscriptionEventTargets'].some(k=>rows(k).length);
+    const active = new Set(Object.entries(tables).filter(([key])=>rows(key).length).map(([,table])=>table.table));
+    if (includeEvents || rows('subscriptionSeen').length) active.add('subscriptions');
+    if (rows('cookies').length) active.add('source_accounts');
+    if (active.has('source_accounts') || active.has('source_settings') || active.has('subscriptions'))
+        active.add('source_registry');
+    if (rows('tavernConnectionSecrets').length) active.add('tavern_connections');
+    if (rows('tavernConversations').length || rows('tavernEdits').length) active.add('tavern_assets');
+    if (includeEvents) for (const name of ['subscription_events','domain_events','event_outbox']) active.add(name);
+
     const scratch=new DatabaseSync(':memory:');
     // 预览复制了待恢复的密文，临时库必须用原实例的密钥读取。
     volumeKey(db).bind(scratch);
     try{scratch.exec('PRAGMA temp_store=MEMORY;PRAGMA journal_mode=MEMORY;PRAGMA foreign_keys=OFF');const names=[...new Set([...Object.values(tables).map(table=>table.table),'domain_events','event_outbox'])];
         for(const table of names){const schema=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table);if(!schema?.sql)invalid('database.schema');scratch.exec(String(schema.sql));}
         scratch.exec('BEGIN');
-        for(const table of names){const columns=(db.prepare(`PRAGMA table_info(${table})`).all() as unknown as Row[]).map(column=>String(column.name));const insert=scratch.prepare(`INSERT INTO ${table}(${columns.join(',')}) VALUES(${columns.map(()=>'?').join(',')})`);for(const row of db.prepare(`SELECT ${columns.join(',')} FROM ${table}`).iterate())insert.run(...columns.map(column=>row[column]) as SQLInputValue[]);}
+        for (const table of names) {
+            const target = targeted.get(table);
+            if (table === 'work_collections' && !rows('library').length) continue;
+            if (!target && !active.has(table)) continue;
+            const columns = db.prepare('PRAGMA table_info(' + table + ')').all().map(row=>String(row.name));
+            const insert = scratch.prepare('INSERT INTO '+table+'('+columns.join(',')+') VALUES('+columns.map(()=>'?').join(',')+')');
+            const select = db.prepare('SELECT '+columns.join(',')+' FROM '+table+(target ? ' WHERE '+target[0] : ''));
+            const copy = (row: Row) => insert.run(...columns.map(column=>row[column]) as SQLInputValue[]);
+            if (target) {
+                for (const params of target[1].values()) {
+                    const row = select.get(...params);
+                    if (row) copy(row);
+                }
+            } else {
+                for (const row of select.iterate()) copy(row);
+            }
+        }
         for(const table of names)for(const index of db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL").all(table))scratch.exec(String(index.sql));
         scratch.exec('COMMIT;PRAGMA foreign_keys=ON');return scratch;
     }catch(error){scratch.close();throw error;}
 }
 export function previewBackupImport(db:DatabaseSync,value:unknown,connectionSecrets?:PreparedTavernConnectionSecret[]){
-    const scratch=previewDatabase(db);const partitions:Record<string,BackupPartitionPreview>={};
+    const partitions:Record<string,BackupPartitionPreview>={};
+    db.exec('SAVEPOINT preview_snapshot');
+    let scratch: DatabaseSync;
+    try { scratch = previewDatabase(db,value); }
+    finally { db.exec('RELEASE preview_snapshot'); }
     try{const result=mergeBackup(scratch,value,(name,before,incoming,after,remapped)=>{const summary=partitions[name]??=emptyPreview();summary.incoming++;if(!before)summary.added++;else if(isDeepStrictEqual(before,after))summary.retained++;else summary.replaced++;if(before&&(remapped||hasConflict(name,before,incoming)))summary.conflicts++;},connectionSecrets);
         for(const name of Object.keys(result.counts))partitions[name]??=emptyPreview();
         const totals=emptyPreview();for(const summary of Object.values(partitions))for(const key of Object.keys(totals) as Array<keyof BackupPartitionPreview>)totals[key]+=summary[key];
@@ -707,6 +813,13 @@ export function encodeParkbak(webBackup: Row): Buffer {
         .filter((c) => c.source !== '_local' && (c.read_state !== 'unread' || c.progress_updated_at !== null))
         .map((c) => {
             const novel = worksMap.get(`${c.source}\0${c.work_id}`)?.media_kind === 'novel';
+            const kind = worksMap.get(`${c.source}\0${c.work_id}`)?.media_kind;
+            const metadata = JSON.parse(String(c.node_metadata_json ?? '{}'));
+            const count = metadata?.progressPageCount;
+            const updated = toEpochMs(c.progress_updated_at);
+            const clocks = metadata?.progressTimes;
+            const times = updated != null && clocks?.at === updated && [clocks.page,clocks.position].every(
+                value => value == null || Number.isSafeInteger(value) && value >= 0 && value <= updated) ? clocks : null;
             const page = novel || c.text_offset != null ? c.text_offset : c.page_progress;
             return {
                 source: String(c.source),
@@ -716,12 +829,16 @@ export function encodeParkbak(webBackup: Row): Buffer {
                 sort: Math.max(0, Math.round(Number(c.sort ?? 0))),
                 read: c.read_state === 'read',
                 lastPage: page == null ? null : Math.max(0, Math.round(Number(page))),
-                pageCount: null,
-                progressUpdatedAt: toEpochMs(c.progress_updated_at),
+                mediaKind: kind ?? (novel || c.text_offset != null ? 'novel' : null),
+                readState: c.read_state,
+                pageCount: Number.isSafeInteger(count) && count > 0 ? count : null,
+                progressUpdatedAt: c.read_state === 'unread' ? updated
+                    : times?.page ?? (c.video_position != null && page == null && c.read_state === 'reading' ? null : updated),
                 dateRead: c.read_state === 'read' ? toEpochMs(c.progress_updated_at) : null,
                 position: seconds(c.video_position),
                 duration: seconds(c.duration),
-                positionUpdatedAt: c.video_position != null ? toEpochMs(c.progress_updated_at) : null,
+                positionUpdatedAt: c.video_position != null ? (times?.position ?? updated)
+                    : c.read_state === 'unread' && (kind === 'video' || kind === 'voice' || times?.position != null) ? updated : null,
             };
         });
 
@@ -972,19 +1089,34 @@ export function normalizeIncomingBackup(input: unknown, db?: DatabaseSync): Row 
         const cKey = `${c.source}\0${c.workId}\0${c.chapterId}`;
         const novel = worksMap.get(`${c.source}\0${c.workId}`)?.media_kind === 'novel';
         const updatedEpoch = Math.max(Number(c.progressUpdatedAt ?? 0), Number(c.positionUpdatedAt ?? 0), Number(c.dateRead ?? 0));
+        // Zero is the default on native clients, including explicit unread resets.
+        const kind = c.mediaKind ?? worksMap.get([c.source,c.workId].join('\0'))?.media_kind;
+        const video = Number(c.position) > 0 || (c.positionUpdatedAt != null &&
+            (kind === 'video' || kind === 'voice' || Number(c.duration) > 0 || c.positionUpdatedAt !== c.progressUpdatedAt));
+        const hasPage = Number(c.lastPage) > 0 || (Number(c.pageCount) > 0 && c.lastPage != null);
+        const reading = c.readState === 'reading' || (c.readState !== 'unread' &&
+            (Number(c.lastPage) > 0 || Number(c.position) > 0 ||
+             (video && c.positionUpdatedAt !== c.progressUpdatedAt) ||
+             (hasPage && c.position == null && c.positionUpdatedAt == null)));
+        const state = c.read === true ? 'read' : reading ? 'reading' : 'unread';
+        const page = state !== 'unread' && typeof c.lastPage === 'number' && (!video || hasPage)
+            ? Math.max(0, Math.round(c.lastPage)) : null;
         chaptersMap.set(cKey, {
             source: c.source,
             work_id: c.workId,
             chapter_id: c.chapterId,
             title: typeof c.title === 'string' && c.title ? c.title.slice(0, 2048) : c.chapterId,
             sort: typeof c.sort === 'number' && Number.isFinite(c.sort) ? Math.max(0, c.sort) : 0,
-            read_state: c.read === true ? 'read' : c.lastPage !== null || c.position !== null ? 'reading' : 'unread',
-            page_progress: !novel && typeof c.lastPage === 'number' ? Math.max(0, Math.round(c.lastPage)) : null,
-            video_position: typeof c.position === 'number' ? Math.max(0, c.position) : null,
-            duration: typeof c.duration === 'number' ? Math.max(0, c.duration) : null,
-            text_offset: novel && typeof c.lastPage === 'number' ? Math.max(0, Math.round(c.lastPage)) : null,
+            read_state: state,
+            page_progress: novel ? null : page,
+            video_position: state !== 'unread' && video && typeof c.position === 'number' ? Math.max(0, c.position) : null,
+            duration: video && typeof c.duration === 'number' && c.duration > 0 ? c.duration : null,
+            text_offset: novel ? page : null,
             node_type: null,
-            node_metadata_json: '{}',
+            node_metadata_json: JSON.stringify({
+                progressPageCount: Number.isSafeInteger(c.pageCount) && Number(c.pageCount) > 0 ? c.pageCount : undefined,
+                progressTimes: { at: updatedEpoch, page: c.progressUpdatedAt ?? null, position: video ? c.positionUpdatedAt ?? null : null },
+            }),
             progress_updated_at: updatedEpoch > 0 ? fromEpoch(updatedEpoch, createdAtIso) : null,
             version: 1,
         });

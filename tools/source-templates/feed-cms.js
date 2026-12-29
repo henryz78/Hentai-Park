@@ -225,20 +225,27 @@
     ],
     async document(path) {
     // BEGIN MRDS DOCUMENT
-      // 搜索和标签页需要浏览器加载。仅在当前线路为声明的站点时使用同源文档。
-      if (/^\/(?:search\/|tag\/|tags[./])/.test(path) && resolver.current(this) === SITE.home) {
-        const url = new URL(path, SITE.home);
-        try {
-          const response = this.http.ensureOk(await this.http.get(url.href, {
-            mode: 'browser', origin: SITE.home, document: true, timeout: 30000,
-          }));
-          if (Park.url.response(this, response, url.href).origin !== SITE.home) throw Park.error('BLOCKED', '访问受限');
-          const doc = Park.html.parse(response.body);
-          doc.__feedOrigin = SITE.home;
-          return doc;
-        } catch (error) {
-          if (error.code !== 'UNSUPPORTED') throw error;
+      // 轮换线路只供原生请求使用。上次缓存的线路过期后，主站仍能通过隔离浏览器访问。
+      const url = new URL(path, SITE.home);
+      if (url.origin !== SITE.home || url.username || url.password) throw Park.error('BLOCKED', '访问受限');
+      try {
+        const options = {mode: 'browser', origin: SITE.home, document: true, timeout: 20000};
+        let response = await this.http.get(url.href, options);
+        // 线路有时先返回正在重新加载的短文档。用同一浏览器会话重读一次公开页面。
+        if (response.status === 403 && response.body.length < 4096 &&
+            /document\.cookie/i.test(response.body) && /location\.reload/i.test(response.body)) {
+          response = await this.http.get(url.href, {...options, document: false});
         }
+        this.http.ensureOk(response);
+        if (Park.url.response(this, response, url.href).origin !== SITE.home) throw Park.error('BLOCKED', '访问受限');
+        const doc = Park.html.parse(response.body);
+        doc.__feedOrigin = SITE.home;
+        return doc;
+      } catch (error) {
+        const retry = error.code === 'UNSUPPORTED' || error.code === 'TIMEOUT' ||
+          (error.code === 'HTTP' && [403, 502, 503, 504].includes(error.status)) ||
+          (error.code === 'NETWORK' && ['DNS', 'CONNECTION', 'CONNECT_TIMEOUT', 'RECEIVE_TIMEOUT', 'SEND_TIMEOUT', 'NETWORK'].includes(error.diagnostics?.reason));
+        if (!retry) throw error;
       }
     // END MRDS DOCUMENT
       const {response: res, origin} = resolver

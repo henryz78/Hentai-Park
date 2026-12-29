@@ -138,6 +138,7 @@ private struct SessionFile: FileDocument {
 
 /// 显式选中角色才新建，已有会话按稳定 ID 继续。无痕只使用独立的临时句柄。
 @MainActor struct TavernSessionsPage: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: ProgressSession
     let incognito: Bool
     let tr: (String) -> String
@@ -146,6 +147,9 @@ private struct SessionFile: FileDocument {
     @State private var entries: [TavernEntry]?
     @State private var selected: LocalTavernSession?
     @State private var doc: TavernConversation?
+    @Environment(\.scenePhase) private var phase
+    @State private var debounce: Task<Void, Never>?
+    @State private var draftWrite: Task<Void, Never>?
     @State private var draft = ""
     @State private var title = ""
     @State private var notes = ""
@@ -218,10 +222,38 @@ private struct SessionFile: FileDocument {
         doc=model; draft=model.inputDraft ?? ""; title=model.title; notes=model.notes ?? ""
         memory=model.memory ?? ""; tags=model.tags ?? ""; persona=model.persona ?? ""
     }
+    private func scheduleDraft(immediate: Bool = false) {
+        debounce?.cancel()
+        guard !busy, !incognito, let handle = selected, !handle.isPrivate, let id = doc?.id else { return }
+        let text = draft
+        func enqueue() {
+            let prior = draftWrite
+            draftWrite = Task { @MainActor in
+                await prior?.value
+                guard let current = doc, current.id == id, (current.inputDraft ?? "") != text else { return }
+                do {
+                    let updated = try await session.updateTavernInput(handle, text: text, previous: current.inputDraft ?? "")
+                    // Do not replace text entered while this write was in flight.
+                    if doc?.id == id { doc = updated }
+                } catch {
+                    if doc?.id == id { failure = "保存失败，请重试" }
+                }
+            }
+        }
+        if immediate { enqueue(); return }
+        debounce = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: 400_000_000) } catch { return }
+            if !Task.isCancelled && !busy && doc?.id == id { enqueue() }
+        }
+    }
+
     private func perform(_ body: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy=true;failure=nil
-        Task { defer { busy=false }; do { try await body() }
+        debounce?.cancel()
+        Task { defer { busy=false }
+            await draftWrite?.value
+            do { try await body() }
             catch { if !Task.isCancelled { failure="操作失败，请重试" } } }
     }
     private func reload() async throws { entries = try await session.localTavernEntries() }
@@ -269,7 +301,11 @@ private struct SessionFile: FileDocument {
                 ScrollViewReader { proxy in
                 let last=model.id+":"+String(model.messages.count-1)
                 if !busy && !model.messages.isEmpty && visibleMessage != last {
-                    Button(tr("回到底部")){withAnimation{proxy.scrollTo(last,anchor:.bottom)}}
+                    Button(tr("回到底部")) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                            proxy.scrollTo(last, anchor: .bottom)
+                        }
+                    }
                 }
                 List {
                     Section(header: Text(model.title)) {
@@ -278,8 +314,35 @@ private struct SessionFile: FileDocument {
                             let fallback = isUser ? tr("你") : (msg.role == "assistant" ? tr("角色") : msg.role)
                             let sender = msg.name.flatMap { $0.isEmpty ? nil : $0 } ?? fallback
                             VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
-                                Label(sender, systemImage: isUser ? "person.crop.circle.fill" : "person.crop.square")
-                                    .font(.subheadline.weight(.semibold))
+                                HStack(spacing: ParkGap.s) {
+                                    if isUser { Spacer(minLength: 0) }
+                                    Label(sender, systemImage: isUser ? "person.crop.circle.fill" : "person.crop.square")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if !isUser { Spacer(minLength: 0) }
+                                    Menu {
+                                        Button(tr("编辑消息")) { choose(.edit(""),i,model) }
+                                        if !(model.alternatives?[String(i)]?.isEmpty ?? true) {
+                                            Button(tr("切换候选回复")) { perform {
+                                                try await save()
+                                                guard let latest=doc,latest.id==model.id else {return}
+                                                apply(try await session.cycleTavernAlternative(handle,from:latest,at:i))
+                                            } }
+                                        }
+                                        Button(tr("删除"),role:.destructive) { choose(.deleteFromHere,i,model) }
+                                        if i+1<model.messages.count { Button(tr("回滚到此处")) { choose(.rollbackHere,i,model) } }
+                                        Button(tr("从此处分支")) { perform {
+                                            try await save()
+                                            let branch=try await session.branchTavernSession(handle,at:i)
+                                            let next=try branch.document();selected=branch;apply(next);editor=false;lastPlan=""
+                                        } }
+                                    } label: {
+                                        Label(tr("更多"), systemImage: "ellipsis").labelStyle(.iconOnly)
+                                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                    }
+                                    .accessibilityLabel(Text(tr("更多") + " · " + sender))
+                                }
                                 Text(msg.content).textSelection(.enabled)
                                     .font(.body)
                                     .lineSpacing(3)
@@ -287,23 +350,6 @@ private struct SessionFile: FileDocument {
                                     .padding(.vertical, isUser ? ParkGap.s : 0)
                                     .background(Color.secondary.opacity(isUser ? 0.12 : 0),
                                                 in: RoundedRectangle(cornerRadius: ParkRadii.medium, style: .continuous))
-                                Menu(tr("更多")) {
-                                    Button(tr("编辑消息")) { choose(.edit(""),i,model) }
-                                    if !(model.alternatives?[String(i)]?.isEmpty ?? true) {
-                                        Button(tr("切换候选回复")) { perform {
-                                            try await save()
-                                            guard let latest=doc,latest.id==model.id else {return}
-                                            apply(try await session.cycleTavernAlternative(handle,from:latest,at:i))
-                                        } }
-                                    }
-                                    Button(tr("删除"),role:.destructive) { choose(.deleteFromHere,i,model) }
-                                    if i+1<model.messages.count { Button(tr("回滚到此处")) { choose(.rollbackHere,i,model) } }
-                                    Button(tr("从此处分支")) { perform {
-                                        try await save()
-                                        let branch=try await session.branchTavernSession(handle,at:i)
-                                        let next=try branch.document();selected=branch;apply(next);editor=false;lastPlan=""
-                                    } }
-                                }
                             }
                             .frame(maxWidth: 640, alignment: isUser ? .trailing : .leading)
                             .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
@@ -315,7 +361,7 @@ private struct SessionFile: FileDocument {
                     }
                     Section(header: Text(tr("草稿"))) {
                         TextEditor(text:$draft).frame(minHeight:60).accessibilityIdentifier("tavern-session-input")
-                        Button(tr("发送")){startTurn(.reply,handle,model)}.disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        Button(tr("发送")){startTurn(.reply,handle,model)}.buttonStyle(.borderedProminent).disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                         if model.messages.last?.role=="assistant"{
                             Button(tr("续写")){startTurn(.continuation,handle,model)}
                             Button(tr("重新生成")){startTurn(.regenerate,handle,model)}
@@ -370,6 +416,9 @@ private struct SessionFile: FileDocument {
             } else if failure == nil { ParkPageLoading() }
         }
         .disabled(busy).interactiveDismissDisabled(busy || dirty)
+        .onChange(of: draft) { _ in scheduleDraft() }
+        .onChange(of: phase) { value in if value != .active { scheduleDraft(immediate: true) } }
+        .onDisappear { scheduleDraft(immediate: true) }
         .sheet(item:$messageTarget) { editPanel($0) }
         .sheet(item:$summaryTarget){target in SessionSummarySheet(app:session,target:target,tr:tr,accepted:apply)}
         .sheet(item:$turnTarget){target in SessionTurnSheet(app:session,target:target,tr:tr){updated,plan in

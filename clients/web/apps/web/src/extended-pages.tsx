@@ -5,6 +5,7 @@ import { usePageLifecycle } from './native.js';
 import { confirmAction, showToast } from '@hentai-park/design-system';
 import { api, ApiError, request, type MediaTokenRequest } from './api.js';
 import { ContentImage } from './content-controls.js';
+import { RecoveryPage } from './page-ui.js';
 import { FilePicker } from './file-picker.js';
 import { t } from './i18n.js';
 import { TavernAssetEditor } from './tavern-editor.js';
@@ -444,9 +445,8 @@ export function ChannelPage({
 
   const managementBody = (
     <>
-      <p>{t('保存到订阅不会在原站关注、加入或付费。访问内容仍由原站权限决定。')}</p>
       <form
-        className="form-row"
+        className="form-row channel-target"
         onSubmit={(e) => {
           e.preventDefault();
           void request<{ id: string }>(base + '/normalize', { method: 'POST', body: JSON.stringify({ input: draft }) })
@@ -463,13 +463,14 @@ export function ChannelPage({
             placeholder={typeof declaration.communityExample === 'string' ? declaration.communityExample : undefined}
           />
         </label>
-        <button className="primary-link">{t('打开频道')}</button>
+        <button className="primary-link" disabled={!draft.trim()}>{t('打开频道')}</button>
         <button className="chip" type="button" disabled={!draft.trim()} onClick={() => void save()}>
           {t('保存到本地订阅')}
         </button>
       </form>
-      <section>
-        <h2>{t('已保存频道')}</h2>
+      <p className="channel-note">{t('保存到订阅不会在原站关注、加入或付费。访问内容仍由原站权限决定。')}</p>
+      <section className="saved-channels">
+        {saved.data?.items.length ? <h2>{t('已保存频道')}</h2> : null}
         {saved.error ? (
           <p role="status">
             {saved.error}
@@ -572,7 +573,6 @@ export function ChannelPage({
         managementBody
       )}
       <section aria-label={t('完整帖子列表')}>
-        {!target ? <h2>{t('选择频道后浏览帖子')}</h2> : null}
         {posts.map((post) => (
           <PostCard key={String(post.id)} post={post} />
         ))}
@@ -639,18 +639,15 @@ export function GameDownloadRecovery() {
   const ticket = params.get('ticket');
   const source = params.get('source');
   const work = params.get('work');
+  const valid = ticket && /^[a-zA-Z0-9_-]{43}$/.test(ticket);
+  const back = source && work ? '/work/' + enc(source) + '/' + enc(work) : '/discover';
   return (
-    <section className="section-block">
-      <h1>{t('下载失败')}</h1>
-      <div className="action-row">
-        {ticket && /^[a-zA-Z0-9_-]{43}$/.test(ticket) && (
-          <a className="primary-link" href={'/api/v1/game-files/' + ticket}>{t('重试下载')}</a>
-        )}
-        {source && work ? (
-          <a className="chip" href={'/work/' + enc(source) + '/' + enc(work)}>{t('返回作品详情')}</a>
-        ) : <a className="chip" href="/discover">{t('返回首页')}</a>}
-      </div>
-    </section>
+    <RecoveryPage title={t('下载失败')} detail={t('请求未能完成。')}>
+      {valid && <a className="primary-link" href={'/api/v1/game-files/' + ticket}>{t('重试下载')}</a>}
+      <a className={valid ? 'chip' : 'primary-link'} href={back}>
+        {source && work ? t('返回作品详情') : t('返回首页')}
+      </a>
+    </RecoveryPage>
   );
 }
 
@@ -967,6 +964,15 @@ function GameSurface({ game, title, onClose }: { game: GameView; title: string; 
     }
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let frameHandle = 0;
+    const schedule = (foreground: boolean) => {
+      if (foreground) {
+        // The response time is already the natural pacing signal for a frame
+        // stream. Waiting a fixed 100ms after every JPEG adds input latency
+        // and caps smooth sessions at roughly ten updates per second.
+        frameHandle = requestAnimationFrame(() => void load());
+      } else timer = setTimeout(load, 45000);
+    };
     // Offscreen but foreground: renew the existing 90 s session without rendering a JPEG.
     // Background tabs and locked screens send neither frames nor renewals.
     const load = async () => {
@@ -980,7 +986,7 @@ function GameSurface({ game, title, onClose }: { game: GameView; title: string; 
           if (abort.signal.aborted) return;
           setFrame(URL.createObjectURL(blob));
         }
-        if (!abort.signal.aborted) timer = setTimeout(load, inView ? 100 : 45000);
+        if (!abort.signal.aborted) schedule(inView);
       } catch (err) {
         if (!abort.signal.aborted) setError(errorText(err));
       }
@@ -990,6 +996,7 @@ function GameSurface({ game, title, onClose }: { game: GameView; title: string; 
     return () => {
       abort.abort();
       if (timer) clearTimeout(timer);
+      if (frameHandle) cancelAnimationFrame(frameHandle);
     };
   }, [game.frameUrl, inView, suspended]);
 
@@ -1504,12 +1511,27 @@ export function TavernLibraryPage() {
   if(creating) return <>
     <TavernAssetEditor asset={creating} onExit={() => setCreating(undefined)} onSaved={value=>{setCreating(undefined);setSelected(value);result.retry();}}/>
   </>;
+  const empty = result.data && !result.data.items.length && !selected;
+  const creationActions = (
+    <>
+      <button className="primary-link" onClick={() => create('character')}>{t('新建')} · {t('角色卡')}</button>
+      <button className="chip" onClick={() => create('lorebook')}>{t('新建')} · {t('世界书')}</button>
+      <FilePicker
+        label={t('导入JSON或PNG')}
+        accept="application/json,image/png,.json,.png"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void importFile(file);
+          e.target.value = '';
+        }}
+      />
+    </>
+  );
   return (
     <>
       <header className="page-header">
         <div>
           <h1>{t(selected ? '会话' : '酒馆资源库')}</h1>
-          {!selected ? <p>{t('管理角色卡、世界书与多模型对话工作台。')}</p> : null}
         </div>
         <div className="action-row" style={{ margin: 0 }}>
           {selected ? (
@@ -1517,16 +1539,7 @@ export function TavernLibraryPage() {
               {t('返回资源列表')}
             </button>
           ) : null}
-          {!selected && !creating && <><button className="chip" onClick={()=>create('character')}>{t('新建')} · {t('角色卡')}</button><button className="chip" onClick={()=>create('lorebook')}>{t('新建')} · {t('世界书')}</button></>}
-          {!selected && <FilePicker
-            label={t('导入JSON或PNG')}
-            accept="application/json,image/png,.json,.png"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void importFile(file);
-              e.target.value = '';
-            }}
-          />}
+          {!empty && !selected && creationActions}
         </div>
       </header>
       {result.loading ? <p role="status">{t('正在读取资源库')}</p> : null}
@@ -1550,7 +1563,7 @@ export function TavernLibraryPage() {
           }}
         />
       ) : null}
-      <details className="detail-secondary tavern-library-list" open={!selected}>
+      {result.data?.items.length ? <details className="detail-secondary tavern-library-list" open={!selected}>
         <summary>{t('酒馆资源库')}</summary>
         <label className="form-row">{t('搜索')}<input type="search" value={query} onChange={e=>setQuery(e.target.value)}/></label>
         <label className="form-row">{t('排序')}<select value={sort} onChange={e=>setSort(e.target.value)}><option value="updated">{t('最近更新')}</option><option value="name">{t('名称')}</option></select></label>
@@ -1566,8 +1579,17 @@ export function TavernLibraryPage() {
             </li>
           ))}
         </ul>
-      </details>
-      {result.data && !result.data.items.length ? <p>{t('还没有保存的资源')}</p> : null}
+      </details> : null}
+      {empty ? (
+        <section className="tavern-library-empty">
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--control-accent)" strokeWidth="1.4" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+            <path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M7 9h10 M7 12h6" />
+          </svg>
+          <h2>{t('还没有保存的资源')}</h2>
+          <p>{t('管理角色卡、世界书与多模型对话工作台。')}</p>
+          <div className="action-row">{creationActions}</div>
+        </section>
+      ) : null}
       <details className="detail-secondary">
         <summary>{t('世界书词包')}</summary>
         <WorldbookTermPacks />

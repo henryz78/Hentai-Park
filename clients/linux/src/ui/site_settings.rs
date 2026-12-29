@@ -531,8 +531,24 @@ fn managed(shell: &Rc<Shell>, page: &Page, container: &gtk::Box, m: &Rc<Value>, 
     container.append(&toggle);
 }
 
-pub(super) fn favorites(shell: Rc<Shell>, m: Rc<Value>) {
+pub(super) fn open_favorites(shell: Rc<Shell>, key: String) {
     let page = shell.page(&shell.tr("原站收藏"), false);
+    browse::manifest(shell, page, key, |shell, page, manifest| {
+        if manifest["capabilities"]["favorites"] == true {
+            render_favorites(shell, page, Rc::new(manifest));
+        } else {
+            page.body.append(&label(&shell.tr("暂无内容")));
+        }
+    });
+}
+
+fn favorites(shell: Rc<Shell>, m: Rc<Value>) {
+    let page = shell.page(&shell.tr("原站收藏"), false);
+    render_favorites(shell, page, m);
+}
+
+fn render_favorites(shell: Rc<Shell>, page: Page, m: Rc<Value>) {
+    page.body.append(&label(&string(&m, "name")));
     if m["capabilities"]["favoriteFolders"] == true {
         let (s, m) = (shell.clone(), m.clone());
         let folder_bar = row(6);
@@ -563,7 +579,7 @@ pub(super) fn favorites(shell: Rc<Shell>, m: Rc<Value>) {
                         continue;
                     }
                     let name = string(folder, "name");
-                    let title = name.clone();
+                    let title = format!("{} · {}", string(&m, "name"), name);
                     folder_bar.append(&pill_button(&name, move || {
                         let page = s.page(&title, false);
                         start_favorites_feed(s.clone(), page, m.clone(), Some(id.clone()));
@@ -687,6 +703,12 @@ impl FavoritesFeed {
                         failure(&state.footer, &state.shell.app, e, move || {
                             retry.load_next(true)
                         });
+                        if e == "需要登录" && state.manifest["account"].is_object() {
+                            let (owner, site) = (state.shell.clone(), state.manifest.clone());
+                            state.footer.append(&button(&owner.tr("去登录"), move || {
+                                account(owner.clone(), site.clone());
+                            }));
+                        }
                         return;
                     }
                 };

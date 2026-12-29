@@ -81,6 +81,8 @@ internal static class ComicReaderView
         var modeReady = false;
         ComicStrip? strip = null;
         ScrollViewer? pagedViewport = null;
+        Storyboard? pageTransition = null;
+        long lastTurn = 0;
         int? recorded = null;
         var pages = new List<ChapterPage>();
         string[]? offlineExtensions = null;
@@ -475,15 +477,20 @@ internal static class ComicReaderView
                 pageContent.Height = pagedViewport.ActualHeight;
                 if (pagedViewport.ZoomFactor != 1) pagedViewport.ChangeView(0, 0, 1f, true);
             }
+            pageTransition?.Stop();
+            pageTransition = null;
             pagedViewport.Content = pageContent;
-            if (animate && prefs.ReaderAnimate && new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+            var now = Environment.TickCount64;
+            var rapidTurn = now - lastTurn < 170;
+            lastTurn = now;
+            if (animate && !rapidTurn && prefs.ReaderAnimate && new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
             {
                 var fade = new DoubleAnimation { From = 0.65, To = 1, Duration = TimeSpan.FromMilliseconds(110) };
                 Storyboard.SetTarget(fade, pageContent);
                 Storyboard.SetTargetProperty(fade, "Opacity");
-                var transition = new Storyboard();
-                transition.Children.Add(fade);
-                transition.Begin();
+                pageTransition = new Storyboard();
+                pageTransition.Children.Add(fade);
+                pageTransition.Begin();
             }
         }
 
@@ -544,7 +551,7 @@ internal static class ComicReaderView
 
         root.PreviewKeyDown += (_, e) =>
         {
-            if (!ReaderSurface.AcceptsShortcut(hostWindow, e)) return;
+            if (!ReaderSurface.AcceptsShortcut(hostWindow, e, allowShiftSpace: true)) return;
             if (e.Key is VirtualKey.PageDown or VirtualKey.PageUp)
             {
                 var direction = e.Key == VirtualKey.PageDown ? 1 : -1;
@@ -559,8 +566,10 @@ internal static class ComicReaderView
             }
             else if (e.Key == VirtualKey.Space)
             {
-                if (verticalMode) strip?.ScrollViewport(1);
-                else StepPages(1);
+                var reverse = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                    .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+                if (verticalMode) strip?.ScrollViewport(reverse ? -1 : 1);
+                else StepPages(reverse ? -1 : 1);
             }
             else if (e.Key == VirtualKey.F11) NativeWindowHelper.ToggleFullScreen(hostWindow);
             else return;

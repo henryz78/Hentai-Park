@@ -108,6 +108,28 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
   const dirty = (key: string) => stableValue(settings[key]) !== stableValue(savedSettings[key]);
   const unsaved = Object.keys(settingsKeyGroups).filter(section => settingsKeyGroups[section]!.some(dirty));
 
+  useEffect(() => {
+    if (!unsaved.length) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [unsaved.length]);
+
+  const discardSection = () => {
+    setSettings(current => {
+      const next = { ...current };
+      for (const key of settingsKeyGroups[active] ?? []) {
+        if (Object.hasOwn(savedSettings, key)) next[key] = savedSettings[key];
+        else delete next[key];
+      }
+      return next;
+    });
+    setSaveMessage('');
+  };
+
   // A write returns the complete server snapshot. Preserve other sections and any edits made in flight.
   function mergeSaved(latest: Record<string, unknown>, submitted: Record<string, unknown>) {
     setSavedSettings(latest);
@@ -251,12 +273,13 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
     </label>
   );
 
-  const saveButton = (
-    <div className="action-row">
+  const saveButton = unsaved.includes(active) && (
+    <div className="action-row settings-save" data-dirty={unsaved.includes(active)}>
       <button className="primary-link" disabled={busy || external || !unsaved.includes(active)} onClick={() => void save()}>
         {t('保存设置')}
       </button>
-      {unsaved.includes(active) && <span>{t(titles[active])} · {t('尚未保存')}</span>}
+      <button type="button" className="chip" disabled={busy} onClick={discardSection}>{t('撤销')}</button>
+      <span role="status">{t(titles[active])} · {t('尚未保存')}</span>
     </div>
   );
 
@@ -288,9 +311,9 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
             </div>
           </fieldset>
 
-          <label>
-            {t('主题强调色')}
-            <div className="action-row" style={{ margin: 0 }}>
+          <fieldset className="theme-options accent-options">
+            <legend>{t('主题强调色')}</legend>
+            <div className="action-row">
               {SEED_PRESETS.map((hex) => {
                 const selectedSwatch = (seedColorToHex(settings.seedColor as number | string | undefined) ?? '#c96442') === hex.toLowerCase();
                 return (
@@ -309,13 +332,13 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
               <input
                 type="color"
                 aria-label={t('自定义强调色')}
+                title={t('自定义强调色')}
                 value={seedColorToHex(settings.seedColor as number | string | undefined) ?? '#c96442'}
                 disabled={busy || external}
                 onChange={(e) => void immediateSetting('seedColor', hexToSeedColor(e.target.value))}
-                style={{ width: 38, height: 34, padding: 2 }}
               />
             </div>
-          </label>
+          </fieldset>
 
           <label>
             {t('界面语言')}
@@ -354,7 +377,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
     case 'reading':
       content = (
         <section className="settings-panel reading-settings">
-          <details className="preference-settings-group">
+          <details className="preference-settings-group" open>
             <summary>{t('漫画阅读')}</summary>
             <div className="preference-group-fields">
               <PreferenceFields keys={comicKeys} settings={settings} onChange={(patch) => setSettings({ ...settings, ...patch })} />
@@ -717,7 +740,7 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
             ) : null}
           <SettingsIndex unsaved={unsaved} section={section} active={active} settings={settings} link={link} />
             <div className="settings-section-content">
-              {section ? <PageHeader title={t(titles[active])} /> : <h2>{t(titles[active])}</h2>}
+              {section ? <PageHeader title={t(titles[active])} /> : <h2 className="settings-default-title">{t(titles[active])}</h2>}
               {content}
             </div>
           </>

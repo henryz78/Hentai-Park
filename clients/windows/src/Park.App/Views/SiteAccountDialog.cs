@@ -34,7 +34,7 @@ internal static class SiteAccountDialog
         };
     }
 
-    private static async Task ShowAsync(XamlRoot root, InstalledSourceRecord source)
+    internal static async Task ShowAsync(XamlRoot root, InstalledSourceRecord source)
     {
         var manager = AppHost.Instance.Sources;
         var fingerprint = source.ScriptSha256;

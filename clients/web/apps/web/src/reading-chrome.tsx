@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from './i18n.js';
 
-const ReadingContext = createContext({ mobile: false, open: false, toggle: () => {} });
+const ReadingContext = createContext({ mobile: false, open: false, settings: false, toggleSettings: () => {}, toggle: () => {} });
 export const useReadingChrome = () => useContext(ReadingContext);
 const compact = '(max-width: 839px)';
 
@@ -9,13 +9,25 @@ const compact = '(max-width: 839px)';
 export function ReadingChrome({active, children}: {active: boolean; children: ReactNode}) {
   const [narrow, setNarrow] = useState(() => matchMedia(compact).matches);
   const [open, setOpen] = useState(false);
+  const [settings, setSettings] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const shell = useRef<HTMLDivElement>(null);
   const mobile = active && narrow;
   const toggle = useCallback(() => {
     if (open) trigger.current?.focus({preventScroll: true});
+    setSettings(false);
     setOpen(!open);
   }, [open]);
+
+  const toggleSettings = useCallback(() => {
+    setSettings(value => !value);
+  }, []);
+  useLayoutEffect(() => {
+    if (mobile && open) {
+      const selector = settings ? '.reader-panel-heading button' : '.reader-tools summary';
+      shell.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+    }
+  }, [mobile, open, settings]);
 
   useEffect(() => {
     const media = matchMedia(compact);
@@ -26,11 +38,14 @@ export function ReadingChrome({active, children}: {active: boolean; children: Re
   useEffect(() => {
     if (!mobile || !open) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]')) toggle();
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]')) {
+        if (settings) toggleSettings();
+        else toggle();
+      }
     };
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
-  }, [mobile, open, toggle]);
+  }, [mobile, open, settings, toggle, toggleSettings]);
 
   useLayoutEffect(() => {
     const root = shell.current;
@@ -50,8 +65,8 @@ export function ReadingChrome({active, children}: {active: boolean; children: Re
   }, [mobile, open, children]);
 
   return (
-    <ReadingContext.Provider value={{mobile, open, toggle}}>
-      <div ref={shell} className={mobile ? 'mobile-reading-shell' : 'reading-shell'} data-controls-open={open}>
+    <ReadingContext.Provider value={{mobile, open, settings, toggleSettings, toggle}}>
+      <div ref={shell} className={mobile ? 'mobile-reading-shell' : 'reading-shell'} data-controls-open={open} data-settings-open={settings}>
         {children}
         {mobile && (
           <button ref={trigger} type="button" className="mobile-reading-trigger" aria-expanded={open}

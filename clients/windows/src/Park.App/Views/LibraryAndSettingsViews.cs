@@ -34,13 +34,12 @@ public static partial class LibraryAndSettingsViews
         headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         headerRow.Children.Add(ParkKit.SerifHeader(L.Tr("下载"), 26));
 
-        var openFolderBtn = ParkKit.TonalButton(L.Tr("打开下载文件夹"), "\uE8B7", onClick: () =>
+        var folder = new MenuFlyoutItem { Text = L.Tr("打开下载文件夹"), Icon = new SymbolIcon(Symbol.Folder) };
+        folder.Click += (_, _) =>
         {
             Directory.CreateDirectory(AppSettings.Instance.DownloadDirectory);
             _ = Launcher.LaunchFolderPathAsync(AppSettings.Instance.DownloadDirectory);
-        });
-        Grid.SetColumn(openFolderBtn, 1);
-        headerRow.Children.Add(openFolderBtn);
+        };
         stack.Children.Add(headerRow);
 
         var manager = AppHost.Instance.Downloads;
@@ -66,7 +65,9 @@ public static partial class LibraryAndSettingsViews
         var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         feedback.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
             feedback.Visibility = string.IsNullOrEmpty(feedback.Text) ? Visibility.Collapsed : Visibility.Visible);
-        var transfer = ParkKit.TonalButton(L.Tr("下载任务"));
+        var transfer = ParkKit.TonalButton(L.Tr("更多"), "\uE712");
+        Grid.SetColumn(transfer, 1);
+        headerRow.Children.Add(transfer);
         var transferMenu = new MenuFlyout();
         foreach (var (label, resume, all) in new[] {
             ("暂停", false, false), ("继续", true, false), ("全部暂停", false, true), ("全部继续", true, true)
@@ -80,7 +81,7 @@ public static partial class LibraryAndSettingsViews
             IEnumerable<WorkItem> OtherTargets() => manager.StoredMovies.Where(m=>all && m.Next!=null && (resume
                 ? m.Status is DownloadStatus.Failed or DownloadStatus.Paused
                 : m.Status is DownloadStatus.Running or DownloadStatus.Queued)).Select(m=>m.Work);
-            transferMenu.Opening += (_, _) => item.IsEnabled = Targets().Count > 0 || OtherTargets().Any();
+            transferMenu.Opening += (_, _) => item.Visibility = Targets().Count > 0 || OtherTargets().Any() ? Visibility.Visible : Visibility.Collapsed;
             item.Click += async (_, _) =>
             {
                 foreach (var task in Targets())
@@ -96,7 +97,7 @@ public static partial class LibraryAndSettingsViews
             transferMenu.Items.Add(item);
         }
         transfer.Flyout = transferMenu;
-        queueControls.Children.Add(transfer);
+        transferMenu.Items.Add(folder);
         var settings = AppSettings.Instance;
         var limits = new MenuFlyoutSubItem { Text = L.Tr("下载并发设置") };
         foreach (var (label, read, save) in DownloadLimits(settings))
@@ -122,9 +123,15 @@ public static partial class LibraryAndSettingsViews
         stack.Children.Add(feedback);
         var importComic = new MenuFlyoutItem { Text = L.Tr("导入本地漫画") };
         transferMenu.Items.Add(importComic);
-        var importButton = ParkKit.TonalButton(L.Tr("导入本地漫画"));
+        var importButton = ParkKit.PrimaryButton(L.Tr("导入本地漫画"), "\uE710");
         importButton.Click += async (_, _) => await ImportAsync();
-        queueControls.Children.Insert(0, importButton);
+        var emptyDownloads = ParkKit.EmptyState("\uE896", L.Tr("没有下载任务"), action: importButton);
+        var resetFilters = ParkKit.TonalButton(L.Tr("清除筛选"), onClick: () =>
+        {
+            mediaFilter.SelectedIndex = 0;
+            statusFilter.SelectedIndex = 0;
+        });
+        var filteredDownloads = ParkKit.EmptyState("\uE896", L.Tr("没有结果"), action: resetFilters);
         importComic.Click += async (_, _) => await ImportAsync();
         async Task ImportAsync()
         {
@@ -149,7 +156,13 @@ public static partial class LibraryAndSettingsViews
         var games = new GameDownloadRows(hostWindow);
         stack.Children.Add(games);
         FrameworkElement? empty = null;
-        games.VisibilityChanged += () => { if(empty is not null) empty.Visibility=games.HasRows?Visibility.Collapsed:Visibility.Visible; };
+        games.VisibilityChanged += () =>
+        {
+            if (empty is null) return;
+            empty.Visibility = games.HasRows ? Visibility.Collapsed : Visibility.Visible;
+            if (empty == emptyDownloads)
+                importComic.Visibility = games.HasRows ? Visibility.Visible : Visibility.Collapsed;
+        };
         bool showingDialog = false;
         var categories = new MenuFlyoutItem { Text = L.Tr("分类") };
         transferMenu.Items.Insert(0, categories);
@@ -263,9 +276,12 @@ public static partial class LibraryAndSettingsViews
             var storedMovies = manager.StoredMovies;
             var movies = storedMovies.Where(m => (state is null || state == m.Status) && (kind is null || kind == m.Work.MediaKind || m.Work.MediaKind == "bundle" && m.Work.RawJson["mediaKind"]?.ToString() == kind)).ToList();
             var emptyQueue = !queue.Any() && !storedMovies.Any() && !invalid.Any();
-            tools.Visibility = emptyQueue && state is null && kind is null ? Visibility.Collapsed : Visibility.Visible;
+            var unfiltered = state is null && kind is null;
+            tools.Visibility = emptyQueue && unfiltered ? Visibility.Collapsed : Visibility.Visible;
             export.Visibility = emptyQueue ? Visibility.Collapsed : Visibility.Visible;
-            importButton.Visibility = emptyQueue ? Visibility.Visible : Visibility.Collapsed;
+            empty = null;
+            importComic.Visibility = emptyQueue && unfiltered && !games.HasRows ? Visibility.Collapsed : Visibility.Visible;
+            categories.Visibility = emptyQueue ? Visibility.Collapsed : Visibility.Visible;
             foreach (var movie in movies)
             {
                 var chapters = new StackPanel { Spacing = 6 };
@@ -402,7 +418,7 @@ public static partial class LibraryAndSettingsViews
             finally { list.SelectionChanged += SelectionChanged; }
             if (tasks.Count == 0 && damaged.Count == 0 && movies.Count == 0)
             {
-                empty = ParkKit.EmptyState("\uE896", L.Tr(emptyQueue ? "没有下载任务" : "没有结果"));
+                empty = unfiltered ? emptyDownloads : filteredDownloads;
                 empty.Visibility = games.HasRows ? Visibility.Collapsed : Visibility.Visible;
                 listHost.Children.Add(empty);
             }
@@ -524,7 +540,7 @@ public static partial class LibraryAndSettingsViews
         using var scope = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var manifests = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         var candidates = app.Sources.AllSources.Where(site => site.Enabled).ToArray();
-        var source = new ComboBox { Header = L.Tr("站点"), HorizontalAlignment = HorizontalAlignment.Stretch, IsEnabled = original == null };
+        var source = new ComboBox { Header = L.Tr("站点"), IsTextSearchEnabled = true, HorizontalAlignment = HorizontalAlignment.Stretch, IsEnabled = original == null };
         var dimension = new ComboBox { Header = L.Tr("订阅维度"), HorizontalAlignment = HorizontalAlignment.Stretch, IsEnabled = original == null };
         var target = new TextBox { Header = L.Tr("订阅目标"), Text = original?["target"]?.ToString() ?? "", MaxLength = 2048 };
         var label = new TextBox { Header = L.Tr("备注名称（可选）"), Text = original?["label"]?.ToString() ?? "", MaxLength = 512 };
@@ -636,6 +652,8 @@ public static partial class LibraryAndSettingsViews
         var updating = false;
         var refreshVersion = 0;
         var app = AppHost.Instance;
+        var canSubscribe = section != SubscriptionSection.Updates &&
+            app.Sources.AllSources.Any(s => s.Enabled && s.Manifest.Capabilities.SubscriptionUpdates);
         async Task Refresh(CancellationToken ct)
         {
             var revision = ++refreshVersion;
@@ -657,18 +675,23 @@ public static partial class LibraryAndSettingsViews
                 finally {updating=false; saved.IsHitTestVisible=true;}
             }
             if (section != SubscriptionSection.Updates)
-                saved.Children.Add(ParkKit.TonalButton(L.Tr("添加订阅"),onClick:()=>_ = Run(()=>EditSubscriptionTarget(root.XamlRoot, root, window, null, ct))));
-            if (section != SubscriptionSection.Updates && targets.Count == 0)
-                saved.Children.Add(new TextBlock { Text = L.Tr("还没有订阅") });
+            {
+                var add = !canSubscribe ? null : ParkKit.PrimaryButton(L.Tr("添加订阅"), "\uE710",
+                    onClick: () => _ = Run(() => EditSubscriptionTarget(root.XamlRoot, root, window, null, ct)));
+                if (targets.Count == 0 && events.Count == 0 && !paged)
+                    saved.Children.Add(ParkKit.EmptyState("\uE787", L.Tr("还没有订阅"), action: add));
+                else if (add is not null)
+                    saved.Children.Add(add);
+            }
             foreach (var item in targets.OfType<JsonObject>())
             {
                 var id=item["id"]!.GetValue<string>();
                 var label=item["label"]!.GetValue<string>();
                 var source=item["source"]!.GetValue<string>();
-                var row=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8};
-                row.Children.Add(new TextBlock {Text=label,VerticalAlignment=VerticalAlignment.Center});
+                var row = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
+                row.Children.Add(new TextBlock {Text=label, TextWrapping=TextWrapping.Wrap, VerticalAlignment=VerticalAlignment.Center});
                 if (item["error"]?.ToString() is {Length:>0} code)
-                    row.Children.Add(new TextBlock {Text=L.Tr("检查失败：{code}",new Dictionary<string,object?> {["code"]=code})});
+                    row.Children.Add(new TextBlock {TextWrapping=TextWrapping.Wrap, Text=L.Tr("检查失败：{code}",new Dictionary<string,object?> {["code"]=code})});
                 row.Children.Add(ParkKit.TonalButton(L.Tr("检查更新"),onClick:()=>_ = Run(async ()=>{
                     await app.Subscriptions.CheckAsync(id,source,true,ct,notify:true);
                 })));
@@ -692,7 +715,7 @@ public static partial class LibraryAndSettingsViews
             }
             if (section == SubscriptionSection.Targets) return;
             if (section == SubscriptionSection.Updates && events.Count == 0 && !paged)
-                saved.Children.Add(new TextBlock { Text = L.Tr("暂无订阅更新") });
+                saved.Children.Add(ParkKit.EmptyState("\uE787", L.Tr("暂无订阅更新")));
             async Task Remove(string? key,string title)
             {
                 var dialog=new ContentDialog {XamlRoot=stack.XamlRoot,Title=L.Tr(key==null?"清空订阅更新":"删除订阅更新"),
@@ -704,7 +727,7 @@ public static partial class LibraryAndSettingsViews
             }
             if (events.Count>0)
             {
-                var manage=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8};
+                var manage = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
                 manage.Children.Add(ParkKit.TonalButton(L.Tr("全部标为已读"),onClick:()=>_ = Run(()=>app.Database.ReadAllSubscriptionEventsAsync(ct))));
                 manage.Children.Add(ParkKit.TonalButton(L.Tr("清空订阅更新"),onClick:()=>_ = Run(()=>Remove(null,L.Tr("仅删除更新记录，保留订阅和已检查状态，不会重复推送已发现的内容。")))));
                 saved.Children.Add(manage);
@@ -778,30 +801,6 @@ public static partial class LibraryAndSettingsViews
         };
         stack.Unloaded+=(_,_)=>{app.Subscriptions.Changed-=CheckCompleted;session?.Cancel();session?.Dispose();session=null;};
 
-        if (section == SubscriptionSection.Updates) return root;
-        var subSources = AppHost.Instance.Sources.AllSources
-            .Where(s => s.Enabled && (s.Manifest.Capabilities.Subscription || s.Manifest.Capabilities.SubscriptionUpdates))
-            .ToList();
-
-        if (subSources.Count == 0)
-        {
-            stack.Children.Add(ParkKit.EmptyState("\uE787", L.Tr("没有结果")));
-            return root;
-        }
-
-        var rows = subSources.Select(s =>
-        {
-            var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            g.Children.Add(new TextBlock { Text = $"{s.Manifest.Name} · {L.DomainDisplayName(s.Manifest.Category)}", VerticalAlignment = VerticalAlignment.Center });
-            var btn = ParkKit.TonalButton(L.Tr("详情"), onClick: () => callbacks.SearchTagInSource?.Invoke(s.Key, string.Empty, null));
-            Grid.SetColumn(btn, 1);
-            g.Children.Add(btn);
-            return (UIElement)g;
-        });
-
-        stack.Children.Add(ParkKit.RowGroupCard(L.Tr("可订阅站点"), rows));
         return root;
     }
 
@@ -1088,7 +1087,7 @@ public static partial class LibraryAndSettingsViews
     public static FrameworkElement CreateSettingsView(MainWindow hostWindow)
     {
         var c = ParkTheme.Current;
-        // Centered max-width 760epx SettingsBody aligned with ANDROID.md & WINDOWS.md
+        var motion = new Windows.UI.ViewManagement.UISettings();
         var body = new StackPanel
         {
             MaxWidth = 760,
@@ -1108,7 +1107,7 @@ public static partial class LibraryAndSettingsViews
             entry.Click += (_, _) => target.StartBringIntoView(new BringIntoViewOptions
             {
                 VerticalAlignmentRatio = 0,
-                AnimationDesired = true,
+                AnimationDesired = motion.AnimationsEnabled,
             });
             contents.Items.Add(entry);
         }
@@ -1375,7 +1374,7 @@ public static partial class LibraryAndSettingsViews
             Text = string.Join(", ", AppSettings.Instance.BlockedTags),
             PlaceholderText = "ntr, female:*, title:regex:...",
             AcceptsReturn = false,
-            MinWidth = 340,
+            Width = 340,
         };
         blockInput.LostFocus += (_, _) =>
         {
@@ -1803,14 +1802,16 @@ public static partial class LibraryAndSettingsViews
             });
         }
         if (navList.Items.Count > 0) navList.SelectedIndex = 0;
+        var followingScroll = false;
         navList.SelectionChanged += (_, _) =>
         {
+            if (followingScroll) return;
             if (navList.SelectedItem is ListViewItem { Tag: FrameworkElement target })
             {
                 target.StartBringIntoView(new BringIntoViewOptions
                 {
                     VerticalAlignmentRatio = 0,
-                    AnimationDesired = true,
+                    AnimationDesired = motion.AnimationsEnabled,
                 });
             }
         };
@@ -1823,6 +1824,35 @@ public static partial class LibraryAndSettingsViews
         };
 
         var scroll = new ScrollViewer { Content = body };
+        // Keep the rail in sync after wheel, touchpad, and keyboard scrolling.
+        // Programmatic selection must not trigger another animated jump.
+        void FollowSection()
+        {
+            if (!scroll.IsLoaded || scroll.ViewportHeight <= 0 || sectionEntries.Count == 0) return;
+            var current = 0;
+            for (int i = 0; i < sectionEntries.Count; i++)
+            {
+                var section = sectionEntries[i].Target;
+                if (!section.IsLoaded || section.ActualHeight < 1) continue;
+                var offset = section.TransformToVisual(scroll).TransformPoint(new Windows.Foundation.Point()).Y;
+                if (offset > 24) break;
+                current = i;
+            }
+            if (scroll.ScrollableHeight > 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 1)
+            {
+                // More than one short section may fit at the bottom.
+                current = navList.SelectedIndex >= current ? navList.SelectedIndex : sectionEntries.Count - 1;
+            }
+            if (current == navList.SelectedIndex) return;
+            followingScroll = true;
+            try
+            {
+                navList.SelectedIndex = current;
+                if (sideRail.Visibility == Visibility.Visible) navList.ScrollIntoView(navList.SelectedItem);
+            }
+            finally { followingScroll = false; }
+        }
+        scroll.ViewChanged += (_, args) => { if (!args.IsIntermediate) FollowSection(); };
         var split = new Grid();
         split.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1842,7 +1872,7 @@ public static partial class LibraryAndSettingsViews
             sideRail.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
             index.Visibility = wide ? Visibility.Collapsed : Visibility.Visible;
             body.HorizontalAlignment = wide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
-            header.HorizontalAlignment = wide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+            header.HorizontalAlignment = wide ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         };
         return page;
     }
@@ -1850,6 +1880,8 @@ public static partial class LibraryAndSettingsViews
     private static Grid MakeSettingRow(string label, FrameworkElement control)
     {
         var g = new Grid { ColumnSpacing = 16 };
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -1864,6 +1896,23 @@ public static partial class LibraryAndSettingsViews
         });
         Grid.SetColumn(control, 1);
         g.Children.Add(control);
+        var caption = (TextBlock)g.Children[0];
+        if (control is Control && string.IsNullOrEmpty(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(control)))
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetLabeledBy(control, caption);
+        if (control is not ToggleSwitch)
+        {
+            g.SizeChanged += (_, args) =>
+            {
+                var width = args.NewSize.Width;
+                var stacked = width < (control is TextBox ? 530 : 390);
+                Grid.SetColumnSpan(caption, stacked ? 2 : 1);
+                Grid.SetRow(control, stacked ? 1 : 0);
+                Grid.SetColumn(control, stacked ? 0 : 1);
+                Grid.SetColumnSpan(control, stacked ? 2 : 1);
+                g.RowSpacing = stacked ? 8 : 0;
+                if (control is TextBox) control.Width = stacked ? double.NaN : 340;
+            };
+        }
         return g;
     }
 }

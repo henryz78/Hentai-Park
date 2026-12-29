@@ -18,6 +18,7 @@ import {
   allPages,
   // 聚合搜索和单站重试共用请求入口。
   api,
+  expiredCursor,
   // 搜索结果与访问缓存使用同一种作品结构。
   type ApiWork,
   // 按反搜服务归类图片匹配结果。
@@ -86,7 +87,7 @@ async function normalizeSearchImage(file: File, signal: AbortSignal) {
 
 const reverseGroups = [['general', '通用'], ['gallery', '本子'], ['anime', '里番'], ['jav', 'JAV']] as const;
 
-export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) {
+export function ReverseSearch({ navigate, standalone = false }: { navigate: (to: string) => void; standalone?: boolean }) {
   const sourceNames = useContext(SourceNames);
   const services = useAsync(() => allPages(api.sources), []);
   const picker = useRef<HTMLInputElement>(null);
@@ -275,10 +276,14 @@ export function ReverseSearch({ navigate }: { navigate: (to: string) => void }) 
         }
       }}
     >
-      <header>
-        <h2>{t('寻找图片出处')}</h2>
-        <p>{t('从截图或插画查找出处，再用作品名或番号搜索资源')}</p>
-      </header>
+      {standalone ? (
+        <PageHeader title={t('图片反搜')} description={t('从截图或插画查找出处，再用作品名或番号搜索资源')} />
+      ) : (
+        <header>
+          <h2>{t('寻找图片出处')}</h2>
+          <p>{t('从截图或插画查找出处，再用作品名或番号搜索资源')}</p>
+        </header>
+      )}
       <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp,image/gif"
         onChange={event => {
           const next = event.target.files?.[0];
@@ -486,7 +491,9 @@ function searchFailures(statuses: SearchStatus[]) {
     const code = diagnosticCode(status.code, 'UNKNOWN');
     const details = toPluginError({ code, details: status.details }).details;
     const reason = details?.reason;
-    const message = code === 'UNKNOWN' ? t('未知错误') : requestErrorMessage(code);
+    const message = (status.details as { verificationRetry?: boolean } | undefined)?.verificationRetry
+      ? t('验证后重新读取时，原站再次要求验证。')
+      : code === 'UNKNOWN' ? t('未知错误') : requestErrorMessage(code, reason);
     const label = [code, reason !== code && reason, details?.status].filter(Boolean).join(' · ');
     const errors = failures.get(status.source) ?? new Set<string>();
     errors.add(message + ' (' + label + ')');
@@ -549,6 +556,7 @@ function saveVisit(key: string, visit: SearchVisit) {
 }
 
 export function SearchPage({
+  search,
   selection,
   initialKeywords,
   initialQuery,
@@ -559,6 +567,7 @@ export function SearchPage({
   initialFilters: routeFilters,
   navigate,
 }: {
+  search: string;
   selection: string;
   initialKeywords: string;
   initialQuery: string;
@@ -573,7 +582,12 @@ export function SearchPage({
   const shared = useSharedState();
   const sourceCatalog = useContext(SourceCatalog);
   const sourceNames = useContext(SourceNames);
-  const dateParams = new URLSearchParams(window.location.search);
+  const dateParams = new URLSearchParams(search);
+  useEffect(() => {
+    if (!shared.incognito) return;
+    searchVisits.clear();
+    return () => { searchVisits.clear(); };
+  }, [shared.incognito, search]);
   const prefs = usePreferences();
   const presets = (prefs.settings.rememberedFilters ?? {}) as Record<string,string>;
   const manifest = sourceCatalog.data?.find(item => item.source === initialSource)?.manifest;
@@ -617,7 +631,7 @@ export function SearchPage({
     initialFilters, automatic, prefs.settings.incognito === true, target || [...eligibleMultiSources].sort(),
   ]);
   const requestScope = cacheScope(initialSource);
-  const previous = searchVisits.get(visitKey(requestScope) ?? '');
+  const previous = shared.incognito && !initialQuery && !routeFilters ? undefined : searchVisits.get(visitKey(requestScope) ?? '');
   const [nextCursor, setNextCursor] = useState<string | null | undefined>(previous?.nextCursor);
   const [loadedResults, setResults] = useState<ApiWork[]>(previous?.items ?? []);
   const resultFilter = useResultFilters(initialSource, manifest?.type === 'voice',
@@ -804,6 +818,12 @@ export function SearchPage({
       })
       .catch((reason) => {
         if (controller.signal.aborted || current !== generation.current) return;
+        if (initialCursor && expiredCursor(reason)) {
+          const first = new URLSearchParams(dateParams);
+          first.delete('cursor');
+          navigate('/search?' + first);
+          return;
+        }
         const sources = failedSources(reason, initialSource || undefined);
         if (sources.some(verificationIdOf)) {
           saveVisit(searchKey, { items: [], sources });
@@ -843,7 +863,7 @@ export function SearchPage({
     encodeURIComponent(nextView) +
     (filters || (source && dateParams.has('filters')) ? '&filters=' + encodeURIComponent(filters) : '') +
     (queryValue === initialQuery && initialKeywords ? '&keywords=' + encodeURIComponent(initialKeywords) : '') +
-    searchSelectionQuery();
+    searchSelectionQuery(dateParams);
 
   const groupKeywords = (batch?: SearchBatch) => batch?.keywords && !initialKeywords
     ? '&keywords=' + encodeURIComponent(JSON.stringify(batch.keywords)) : '';
@@ -892,6 +912,15 @@ export function SearchPage({
         batch = { items: page.items, sources: Array.isArray(page.sources) ? page.sources : [], nextCursor: page.page?.nextCursor };
       }
     } catch (error) {
+      if (!controller.signal.aborted && expiredCursor(error) && (retryCursor || initialCursor)) {
+        setLoading(false);
+        if (initialCursor) {
+          const first = new URLSearchParams(dateParams);
+          first.delete('cursor');
+          navigate('/search?' + first);
+        } else repeatSearch();
+        return;
+      }
       // 重试仍失败时保留该站已成功的其他关键词结果及其游标。
       batch = { keywords: prior?.keywords, items: [], nextCursor: prior?.nextCursor ?? previous?.nextCursor, sources: failedSources(error, source) };
       if (retryCursor) {
@@ -995,7 +1024,7 @@ export function SearchPage({
     <span className="search-scope-label" id={scopeDescriptionId}>
       {t('搜索范围：')}{' '}
       {initialSource ? <bdi>{sourceLabel(initialSource)}</bdi> : awaitingCatalog ? t('正在加载') :
-        t('参与搜索的站点') + ' · ' + eligibleMultiSources.length + ' / ' + candidates.length}
+        <>{t('参与搜索的站点')} · <bdi className="search-count">{eligibleMultiSources.length} / {candidates.length}</bdi></>}
       {!initialSource && eligibleMultiSources.length > 0 && eligibleMultiSources.length <= 5 && ' · ' + eligibleMultiSources.map(sourceLabel).join('、')}
       {streamingProgress ? ` · ${streamingProgress.done} / ${streamingProgress.total}` : ''}
     </span>
@@ -1003,8 +1032,7 @@ export function SearchPage({
 
   return (
     <div className="search-page">
-      <PageHeader title={initialSource ? t('站内搜索') : t('搜索')}
-        description={initialSource || initialQuery || filterCount ? undefined : t('提交关键词后并发查询各站点，命中结果实时流式呈现。')}>
+      <PageHeader title={initialSource ? t('站内搜索') : t('搜索')}>
         <SearchBox
           scopeDescriptionId={scopeDescriptionId}
           navigate={navigate}
@@ -1126,7 +1154,7 @@ export function SearchPage({
           </div>
         </details>
 
-        <div className="filter-row">
+        {(initialQuery || results.length > 0 || loading) && <div className="filter-row result-layout">
           {!initialSource && <Button aria-pressed={view === 'grouped'} onClick={() => setViewInUrl('grouped')}>
             {t('站点分组')}
           </Button>}
@@ -1136,7 +1164,7 @@ export function SearchPage({
           <Button aria-pressed={view === 'list'} onClick={() => setViewInUrl('list')}>
             {t('列表')}
           </Button>
-        </div>
+        </div>}
       </div>
 
       {locallyEmpty && <p role="status">
@@ -1185,21 +1213,18 @@ export function SearchPage({
               const fullSourceHref = submitUrl(initialQuery, initialScope, src, '', batch ? 12 : initialLimit, defaultLayout(sourceCatalog.data?.find(item => item.source === src)?.manifest), initialFilters)
                 + (initialFilters || dateParams.has('filters') ? '' : '&filters=') + groupKeywords(batch);
               return (
-                <section className="section-block" key={src} aria-label={sourceLabel(src)}>
-                  <div className="section-header" style={{ marginBottom: 12 }}>
-                    <h2 style={{ margin: 0 }}>{sourceLabel(src)}</h2>
-                    <a href={fullSourceHref} onClick={event => navigateClick(event, href => {
+                <section className="section-block result-group" key={src} aria-label={sourceLabel(src)}>
+                  <ContentShelf
+                    local
+                    heading
+                    action={<a href={fullSourceHref} onClick={event => navigateClick(event, href => {
                       navigate(href);
                       if (batch && location.href === new URL(href, location.origin).href) {
                         saveVisit(ensureVisitKey(cacheScope(src)), batch);
                       }
                     }, fullSourceHref)}>
-                      {t('查看此站全部')} ({groupItems.length}+)
-                    </a>
-                  </div>
-                  <ContentShelf
-                    local
-                    heading={false}
+                      {t('查看此站全部')}
+                    </a>}
                     shelf={{ key: src, source: src, title: sourceLabel(src), items: groupItems }}
                     navigate={navigate}
                     renderItem={(work) => <WorkCard work={work} navigate={navigate} />}

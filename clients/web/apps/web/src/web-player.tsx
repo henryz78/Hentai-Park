@@ -1,3 +1,5 @@
+import { PlayIcon, timelineStyle, VolumeIcon } from './media-surface.js';
+import { useSeekPreview } from './seek-preview.js';
 import {t} from './i18n.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { StatusMessage } from '@hentai-park/design-system';
@@ -12,7 +14,7 @@ export function ControlledWebPlayer({ player, onRetry, live=false }: { player: W
   catch (reason) { return <StatusMessage tone="danger" title={t("网页播放不可用")}>{message(reason)}<button className="chip" onClick={onRetry}>{t("重新打开网页播放")}</button></StatusMessage>; }
 }
 function WebPlayerView({ player, onRetry, resources, live }: { player: WebPlayer; live: boolean; onRetry: () => void; resources: { frames: string; audio: string } }) {
-  const [status, setStatus] = useState<WebPlayerStatus>(); const [error, setError] = useState(''); const [controlError, setControlError] = useState(''); const [soundError, setSoundError] = useState(''); const [busy, setBusy] = useState(false); const [seek, setSeek] = useState<number>(); const [volume, setVolume] = useState(1);
+  const [status, setStatus] = useState<WebPlayerStatus>(); const [error, setError] = useState(''); const [controlError, setControlError] = useState(''); const [soundError, setSoundError] = useState(''); const [busy, setBusy] = useState(false); const [volume, setVolume] = useState(1);
   const audio = useRef<HTMLAudioElement | null>(null); const lifetime = useRef<AbortController | undefined>(undefined); const mounted = useRef(true); const activeControl = useRef(player.controlUrl); const soundGeneration = useRef(0);
   const refresh = useCallback(async (signal?: AbortSignal) => { const value = await api.webPlayerStatus(player.statusUrl, signal); if (mounted.current) { setStatus(value); if (value.state === 'failed' || value.state === 'closed') setError(t("原站网页播放会话已结束，请重新打开。")); } return value; }, [player.statusUrl]);
   useEffect(() => { mounted.current = true; activeControl.current = player.controlUrl; const media = audio.current; const abort = new AbortController(); lifetime.current = abort; let timer: number | undefined; const poll = async () => { let keepPolling = false; try { const value = await refresh(abort.signal); keepPolling = value.state !== 'failed' && value.state !== 'closed'; } catch (reason) { if (!abort.signal.aborted && mounted.current) setError(message(reason)); } if (!abort.signal.aborted && keepPolling) timer = window.setTimeout(() => void poll(), 1000); }; void poll(); const close = () => { void api.webPlayerControl(player.controlUrl, { action: 'close' }, true).catch(() => undefined); }; window.addEventListener('pagehide', close);
@@ -24,17 +26,75 @@ function WebPlayerView({ player, onRetry, resources, live }: { player: WebPlayer
   const control = async (input: WebPlayerControl) => { if (busy || error) return; let accepted=false; setBusy(true); setControlError(''); if (input.action === 'play' && status?.hasAudio) startSound(); if (input.action === 'pause') stopSound(); try { await api.webPlayerControl(player.controlUrl, input, false, lifetime.current?.signal); accepted=true; const next = await refresh(lifetime.current?.signal); if (input.action === 'seek' && !next.paused && next.hasAudio) startSound(); } catch (reason) { if (mounted.current && !lifetime.current?.signal.aborted) { if(accepted)setError(message(reason)); else {setControlError(message(reason));if(input.action==='pause'&&status?.state==='ready'&&!status.paused&&status.hasAudio)startSound();if(input.action==='play'&&status?.paused)stopSound();} } } finally { if (mounted.current) setBusy(false); } };
   useEffect(() => { if (error) stopSound(); }, [error]);
   const playable = !error && status?.state === 'ready'; const duration = typeof status?.duration === 'number' && Number.isFinite(status.duration) ? status.duration : 0;
+  const { preview: seek, handlers } = useSeekPreview(player.controlUrl, position => {
+    void control({ action: 'seek', position });
+  });
+  const playLabel = status?.paused === false ? t('暂停网页播放') : t('播放网页');
+  const previousVolume = useRef(1);
+  const changeVolume = (value: number) => {
+    if (value > 0) previousVolume.current = value;
+    setVolume(value);
+    if (audio.current) audio.current.volume = value;
+  };
   return <section className="web-player" aria-label={t("网页播放器")}>
     {controlError ? <StatusMessage tone="warning" title={controlError} /> : null}
     {error ? <StatusMessage tone="danger" title={t("网页播放不可用")}>{error}<button className="chip" onClick={onRetry}>{t("重新打开网页播放")}</button></StatusMessage> : null}
     {status?.state === 'loading' || status?.state === 'verification_required' ? <StatusMessage title={status.state === 'verification_required' ? t("原站网页需要确认") : t("正在等待原站网页播放器")}>{t("可在下方画面中完成原站页面提供的确认。")}</StatusMessage> : null}
-    <div className="web-player-frame" role="group" tabIndex={0} aria-label={t("原站网页交互画面")} onKeyDown={(event) => { if (!event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && !event.nativeEvent.isComposing && keys.has(event.key)) { event.preventDefault(); if (!event.repeat) void control({ action: 'key', key: event.key === ' ' ? 'Space' : event.key }); } }}><img src={resources.frames} alt={t("当前原站网页播放画面")} onError={() => setError(t("网页画面连接已断开，请重新打开播放会话。"))} onClick={(event) => { if (!status || busy) return; const rect = event.currentTarget.getBoundingClientRect(); void control({ action: 'click', x: Math.max(0, Math.min(status.viewport.width - 1, Math.floor((event.clientX - rect.left) / rect.width * status.viewport.width))), y: Math.max(0, Math.min(status.viewport.height - 1, Math.floor((event.clientY - rect.top) / rect.height * status.viewport.height))) }); }} /></div>
-    <details className="remote-playback-controls"><summary>{t("远程播放控制")}</summary>
+    <div className="web-player-frame" role="group" tabIndex={0} aria-label={t("原站网页交互画面")} onKeyDown={(event) => { if (!event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && !event.nativeEvent.isComposing && keys.has(event.key)) { event.preventDefault(); if (!event.repeat) void control({ action: 'key', key: event.key === ' ' ? 'Space' : event.key }); } }}><img src={resources.frames} alt={t("当前原站网页播放画面")} onError={() => setError(t("网页画面连接已断开，请重新打开播放会话。"))} onClick={(event) => {
+      if (!status || busy) return;
+      // object-fit: contain can letterbox the remote viewport in either direction.
+      const frame = event.currentTarget;
+      const rect = frame.getBoundingClientRect();
+      const { width, height } = status.viewport;
+      const ratio = frame.naturalHeight ? frame.naturalWidth / frame.naturalHeight : width / height;
+      const shownWidth = Math.min(rect.width, rect.height * ratio);
+      const shownHeight = Math.min(rect.height, rect.width / ratio);
+      const x = (event.clientX - rect.left - (rect.width - shownWidth) / 2) / shownWidth;
+      const y = (event.clientY - rect.top - (rect.height - shownHeight) / 2) / shownHeight;
+      if (x >= 0 && x < 1 && y >= 0 && y < 1) {
+        void control({ action: 'click', x: Math.floor(x * width), y: Math.floor(y * height) });
+      }
+    }} /></div>
+    <section className="remote-playback-primary" aria-label={t("远程播放控制")}>
     <audio ref={audio} src={resources.audio} preload="none" aria-label={t("网页播放声音")} onError={() => setSoundError(t("网页声音连接不可用，可重新连接声音。"))} />
-    <div className="reader-controls" role="group" aria-label={t("网页播放控制")}><button className="chip" disabled={busy || !playable} onClick={() => void control({ action: status?.paused ? 'play' : 'pause' })}>{status?.paused === false ? t("暂停网页播放") : t("播放网页")}</button><span role="status" aria-live="polite">{error ? t("网页播放不可用") : status?.state === "ready" ? status.paused ? t("已暂停") : t("正在播放") : t("正在连接播放会话")}</span>{!live && status ? <span role="timer" aria-live="off" aria-label={t("网页播放时间")}>{clock(status.position)}{duration ? ' / ' + clock(duration) : ''}</span> : null}{!live && <label>{t("网页播放速度")}<select aria-label={t("网页播放速度")} value={status?.rate ?? 1} disabled={busy || !playable} onChange={(event) => void control({ action: 'rate', rate: Number(event.target.value) })}>{[.5, 1, 1.25, 1.5, 2].map(rate => <option key={rate} value={rate}>{rate}×</option>)}</select></label>}</div>
-    {!live && duration > 0 ? <label className="web-player-seek">{t("网页播放位置")}<input type="range" aria-label={t("网页播放位置")} min={0} max={duration} step={.1} value={seek ?? Math.min(status?.position ?? 0, duration)} disabled={busy || !playable} onChange={(event) => setSeek(Number(event.target.value))} onPointerCancel={() => setSeek(undefined)} onPointerUp={() => { if (seek !== undefined) void control({ action: 'seek', position: seek }).finally(() => setSeek(undefined)); }} onKeyUp={(event) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key) && seek !== undefined) void control({ action: 'seek', position: seek }).finally(() => setSeek(undefined)); }} /></label> : null}
-    <label className="web-player-seek">{t("网页声音音量")}<input type="range" aria-label={t("网页声音音量")} min={0} max={1} step={.05} value={volume} onChange={(event) => { const value = Number(event.target.value); setVolume(value); if (audio.current) audio.current.volume = value; }} /></label>
-    </details><details className="browse-tools web-player-help"><summary>{t("网页播放说明")}</summary><p>{t("聚焦画面后可用回车、空格和方向键操作。网页播放不提供下载或精确续播。")}</p></details>
+    {!live && status && (
+      <div className="media-progress">
+        {duration > 0 && (
+          <input type="range" aria-label={t('网页播放位置')} min={0} max={duration} step={0.1}
+            value={seek ?? Math.min(status.position, duration)}
+            aria-valuetext={clock(seek ?? status.position)}
+            style={timelineStyle(seek ?? status.position, duration)}
+            disabled={busy || !playable} {...handlers} />
+        )}
+        <span role="timer" aria-live="off" aria-label={t('网页播放时间')}>
+          {clock(seek ?? status.position)}{duration ? ' / ' + clock(duration) : ''}
+        </span>
+      </div>
+    )}
+    <div className="media-actions" role="group" aria-label={t('网页播放控制')}>
+      <div className="media-leading-actions">
+        <button type="button" title={playLabel} aria-label={playLabel} disabled={busy || !playable}
+          onClick={() => void control({ action: status?.paused ? 'play' : 'pause' })}>
+          <PlayIcon playing={status?.paused === false} />
+        </button>
+        <button type="button" title={t(volume ? '静音' : '取消静音')} aria-label={t(volume ? '静音' : '取消静音')}
+          onClick={() => changeVolume(volume ? 0 : previousVolume.current)}>
+          <VolumeIcon silent={!volume} />
+        </button>
+        <input type="range" aria-label={t('网页声音音量')} dir="ltr" min={0} max={1} step={0.05} value={volume}
+          onChange={(event) => changeVolume(event.currentTarget.valueAsNumber)} />
+      </div>
+      <span role="status" aria-live="polite">
+        {error ? t('网页播放不可用') : status?.state === 'ready' ? status.paused ? t('已暂停') : t('正在播放') : t('正在连接播放会话')}
+      </span>
+      {!live && (
+        <select title={t('网页播放速度')} aria-label={t('网页播放速度')} value={status?.rate ?? 1} disabled={busy || !playable}
+          onChange={(event) => void control({ action: 'rate', rate: Number(event.target.value) })}>
+          {[0.5, 1, 1.25, 1.5, 2].map(rate => <option key={rate} value={rate}>{rate}×</option>)}
+        </select>
+      )}
+    </div>
+    </section><details className="browse-tools web-player-help"><summary>{t("网页播放说明")}</summary><p>{t("聚焦画面后可用回车、空格和方向键操作。网页播放不提供下载或精确续播。")}</p></details>
     {status?.muted ? <p>{t("原站网页已静音，请使用画面中的声音按钮取消静音。")}</p> : null}{soundError ? <StatusMessage tone="warning" title={t("网页声音不可用")}>{soundError}<button className="chip" onClick={startSound}>{t("重新连接声音")}</button></StatusMessage> : null}
   </section>;
 }

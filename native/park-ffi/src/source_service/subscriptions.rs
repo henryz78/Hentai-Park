@@ -199,15 +199,20 @@ fn scan_subscription(
             .filter(|a| a.len() <= 20000)
             .ok_or("PARSE")?;
         let has_next = value["hasNext"].as_bool().ok_or("PARSE")?;
-        let mut all_seen = !list.is_empty();
+        let start = state.progress.items.len();
         for val in list {
             let item: sub::Item = serde_json::from_value(val.clone()).map_err(|_| "PARSE")?;
             if !item.valid() {
                 return Err("PARSE");
             }
-            all_seen &= state.seen.contains(&item.id);
             state.progress.items.push(item);
         }
+        let all_seen = if has_next && value["windowed"] == true && state.baseline {
+            let db = store.lock().map_err(|_| "CONFIG")?;
+            sub::page_seen(&db, &t.id, &state.progress.items[start..]).map_err(|_| "CONFIG")?
+        } else {
+            false
+        };
         complete = !has_next
             || value["windowed"] == true
                 && ((!state.baseline && page == 2) || state.baseline && all_seen);

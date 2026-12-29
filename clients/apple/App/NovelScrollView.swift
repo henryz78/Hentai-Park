@@ -63,23 +63,58 @@ struct NovelScrollStep {
   }
 }
 
-@MainActor private final class NovelScrollClock {
-  private var task:Task<Void,Never>?
-  private var rate:Double?
-  func stop(){rate=nil;task?.cancel();task=nil}
-  func update(_ speed:Double?,advance:@escaping(CGFloat,Bool)->Bool,ended:@escaping()->Void){
-    guard speed != rate else{return}
-    stop();guard let speed,speed.isFinite else{return};rate=speed
-    task=Task{ @MainActor [weak self] in
-      let start=ProcessInfo.processInfo.systemUptime
-      var step=NovelScrollStep(last:start,report:start)
-      while !Task.isCancelled {
-        do{try await Task.sleep(nanoseconds:40_000_000)}catch{return}
-        guard !Task.isCancelled else{return}
-        let (distance,report)=step.tick(now:ProcessInfo.processInfo.systemUptime,speed:speed)
-        if !advance(distance,report){self?.stop();ended();return}
+@MainActor private final class NovelScrollClock: NSObject {
+  #if os(iOS)
+  private var displayLink: CADisplayLink?
+  #else
+  private var task: Task<Void, Never>?
+  #endif
+  private var rate: Double?
+  private var frame: (() -> Void)?
+
+  func stop() {
+    rate = nil
+    frame = nil
+    #if os(iOS)
+    displayLink?.invalidate()
+    displayLink = nil
+    #else
+    task?.cancel()
+    task = nil
+    #endif
+  }
+
+  #if os(iOS)
+  @objc private func render(_ link: CADisplayLink) { frame?() }
+  #endif
+
+  func update(_ speed: Double?, advance: @escaping (CGFloat, Bool) -> Bool, ended: @escaping () -> Void) {
+    guard speed != rate else { return }
+    stop()
+    guard let speed, speed.isFinite else { return }
+    rate = speed
+    let start = ProcessInfo.processInfo.systemUptime
+    var step = NovelScrollStep(last: start, report: start)
+    frame = { [weak self] in
+      let (distance, report) = step.tick(now: ProcessInfo.processInfo.systemUptime, speed: speed)
+      if distance > 0 && !advance(distance, report) {
+        self?.stop()
+        ended()
       }
     }
+    #if os(iOS)
+    let link = CADisplayLink(target: self, selector: #selector(render(_:)))
+    displayLink = link
+    link.add(to: .main, forMode: .common)
+    #else
+    task = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(nanoseconds: 16_666_667) } catch { return }
+        guard !Task.isCancelled, let frame = self?.frame else { return }
+        frame()
+      }
+    }
+    #endif
   }
 }
 

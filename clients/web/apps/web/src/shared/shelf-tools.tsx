@@ -8,15 +8,20 @@ type Props = {
   total: number;
   filtered: boolean;
   lookup: boolean;
+  reveal?: boolean;
+  compact?: boolean;
   children: ReactNode;
 };
 
 /** Collapsing the tools must not reset a filter, an import, or an editor in progress. */
-export function ShelfTools({title, value, onChange, total, filtered, lookup, children}: Props) {
-  const [expanded, setExpanded] = useState(false);
+export function ShelfTools({title, value, onChange, total, filtered, lookup, reveal, compact, children}: Props) {
+  const [expanded, setExpanded] = useState(Boolean(reveal));
+  useEffect(() => { if (reveal) setExpanded(true); }, [reveal]);
   const id = useId();
   return (
-    <div className="shelf-tools">
+    <div className="shelf-tools" data-compact={compact || undefined}>
+      {compact && <button type="button" className="shelf-manage" aria-expanded={expanded} aria-controls={id}
+        onClick={() => setExpanded(!expanded)}>{t('管理')}</button>}
       {lookup && (
         <div className="shelf-lookup">
           <input type="search" aria-label={title} placeholder={title} value={value} onChange={e => onChange(e.target.value)} />
@@ -27,7 +32,7 @@ export function ShelfTools({title, value, onChange, total, filtered, lookup, chi
           </button>
         </div>
       )}
-      <div id={id} className="shelf-tool-panel" data-expanded={!lookup || expanded}>{children}</div>
+      <div id={id} className="shelf-tool-panel" data-expanded={(!lookup && !compact) || expanded}>{children}</div>
     </div>
   );
 }

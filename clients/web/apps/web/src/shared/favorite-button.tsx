@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AdaptiveSheet, showToast } from '@hentai-park/design-system';
 import { workIdentityKey } from '@hentai-park/domain-model';
 import { api, type ApiWork } from '../api.js';
@@ -12,8 +13,10 @@ import { PreferenceSettingsContext } from '../preferences.js';
 
 type SimilarFavorite = NonNullable<Awaited<ReturnType<typeof api.similarFavorite>>['match']>;
 
-export function FavoriteButton({ work, navigate, className, disabled }: {
+export function FavoriteButton({ work, navigate, className, disabled, onChanged, onBeforeOpenModal, portalTarget }: {
+  onChanged?: () => void;
   work: Pick<ApiWork, 'source' | 'workId' | 'title'>; navigate: (to: string) => void; className: string; disabled?: boolean;
+  onBeforeOpenModal?: () => void; portalTarget?: HTMLElement | null;
 }) {
   const { source, workId, title } = work;
   const shared = useSharedState();
@@ -41,20 +44,22 @@ export function FavoriteButton({ work, navigate, className, disabled }: {
       if (!favorite && !confirmed) {
         const result = await api.similarFavorite(source, workId, controller.signal);
         if (controller.signal.aborted) return;
-        if (result.match) { setMatch(result.match); return; }
+        if (result.match) { onBeforeOpenModal?.(); setMatch(result.match); return; }
       }
       setMatch(undefined);
       if (!favorite && prefs.askCategoryOnFavorite && (categories.loading || categories.error || categories.items.length)) {
+        onBeforeOpenModal?.();
         setChoosing(true);
         return;
       }
       const previousFavorite = favorite;
-      await api.setLibrary({ source, workId, favorite: !previousFavorite });
-      showToast(t(previousFavorite ? '已取消收藏' : '已加入收藏'), 'success', {
+      const saved = await api.setLibrary({ source, workId, favorite: !previousFavorite });
+      onChanged?.();
+      showToast(t(previousFavorite ? '已取消本地收藏' : '已在本地收藏'), 'success', {
         actionLabel: t('撤销'),
         onAction: async () => {
           try {
-            await api.setLibrary({ source, workId, favorite: previousFavorite });
+            await api.setLibrary({ source, workId, favorite: previousFavorite, version: saved.version });
           } catch (reason) {
             showToast(errorMessage(reason), 'danger');
           }
@@ -68,12 +73,13 @@ export function FavoriteButton({ work, navigate, className, disabled }: {
     }
   }
 
-  return <>
-    <button ref={trigger} type="button" className={className} aria-pressed={favorite}
+  const button = <button ref={trigger} type="button" className={className} aria-pressed={favorite} title={t(favorite ? '取消本地收藏' : '加入本地收藏')}
       disabled={disabled || busy || !shared.collectionsReady} onClick={() => void change()}>
       <span className="mobile-browse-only"><NavigationIcon name="favorite" /></span>
-      <span className="browse-action-label">{t(favorite ? '已收藏' : '收藏作品')}</span>
-    </button>
+      <span className="browse-action-label">{t(favorite ? '取消本地收藏' : '加入本地收藏')}</span>
+    </button>;
+  return <>
+    {portalTarget === undefined ? button : portalTarget && createPortal(button, portalTarget)}
     {match && <AdaptiveSheet open title={t('书库中已有相似作品')} onClose={() => setMatch(undefined)}>
       <p>{match.title}（{sourceNames[match.source] ?? match.source}）</p>
       <div className="action-row">

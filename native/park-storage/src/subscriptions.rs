@@ -3,12 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
-    io::Write,
-    path::Path,
-};
+use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 mod targets;
 pub(crate) use targets::target_identity;
@@ -104,24 +99,35 @@ pub struct Progress {
 }
 pub struct Check {
     pub baseline: bool,
-    pub seen: HashSet<String>,
     pub progress: Progress,
 }
 pub fn begin(db: &mut Connection, id: &str, lease: &str, context: &str) -> Result<Check> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute("UPDATE subscription_checks SET context_hash=?3,baseline=0,progress='{}' WHERE identity=?1 AND lease_owner=?2 AND context_hash<>?3",params![id,lease,context])?;
-    let (baseline,count,progress):(bool,usize,String)=tx.query_row("SELECT baseline,seen_count,progress FROM subscription_checks WHERE identity=? AND lease_owner=?",params![id,lease],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-    let seen: HashSet<String> = tx
-        .prepare("SELECT content_id FROM subscription_seen WHERE identity=?")?
-        .query_map([id], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
     tx.commit()?;
+    // Verify the lease and baseline in the same read snapshot, outside the writer lock.
+    let (baseline, progress): (bool, String) = db.query_row(
+        "SELECT baseline AND seen_count=(SELECT count(*) FROM subscription_seen WHERE identity=?1),progress
+         FROM subscription_checks WHERE identity=?1 AND lease_owner=?2",
+        params![id, lease], |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     Ok(Check {
-        baseline: baseline && seen.len() == count,
-        seen,
+        baseline,
         progress: serde_json::from_str(&progress)?,
     })
 }
+/// Query only the current page and stop on the first unknown key.
+pub fn page_seen(db: &Connection, id: &str, page: &[Item]) -> Result<bool> {
+    let mut lookup =
+        db.prepare_cached("SELECT 1 FROM subscription_seen WHERE identity=? AND content_id=?")?;
+    for item in page {
+        if !lookup.exists(params![id, item.id])? {
+            return Ok(false);
+        }
+    }
+    Ok(!page.is_empty())
+}
+
 pub fn commit(
     db: &mut Connection,
     t: &Target,
@@ -146,11 +152,13 @@ pub fn commit(
         return Err(Error::Invalid);
     }
     if complete {
+        let mut inserted = 0;
         for item in items.into_values() {
             let fresh = tx.execute(
                 "INSERT OR IGNORE INTO subscription_seen VALUES(?,?)",
                 params![t.id, item.id],
             )?;
+            inserted += fresh;
             if fresh == 0 || !check.baseline {
                 continue;
             }
@@ -166,8 +174,8 @@ pub fn commit(
                 params![key, t.id],
             )?;
         }
-        tx.execute("UPDATE subscription_checks SET baseline=1,seen_count=(SELECT count(*) FROM subscription_seen WHERE identity=?1),last_success=?2,next_due=?3,failures=0,error_code='',progress='{}',lease_owner='',lease_until=0 WHERE identity=?1",
-            params![t.id,now,now+hours*3600000])?;
+        tx.execute("UPDATE subscription_checks SET baseline=1,seen_count=CASE WHEN ?4 THEN seen_count+?5 ELSE (SELECT count(*) FROM subscription_seen WHERE identity=?1) END,last_success=?2,next_due=?3,failures=0,error_code='',progress='{}',lease_owner='',lease_until=0 WHERE identity=?1",
+            params![t.id,now,now+hours*3600000,check.baseline,inserted])?;
     } else {
         let progress = Progress {
             cursor: check.progress.cursor,
@@ -228,4 +236,44 @@ pub fn event_page(
 }
 pub fn claim_notification(db: &Connection, now: i64) -> Result<Option<Value>> {
     Ok(db.query_row("UPDATE subscription_events SET next_attempt=?1+300000 WHERE event_key=(SELECT e.event_key FROM subscription_events e WHERE delivered=0 AND notify=1 AND next_attempt<=?1 AND EXISTS(SELECT 1 FROM subscription_event_targets t JOIN subscriptions s USING(identity) WHERE t.event_key=e.event_key AND s.enabled=1 AND s.notify=1) ORDER BY created_at,event_key LIMIT 1) RETURNING event_key,title,notification_id,next_attempt",[now],|r|Ok(json!({"key":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"id":r.get::<_,i32>(2)?,"claim":r.get::<_,i64>(3)?}))).optional()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subscription_deduplicates_pages_and_rejects_expired_leases() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::SCHEMA).unwrap();
+        db.execute_batch(
+            "INSERT INTO subscriptions(identity,source,dimension,target,label,created_at)
+            VALUES('id','demo','author','sample','Sample',0);
+            INSERT INTO subscription_checks(identity) VALUES('id');",
+        )
+        .unwrap();
+        let t = targets(&db).unwrap().pop().unwrap();
+        let item = |id: &str| serde_json::from_value::<Item>(json!({"id":id})).unwrap();
+        for (n, baseline) in [false, true, true].into_iter().enumerate() {
+            let now = 10 + n as i64;
+            let lease = acquire(&db, &t.id, now, true).unwrap().unwrap();
+            let mut state = begin(&mut db, &t.id, &lease, "ctx").unwrap();
+            assert_eq!(state.baseline, baseline);
+            assert_eq!(page_seen(&db, &t.id, &[item("a")]).unwrap(), baseline);
+            assert!(!page_seen(&db, &t.id, &[item("a"), item("missing")]).unwrap());
+            state.progress.items = vec![item("a"), item("a")];
+            if baseline {
+                state.progress.items.push(item("b"));
+            }
+            assert!(commit(&mut db, &t, &lease, state, true, now, 1).unwrap());
+        }
+        let count: usize = db
+            .query_row("SELECT COUNT(*) FROM subscription_events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let lease = acquire(&db, &t.id, 20, true).unwrap().unwrap();
+        let state = begin(&mut db, &t.id, &lease, "ctx").unwrap();
+        assert!(acquire(&db, &t.id, 400000, true).unwrap().is_some());
+        assert!(!commit(&mut db, &t, &lease, state, true, 400001, 1).unwrap());
+    }
 }

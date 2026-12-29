@@ -250,7 +250,8 @@ struct VoiceWorkInformation {
                       if node.type == "directory" {
                         Button { child = node } label: {
                           Text(node.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                         }.buttonStyle(.plain)
                       } else if node.playable {
                         Button {
@@ -266,13 +267,15 @@ struct VoiceWorkInformation {
                             } catch { if !Task.isCancelled { problem = "保存失败，请重试" } }
                           }
                         } label: {
-                          Text(node.name).font(.subheadline.weight(.medium)).foregroundStyle(Color(parkRGB: 0xD97757)).lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                          Text(node.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                         }.buttonStyle(.plain).disabled(selecting)
                       } else if ["subtitle", "image", "script"].contains(node.type) {
                         Button { attachment = node } label: {
                           Text(node.name).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                         }.buttonStyle(.plain)
                       } else {
                         Text(node.name).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
@@ -293,8 +296,8 @@ struct VoiceWorkInformation {
                           if savingNodes.contains(node.id) { ProgressView().controlSize(.small) } else {
                             Image(systemName: failedNodes.contains(node.id) ? "arrow.clockwise" : savedNodes.contains(node.id) ? "checkmark.circle.fill" : "arrow.down.circle")
                               .font(.title3)
-                              .foregroundStyle(savedNodes.contains(node.id) ? Color(parkRGB: 0xD97757) : .secondary)
-                              .frame(minWidth: 36, minHeight: 36)
+                              .foregroundStyle(savedNodes.contains(node.id) ? Color.primary : .secondary)
+                              .frame(minWidth: 44, minHeight: 44)
                           }
                         }
                         .buttonStyle(.plain)
@@ -394,29 +397,11 @@ enum VoiceScriptPage {
   @State private var offsets=[0]
   @State private var retry=0
   @State private var failed=false
-  @State private var zoom:CGFloat=1
-  @GestureState private var pinching:CGFloat=1
   var body:some View {
     VStack(alignment:.leading,spacing:12){
       HStack{Button(tr("返回"),action:close);Text(node.name).font(.headline).lineLimit(2)}
       if let image{
-        GeometryReader{g in
-          let size=g.size
-          let fit=min(size.width/CGFloat(max(1,image.width)),size.height/CGFloat(max(1,image.height)))
-          let scale=min(6,max(1,zoom*pinching))
-          ScrollView([.horizontal,.vertical]){
-            Image(decorative:image,scale:1).resizable()
-              .frame(width:CGFloat(image.width)*fit*scale,height:CGFloat(image.height)*fit*scale)
-              .frame(minWidth:size.width,minHeight:size.height)
-              .accessibilityLabel(Text(node.name))
-              .accessibilityAdjustableAction{direction in
-                switch direction{case .increment:zoom=min(6,zoom+1);case .decrement:zoom=max(1,zoom-1);@unknown default:break}
-              }
-              .simultaneousGesture(MagnificationGesture().updating($pinching){value,state,_ in state=value}
-                .onEnded{zoom=max(1,min(6,zoom*$0))})
-              .onTapGesture(count:2){zoom=zoom>1 ? 1:2}
-          }
-        }
+        ParkImageViewer(image: image, title: node.name, tr: tr).id(node.id)
       } else if let text{
         let original=text as NSString
         let range=VoiceScriptPage.range(original,at:offsets.last ?? 0)
@@ -427,7 +412,7 @@ enum VoiceScriptPage {
         Text(tr("加载失败"));Button(tr("重试")){retry+=1}
       } else{ParkPageLoading()}
     }.padding().task(id:retry){
-      failed=false;image=nil;text=nil;zoom=1;offsets=[0]
+      failed=false;image=nil;text=nil;offsets=[0]
       do{
         let bytes=try await session.voiceAttachment(library,key:key,node:node.id)
         try Task.checkCancellation()

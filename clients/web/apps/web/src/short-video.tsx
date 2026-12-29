@@ -2,6 +2,7 @@ import {usePreferences} from './preferences.js';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, type ApiWork } from './api.js';
 import { t } from './i18n.js';
+import { NavigationIcon } from './browse-ui.js';
 import { StateView, useAsync } from './page-ui.js';
 import {useSharedState} from './native.js';
 import {workIdentityKey} from '@hentai-park/domain-model';
@@ -31,7 +32,7 @@ export default function ShortVideoPage({ source, manifest, navigate, renderReade
   const nextCursor = page?.page.nextCursor;
   const surface = useRef<HTMLElement>(null);
   const touch = useRef<{x: number; y: number} | null>(null);
-  const lastWheel = useRef(-Infinity);
+  const wheel = useRef({ at: -Infinity, delta: 0, stepped: false });
   const resumeAfter = useRef<{scope: string; workId?: string} | undefined>(undefined);
   const change = (to: string, ended = false) => {
     const page = surface.current;
@@ -93,6 +94,19 @@ export default function ShortVideoPage({ source, manifest, navigate, renderReade
     if (to === previous || to === next) change(to);
     else navigate(to);
   };
+  useEffect(() => {
+    const page = surface.current;
+    if (!page) return;
+    // React delegates wheel as passive. Once the picture owns a vertical swipe,
+    // the document must stay in place even during the inertial tail.
+    const holdPage = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey &&
+          !document.fullscreenElement && event.target instanceof HTMLVideoElement &&
+          Math.abs(event.deltaY) > Math.abs(event.deltaX)) event.preventDefault();
+    };
+    page.addEventListener('wheel', holdPage, { passive: false });
+    return () => page.removeEventListener('wheel', holdPage);
+  }, []);
   return <section
     onEndedCapture={event=>{
       if(!(event.target instanceof HTMLVideoElement) || !event.target.closest('[data-short-video]:not([hidden])') ||
@@ -102,14 +116,32 @@ export default function ShortVideoPage({ source, manifest, navigate, renderReade
     }}
     onWheel={event=>{
       if(event.ctrlKey||event.altKey||event.metaKey||event.shiftKey||blocksSwipe(event.target)||
-         document.fullscreenElement||!(event.target instanceof HTMLVideoElement)||Math.abs(event.deltaY)<30)return;
-      const now=performance.now();
-      if(now-lastWheel.current<450)return;
-      lastWheel.current=now;
-      step(event.deltaY>0?1:-1);
+         document.fullscreenElement||!(event.target instanceof HTMLVideoElement)||Math.abs(event.deltaX)>=Math.abs(event.deltaY))return;
+      const now = performance.now();
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1);
+      const gesture = wheel.current;
+      if (now - gesture.at > 180 || gesture.delta * delta < 0) {
+        gesture.delta = 0;
+        gesture.stepped = false;
+      }
+      gesture.at = now;
+      gesture.delta += delta;
+      if (gesture.stepped || Math.abs(gesture.delta) < 60) return;
+      gesture.stepped = true;
+      step(delta > 0 ? 1 : -1);
     }}
     data-clean={clean} ref={surface} className="short-video-page" tabIndex={0} aria-label={t('短视频浏览')} onTouchStart={event=>{if(document.fullscreenElement || event.touches.length!==1 || blocksSwipe(event.target)) {touch.current=null;return;} const point=event.touches[0]!;touch.current={x:point.clientX,y:point.clientY};}} onTouchEnd={event=>{const start=touch.current;touch.current=null;const point=event.changedTouches[0];if(!start || !point || event.touches.length)return;const dy=point.clientY-start.y,dx=point.clientX-start.x;if(Math.abs(dy)>90 && Math.abs(dy)>Math.abs(dx)*2)step(dy<0?1:-1);}} onTouchCancel={()=>{touch.current=null;}}>
-    <header className="short-video-header"><h1>{String(manifest.name ?? source)}</h1><nav className="action-row" aria-label={t('短视频导航')}><a href={href(workId,cursor,true)} onClick={follow}>{t('列表')}</a>{workId ? <a href={'/work/'+[source,workId].map(encodeURIComponent).join('/')} onClick={follow}>{t('作品详情')}</a> : null}</nav></header>
+    <header className="short-video-header">
+      <h1 dir="auto">{String(manifest.name ?? source)}</h1>
+      <nav className="action-row" aria-label={t('短视频导航')}>
+        <a href={href(workId,cursor,true)} onClick={follow} title={t('列表')}>
+          <NavigationIcon name="list" /><span>{t('列表')}</span>
+        </a>
+        {workId && <a href={'/work/'+[source,workId].map(encodeURIComponent).join('/')} onClick={follow} title={t('作品详情')}>
+          <NavigationIcon name="info" /><span>{t('作品详情')}</span>
+        </a>}
+      </nav>
+    </header>
     <StateView loading={listLoading && !requestedWork} error={requestedWork ? undefined : list.error} empty={!items.length && !workId}>
       {prefs.ready && (index >= 0
         ? items.slice(Math.max(0, index - Number(prefs.settings.shortVideoRetainedCount)),
@@ -123,8 +155,30 @@ export default function ShortVideoPage({ source, manifest, navigate, renderReade
     {requestedWork && list.error ? <StateView loading={false} error={list.error} empty={false}>{null}</StateView> : null}
     {!listLoading && (!list.error || requestedWork) ? <nav className="short-video-controls" aria-label={t('切换短视频')}>
       {workId && <button type="button" className="chip short-video-floating-toggle" aria-pressed={clean} onClick={()=>setClean(!clean)}>{t(clean?'带信息':'仅视频')}</button>}
-      {previous ? <a className="chip" href={previous} onClick={follow}>{t('上一条')}</a> : trail.current.length ? <button className="chip" disabled={Boolean(list.error)} onClick={previousPage}>{t('上一页')}</button> : <button className="chip" disabled>{t('上一条')}</button>}<span role="status">{index>=0 ? (index+1)+' / '+items.length : t('单条播放')}</span>{next ? <a className="chip" href={next} onClick={follow}>{t('下一条')}</a> : nextCursor ? <button className="chip" onClick={() => nextPage()}>{t('加载下一页')}</button> : <button className="chip" disabled>{t(list.error ? '下一条' : '已到末尾')}</button>}</nav> : null}
+      {previous ? (
+        <a className="chip" href={previous} onClick={follow}><StepLabel previous label={t('上一条')} /></a>
+      ) : trail.current.length ? (
+        <button className="chip" disabled={Boolean(list.error)} onClick={previousPage}><StepLabel previous label={t('上一页')} /></button>
+      ) : (
+        <button className="chip" disabled><StepLabel previous label={t('上一条')} /></button>
+      )}
+      <span role="status">{index >= 0 ? <bdi dir="ltr">{index + 1} / {items.length}</bdi> : t('单条播放')}</span>
+      {next ? (
+        <a className="chip" href={next} onClick={follow}><StepLabel label={t('下一条')} /></a>
+      ) : nextCursor ? (
+        <button className="chip" onClick={() => nextPage()}><StepLabel label={t('加载下一页')} /></button>
+      ) : (
+        <button className="chip" disabled><StepLabel label={t(list.error ? '下一条' : '已到末尾')} /></button>
+      )}
+    </nav> : null}
   </section>;
+}
+
+function StepLabel({ previous = false, label }: { previous?: boolean; label: string }) {
+  return <>
+    <NavigationIcon name={previous ? 'up' : 'down'} />
+    <span className="short-step-label">{label}</span>
+  </>;
 }
 
 function ShortVideoSlot({source, workId, summary, active, renderReader}: {
@@ -141,5 +195,5 @@ function ShortVideoSlot({source, workId, summary, active, renderReader}: {
  }, [source, workId, summary]);
  const shared=useSharedState(),entry=shared.collections[workIdentityKey({source,id:workId})];const [busy,setBusy]=useState(false),[notice,setNotice]=useState('');
  const saveFavorite=async()=>{if(!content.data||busy)return;setBusy(true);setNotice('');try{await api.setLibrary({source,workId,favorite:!entry?.favorite,version:entry?.version??0});window.dispatchEvent(new Event('hp:invalidate'));}catch(error){setNotice(error instanceof Error?error.message:t('操作未完成，请重试。'));}finally{setBusy(false);}}; const download=async()=>{if(!content.data||busy)return;setBusy(true);setNotice('');try{await api.createDownload({source,workId,chapterId:content.data.chapter.chapterId,variant:'original'});window.dispatchEvent(new Event('hp:invalidate'));setNotice(t('已加入下载队列'));}catch(error){setNotice(error instanceof Error?error.message:t('操作未完成，请重试。'));}finally{setBusy(false);}};
- return <div hidden={!active} data-short-video={workId} aria-hidden={!active}><StateView loading={content.loading} error={content.error} empty={false}>{content.data&&(active||content.data.work.capabilities.videos)?<div className="short-video-stage"><header className="short-video-overlay"><h2>{content.data.work.title}</h2>{[content.data.work.subtitle, content.data.chapter.title].filter((text, i, all) => text?.trim() && text.trim() !== content.data!.work.title.trim() && all.indexOf(text) === i).map(text => <p key={text}>{text}</p>)}<div className="action-row"><button className="chip" disabled={busy||!shared.collectionsReady} aria-pressed={entry?.favorite===true} onClick={()=>void saveFavorite()}>{t(entry?.favorite?'已收藏':'收藏')}</button>{content.data.work.capabilities.videos?<button className="chip" disabled={busy} onClick={()=>void download()}>{t('下载')}</button>:null}<a className="chip" href={'/work/'+[source,workId].map(encodeURIComponent).join('/')}>{t('打开作品')}</a></div>{notice?<p role="status">{notice}</p>:null}</header>{renderReader([source,workId,content.data.chapter.chapterId].map(encodeURIComponent),active)}</div>:null}</StateView></div>;
+ return <div hidden={!active} data-short-video={workId} aria-hidden={!active}><StateView loading={content.loading} error={content.error} empty={false}>{content.data&&(active||content.data.work.capabilities.videos)?<div className="short-video-stage"><header className="short-video-overlay"><h2>{content.data.work.title}</h2>{[content.data.work.subtitle, content.data.chapter.title].filter((text, i, all) => text?.trim() && text.trim() !== content.data!.work.title.trim() && all.indexOf(text) === i).map(text => <p key={text}>{text}</p>)}<div className="action-row"><button className="chip" disabled={busy||!shared.collectionsReady} aria-pressed={entry?.favorite===true} onClick={()=>void saveFavorite()}>{t(entry?.favorite?'已收藏':'收藏')}</button>{content.data.work.capabilities.videos?<button className="chip" disabled={busy} onClick={()=>void download()}>{t('下载')}</button>:null}</div>{notice?<p role="status">{notice}</p>:null}</header>{renderReader([source,workId,content.data.chapter.chapterId].map(encodeURIComponent),active)}</div>:null}</StateView></div>;
 }

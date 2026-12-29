@@ -9,6 +9,8 @@ fn section(body: &gtk::Box, title: &str) -> gtk::Box {
     card.add_css_class("park-section");
     let heading = gtk::Label::new(Some(title));
     heading.set_xalign(0.0);
+    heading.set_wrap(true);
+    heading.set_margin_bottom(4);
     heading.add_css_class("park-section-title");
     card.append(&heading);
     body.append(&card);
@@ -22,6 +24,9 @@ fn field_row(container: &gtk::Box, name: &str, widget: &impl IsA<gtk::Widget>) {
     label.set_hexpand(true);
     label.set_wrap(true);
     line.append(&label);
+    label.set_mnemonic_widget(Some(widget));
+    line.set_height_request(36);
+    widget.set_valign(gtk::Align::Center);
     line.append(widget);
     container.append(&line);
 }
@@ -30,8 +35,12 @@ fn stacked_row(container: &gtk::Box, name: &str, widget: &impl IsA<gtk::Widget>)
     let label = gtk::Label::new(Some(name));
     label.set_xalign(0.0);
     label.add_css_class("dim-label");
-    container.append(&label);
-    container.append(widget);
+    label.set_wrap(true);
+    label.set_mnemonic_widget(Some(widget));
+    let field = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    field.append(&label);
+    field.append(widget);
+    container.append(&field);
 }
 
 pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
@@ -74,7 +83,28 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
         .build();
     nav_scroll.set_width_request(200);
     split.append(&nav_scroll);
-    split.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    let divider = gtk::Separator::new(gtk::Orientation::Vertical);
+    split.append(&divider);
+
+    // Keep the whole width for the current pane in a narrow window.
+    let sections = gtk::StringList::new(&[]);
+    let picker = gtk::DropDown::builder().model(&sections).build();
+    picker.set_margin_start(16);
+    picker.set_margin_end(16);
+    picker.set_margin_top(12);
+    picker.update_property(&[gtk::accessible::Property::Label(&app.tr("设置"))]);
+    outer.append(&picker);
+    let switcher = picker.downgrade();
+    let refresh = move |win: &gtk::Window| {
+        let compact = win.default_width() < 680;
+        nav_scroll.set_visible(!compact);
+        divider.set_visible(!compact);
+        if let Some(menu) = switcher.upgrade() {
+            menu.set_visible(compact);
+        }
+    };
+    refresh(&win);
+    win.connect_default_width_notify(refresh);
 
     let stack = gtk::Stack::new();
     stack.set_hexpand(true);
@@ -122,7 +152,10 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
         let jump = gtk::Button::builder().child(&nav_lbl).build();
         jump.add_css_class("flat");
         jump.add_css_class("park-sidebar-row");
-        let is_first = nav_buttons.borrow().is_empty();
+        let index = nav_buttons.borrow().len() as u32;
+        sections.append(&title);
+        let menu = picker.downgrade();
+        let is_first = index == 0;
         if is_first {
             jump.add_css_class("park-sidebar-active");
             stack.set_visible_child(&page_scroll);
@@ -138,6 +171,11 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 btn.remove_css_class("park-sidebar-active");
             }
             clicked.add_css_class("park-sidebar-active");
+            if let Some(menu) = menu.upgrade() {
+                if menu.selected() != index {
+                    menu.set_selected(index);
+                }
+            }
             if let (Some(page), Some(stack)) = (target_page.upgrade(), target_stack.upgrade()) {
                 stack.set_visible_child(&page);
             }
@@ -997,6 +1035,14 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
         });
     }
 
+    picker.set_selected(0);
+    picker.connect_selected_notify(move |menu| {
+        if let Some(jump) = nav_buttons.borrow().get(menu.selected() as usize) {
+            if !jump.has_css_class("park-sidebar-active") {
+                jump.emit_clicked();
+            }
+        }
+    });
     win.present();
 }
 

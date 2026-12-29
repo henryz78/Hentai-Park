@@ -33,12 +33,45 @@ fn store_json(root: &Path, name: &str, value: &Value) -> Result<()> {
         .map_err(|_| io::Error::other("backup_write"))?;
     Ok(())
 }
-/// Called under the recovery lock after replay. Leave unreadable files untouched.
+/// Called under the recovery lock after journal replay. Never reset a damaged
+/// file to defaults. A single quarantined original survives repeated launches.
 pub fn remove_legacy_proxy(root: &Path) -> Result<()> {
-    if let Ok(Some(Value::Object(mut settings))) = read_json(&root.join("settings.json")) {
-        if settings.remove("proxy").is_some() {
-            store_json(root, "settings.json", &settings.into())?;
+    let primary = root.join("settings.json");
+    let backup = root.join("settings.json.recovery");
+    let bytes = match fs::symlink_metadata(&primary) {
+        Ok(info) if info.is_file() => Some(crate::privacy::read(&primary)?),
+        Ok(_) => return Err(Error::Invalid),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !backup.try_exists()? => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let parsed = bytes
+        .as_deref()
+        .and_then(|data| serde_json::from_slice::<Value>(data).ok());
+    let (mut settings, restoring) = match parsed {
+        Some(Value::Object(obj)) => (obj, false),
+        _ => {
+            if let Some(data) = bytes
+                .as_deref()
+                .filter(|_| !root.join("settings.json.corrupt").exists())
+            {
+                recovery::atomic(root, "settings.json.corrupt", data)
+                    .map_err(|_| io::Error::other("backup_write"))?;
+            }
+            let Some(Value::Object(obj)) = read_json(&backup)? else {
+                return Err(Error::Invalid);
+            };
+            (obj, true)
         }
+    };
+    if settings.remove("proxy").is_some() || restoring {
+        store_json(root, "settings.json", &settings.into())?;
+    } else if !matches!(read_json(&backup), Ok(Some(Value::Object(copy))) if copy == settings) {
+        // A valid primary remains usable on a read-only volume if there is no old copy.
+        if backup.try_exists()? {
+            fs::remove_file(&backup)?;
+        }
+        let _ = store_json(root, "settings.json.recovery", &settings.into());
     }
     Ok(())
 }

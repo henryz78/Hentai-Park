@@ -1,4 +1,4 @@
-import { api, ApiError, type DomainEvent, type Source } from './api.js';
+import { api, ApiError, expiredCursor, type DomainEvent, type Source } from './api.js';
 import { t } from './i18n.js';
 import { throwIfAborted, withRequestTimeout } from './request-timeout.js';
 
@@ -169,7 +169,7 @@ export class BrowseSession {
     this.touched = Date.now();
     if (this.request || !this.visibleShelves || (!manual && (this.snapshot.error || this.snapshot.paused))) return;
     if (!more && !manual && this.snapshot.pages.length && Date.now() - this.written < lifetime) return;
-    const cursor = more ? this.snapshot.pages[this.snapshot.pages.length - 1]?.page.nextCursor : undefined;
+    let cursor = more ? this.snapshot.pages[this.snapshot.pages.length - 1]?.page.nextCursor : undefined;
     if (more && (!cursor || this.snapshot.preview)) return;
     if (manual) this.empty = 0;
     const generation = ++this.generation, request = this.request = new AbortController();
@@ -185,8 +185,14 @@ export class BrowseSession {
       }
       this.hydrated = true;
       this.update({...this.snapshot,loading:!more,loadingMore:more,error:undefined,paused:false});
-      const page = await scheduled(request.signal, () => withRequestTimeout(request.signal, 50000, signal =>
+      const fetchPage = () => scheduled(request.signal, () => withRequestTimeout(request.signal, 50000, signal =>
         api.works({source:this.source,feed:this.feed,filters:this.filters,limit:20,cursor:cursor ?? undefined,background:!manual && !more}, signal)));
+      const page = await fetchPage().catch(error => {
+        if (!current() || !cursor || !expiredCursor(error)) throw error;
+        cursor = undefined;
+        more = this.failedMore = false;
+        return fetchPage();
+      });
       if (!current()) return;
       if (!more) {
         this.cursors.clear();
@@ -211,6 +217,7 @@ export class BrowseSession {
         else removePersisted(this.source);
       }
       this.update({pages,loading:false,loadingMore:false,paused:!!page.page.nextCursor && this.empty >= 3});
+      return 'success' as const;
     } catch (error) {
       if (!current()) return;
       const denied = error instanceof ApiError && ([401,403,404,423].includes(error.status) || ['AUTH','LOGIN_REQUIRED','NOT_FOUND'].includes(error.code ?? ''));
@@ -219,6 +226,7 @@ export class BrowseSession {
         this.reset(false);
       }
       this.update({...this.snapshot,loading:false,loadingMore:false,error});
+      return 'failed' as const;
     } finally { if (current()) this.request = undefined; }
   }
   get active() { return this.listeners.size > 0; }
@@ -235,10 +243,13 @@ export function browseSession(source: Source, feed: string, filters: string, pri
   return session;
 }
 
-export async function refreshBrowseSessions() {
-  const targets = [...sessions.values()];
-  await Promise.all(targets.map(s => s.refresh()));
-  return targets.some(s => s.active && s.snapshot.error);
+export async function refreshBrowseSessions(sources: Set<string>) {
+  const targets = [...sessions.values()].filter(s => sources.has(s.source) && s.active);
+  const outcomes = await Promise.all(targets.map(s => s.refresh()));
+  return {
+    completed: outcomes.filter(result => result === 'success').length,
+    failed: outcomes.filter(result => result === 'failed').length,
+  };
 }
 
 export function clearBrowseSessions(source?: string) {

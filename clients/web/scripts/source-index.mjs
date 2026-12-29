@@ -75,6 +75,10 @@ try {
     entries.push(item.entry);
   }
 
+  const missing = publicIndex.sources.filter(item => !seen.has(item.key));
+  if (missing.length) {
+    throw Error('Bundled sources rejected or missing: ' + missing.map(item => item.key).join(', '));
+  }
   if (!entries.length) throw Error('No compatible sources; index was not replaced');
   for (const [name, value] of [
     ['source-index.json', entries],

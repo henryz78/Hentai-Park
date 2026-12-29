@@ -24,15 +24,6 @@ pub(super) fn discover(shell: Rc<Shell>) {
             };
             clear(&p.body);
             let shortcuts = row(8);
-            let s = shell.clone();
-            shortcuts.append(&button(&shell.tr("搜索作品"), move || {
-                s.switch_tab(Tab::More);
-                if let Some(page) = s.current_page() {
-                    if let Some(focus) = page.focus_search.borrow().clone() {
-                        focus();
-                    }
-                }
-            }));
             let available = |cap: &str| {
                 rows(&data)
                     .iter()
@@ -55,7 +46,9 @@ pub(super) fn discover(shell: Rc<Shell>) {
                     reverse::open(s.clone(), &services)
                 }));
             }
-            p.body.append(&shortcuts);
+            if shortcuts.first_child().is_some() {
+                p.body.append(&shortcuts);
+            }
             let search = gtk::SearchEntry::new();
             search.set_placeholder_text(Some(&shell.tr("搜索站点")));
             p.body.append(&search);
@@ -65,8 +58,10 @@ pub(super) fn discover(shell: Rc<Shell>) {
             let list = gtk::ListBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
                 .build();
+            list.add_css_class("boxed-list");
             p.body.append(&list);
             let mut entries = Vec::new();
+            let mut destinations = Vec::new();
             for site in rows(&data)
                 .iter()
                 .filter(|s| s["enabled"] != false && (s["feed"] == true || s["search"] == true))
@@ -74,24 +69,43 @@ pub(super) fn discover(shell: Rc<Shell>) {
                 let key = string(site, "key");
                 let name = string(site, "name");
                 let caption = if name.is_empty() { key.clone() } else { name };
-                let s = shell.clone();
-                let k = key.clone();
-                let title = caption.clone();
-                let open = button(&caption, move || {
-                    browse::site(s.clone(), k.clone(), title.clone())
-                });
-                open.set_halign(gtk::Align::Fill);
-                open.add_css_class("flat");
+                let directory = row(10);
+                directory.set_margin_top(10);
+                directory.set_margin_bottom(10);
+                directory.set_margin_start(12);
+                directory.set_margin_end(12);
+                let name = label(&caption);
+                name.set_hexpand(true);
+                directory.append(&name);
+                let category = string(site, "category");
+                let group = shell.tr(crate::app::category_name(&category));
+                if !group.is_empty() {
+                    directory.append(&dim_label(&group));
+                }
+                directory.append(&gtk::Image::from_icon_name("go-next-symbolic"));
                 let list_row = gtk::ListBoxRow::new();
-                list_row.set_child(Some(&open));
+                list_row.set_child(Some(&directory));
+                list_row.set_activatable(true);
                 list.append(&list_row);
+                destinations.push((key.clone(), caption.clone()));
                 entries.push((
                     list_row,
-                    format!("{} {} {}", caption, key, string(site, "category")).to_lowercase(),
+                    format!("{caption} {key} {category} {group}").to_lowercase(),
                 ));
             }
+            let s = shell.clone();
+            list.connect_row_activated(move |_, row| {
+                if let Some((id, name)) = destinations.get(row.index() as usize) {
+                    browse::site(s.clone(), id.clone(), name.clone());
+                }
+            });
             if entries.is_empty() {
-                p.body.append(&label(&shell.tr("还没有启用的站点")));
+                list.set_visible(false);
+                search.set_visible(false);
+                p.body.append(&crate::ui::page_message(
+                    "network-workgroup-symbolic",
+                    &shell.tr("还没有启用的站点"),
+                ));
             }
             let empty = dim_label(&shell.tr("没有找到"));
             empty.set_visible(false);
@@ -105,6 +119,7 @@ pub(super) fn discover(shell: Rc<Shell>) {
                     row.set_visible(visible);
                     found |= visible;
                 }
+                list.set_visible(found);
                 empty.set_visible(!q.is_empty() && !found);
             });
         },
@@ -247,7 +262,7 @@ pub(super) fn manage(shell: Rc<Shell>) {
             });
             actions.append(&batch);
             page.body.append(&actions);
-            let bar = row(8);
+            let bar = column(2);
             let s = shell.clone();
             bar.append(&button(&shell.tr("站点测速排序"), move || {
                 tools::speed(s.clone())
@@ -256,7 +271,7 @@ pub(super) fn manage(shell: Rc<Shell>) {
             bar.append(&button(&shell.tr("翻译包管理"), move || {
                 tools::packs(s.clone())
             }));
-            page.body.append(&bar);
+            actions.append(&more_menu(&bar, &shell.tr("更多")));
             let list = column(6);
             let mut lines = Vec::new();
             for (index, plugin) in plugins.iter().enumerate() {
@@ -270,13 +285,15 @@ pub(super) fn manage(shell: Rc<Shell>) {
                 });
                 caption.set_tooltip_text(Some(&format!("{} · {}", key, string(plugin, "version"))));
                 caption.add_css_class("flat");
-                if let Some(text) = caption
-                    .child()
-                    .and_then(|c| c.downcast::<gtk::Label>().ok())
-                {
-                    text.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    text.set_xalign(0.0);
+                let version = string(plugin, "version");
+                let text = column(2);
+                let heading = label(if title.is_empty() { &key } else { &title });
+                heading.add_css_class("heading");
+                text.append(&heading);
+                if !version.is_empty() {
+                    text.append(&dim_label(&format!("{key} · {version}")));
                 }
+                caption.set_child(Some(&text));
                 caption.set_hexpand(true);
                 line.append(&caption);
                 let mut moves = Vec::new();
@@ -311,10 +328,14 @@ pub(super) fn manage(shell: Rc<Shell>) {
                     moves.push(action);
                 }
                 let enabled = plugin["enabled"] != false;
-                let toggle = gtk::CheckButton::with_label(&shell.tr("已启用"));
+                let toggle = gtk::Switch::new();
+                toggle.set_valign(gtk::Align::Center);
+                let hint = format!("{} · {}", shell.tr("启用"), title);
+                toggle.set_tooltip_text(Some(&hint));
+                toggle.update_property(&[gtk::accessible::Property::Label(&hint)]);
                 toggle.set_active(enabled);
                 let (s, p) = (shell.clone(), page.clone());
-                toggle.connect_toggled(move |t| {
+                toggle.connect_active_notify(move |t| {
                     let (service, key, v) = (s.app.service.clone(), key.clone(), t.is_active());
                     act(s.clone(), p.clone(), move |r| {
                         service.set_plugin_enabled(key, v, r)

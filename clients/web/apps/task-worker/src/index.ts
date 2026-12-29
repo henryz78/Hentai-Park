@@ -185,6 +185,8 @@ export function reconcileDeletionIntents(db: DatabaseSync, downloadDir?: string,
                 recordEvent(db, 'download.statusChanged', 'download', taskId, { taskId });
             completed += 1;
         }
+        // resource_key 唯一，处理完的意图留下会挡住同一章节的下一次删除，旧版本留下的也一并清除。
+        db.exec("DELETE FROM deletion_intents WHERE status='completed'");
         db.exec('COMMIT');
     }
     catch (error) {

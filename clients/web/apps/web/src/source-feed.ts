@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
-import { api, ApiError, type ApiWork } from './api.js';
+import { api, ApiError, expiredCursor, type ApiWork } from './api.js';
 import { t } from './i18n.js';
 import { computeBatchAspect } from './browse-ui.js';
 
@@ -47,7 +47,7 @@ export function appendPage(previous: Feed | undefined, page: Page, cursor: strin
     empty: visible.length ? 0 : 1 + (manual ? 0 : previous?.empty ?? 0) };
 }
 
-type Entry = { jump?: number; retryTarget?: number; data?: Feed; top?: number; touched: number; request?: AbortController; error?: unknown; moreError?: unknown };
+type Entry = { expired?: boolean; jump?: number; retryTarget?: number; data?: Feed; top?: number; touched: number; request?: AbortController; error?: unknown; moreError?: unknown };
 const tabs = new Map<string, Map<string, Entry>>();
 window.addEventListener('hp:browse-invalidated', event => {
   const source = (event as CustomEvent).detail?.source;
@@ -68,8 +68,8 @@ export function useSourceFeed(query: Query, enabled: boolean, automatic: boolean
   }, [key, enabled, privateMode, version]);
 
   async function load(more: boolean, manual = false, target?: number) {
-    const prior = more ? entry.data : undefined;
-    let cursor = more ? prior?.cursor : target ? undefined : query.cursor;
+    let prior = more ? entry.data : undefined;
+    let cursor = more ? prior?.cursor : target || entry.expired ? undefined : query.cursor;
     if (!enabled || entry.request || (more && !cursor)) return;
     const loaded = entry.data;
     if (target && loaded && !query.cursor && !entry.error) {
@@ -93,7 +93,16 @@ export function useSourceFeed(query: Query, enabled: boolean, automatic: boolean
       const traversed = new Set(resume?.visited);
       if (resume?.cursor) traversed.add(resume.cursor);
       for (let number = (resume?.lastPage ?? prior?.lastPage ?? 0) + 1; ; number++) {
-        const page = await api.works({...query, cursor: cursor ?? undefined}, request.signal);
+        const page = await api.works({...query, cursor: cursor ?? undefined}, request.signal).catch(error => {
+          if (!cursor || !expiredCursor(error) || request.signal.aborted) throw error;
+          entry.expired = true;
+          prior = undefined;
+          more = false;
+          number = 1;
+          target = cursor = undefined;
+          traversed.clear();
+          return api.works({...query, cursor: undefined}, request.signal);
+        });
         if (request.signal.aborted) return;
         const next = page.page.nextCursor;
         if (target && next && traversed.has(next)) throw new Error(t('分页链接重复，请重试重新加载。'));

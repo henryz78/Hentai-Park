@@ -174,28 +174,32 @@ internal fun LazyListScope.homeShelves(home: HomeShelves, store: ProgressStore, 
         val firstDomain = count == 0
         val heading: @Composable () -> Unit = {
             Column(Modifier.fillMaxWidth().padding(top = if (inlineDomains) 0.dp else if (firstDomain) ParkGap.xs else ParkGap.m)) {
-                val config = LocalConfiguration.current
-                val stacked = config.screenWidthDp / config.fontScale < 300
                 val title = prefs.tr(domainNames.getValue(category))
-                if (stacked) Text(title, Modifier.padding(horizontal = ParkGap.page),
-                    style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = ParkGap.page, end = ParkGap.iconEdge),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (stacked) Spacer(Modifier.weight(1f)) else Text(
-                        text = title,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        Modifier.weight(1f).heightIn(min = 48.dp)
+                            .clickable(role = Role.Button, onClickLabel = prefs.tr("进入域")) { enter(category) }
+                            .padding(vertical = ParkGap.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = title,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(ParkGap.xs))
+                        Icon(painterResource(R.drawable.settings_next), null, Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     val choices = configurable[category].orEmpty()
                     if (choices.isNotEmpty()) FeaturedSite(home, prefs, choices)
                     if (sites.size > 1) ShelfToggle(prefs, category, true, expanded)
-                    ParkTool(prefs.tr("进入域")) { enter(category) }
                 }
                 if (!inlineDomains) HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 16.dp),

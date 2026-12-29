@@ -1,11 +1,12 @@
 // 管理登录和人工验证的受控浏览器。验证地址仅留在内存，前端凭所属会话的标识打开。
 import { randomBytes } from 'node:crypto';
-import { createGuardedContext, type GuardedPageContext, type GuardedContextOptions } from '@hentai-park/browser-worker';
+import { BrowserNetworkExecutor, createGuardedContext, type GuardedPageContext, type GuardedContextOptions } from '@hentai-park/browser-worker';
 import {
   // 限制目标及导入的 Cookie 归属。
   hostAllowed,
   cookieDomainAllowed,
   // 判断当前主文档是否仍显示挑战或拒绝访问。
+  inspectVerificationDocument,
   responseChallenge,
   // 读取插件宿主附带、不会被 JSON 序列化的验证上下文。
   verificationPage,
@@ -13,6 +14,7 @@ import {
   type VerificationPage,
   // 记录打开时的站点 Cookie，供完成时合并变更。
   type SourceBrowserCookie,
+  type SourceBrowserInput,
   // 校验插件身份并管理按站点隔离的会话。
   type SourceHost,
 } from '@hentai-park/source-host';
@@ -27,6 +29,7 @@ export const verificationDurationMs = 15 * 60_000;
 interface Login {
   verification: boolean;
   verificationId?: string;
+  resumed?: { target: VerificationPage; cookies: string; claimed: boolean };
   initial: SourceBrowserCookie[];
   document?: { url: string; status: number; headers: Record<string, string>; navigation: number };
   navigation: number;
@@ -42,6 +45,11 @@ interface Login {
   busy: boolean;
 }
 
+// 仅对比内存中的 Cookie 快照。只要站点凭据有变动，下一次读取就走最新的宿主会话。
+const cookieSnapshot = (cookies: SourceBrowserCookie[]) => JSON.stringify(cookies.map(c => JSON.stringify([
+  c.domain, c.path, c.name, c.value, Math.floor(c.expires), c.secure, c.httpOnly, c.sameSite ?? 'Lax',
+])).sort());
+
 const CAPTCHA_FRAME_DOMAINS = [
   'challenges.cloudflare.com',
   'google.com',
@@ -50,8 +58,46 @@ const CAPTCHA_FRAME_DOMAINS = [
   'newassets.hcaptcha.com',
 ];
 
-const fail = (code: string, statusCode = 400) =>
-  Object.assign(new Error('Source login ' + code), { code, statusCode, publicError: true, retryable: false });
+const fail = (code: string, statusCode = 400, reason?: string) =>
+  Object.assign(new Error('Source login ' + code), {
+    code, statusCode, publicError: true, retryable: false,
+    ...(reason ? { details: { reason } } : {}),
+  });
+
+// 同一检查用于状态提示和实际提交。只有提交会再次确认页面稳定并合并本站 Cookie。
+async function inspectVerification(session: Login) {
+  const doc = session.document;
+  if (!doc) return { state: 'loading' } as const;
+  const declaration = session.manifest.network?.confirmation;
+  const view = session.context.page;
+  const page = await view.evaluate(inspectVerificationDocument, { readySelector: declaration?.readySelector });
+  if (doc !== session.document || doc.navigation !== session.navigation) return { state: 'loading' } as const;
+  const current = new URL(page.url);
+  if (current.protocol !== 'https:' || current.port || current.username || current.password ||
+      !hostAllowed(current.hostname, session.manifest.domains) || new URL(doc.url).origin !== current.origin) {
+    return { state: 'denied' } as const;
+  }
+  const code = responseChallenge({ ...doc, body: page.html, embedded: page.embedded });
+  if (code === 'BLOCKED') return { state: 'blocked' } as const;
+  if (code) return { state: 'challenge' } as const;
+  if (doc.status === 429) return { state: 'limited' } as const;
+  if (doc.status === 401) return { state: 'login' } as const;
+  if (doc.status === 403 || doc.status === 402) return { state: 'denied' } as const;
+  if (doc.status >= 400) return { state: 'failed' } as const;
+  if (doc.status < 200 || doc.status >= 300 || page.ready !== 'complete') return { state: 'loading' } as const;
+  if (!page.hasText || (declaration && (await view.locator(declaration.selector).filter({ visible: true }).count() ||
+      (declaration.readySelector && !await view.locator(declaration.readySelector).count())))) {
+    return { state: 'pending' } as const;
+  }
+  if (declaration?.requiredCookies?.length) {
+    const active = await session.context.context.cookies(page.url);
+    if (declaration.requiredCookies.some(name => !active.some(c => c.name === name && c.value))) {
+      return { state: 'pending' } as const;
+    }
+  }
+  if (doc !== session.document || view.url() !== page.url) return { state: 'loading' } as const;
+  return { state: 'ready', documentId: page.documentId, url: page.url } as const;
+}
 
 export class SourceLogins {
   private readonly sessions = new Map<string, Login>();
@@ -144,27 +190,22 @@ export class SourceLogins {
         navigation: 0,
       };
       this.sessions.set(id, session);
+      let currentRequest: object | undefined;
       context.page.on('request', (request) => {
         if (request.isNavigationRequest() && request.frame() === context.page.mainFrame()) {
+          currentRequest = request;
           session.navigation++;
           session.document = undefined;
         }
       });
       context.page.on('response', (response) => {
-        if (response.request().isNavigationRequest() && response.frame() === context.page.mainFrame()) {
-          // 每次导航由 request 事件编号。旧响应的异步头不能覆盖更新的文档。
-          const current = session.navigation;
-          const document = { url: response.url(), status: response.status(), headers: {} as Record<string, string>, navigation: current };
-          session.document = document;
-          void response
-            .allHeaders()
-            .then((headers) => {
-              if (!controller.signal.aborted && current === session.navigation && session.document === document) {
-                document.headers = headers;
-              }
-            })
-            .catch(() => {});
-        }
+        if (currentRequest !== response.request()) return;
+        // 同步读取非敏感响应头，旧导航不会覆盖当前文档，也不在会话中缓存 Set-Cookie。
+        const headers = response.headers();
+        session.document = {
+          url: response.url(), status: response.status(), navigation: session.navigation,
+          headers: { 'content-type': headers['content-type'] ?? '', 'cf-mitigated': headers['cf-mitigated'] ?? '' },
+        };
       });
       try {
         await context.page.goto(
@@ -198,7 +239,7 @@ export class SourceLogins {
   get(id: string, owner: string) {
     const session = this.sessions.get(id);
     const record = session ? this.host.registry.get(session.source) : undefined;
-    if (!session || session.owner !== owner) throw fail('NOT_FOUND', 404);
+    if (!session || session.resumed || session.owner !== owner) throw fail('NOT_FOUND', 404);
     if (!record?.enabled || (record.sha256 ?? record.packagePath) !== session.artifact || Date.now() >= session.expires) {
       void this.close(id);
       throw fail('CONFIG', 409);
@@ -206,10 +247,52 @@ export class SourceLogins {
     return session;
   }
 
+  // 原页面只交给同一实例会话中、同一插件版本和读取参数对应的一个 GET。
+  // 不从浏览器复制本地存储，也不接受客户端传入的 URL 或请求头。
+  resume(owner: string, key: string) {
+    const session = [...this.sessions.values()].find(s => s.owner === owner && s.resumed?.target.readKey === key);
+    const grant = session?.resumed;
+    if (!session || !grant || grant.claimed || Date.now() >= session.expires) return;
+    return (input: SourceBrowserInput) => {
+      const { request, source } = input;
+      if (grant.claimed || this.sessions.get(session.id) !== session || Date.now() >= session.expires ||
+          source !== session.source || request.url !== grant.target.url || (request.method ?? 'GET').toUpperCase() !== 'GET' ||
+          request.body != null || request.bodyBase64 != null || request.connectAddress || input.resource) return;
+      const record = this.host.registry.get(source);
+      if (!record?.enabled || (record.sha256 ?? record.packagePath) !== grant.target.artifact ||
+          cookieSnapshot(input.cookies) !== grant.cookies || session.context.page.isClosed() ||
+          (session.manifest.network?.confirmation && !this.contextOptions.adultConfirmed?.())) {
+        void this.close(session.id);
+        return;
+      }
+      grant.claimed = true;
+      clearTimeout(session.timer);
+      const executor = new BrowserNetworkExecutor(this.contextOptions);
+      return executor.resumeVerifiedRead(input, session.context, session.controller.signal)
+        .finally(() => this.close(session.id));
+    };
+  }
+
+  private async retainForRead(session: Login, target: VerificationPage) {
+    // 停止验证页的脚本和网络活动。只短暂保留同一浏览器标签页，避免把该状态放进共享池。
+    await session.context.page.goto('about:blank', { waitUntil: 'commit', timeout: 2000 });
+    // 使用合并后的本站快照。移除第三方 Cookie 及验证期间发生冲突的旧值。
+    const cookies = await this.host.browserCookies(session.source);
+    await session.context.context.clearCookies();
+    if (cookies.length) await session.context.context.addCookies(cookies);
+    this.get(session.id, session.owner);
+    session.resumed = { target, cookies: cookieSnapshot(cookies), claimed: false };
+    clearTimeout(session.timer);
+    session.expires = Date.now() + 15_000;
+    session.timer = setTimeout(() => void this.close(session.id), 15_000);
+    session.timer.unref();
+  }
+
   async frame(id: string, owner: string) {
     const session = this.get(id, owner);
     const activePage = session.context.activePage ?? session.context.page;
     const frame = await activePage.screenshot({ type: 'jpeg', quality: 80, timeout: 10000 });
+    this.get(id, owner);
     if (frame.length > 2 * 1024 * 1024) throw fail('PARSE', 502);
     return frame;
   }
@@ -217,7 +300,10 @@ export class SourceLogins {
   async status(id: string, owner: string) {
     const session = this.get(id, owner);
     const activePage = session.context.activePage ?? session.context.page;
-    let readyToComplete = false;
+    const verificationState = session.verification
+      ? await inspectVerification(session).then(result => result.state, () => 'loading')
+      : undefined;
+    let readyToComplete = verificationState === 'ready';
     if (!session.verification && session.manifest.account) {
       try {
         const account = session.manifest.account;
@@ -231,12 +317,14 @@ export class SourceLogins {
         readyToComplete = hasRequiredCookies;
       } catch {}
     }
+    this.get(id, owner);
     return {
       loginId: session.id,
       state: 'active',
       // 验证页地址可能包含关键词和私有参数，界面只需显示站点来源。
       url: session.verification ? new URL(activePage.url()).origin : activePage.url(),
       popupOpen: activePage !== session.context.page,
+      verificationState,
       readyToComplete,
       expiresAt: session.expires,
     };
@@ -326,7 +414,7 @@ export class SourceLogins {
           throw fail('CONFIRM_REQUIRED', 409);
         }
         const doc = session.document;
-        if (!doc || doc.status < 200 || doc.status >= 300) throw fail('VERIFICATION_REQUIRED', 409);
+        if (!doc) throw fail('VERIFICATION_REQUIRED', 409);
         const declaration = session.manifest.network?.confirmation;
         const checkCurrent = () => {
           this.get(id, owner);
@@ -336,47 +424,46 @@ export class SourceLogins {
         };
         const inspect = async () => {
           checkCurrent();
-          const page = await session.context.page.evaluate(() => ({
-            url: location.href,
-            html: document.documentElement.outerHTML,
-            ready: document.readyState,
-            documentId: performance.timeOrigin,
-          }));
-          const currentUrl = new URL(page.url);
-          if (page.ready !== 'complete' || currentUrl.protocol !== 'https:' ||
-              !hostAllowed(currentUrl.hostname, session.manifest.domains)) {
-            throw fail('VERIFICATION_REQUIRED', 409);
-          }
-          const code = responseChallenge({ ...doc, body: page.html });
-          if (code) throw fail(code, 409);
-          if (page.html.length < 200) throw fail('VERIFICATION_REQUIRED', 409);
-          if (declaration && (await session.context.page.locator(declaration.selector).filter({ visible: true }).count() ||
-              (declaration.readySelector && !await session.context.page.locator(declaration.readySelector).count()))) {
-            throw fail('CONFIRM_REQUIRED', 409);
-          }
-          // 其他子域或路径的同名 Cookie 无法证明当前文档已通过原站确认。
-          if (declaration?.requiredCookies?.length) {
-            const active = await session.context.context.cookies(page.url);
-            if (declaration.requiredCookies.some(name => !active.some(c => c.name === name && c.value))) {
-              throw fail('CONFIRM_REQUIRED', 409);
-            }
-          }
+          const page = await inspectVerification(session);
           checkCurrent();
-          return page.documentId;
+          switch (page.state) {
+            case 'blocked': throw fail('BLOCKED', 403, 'FIREWALL_BLOCKED');
+            case 'denied': throw fail('BLOCKED', 403);
+            case 'limited': throw fail('RATE_LIMITED', 429);
+            case 'login': throw fail('LOGIN_REQUIRED', 409);
+            case 'failed': throw fail('HTTP', 502);
+            case 'challenge': throw fail('CLOUDFLARE', 409, 'SITE_CHALLENGE');
+            case 'ready': return page;
+            default: throw fail('VERIFICATION_REQUIRED', 409);
+          }
         };
         const first = await inspect();
         await new Promise((resolve) => setTimeout(resolve, 500));
-        if (first !== await inspect()) throw fail('VERIFICATION_REQUIRED', 409);
+        const second = await inspect();
+        if (first.documentId !== second.documentId || first.url !== second.url) throw fail('VERIFICATION_REQUIRED', 409);
         const cookies = (await session.context.context.cookies()).filter((c) =>
           cookieDomainAllowed(c.domain, session.manifest.domains),
         );
         checkCurrent();
         await this.contextOptions.onChanged?.(session.source, 'before', true);
         checkCurrent();
+        if (session.context.page.url() !== second.url) throw fail('VERIFICATION_REQUIRED', 409);
         await this.host.completeVerification(session.source, cookies, session.initial, session.controller.signal);
+        const target = session.verificationId && this.targets.get(session.verificationId);
         if (session.verificationId) this.targets.delete(session.verificationId);
-        await this.close(id);
-        await this.contextOptions.onChanged?.(session.source, 'after', true);
+        if (target && target.readKey && session.context.resumeRead && session.document === doc &&
+            session.context.page.url() === second.url &&
+            new URL(target.url).origin === new URL(second.url).origin) {
+          await this.retainForRead(session, target).catch(() => this.close(id));
+        } else {
+          await this.close(id);
+        }
+        try {
+          await this.contextOptions.onChanged?.(session.source, 'after', true);
+        } catch (error) {
+          await this.close(id);
+          throw error;
+        }
         return { source: session.source, status: 'completed', verification: 'completed' };
       }
 

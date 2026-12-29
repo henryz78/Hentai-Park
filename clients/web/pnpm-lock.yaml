@@ -156,6 +156,9 @@ importers:
       dns-packet:
         specifier: ^5.6.1
         version: 5.6.1
+      linkedom:
+        specifier: 0.18.12
+        version: 0.18.12
       tough-cookie:
         specifier: ^6.0.0
         version: 6.1.0

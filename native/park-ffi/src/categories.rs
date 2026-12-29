@@ -89,9 +89,9 @@ impl ProgressStore {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.check_read_edit()?;
         {
-            let mut write = tx.prepare("INSERT INTO chapters(source,work_id,chapter_id,title,read,date_read,progress_updated_at)
-                VALUES(?1,?2,?3,?4,?5,CASE WHEN ?5 THEN ?6 END,?6)
-                ON CONFLICT(source,work_id,chapter_id) DO UPDATE SET read=excluded.read,date_read=excluded.date_read,
+            let mut write = tx.prepare("INSERT INTO chapters(source,work_id,chapter_id,title,read,date_read,progress_updated_at,reading_started)
+                VALUES(?1,?2,?3,?4,?5,CASE WHEN ?5 THEN ?6 END,?6,?5)
+                ON CONFLICT(source,work_id,chapter_id) DO UPDATE SET read=excluded.read,date_read=excluded.date_read,reading_started=excluded.reading_started,
                 progress_updated_at=excluded.progress_updated_at,last_page=CASE WHEN ?5 THEN last_page ELSE 0 END,
                 position=CASE WHEN ?5 THEN position ELSE 0 END,
                 position_updated_at=CASE WHEN position_updated_at IS NOT NULL THEN ?6 END")?;

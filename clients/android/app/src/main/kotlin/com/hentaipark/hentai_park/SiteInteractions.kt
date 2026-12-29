@@ -16,7 +16,7 @@ import uniffi.park_ffi.SitePreference
 import uniffi.park_ffi.SourceFailure
 
 @Composable
-internal fun SiteInteractionDialog(source:String,id:String,prefs:ReaderPreferences,dismiss:()->Unit){
+internal fun SiteInteractionDialog(source:String,id:String,prefs:ReaderPreferences,title:String,dismiss:()->Unit){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var rows by remember{mutableStateOf(emptyList<JSONObject>())}
@@ -25,6 +25,19 @@ internal fun SiteInteractionDialog(source:String,id:String,prefs:ReaderPreferenc
     var refresh by remember{mutableIntStateOf(0)}
     var pending by remember{mutableStateOf<SitePreference?>(null)}
     var label by remember{mutableStateOf("")}
+    var siteName by remember(source) { mutableStateOf(source) }
+    var accountName by remember(source) { mutableStateOf("") }
+    LaunchedEffect(source,refresh) {
+        try {
+            val site = JSONObject(sourceCall(context) { service,r -> service.sourceManifest(source,r) })
+            siteName = site.optString("name",source)
+            if (site.has("account")) {
+                val account = sourceCall(context) { service,r -> service.siteAccount(source,r) }
+                accountName = if (account.loggedIn) account.name else ""
+            }
+        } catch (e:CancellationException) { throw e }
+        catch (_:Exception) { accountName = "" }
+    }
     var ratingMenu by remember{mutableStateOf(false)}
     suspend fun update(change:SitePreference?){
         try{rows=JSONArray(sourceCall(context){s,r->s.siteInteractions(source,id,change,r)}).objects();error=null}
@@ -36,11 +49,12 @@ internal fun SiteInteractionDialog(source:String,id:String,prefs:ReaderPreferenc
     fun propose(change:SitePreference,title:String){label=title;pending=change}
     AlertDialog(onDismissRequest={if(!busy || pending==null)dismiss()},title={Text(prefs.tr("原站互动"))},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text(listOf(siteName, title.ifBlank { id }, accountName).filter { it.isNotBlank() }.joinToString(" · "))
             val problem=error
             when {
                 busy->LinearProgressIndicator(Modifier.fillMaxWidth())
                 pending!=null->{Text(label);Text(prefs.tr("使用当前登录账号，保存到原站用于表达喜好"))}
-                problem!=null->Failure(problem,prefs::tr){refresh++}
+                problem!=null->SourceReadFailure(source,problem,prefs){refresh++}
                 else->rows.forEach{row->
                     val type=row.getString("type")
                     if(type=="rating"){

@@ -34,8 +34,11 @@ export function importCookieHeader(manifest: PluginManifest, jar: CookieJar, tex
   if (!address) throw invalid('invalid cookie origin');
   const next = CookieJar.deserializeSync(jar.serializeSync()!);
   const names = new Set<string>();
-  for (const pair of text.trim().replace(/^cookie:/i,'').split(';')) {
-    const match = /^([!#$%&'*+.^_\x60|~0-9a-zA-Z-]+)=([\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*)$/.exec(pair.trim());
+  // Exported Cookie headers often end in a separator. Skip empty segments as the native runtime does.
+  const pairs = text.trim().replace(/^cookie:/i,'').split(';').map(part => part.trim()).filter(Boolean);
+  if (!pairs.length) throw invalid('invalid Cookie header');
+  for (const pair of pairs) {
+    const match = /^([!#$%&'*+.^_\x60|~0-9a-zA-Z-]+)=([\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*)$/.exec(pair);
     if (!match || names.has(match[1]!) || names.size >= 128) throw invalid('invalid Cookie header');
     names.add(match[1]!);
     next.setCookieSync(match[1] + '=' + match[2] + '; Secure; Path=/',address.href);

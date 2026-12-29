@@ -283,13 +283,28 @@ export function DiscoverPage({
     navigate('/search?' + next);
   };
 
+  const renderable = selectedSources.filter((item) => {
+      if (sitesOnly) {
+        return !item.manifest?.metadataOnly && !item.manifest?.rankingOnly && !item.manifest?.reverseSearchOnly;
+      }
+      const manifest = item.manifest ?? {};
+      const capabilities = manifest.capabilities as Record<string, unknown> | undefined;
+      return (
+        !manifest.metadataOnly &&
+        !manifest.rankingOnly &&
+        !manifest.reverseSearchOnly &&
+        (Boolean(category) || capabilities?.feed === true || capabilities?.subscription === true)
+      );
+    });
+  const noRecommendations = !sitesOnly && !category && selectedSources.length > 0 && !renderable.length;
   const refreshHome = async () => {
     if (refreshing || !prefs.ready || prefs.settings.dataSavingMode !== 'off') return;
     setRefreshing(true);
     try {
-      const partial = await refreshBrowseSessions();
+      const {completed, failed} = await refreshBrowseSessions(new Set(renderable.map(item => item.source)));
       setRetries((v) => v + 1);
-      if (partial) showToast(t('部分站点暂不可用'), 'danger');
+      if (!completed) showToast(failed ? t('加载失败，请重试') : t('暂无可刷新的推荐'), 'danger');
+      else if (failed) showToast(t('部分站点暂不可用'), 'danger');
       else showToast(t('已刷新推荐内容'), 'success');
     } catch (error) {
       showToast(errorMessage(error), 'danger');
@@ -401,7 +416,7 @@ export function DiscoverPage({
           onClick={() => setMobilePanel(mobilePanel === 'tools' ? undefined : 'tools')}>
           <NavigationIcon name="scope" />
         </button>
-        {!sitesOnly ? (
+        {!sitesOnly && renderable.length > 0 ? (
           <button type="button" className="chip" disabled={refreshing || !prefs.ready || prefs.settings.dataSavingMode !== 'off'} onClick={() => void refreshHome()}>
             {refreshing ? t('正在刷新…') : t('刷新推荐')}
           </button>
@@ -492,6 +507,10 @@ export function DiscoverPage({
           </a>
         </>
       ) : null}
+      {noRecommendations && !sources.loading && !sources.error && (
+        <EmptyState title={t('暂无可刷新的推荐')} detail={t('可搜索内容，或在站点管理中启用支持推荐的站点。')}
+          action={<a className="primary-link" href="/sources" onClick={event => navigateClick(event, navigate, '/sources')}>{t('管理站点')}</a>} />
+      )}
       {category ? domainNav : null}
 
       {!sitesOnly && searchable.length ? (
@@ -700,27 +719,21 @@ export function DiscoverPage({
       ) : null}
 
       {scopeCategories.map((value) => {
-        const domainSources = selectedSources.filter((item) => {
-          if (categoryOf(item) !== value) return false;
-          if (sitesOnly) {
-            return !item.manifest?.metadataOnly && !item.manifest?.rankingOnly && !item.manifest?.reverseSearchOnly;
-          }
-          const manifest = item.manifest ?? {};
-          const capabilities = manifest.capabilities as Record<string, unknown> | undefined;
-          return (
-            !manifest.metadataOnly &&
-            !manifest.rankingOnly &&
-            !manifest.reverseSearchOnly &&
-            (Boolean(category) || capabilities?.feed === true || capabilities?.subscription === true)
-          );
-        });
+        const domainSources = renderable.filter(item => categoryOf(item) === value);
         if (!domainSources.length) return null;
         const open = Boolean(category || sitesOnly || expanded.includes(value));
         return (
           <section className="domain-section" key={value} aria-label={t(categoryLabels[value] ?? value)}>
             {!category ? (
               <div className="section-header domain-heading">
-                <h2>{t(categoryLabels[value] ?? value)}</h2>
+                <h2>
+                  <a className="domain-title-link" href={destination(value)} onClick={(event) => navigateClick(event, navigate, destination(value))}>
+                    {t(categoryLabels[value] ?? value)}
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
+                      <path d="m9 5 7 7-7 7"/>
+                    </svg>
+                  </a>
+                </h2>
                 <div className="domain-heading-actions">
                   {!sitesOnly && domainSources.length > 1 ? (
                     <>
@@ -742,9 +755,6 @@ export function DiscoverPage({
                       </button>
                     </>
                   ) : null}
-                  <a href={destination(value)} onClick={(event) => navigateClick(event, navigate, destination(value))}>
-                    {t('进入域')}
-                  </a>
                 </div>
               </div>
             ) : null}

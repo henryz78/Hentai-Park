@@ -7,5 +7,21 @@ export function ReaderTools({title,children}:{title:string;children:ReactNode}) 
   const chrome=useReadingChrome();
   const [open,setOpen]=useState(false);
 
-  return <details className="reader-tools" open={chrome.mobile?chrome.open:open} onToggle={event=>{if(!chrome.mobile)setOpen(event.currentTarget.open);}}><summary>{title}</summary><div className="reader-tools-body">{chrome.mobile?<header className="reader-panel-heading"><strong>{title}</strong><button className="chip" onClick={chrome.toggle}>{t('关闭')}</button></header>:null}{children}</div></details>;
+  return (
+    <details className="reader-tools" open={chrome.mobile ? chrome.settings : open}
+      onToggle={event => { if (!chrome.mobile) setOpen(event.currentTarget.open); }}>
+      <summary onClick={event => {
+        if (!chrome.mobile) return;
+        event.preventDefault();
+        chrome.toggleSettings();
+      }}>{title}</summary>
+      <div className="reader-tools-body">
+        {chrome.mobile && <header className="reader-panel-heading">
+          <strong>{title}</strong>
+          <button className="chip" onClick={chrome.toggleSettings}>{t('关闭')}</button>
+        </header>}
+        {children}
+      </div>
+    </details>
+  );
 }

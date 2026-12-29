@@ -94,3 +94,5 @@ export function ensureSource(db: AppDatabase, source: string): Row { const row =
     throw notFound('Source not found'); return row; }
 export function ensureWork(db: AppDatabase, source: string, workId: string): Row { const row = db.db.prepare('SELECT * FROM works WHERE source=? AND work_id=?').get(source, workId) as Row | undefined; if (!row)
     throw notFound('Work not found'); return row; }
+
+export function sqlValue(value: unknown): string | number | null { return value === null || value === undefined ? null : typeof value === 'string' || typeof value === 'number' ? value : JSON.stringify(value); }

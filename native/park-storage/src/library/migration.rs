@@ -4,67 +4,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)第\s*(\d+(?:\.\d+)?)\s*[话話章回集篇节節部]|(?:chapter|chap|ch|episode|ep|#)\.?\s*(\d+(?:\.\d+)?)").unwrap()
-});
-static HAN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"第\s*([零〇一二两三四五六七八九十百千]+)\s*[话話章回集篇节節部]").unwrap()
-});
-static VOLUME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)vol(?:ume)?\.?\s*\d+|第\s*[0-9零〇一二两三四五六七八九十百千]+\s*[卷册冊]")
-        .unwrap()
-});
-static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)?").unwrap());
 static SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\p{P}\p{S}]+").unwrap());
-
-fn chapter_number(title: &str) -> Option<String> {
-    // A chapter number alone cannot identify a volume. Require a full title match.
-    if VOLUME.is_match(title) {
-        return None;
-    }
-    if let Some(captures) = NUMBER.captures(title) {
-        return captures
-            .get(1)
-            .or(captures.get(2))?
-            .as_str()
-            .parse::<f64>()
-            .ok()
-            .map(|n| n.to_string());
-    }
-    if let Some(captures) = HAN.captures(title) {
-        let mut total = 0u64;
-        let mut digits = 0u64;
-        for ch in captures[1].chars() {
-            let unit = match ch {
-                '十' => 10,
-                '百' => 100,
-                '千' => 1000,
-                _ => 0,
-            };
-            if unit != 0 {
-                total = total.checked_add(digits.max(1).checked_mul(unit)?)?;
-                digits = 0;
-            } else {
-                let digit = "零一二三四五六七八九"
-                    .chars()
-                    .position(|d| d == ch)
-                    .or(match ch {
-                        '〇' => Some(0),
-                        '两' => Some(2),
-                        _ => None,
-                    })?;
-                digits = digits.checked_mul(10)?.checked_add(digit as u64)?;
-            }
-        }
-        return Some(total.checked_add(digits)?.to_string());
-    }
-    let mut numbers = DIGITS.find_iter(title);
-    let number = numbers.next()?;
-    if numbers.next().is_some() {
-        return None;
-    }
-    number.as_str().parse::<f64>().ok().map(|n| n.to_string())
-}
 
 type Chapter = (String, String);
 
@@ -86,7 +26,6 @@ fn unique_indices(
 
 fn chapter_matches(old: &[Chapter], fresh: &[Chapter]) -> HashMap<usize, usize> {
     let mut matches = HashMap::new();
-    let mut used = HashSet::new();
     let exact = |s: &str| {
         // Preserve numeric boundaries (1.5, 15 and 1-5 are distinct titles).
         let title = s.to_lowercase();
@@ -103,14 +42,11 @@ fn chapter_matches(old: &[Chapter], fresh: &[Chapter]) -> HashMap<usize, usize> 
         key.push_str(&title[end..]);
         Some(key)
     };
-    for key in [exact as fn(&str) -> Option<String>, chapter_number] {
-        let new = unique_indices(fresh, key);
-        for (name, index) in unique_indices(old, key) {
-            if let (Some(from), Some(Some(&to))) = (index, new.get(&name).map(Option::as_ref)) {
-                if !matches.contains_key(&from) && used.insert(to) {
-                    matches.insert(from, to);
-                }
-            }
+    let new = unique_indices(fresh, exact);
+    // A numeric suffix alone cannot distinguish parts, trailers or special editions.
+    for (name, index) in unique_indices(old, exact) {
+        if let (Some(from), Some(Some(to))) = (index, new.get(&name)) {
+            matches.insert(from, *to);
         }
     }
     matches
@@ -170,6 +106,12 @@ pub fn apply(db: &mut Connection, plan: Migration<'_>, now: i64) -> Result<bool>
                     .ok_or(rusqlite::Error::InvalidQuery)?;
                 if !seen.insert(id) {
                     return Err(rusqlite::Error::InvalidQuery);
+                }
+                if c["nodeType"] == "other"
+                    || c["nodeType"] == "directory"
+                    || c["absentFromDirectory"] == true
+                {
+                    continue;
                 }
                 fresh.push((
                     id.to_owned(),
@@ -244,7 +186,8 @@ pub fn apply(db: &mut Connection, plan: Migration<'_>, now: i64) -> Result<bool>
                     progress_updated_at=iif(m.take_page,m.progress_updated_at,d.progress_updated_at),
                     position=iif(m.take_position,m.position,d.position),duration=iif(m.take_position,m.duration,d.duration),
                     position_updated_at=iif(m.take_position,m.position_updated_at,d.position_updated_at),
-                    read=iif(m.take_read,m.read,d.read),date_read=iif(m.take_read,m.date_read,d.date_read)
+                    read=iif(m.take_read,m.read,d.read),date_read=iif(m.take_read,m.date_read,d.date_read),
+                    reading_started=iif(m.take_read,m.reading_started,d.reading_started)
                 FROM merged m WHERE d.source=?4 AND d.work_id=?5 AND d.chapter_id=?6
                     AND (m.take_page OR m.take_position OR m.take_read)",keys)?;
             changed_progress |= changed != 0;
@@ -255,7 +198,7 @@ pub fn apply(db: &mut Connection, plan: Migration<'_>, now: i64) -> Result<bool>
                 params![from_source,from_id,source_chapter,to_source,to_id,target_chapter,title])?;
         }
     }
-    let removed = remove && !unmatched;
+    let removed = remove && !unmatched && (game || detail["chaptersComplete"] != false);
     if removed {
         tx.execute(
             "UPDATE works SET favorite=0,favorited_at=NULL WHERE source=? AND id=?",
@@ -271,4 +214,57 @@ pub fn apply(db: &mut Connection, plan: Migration<'_>, now: i64) -> Result<bool>
     }
     tx.commit()?;
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_unique_titles_from_complete_catalogs_allow_removal() {
+        for (title, complete, duplicate, page, removed) in [
+            ("第1章 下", true, false, 0, false),
+            ("第1章 上", false, false, 15, false),
+            ("第1章 上", true, true, 0, false),
+            ("第1章 上", true, false, 15, true),
+        ] {
+            let mut db = Connection::open_in_memory().unwrap();
+            db.execute_batch(crate::SCHEMA).unwrap();
+            db.execute_batch("CREATE TABLE park_progress_events(revision INTEGER PRIMARY KEY,payload TEXT NOT NULL);
+                INSERT INTO works(source,id,title,favorite) VALUES('demo','src','Sample',1);
+                INSERT INTO chapters(source,work_id,chapter_id,title,read,progress_updated_at,last_page)
+                VALUES('demo','src','a','第1章 上',1,100,15);").unwrap();
+            let mut chapters = vec![json!({"id":"new","title":title})];
+            if duplicate {
+                chapters.push(json!({"id":"duplicate","title":title}));
+            }
+            let detail = json!({"id":"dst","title":"Sample","mediaKind":"comic","chaptersComplete":complete,"chapters":chapters});
+            let result = apply(
+                &mut db,
+                Migration {
+                    from_source: "demo",
+                    from_id: "src",
+                    to_source: "peer",
+                    detail: &detail,
+                    categories: false,
+                    progress: true,
+                    remove: true,
+                },
+                200,
+            )
+            .unwrap();
+            assert_eq!(result, removed);
+            let actual: i64 = db
+                .query_row(
+                    "SELECT last_page FROM chapters WHERE source='peer' AND chapter_id='new'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(actual, page);
+        }
+        let from = vec![("old".into(), "Episode 1.5".into())];
+        assert!(chapter_matches(&from, &[("new".into(), "Episode 15".into())]).is_empty());
+    }
 }

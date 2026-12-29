@@ -1,11 +1,13 @@
-import {useEffect,useRef,useState} from 'react';
+import {useContext,useEffect,useRef,useState} from 'react';
 import {request,api} from './api.js';
+import {AppNavigate} from './app/app-context.js';
 import {t} from './i18n.js';
 type List={source:string;url:string;author:string;current:string;items:{id:string;title:string}[];seconds:number};
 type Saved={list:List;epoch:string|null;saved:boolean};
 type Context={list:List;epoch:string|null};
 const post=(body:unknown,signal?:AbortSignal)=>({method:'POST',body:JSON.stringify(body),signal});
 function Queue({list,epoch}:{list:List;epoch:string|null}){
+ const navigate=useContext(AppNavigate);
  const [busy,setBusy]=useState(false),[error,setError]=useState('');const controller=useRef<AbortController|undefined>(undefined);
  useEffect(()=>()=>controller.current?.abort(),[]);
  async function play(id:string){const c=new AbortController();controller.current?.abort();controller.current=c;setBusy(true);setError('');try{
@@ -13,7 +15,7 @@ function Queue({list,epoch}:{list:List;epoch:string|null}){
    const [chapters,history]=await Promise.all([api.chapters(list.source,id,{},c.signal),api.history({source:list.source,workId:id,resume:true,limit:1})]);c.signal.throwIfAborted();
    const chapter=history.items[0]?.chapterId??chapters.items[0]?.chapterId;if(!chapter)throw Error(t('没有视频'));
    if(epoch!==null)await request('/api/v1/author-playlists/select',post({source:list.source,url:list.url,id,epoch},c.signal));c.signal.throwIfAborted();
-   window.location.assign('/watch/'+[list.source,id,chapter].map(encodeURIComponent).join('/')+'?authorEpoch='+encodeURIComponent(epoch??'private'));
+   navigate('/watch/'+[list.source,id,chapter].map(encodeURIComponent).join('/')+'?authorEpoch='+encodeURIComponent(epoch??'private'));
  }catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:t('加载失败'));}finally{if(!c.signal.aborted)setBusy(false);}}
  const sec=Math.floor(list.seconds),current=list.items.findIndex(x=>x.id===list.current)+1;
  return <section className="section-block"><h3>{list.author}</h3><p>{current} / {list.items.length} · {Math.floor(sec/3600)}:{String(Math.floor(sec/60)%60).padStart(2,'0')}:{String(sec%60).padStart(2,'0')}</p><ol>{list.items.map(x=><li key={x.id}><button className="chip" disabled={busy} aria-current={x.id===list.current?'true':undefined} onClick={()=>void play(x.id)}>{x.title}</button></li>)}</ol>{error&&<p role="alert">{error}</p>}</section>;

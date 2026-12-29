@@ -165,14 +165,79 @@ impl Transport {
         Err(Error::Limit)
     }
 }
+#[derive(Default)]
+struct SseDecoder {
+    buffer: Vec<u8>,
+    pending: VecDeque<Value>,
+    event: String,
+    data: Vec<String>,
+    bytes: usize,
+}
+
+impl SseDecoder {
+    fn next(&mut self) -> Result<Option<Value>, Error> {
+        let Self {
+            buffer,
+            pending,
+            event,
+            data,
+            bytes,
+        } = self;
+        if let Some(value) = pending.pop_front() {
+            return Ok(Some(value));
+        }
+        // Resume parsing the previous chunk before asking for more bytes.
+        let mut offset = 0;
+        while let Some(i) = buffer[offset..]
+            .iter()
+            .position(|b| matches!(b, b'\n' | b'\r'))
+        {
+            if pending.len() >= 32 {
+                break;
+            }
+            let end = offset + i;
+            let cr = buffer[end] == b'\r';
+            if cr && end + 1 == buffer.len() {
+                break;
+            }
+            *bytes += i + 1;
+            if *bytes > 65536 {
+                return Err(Error::Limit);
+            }
+            let line = std::str::from_utf8(&buffer[offset..end]).map_err(|_| Error::Network)?;
+            offset = end + 1 + usize::from(cr && buffer.get(end + 1) == Some(&b'\n'));
+            if line.is_empty() {
+                if !data.is_empty() {
+                    pending.push_back(json!({"type":"message","event":if event.is_empty(){"message"}else{event.as_str()},"data":data.join("\n")}));
+                }
+                *bytes = 0;
+                data.clear();
+                event.clear()
+            } else if let Some(comment) = line.strip_prefix(':') {
+                let _ = comment;
+                pending.push_back(json!({"type":"heartbeat"}))
+            } else {
+                let (k, v) = line.split_once(':').unwrap_or((line, ""));
+                let v = v.strip_prefix(' ').unwrap_or(v);
+                match k {
+                    "event" => *event = v.into(),
+                    "data" => data.push(v.into()),
+                    _ => (),
+                }
+            }
+        }
+        buffer.drain(..offset);
+        if pending.is_empty() && *bytes + buffer.len() > 65536 {
+            return Err(Error::Limit);
+        }
+        Ok(pending.pop_front())
+    }
+}
+
 enum Stream {
     Sse {
         wire: WireResponse,
-        buffer: Vec<u8>,
-        pending: VecDeque<Value>,
-        event: String,
-        data: Vec<String>,
-        bytes: usize,
+        decoder: SseDecoder,
     },
     Ws {
         wire: WebSocketStream<Socket>,
@@ -307,11 +372,7 @@ impl Chat {
                 }
                 Stream::Sse {
                     wire,
-                    buffer: vec![],
-                    pending: VecDeque::new(),
-                    event: String::new(),
-                    data: vec![],
-                    bytes: 0,
+                    decoder: SseDecoder::default(),
                 }
             };
             Ok(stream)
@@ -322,7 +383,7 @@ impl Chat {
     pub async fn next(&mut self, cancel: &CancellationToken) -> Result<Value, Error> {
         let read = async {
             match &mut self.stream {
-                Stream::Ws { wire, binary } => loop {
+                Stream::Ws { wire, binary } => {
                     match wire
                         .next()
                         .await
@@ -330,76 +391,26 @@ impl Chat {
                         .map_err(|_| Error::Network)?
                     {
                         Message::Text(t) if !*binary => {
-                            return Ok(json!({"type":"message","data":t.as_str()}))
+                            Ok(json!({"type":"message","data":t.as_str()}))
                         }
-                        Message::Binary(b) if *binary => {
-                            return Ok(
-                                json!({"type":"message","data":std::str::from_utf8(&b).map_err(|_|Error::Network)?}),
-                            )
-                        }
+                        Message::Binary(b) if *binary => Ok(
+                            json!({"type":"message","data":std::str::from_utf8(&b).map_err(|_|Error::Network)?}),
+                        ),
                         Message::Ping(_) => {
                             wire.flush().await.map_err(|_| Error::Network)?;
-                            return Ok(json!({"type":"heartbeat"}));
+                            Ok(json!({"type":"heartbeat"}))
                         }
-                        Message::Pong(_) => return Ok(json!({"type":"pong"})),
-                        _ => return Err(Error::Network),
+                        Message::Pong(_) => Ok(json!({"type":"pong"})),
+                        _ => Err(Error::Network),
                     }
-                },
-                Stream::Sse {
-                    wire,
-                    buffer,
-                    pending,
-                    event,
-                    data,
-                    bytes,
-                } => loop {
-                    if let Some(v) = pending.pop_front() {
-                        return Ok(v);
+                }
+                Stream::Sse { wire, decoder } => loop {
+                    if let Some(message) = decoder.next()? {
+                        return Ok(message);
                     }
                     wire.idle_timeout(Duration::from_secs(90));
                     let chunk = wire.next_chunk().await?.ok_or(Error::Network)?;
-                    buffer.extend_from_slice(&chunk);
-                    let mut offset = 0;
-                    while let Some(i) = buffer[offset..]
-                        .iter()
-                        .position(|b| matches!(b, b'\n' | b'\r'))
-                    {
-                        let end = offset + i;
-                        let cr = buffer[end] == b'\r';
-                        if cr && end + 1 == buffer.len() {
-                            break;
-                        }
-                        *bytes += i + 1;
-                        if *bytes > 65536 || pending.len() >= 32 {
-                            return Err(Error::Limit);
-                        }
-                        let line = std::str::from_utf8(&buffer[offset..end])
-                            .map_err(|_| Error::Network)?;
-                        offset = end + 1 + usize::from(cr && buffer.get(end + 1) == Some(&b'\n'));
-                        if line.is_empty() {
-                            if !data.is_empty() {
-                                pending.push_back(json!({"type":"message","event":if event.is_empty(){"message"}else{event.as_str()},"data":data.join("\n")}));
-                            }
-                            *bytes = 0;
-                            data.clear();
-                            event.clear()
-                        } else if let Some(comment) = line.strip_prefix(':') {
-                            let _ = comment;
-                            pending.push_back(json!({"type":"heartbeat"}))
-                        } else {
-                            let (k, v) = line.split_once(':').unwrap_or((line, ""));
-                            let v = v.strip_prefix(' ').unwrap_or(v);
-                            match k {
-                                "event" => *event = v.into(),
-                                "data" => data.push(v.into()),
-                                _ => (),
-                            }
-                        }
-                    }
-                    buffer.drain(..offset);
-                    if *bytes + buffer.len() > 65536 {
-                        return Err(Error::Limit);
-                    }
+                    decoder.buffer.extend_from_slice(&chunk);
                 },
             }
         };
@@ -425,5 +436,45 @@ impl Chat {
             _ => return Err(Error::Limit),
         };
         tokio::select! {biased;_=cancel.cancelled()=>Err(Error::Cancelled),_=self.epoch.cancelled()=>Err(Error::Cancelled),v=tokio::time::timeout(Duration::from_secs(20),wire.send(frame))=>v.map_err(|_|Error::Timeout)?.map_err(|_|Error::Network)}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_chunking_preserves_heartbeats_and_messages() {
+        let body = (0..70)
+            .map(|i| format!(": ping\r\nevent: post\r\ndata: {i}\r\n\r\n"))
+            .collect::<String>();
+        for size in [1, 2, 31, body.len()] {
+            let mut decoder = SseDecoder::default();
+            let mut events = Vec::new();
+            for chunk in body.as_bytes().chunks(size) {
+                decoder.buffer.extend_from_slice(chunk);
+                while let Some(value) = decoder.next().unwrap() {
+                    assert!(decoder.pending.len() < 32);
+                    events.push(value);
+                }
+            }
+            assert_eq!(events.len(), 140);
+            for (i, pair) in events.chunks_exact(2).enumerate() {
+                assert_eq!(pair[0]["type"], "heartbeat");
+                assert_eq!(
+                    pair[1],
+                    json!({"type":"message", "event":"post", "data":i.to_string()})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sse_limits_single_incomplete_frames() {
+        let mut decoder = SseDecoder {
+            buffer: vec![b'x'; 65537],
+            ..Default::default()
+        };
+        assert!(matches!(decoder.next(), Err(Error::Limit)));
     }
 }

@@ -463,13 +463,16 @@ private fun TavernCardEditor(store: ProgressStore, prefs: ReaderPreferences, uid
             finally { saving = false }
         }
     }
-    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState())
-        .padding(horizontal = ParkGap.page).padding(bottom = ParkGap.page),
-        verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        val editorTitle = if (uid == null) prefs.tr("新建") + " " + prefs.tr(if (kind == "character") "角色卡" else "世界书")
+    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = ParkGap.page)) {
+        val editorTitle = if (uid == null && remote == null) prefs.tr("新建") + " " + prefs.tr(if (kind == "character") "角色卡" else "世界书")
             else prefs.tr(if (kind == "character") "编辑角色卡" else "编辑世界书")
         TavernBar(prefs, editorTitle, ::back, !saving) {
-            Button(enabled=!saving,onClick={save(false)}) {Text(prefs.tr("保存"))}
+            if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f ||
+                androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360) {
+                FilledIconButton(enabled = !saving, onClick = { save(false) }) {
+                    Icon(androidx.compose.ui.res.painterResource(R.drawable.check_action), prefs.tr("保存"))
+                }
+            } else Button(enabled = !saving, onClick = { save(false) }) { Text(prefs.tr("保存")) }
             if (uid!=null && beforeRestore==null) Box {
                 IconButton(enabled=!saving,onClick={tools=true}) {Icon(androidx.compose.ui.res.painterResource(R.drawable.more_action),prefs.tr("更多"))}
                 DropdownMenu(expanded=tools,onDismissRequest={tools=false}) {
@@ -484,96 +487,99 @@ private fun TavernCardEditor(store: ProgressStore, prefs: ReaderPreferences, uid
                 }
             }
         }
-        ParkTool(prefs.tr("AI 创作"), R.drawable.edit_action, enabled = !saving) { proposal = true }
-        if (current.recovered && beforeRestore==null) {
-            Text(prefs.tr("已恢复编辑草稿"))
-            TextButton(enabled=!saving,onClick={discard=true}) {Text(prefs.tr("删除"))}
-        }
-        if(saveFailed || writer.failed) Text(prefs.tr("保存失败，请重试"))
-        if (kind == "character") {
-            val bytes = portrait
-            val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, bytes) {
-                value = bytes?.let { raw -> withContext(Dispatchers.Default) {
-                    decodeTavernPortrait(raw, 400)
-                } }
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(bottom = ParkGap.page), verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+            ParkTool(prefs.tr("AI 创作"), R.drawable.edit_action, enabled = !saving) { proposal = true }
+            if (current.recovered && beforeRestore==null) {
+                Text(prefs.tr("已恢复编辑草稿"))
+                TextButton(enabled=!saving,onClick={discard=true}) {Text(prefs.tr("删除"))}
             }
-            preview?.let { Image(it,prefs.tr("头像"),Modifier.size(80.dp,100.dp)) }
-            TextButton(enabled=!saving && beforeRestore==null,onClick={pickPortrait.launch(arrayOf("image/png"))}) {
-                Text(prefs.tr("头像"))
-            }
-            if (importError) Text(prefs.tr("导入失败，请检查文件格式"),color=MaterialTheme.colorScheme.error)
-        }
-        val labels=if(kind=="character") listOf("name" to "名称","description" to "描述","personality" to "性格","first_mes" to "开场白")
-            else listOf("name" to "名称")
-        labels.forEach { (field,label)->
-            OutlinedTextField(fields.optString(field),{changed(listOf(field),JSONObject.quote(it))},Modifier.fillMaxWidth(),enabled=!saving,label={Text(prefs.tr(label))},
-                trailingIcon=if(field!="name") {{ IconButton(enabled=!saving,onClick={rewriting=listOf(field) to fields.optString(field)}) {
-                    Icon(androidx.compose.ui.res.painterResource(R.drawable.edit_action),
-                        prefs.tr("AI 创作") + " · " + prefs.tr(label), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                } }} else null)
-        }
-        if (kind=="character") {
-            Text(prefs.tr("其他开场白"),style=MaterialTheme.typography.titleSmall)
-            val greetings=fields.optJSONArray("alternate_greetings") ?: JSONArray()
-            for (i in 0 until greetings.length()) {
-                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                    OutlinedTextField(greetings.optString(i),{changed(listOf("alternate_greetings",i.toString()),JSONObject.quote(it))},
-                        Modifier.weight(1f),enabled=!saving,label={Text(prefs.tr("开场白")+" "+(i+2))})
-                    TextButton(enabled=!saving,onClick={
-                        val next=JSONArray(greetings.toString());next.remove(i)
-                        changed(listOf("alternate_greetings"),next.toString())
-                    }) {Text(prefs.tr("移除"))}
+            if(saveFailed || writer.failed) Text(prefs.tr("保存失败，请重试"), color = MaterialTheme.colorScheme.error)
+            if (kind == "character") {
+                val bytes = portrait
+                val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, bytes) {
+                    value = bytes?.let { raw -> withContext(Dispatchers.Default) {
+                        decodeTavernPortrait(raw, 400)
+                    } }
                 }
-            }
-            TextButton(enabled=!saving,onClick={
-                if (fields.optJSONArray("alternate_greetings") != null) changed(listOf("alternate_greetings","-"),JSONObject.quote(""))
-                else changed(listOf("alternate_greetings"),JSONArray().put("").toString())
-            }) { Text(prefs.tr("新增")) }
-        }
-        if(kind=="lorebook") {
-            val array=fields.optJSONArray("entries")
-            val map=fields.optJSONObject("entries")
-            val ids=if(map==null) (0 until (array?.length()?:0)).map {it.toString()} else map.keys().asSequence().toList()
-            editingEntry?.let { id ->
-                val entry=map?.optJSONObject(id) ?: id.toIntOrNull()?.let { array?.optJSONObject(it) }
-                if (entry!=null) LoreEntryDialog(entry,prefs,{ editingEntry=null }) { edits ->
-                    val path=prefix+listOf("entries",id)
-                    update(edits.entries.fold(content) { value, (field, json) -> editTavernField(value,path+field,json) })
-                    editingEntry=null
+                preview?.let { Image(it,prefs.tr("头像"),Modifier.size(80.dp,100.dp)) }
+                TextButton(enabled=!saving && beforeRestore==null,onClick={pickPortrait.launch(arrayOf("image/png"))}) {
+                    Text(prefs.tr("头像"))
                 }
+                if (importError) Text(prefs.tr("导入失败，请检查文件格式"),color=MaterialTheme.colorScheme.error)
             }
-            TextButton(enabled=!saving,onClick={importEntries.launch(arrayOf("application/json","text/plain","application/octet-stream"))}) {
-                Text(prefs.tr("导入世界书词条"))
+            val labels=if(kind=="character") listOf("name" to "名称","description" to "描述","personality" to "性格","first_mes" to "开场白")
+                else listOf("name" to "名称")
+            labels.forEach { (field,label)->
+                OutlinedTextField(fields.optString(field),{changed(listOf(field),JSONObject.quote(it))},Modifier.fillMaxWidth(),enabled=!saving,label={Text(prefs.tr(label))},
+                    trailingIcon=if(field!="name") {{ IconButton(enabled=!saving,onClick={rewriting=listOf(field) to fields.optString(field)}) {
+                        Icon(androidx.compose.ui.res.painterResource(R.drawable.edit_action),
+                            prefs.tr("AI 创作") + " · " + prefs.tr(label), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } }} else null)
             }
-            if (importError) Text(prefs.tr("导入失败，请检查文件格式"),color=MaterialTheme.colorScheme.error)
-            if (ids.isNotEmpty()) LorePreview(content,prefs)
-            ids.forEach { entryId ->
-                val entry = map?.optJSONObject(entryId) ?: entryId.toIntOrNull()?.let { array?.optJSONObject(it) }
-                if (entry != null) {
-                    val path = listOf("entries",entryId)
-                    val keyField = if (entry.has("key") && !entry.has("keys")) "key" else "keys"
-                    val keywords = entry.optJSONArray(keyField)
-                    val values = (0 until (keywords?.length() ?: 0)).joinToString("\n") { keywords!!.optString(it) }
-                    OutlinedTextField(entry.optString("content"),{changed(path+"content",JSONObject.quote(it))},
-                        Modifier.fillMaxWidth(),enabled=!saving,label={Text(prefs.tr("世界书词条"))})
-                    OutlinedTextField(values,{changed(path+keyField,JSONArray(it.split('\n')).toString())},
-                        Modifier.fillMaxWidth(),enabled=!saving,label={Text(prefs.tr("关键词"))})
-                    Row {
-                        TextButton(modifier=Modifier.weight(1f),enabled=!saving,onClick={editingEntry=entryId}) {
-                            Text(prefs.tr("编辑世界书词条"))
-                        }
-                        TextButton(enabled=!saving,onClick={update(removeTavernField(content,prefix+path))}) {
-                            Text(prefs.tr("移除"))
+            if (kind=="character") {
+                Text(prefs.tr("其他开场白"),style=MaterialTheme.typography.titleSmall)
+                val greetings=fields.optJSONArray("alternate_greetings") ?: JSONArray()
+                for (i in 0 until greetings.length()) {
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                        OutlinedTextField(greetings.optString(i),{changed(listOf("alternate_greetings",i.toString()),JSONObject.quote(it))},
+                            Modifier.weight(1f),enabled=!saving,label={Text(prefs.tr("开场白")+" "+(i+2))})
+                        TextButton(enabled=!saving,onClick={
+                            val next=JSONArray(greetings.toString());next.remove(i)
+                            changed(listOf("alternate_greetings"),next.toString())
+                        }) {Text(prefs.tr("移除"))}
+                    }
+                }
+                TextButton(enabled=!saving,onClick={
+                    if (fields.optJSONArray("alternate_greetings") != null) changed(listOf("alternate_greetings","-"),JSONObject.quote(""))
+                    else changed(listOf("alternate_greetings"),JSONArray().put("").toString())
+                }) { Text(prefs.tr("新增")) }
+            }
+            if(kind=="lorebook") {
+                val array=fields.optJSONArray("entries")
+                val map=fields.optJSONObject("entries")
+                val ids=if(map==null) (0 until (array?.length()?:0)).map {it.toString()} else map.keys().asSequence().toList()
+                editingEntry?.let { id ->
+                    val entry=map?.optJSONObject(id) ?: id.toIntOrNull()?.let { array?.optJSONObject(it) }
+                    if (entry!=null) LoreEntryDialog(entry,prefs,{ editingEntry=null }) { edits ->
+                        val path=prefix+listOf("entries",id)
+                        update(edits.entries.fold(content) { value, (field, json) -> editTavernField(value,path+field,json) })
+                        editingEntry=null
+                    }
+                }
+                TextButton(enabled=!saving,onClick={importEntries.launch(arrayOf("application/json","text/plain","application/octet-stream"))}) {
+                    Text(prefs.tr("导入世界书词条"))
+                }
+                if (importError) Text(prefs.tr("导入失败，请检查文件格式"),color=MaterialTheme.colorScheme.error)
+                if (ids.isNotEmpty()) LorePreview(content,prefs)
+                ids.forEach { entryId ->
+                    val entry = map?.optJSONObject(entryId) ?: entryId.toIntOrNull()?.let { array?.optJSONObject(it) }
+                    if (entry != null) {
+                        val path = listOf("entries",entryId)
+                        val keyField = if (entry.has("key") && !entry.has("keys")) "key" else "keys"
+                        val keywords = entry.optJSONArray(keyField)
+                        val values = (0 until (keywords?.length() ?: 0)).joinToString("\n") { keywords!!.optString(it) }
+                        OutlinedTextField(entry.optString("content"),{changed(path+"content",JSONObject.quote(it))},
+                            Modifier.fillMaxWidth(),enabled=!saving,label={Text(prefs.tr("世界书词条"))})
+                        OutlinedTextField(values,{changed(path+keyField,JSONArray(it.split('\n')).toString())},
+                            Modifier.fillMaxWidth(),enabled=!saving,label={Text(prefs.tr("关键词"))})
+                        Row {
+                            TextButton(modifier=Modifier.weight(1f),enabled=!saving,onClick={editingEntry=entryId}) {
+                                Text(prefs.tr("编辑世界书词条"))
+                            }
+                            TextButton(enabled=!saving,onClick={update(removeTavernField(content,prefix+path))}) {
+                                Text(prefs.tr("移除"))
+                            }
                         }
                     }
                 }
+                TextButton(enabled=!saving,onClick={
+                    val entry=JSONObject().put("keys",JSONArray()).put("content","").put("enabled",true)
+                    if(map!=null) {var i=0;while(map.has(i.toString())) i++;changed(listOf("entries",i.toString()),entry.toString())}
+                    else if(array!=null) changed(listOf("entries","-"),entry.toString())
+                    else changed(listOf("entries"),JSONArray().put(entry).toString())
+                }) {Text(prefs.tr("新世界书词条"))}
             }
-            TextButton(enabled=!saving,onClick={
-                val entry=JSONObject().put("keys",JSONArray()).put("content","").put("enabled",true)
-                if(map!=null) {var i=0;while(map.has(i.toString())) i++;changed(listOf("entries",i.toString()),entry.toString())}
-                else if(array!=null) changed(listOf("entries","-"),entry.toString())
-                else changed(listOf("entries"),JSONArray().put(entry).toString())
-            }) {Text(prefs.tr("新世界书词条"))}
         }
     }
 }

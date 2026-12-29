@@ -3,6 +3,7 @@ import { EmptyState, StatusMessage, confirmAction } from '@hentai-park/design-sy
 import { allPages, api, type Source, type Subscription } from './api.js';
 import { SubscriptionEventDestination, SubscriptionUpdates } from './data-controls.js';
 import { t } from './i18n.js';
+import { NavigationIcon } from './browse-ui.js';
 import { PageHeader, StateView, errorMessage, useAsync, useServerVersion } from './page-ui.js';
 
 export function SubscriptionsPage({ navigate }: { navigate: (href: string, replace?: boolean) => void }) {
@@ -202,6 +203,13 @@ function SubscriptionList({ navigate }: { navigate: (href: string) => void }) {
     return '/source/' + encodeURIComponent(item.source);
   };
 
+  const noSources = !sourceState.loading && !sourceState.error && !availableSources.length;
+  const add = availableSources.length > 0 ? (
+    <button className="primary-link" disabled={busy || sourceState.loading} onClick={() => open()}>
+      {t('添加订阅')}
+    </button>
+  ) : null;
+
   return (
     <>
       <PageHeader title={t(updates ? '订阅更新' : '订阅')}>
@@ -209,15 +217,7 @@ function SubscriptionList({ navigate }: { navigate: (href: string) => void }) {
           <a className="chip" href="/subscriptions" onClick={link}>
             {t('订阅')}
           </a>
-        ) : (
-          <button
-            className="primary-link"
-            disabled={busy || sourceState.loading}
-            onClick={() => (availableSources.length ? open() : navigate('/sources'))}
-          >
-            {t('添加订阅')}
-          </button>
-        )}
+        ) : items.length ? add : null}
       </PageHeader>
 
       {message ? <p role="status">{message}</p> : null}
@@ -270,13 +270,13 @@ function SubscriptionList({ navigate }: { navigate: (href: string) => void }) {
               <p>{t('检查周期与通知由设置中的订阅分区管理。')}</p>
             </details>
           </div>
-          <p className="muted">{t('无需登录即可保存订阅；媒体访问取决于原站权限。')}</p>
+          {items.length > 0 && <p className="muted">{t('无需登录即可保存订阅；媒体访问取决于原站权限。')}</p>}
           {sourceState.error ? (
             <StatusMessage tone="danger" title={t('订阅站点读取失败')}>
               {errorMessage(sourceState.error)}
             </StatusMessage>
           ) : null}
-          {!sourceState.loading && !sourceState.error && !availableSources.length ? (
+          {noSources && items.length > 0 ? (
             <StatusMessage title={t('暂无支持更新订阅的站点')}>
               <a href="/sources" onClick={link}>
                 {t('前往站点管理')}
@@ -291,7 +291,12 @@ function SubscriptionList({ navigate }: { navigate: (href: string) => void }) {
           ) : null}
 
           <StateView loading={state.loading && !snapshot} error={snapshot ? undefined : state.error} empty={false}>
-            {!items.length ? <EmptyState title={t('还没有订阅')} detail={t('添加订阅后，在这里查看与管理更新。')} /> : null}
+            {!items.length && noSources ? (
+              <EmptyState icon={<NavigationIcon name="/subscriptions" />} title={t('暂无支持更新订阅的站点')} detail={t('在站点管理中启用或安装站点')}
+                action={<a className="primary-link" href="/sources" onClick={link}>{t('前往站点管理')}</a>} />
+            ) : !items.length && add ? (
+              <EmptyState icon={<NavigationIcon name="/subscriptions" />} title={t('还没有订阅')} detail={t('添加订阅后，在这里查看与管理更新。')} action={add} />
+            ) : null}
             {[...new Set(items.map((item) => item.source))].map((source) => (
               <section className="subscription-group" key={source}>
                 <h2>{String(sourceSnapshot.find((item) => item.source === source)?.manifest?.name ?? source)}</h2>

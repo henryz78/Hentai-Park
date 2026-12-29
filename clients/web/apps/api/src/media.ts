@@ -16,6 +16,14 @@ import {
 import type { ImageDecrypt } from '@hentai-park/source-contract';
 import { unwrapMediaResponse } from './hls-resource.js';
 
+function mediaErrorCode(status: number) {
+  if (status === 401) return 'AUTH';
+  if (status === 403) return 'BLOCKED';
+  if (status === 404 || status === 410) return 'NOT_FOUND';
+  if (status === 429) return 'RATE_LIMITED';
+  return 'NETWORK';
+}
+
 export interface InlineHls {
   manifest: string;
   keys: Record<string, string>;
@@ -549,30 +557,33 @@ export class MediaProxy {
   ): MediaFetch {
     const outHeaders = new Headers({
       'content-type': cached.mime,
-      'content-length': String(cached.bytes.length),
       'cache-control': 'private, max-age=3600',
-      'accept-ranges': 'bytes',
       etag: cached.etag,
     });
     if (!requestHeaders.get('range') && requestHeaders.get('if-none-match') === cached.etag) {
-      outHeaders.delete('content-length');
+      outHeaders.set('accept-ranges', 'bytes');
       return { status: 304, headers: outHeaders, body: null };
     }
+    return this.serveBytes(cached.bytes, outHeaders, requestHeaders.get('range'), method);
+  }
+
+  private serveBytes(bytes: Uint8Array, outHeaders: Headers, range: string | null, method: string): MediaFetch {
+    outHeaders.set('accept-ranges', 'bytes');
+    outHeaders.set('content-length', String(bytes.length));
     let status = 200;
-    let body: Uint8Array = cached.bytes;
-    const range = requestHeaders.get('range');
+    let body = bytes;
     if (range && method !== 'HEAD') {
       const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-      const start = match?.[1] ? Number(match[1]) : match?.[2] ? Math.max(0, cached.bytes.length - Number(match[2])) : NaN;
-      const end = match?.[1] && match[2] ? Math.min(cached.bytes.length - 1, Number(match[2])) : cached.bytes.length - 1;
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= cached.bytes.length || end < start) {
-        outHeaders.set('content-range', `bytes */${cached.bytes.length}`);
+      const start = match?.[1] ? Number(match[1]) : match?.[2] ? Math.max(0, bytes.length - Number(match[2])) : NaN;
+      const end = match?.[1] && match[2] ? Math.min(bytes.length - 1, Number(match[2])) : bytes.length - 1;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= bytes.length || end < start) {
+        outHeaders.set('content-range', `bytes */${bytes.length}`);
         outHeaders.set('content-length', '0');
         return { status: 416, headers: outHeaders, body: null };
       }
-      body = cached.bytes.subarray(start, end + 1);
+      body = bytes.subarray(start, end + 1);
       status = 206;
-      outHeaders.set('content-range', `bytes ${start}-${end}/${cached.bytes.length}`);
+      outHeaders.set('content-range', `bytes ${start}-${end}/${bytes.length}`);
       outHeaders.set('content-length', String(body.length));
     }
     return {
@@ -628,7 +639,7 @@ export class MediaProxy {
         await response.body?.cancel().catch(() => {});
         throw Object.assign(new Error('Upstream media failed'), {
           statusCode: response.status,
-          code: response.status === 401 || response.status === 403 ? 'AUTH' : response.status === 404 ? 'NOT_FOUND' : 'NETWORK',
+          code: mediaErrorCode(response.status),
           causeCategory: 'source',
           publicError: true,
           retryable: response.status >= 500 || response.status === 404,
@@ -716,6 +727,9 @@ export class MediaProxy {
 
     const requestHeaders = new Headers(headers);
     const range = requestHeaders.get('range');
+    // HLS rewriting changes byte offsets. Only non-playlist requests can use upstream ranges.
+    const playlistUrlKnown = this.playlists.get(token)?.has(canonical) || /\.m3u8(?:\?|$)/i.test(canonical);
+    const upstreamRange = grant.image || playlistUrlKnown ? undefined : (range ?? undefined);
 
     // Image singleflight + memory/disk cache check
     if (grant.image && canonical !== 'inline' && !grant.attachment) {
@@ -740,7 +754,7 @@ export class MediaProxy {
     }
 
     // MP4 ByteRangeCache lookup for small probe/moov ranges (<= 2 MiB)
-    const rangeCacheKey = !grant.image && !grant.playlist && range && method === 'GET' ? `${grant.source}|${canonical}|${range}` : undefined;
+    const rangeCacheKey = !grant.playlist && upstreamRange && method === 'GET' ? `${grant.source}|${canonical}|${upstreamRange}` : undefined;
     if (rangeCacheKey) {
       const hit = this.rangeCache.get(rangeCacheKey);
       if (hit) {
@@ -771,7 +785,7 @@ export class MediaProxy {
         ...(this.controllers.has(token) ? [this.controllers.get(token)!.signal] : []),
       ]),
     };
-    if (range && !grant.image) init.headers = { range };
+    if (upstreamRange) init.headers = { range: upstreamRange };
 
     const inline =
       grant.inlineCaption !== undefined
@@ -795,7 +809,7 @@ export class MediaProxy {
     const response = grant.attachment
       ? await grant.attachment.read({
           signal: init.signal ?? undefined,
-          range: grant.image ? undefined : (range ?? undefined),
+          range: upstreamRange,
           method: init.method === 'HEAD' ? 'HEAD' : 'GET',
         })
       : inline ??
@@ -804,12 +818,12 @@ export class MediaProxy {
           : grant.fetchResource
             ? await grant.fetchResource(canonical, {
                 signal: init.signal ?? undefined,
-                range: grant.image ? undefined : (range ?? undefined),
+                range: upstreamRange,
                 method: init.method === 'HEAD' ? 'HEAD' : 'GET',
               })
             : await fetchPinnedResource(canonical, grant.scope === 'session' || grant.image ? undefined : grant.domains, {
                 signal: init.signal ?? undefined,
-                headers: range && !grant.image ? { range } : undefined,
+                headers: upstreamRange ? { range: upstreamRange } : undefined,
                 method: init.method === 'HEAD' ? 'HEAD' : 'GET',
                 allowPort: grant.image === true,
               }));
@@ -828,7 +842,7 @@ export class MediaProxy {
       }
       throw Object.assign(new Error('Upstream media failed'), {
         statusCode: response.status,
-        code: response.status === 401 || response.status === 403 ? 'AUTH' : response.status === 404 ? 'NOT_FOUND' : 'NETWORK',
+        code: mediaErrorCode(response.status),
         causeCategory: 'source',
         publicError: true,
         retryable: response.status >= 500 || response.status === 404,
@@ -866,9 +880,17 @@ export class MediaProxy {
       this.fetchImpl === fetch && response.url
         ? (await this.validate(response.url, grant.scope === 'session' || grant.image ? undefined : grant.domains)).href
         : canonical;
-    const isKnownPlaylist = this.playlists.get(token)?.has(canonical)
-      || /mpegurl/i.test(response.headers.get('content-type') ?? '')
-      || /\.m3u8(?:\?|$)/i.test(canonical);
+    const isKnownPlaylist = playlistUrlKnown || /mpegurl/i.test(response.headers.get('content-type') ?? '');
+    if (isKnownPlaylist) {
+      this.playlists.get(token)?.add(canonical);
+      if (response.status === 206 || response.status === 416) {
+        await response.body?.cancel().catch(() => {});
+        // An extensionless playlist may only reveal its type on the first ranged response.
+        // Once classified, re-fetch it whole; never parse a partial document as a manifest.
+        if (upstreamRange) return this.fetchContent(token, headers, method, resourceId, sessionId, signal, retried);
+        throw Object.assign(new Error('incomplete upstream playlist'), { statusCode: 502 });
+      }
+    }
     const decodedResponse =
       method === 'HEAD'
         ? response
@@ -902,7 +924,10 @@ export class MediaProxy {
     outHeaders.set('cache-control', 'private, no-store');
     if (playlist) {
       outHeaders.set('content-type', 'application/vnd.apple.mpegurl');
-      outHeaders.delete('content-length');
+      outHeaders.set('accept-ranges', 'bytes');
+      for (const name of ['content-range', 'content-length', 'content-encoding', 'etag', 'last-modified']) {
+        outHeaders.delete(name);
+      }
     }
 
     if (method !== 'HEAD' && response.ok && playlist) {
@@ -997,18 +1022,8 @@ export class MediaProxy {
         }
       }
       const body = new TextEncoder().encode(lines.join('\n'));
-      outHeaders.delete('content-length');
-      outHeaders.set('content-type', 'application/vnd.apple.mpegurl');
-      return {
-        status: response.status,
-        headers: outHeaders,
-        body: new ReadableStream({
-          start(controller) {
-            controller.enqueue(body);
-            controller.close();
-          },
-        }),
-      };
+      // Upstream validators do not describe the rewritten bytes. If-Range cannot match them.
+      return this.serveBytes(body, outHeaders, requestHeaders.has('if-range') ? null : range, method);
     }
 
     // Populate MP4 ByteRangeCache for bounded small Range responses (<= 2 MiB, e.g. moov atom probe)

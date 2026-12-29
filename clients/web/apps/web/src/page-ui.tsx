@@ -11,6 +11,18 @@ import {
 } from './source-login-controls.js';
 import { t } from './i18n.js';
 
+export function RecoveryPage({ title, detail, children }: { title: string; detail: string; children: ReactNode }) {
+  return (
+    <section className="recovery-page" aria-label={title}>
+      <EmptyState title={title} detail={detail} action={children} icon={
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <circle cx="12" cy="12" r="9" /><path d="M12 7.5v5M12 16v.1" />
+        </svg>
+      } />
+    </section>
+  );
+}
+
 const asyncCache = new Map<string, { data: unknown; written: number }>();
 function cacheAsync(key: string, data: unknown) {
   asyncCache.set(key, { data, written: Date.now() });

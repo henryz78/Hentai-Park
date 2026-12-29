@@ -463,6 +463,7 @@ public sealed record TagEntry(string Name, string Keyword, int? Count = null, Js
 public sealed record TagGroup(string Namespace, string Label, IReadOnlyList<TagEntry> Tags);
 public sealed record ChapterInfo(string Id, string Title)
 {
+    public string? Kind { get; init; }
     public IReadOnlyList<(string Id,string Name)> Subtitles { get; init; } = [];
     public static IReadOnlyList<ChapterInfo>? ReadDirectory(JsonObject work)
     {
@@ -472,7 +473,10 @@ public sealed record ChapterInfo(string Id, string Title)
         {
             if (row["id"]?.ToString() is not { Length: > 0 } id) continue;
             var title = row["title"] is JsonValue value && value.TryGetValue<string>(out var label) ? label : id;
-            chapters.Add(new(id, title));
+            var kind = row["kind"] is JsonValue kindValue && kindValue.TryGetValue<string>(out var mediaKind)
+                ? mediaKind
+                : null;
+            chapters.Add(new(id, title) { Kind = kind });
         }
         return chapters;
     }

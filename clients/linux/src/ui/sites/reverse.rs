@@ -649,7 +649,10 @@ fn history(
                 Err(e) => return out.append(&label(&shell.tr(e))),
             };
             if rows(&entries).is_empty() {
-                return out.append(&label(&shell.tr("暂无反搜历史")));
+                return out.append(&crate::ui::page_message(
+                    "document-open-recent-symbolic",
+                    &shell.tr("暂无反搜历史"),
+                ));
             }
             out.append(&label(&shell.tr("载入图片后可重新搜索")));
             for entry in rows(&entries) {

@@ -1488,6 +1488,7 @@ extension View {
 }
 
 struct ParkPrimaryPillButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
 
@@ -1497,16 +1498,20 @@ struct ParkPrimaryPillButtonStyle: ButtonStyle {
             .foregroundColor(ParkPalette.onAccent(scheme))
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #endif
             .background(
                 Capsule(style: .continuous)
                     .fill(ParkPalette.defaultAccent(scheme))
             )
             .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
     }
 }
 
 struct ParkGlassPillButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
 
@@ -1516,6 +1521,9 @@ struct ParkGlassPillButtonStyle: ButtonStyle {
             .foregroundColor(ParkPalette.onSurface(scheme))
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #endif
         #if os(iOS) && compiler(>=6.2)
         if #available(iOS 26.0, *) {
             base
@@ -1540,7 +1548,7 @@ struct ParkGlassPillButtonStyle: ButtonStyle {
                     .strokeBorder(ParkPalette.outlineVariant(scheme).opacity(0.65), lineWidth: 0.6)
             )
             .opacity(isEnabled ? (pressed ? 0.78 : 1) : 0.45)
-            .scaleEffect(pressed ? 0.97 : 1)
+            .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
     }
 }
 
@@ -1571,10 +1579,9 @@ struct ParkEmptyStateView: View {
     var body: some View {
         VStack(spacing: ParkGap.l) {
             Image(systemName: icon)
-                .font(.system(size: 26, weight: .regular))
+                .font(.system(size: 38, weight: .regular))
                 .foregroundColor(ParkPalette.defaultAccent(scheme))
-                .frame(width: 60, height: 60)
-                .background(Circle().fill(ParkPalette.surfaceHigh(scheme)))
+                .imageScale(.large)
                 .accessibilityHidden(true)
             VStack(spacing: ParkGap.s) {
                 Text(title)
@@ -1717,8 +1724,17 @@ struct ParkCircleGlassButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
     var size: CGFloat = 38
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
+        #if os(iOS)
+        styled(configuration).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        #else
+        styled(configuration)
+        #endif
+    }
+
+    @ViewBuilder private func styled(_ configuration: Configuration) -> some View {
         let base = configuration.label
             .font(.system(size: 15, weight: .semibold))
             .foregroundColor(ParkPalette.onSurface(scheme))
@@ -1741,7 +1757,7 @@ struct ParkCircleGlassButtonStyle: ButtonStyle {
             .background(Circle().fill(ParkPalette.surfaceHigh(scheme)))
             .overlay(Circle().strokeBorder(ParkPalette.outlineVariant(scheme).opacity(0.65), lineWidth: 0.6))
             .opacity(isEnabled ? (pressed ? 0.78 : 1) : 0.45)
-            .scaleEffect(pressed ? 0.95 : 1)
+            .scaleEffect(pressed && !reduceMotion ? 0.95 : 1)
     }
 }
 

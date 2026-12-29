@@ -53,7 +53,7 @@ internal fun DetailMoreActions(source: String, id: String, item: JSONObject, pre
     DetailIconButton(onClick={menu=true}) {
         Icon(painterResource(R.drawable.more_action),prefs.tr("更多"))
     }
-    if (interactions) SiteInteractionDialog(source,id,prefs) { interactions=false }
+    if (interactions) SiteInteractionDialog(source,id,prefs,title) { interactions=false }
     if (menu) ModalBottomSheet(onDismissRequest={menu=false}) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             @Composable fun action(label: String, description: String?=null, run: () -> Unit) {

@@ -32,9 +32,6 @@ button:disabled, :is(.app-shell,.session-gate) :is(.chip,.button,.primary-link,.
 [dir='rtl'] :is(.app-shell,.session-gate) select:not([multiple]) { background-position: left 12px center; }
 :is(.app-shell,.session-gate) :is(input,textarea,select):disabled { cursor: not-allowed; color: var(--browse-muted); background-color: var(--control-disabled); }
 :is(input,textarea)::placeholder { color: var(--browse-muted); opacity: 1; }
-:is(.app-shell,.session-gate) .search-box input { min-height: 40px; border: 0; border-radius: 4px; padding-inline: 0; background: transparent; box-shadow: none; }
-.search-box { box-shadow: none; border-radius: 12px; }
-.search-box:focus-within { border-color: var(--control-accent); }
 input[type='checkbox'], input[type='radio'] { appearance: none; position: relative; display: inline-grid; place-content: center; flex: 0 0 auto; width: 20px; height: 20px; min-height: 20px; margin: 0; padding: 0; border: 1.5px solid var(--control-border); border-radius: 5px; background: var(--control-surface); vertical-align: middle; cursor: pointer; }
 input[type='checkbox']:checked { border-color: var(--control-accent); background: var(--control-accent); }
 input[type='checkbox']:checked::after { content: ''; width: 12px; height: 12px; background: var(--on-action); clip-path: polygon(14% 48%, 0 62%, 41% 100%, 100% 24%, 86% 12%, 40% 72%); }
@@ -506,21 +503,6 @@ details[open] > summary { margin-bottom: 16px; }
 .site-choice .chapter-state { display: block; }
 .site-candidates { max-height: min(55vh, 40rem); overflow-y: auto; }
 
-.accent-swatch {
-  width: 32px !important;
-  height: 32px !important;
-  min-width: 32px !important;
-  min-height: 32px !important;
-  padding: 0 !important;
-  border-radius: 50% !important;
-  border: 2px solid transparent !important;
-  transition: transform 120ms ease-out, box-shadow 120ms ease-out;
-}
-.accent-swatch[aria-pressed='true'] {
-  border-color: var(--browse-surface) !important;
-  box-shadow: 0 0 0 2px var(--browse-text);
-}
-
 .tavern-message-actions {
   display: flex;
   flex-wrap: wrap;
@@ -550,5 +532,60 @@ details[open] > summary { margin-bottom: 16px; }
   .tavern-messages > li:hover .tavern-message-actions,
   .tavern-messages > li:focus-within .tavern-message-actions {
     opacity: 1;
+  }
+}
+
+@layer components {
+  :is(.session-panel form, .app-lock-card) label:has(> input[type=password]) {
+    display:grid;
+    gap:8px;
+    width:100%;
+    min-width:0;
+  }
+  :is(.session-panel form, .app-lock-card) :is(input[type=password],button[type=submit]) {
+    width:100%;
+    min-width:0;
+    min-height:44px;
+    justify-content:center;
+  }
+  .first-favorite { display:grid; justify-items:center; gap:12px; padding-block:20px; }
+  .settings-save[data-dirty=true] {
+    position:sticky;
+    bottom:env(safe-area-inset-bottom);
+    padding:12px;
+    background:var(--browse-surface);
+    border-top:1px solid var(--browse-border);
+    z-index:3;
+  }
+  .download-work-card { container-type:inline-size; }
+  .download-work-card .download-select { overflow-wrap:anywhere; }
+  @container (max-width: 540px) {
+    .download-work-card .chapter-list > li:has(.download-select) {
+      display:grid;
+      grid-template-columns:minmax(0,1fr);
+      align-items:start;
+      gap:8px;
+    }
+    .download-work-card .chapter-list > li > .action-row { margin:0; gap:8px; }
+    .download-work-card .download-extra[open] { flex-basis:100%; }
+  }
+  details.download-extra > summary {
+    cursor:pointer;
+    padding-block:12px;
+    width:fit-content;
+    color:var(--browse-muted);
+  }
+  .reader-top > .navigation-link {
+    display:inline-flex; align-items:center; gap:8px; min-height:44px; flex:none;
+    max-width:100%; text-decoration:none; color:inherit; font-size:.9375rem; font-weight:500;
+  }
+  .reader-top > .navigation-link:dir(rtl) svg { transform:scaleX(-1); }
+  .reader-top > .action-row { margin:0; max-width:100%; }
+  .reader-top > .action-row:empty { display:none; }
+  @media (max-width:599px) {
+    .is-consuming main.content:has(.reader-canvas > .web-player, .reader-kind-voice > .media-stage) { width:100%; padding:0; }
+    .is-consuming .reader-canvas:has(> .web-player, > .media-stage) { padding:0; border-radius:0; }
+    .is-consuming main.content:has(.reader-canvas > .web-player, .reader-kind-voice > .media-stage) .reader-top { padding-inline:16px; }
+    .media-stage:has(> .media-surface:not(.media-surface-audio)) > .action-row { padding-inline:16px; }
   }
 }

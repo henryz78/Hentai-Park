@@ -9,6 +9,7 @@
   "dependencies": {
     "@hentai-park/source-contract": "workspace:*",
     "dns-packet": "^5.6.1",
+    "linkedom": "0.18.12",
     "tough-cookie": "^6.0.0"
   },
   "devDependencies": {

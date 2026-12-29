@@ -86,7 +86,7 @@ function DownloadControl({ source, workId, chapterId, mediaKind, navigate }: Med
 
   const href = '/offline/' + encodeURIComponent(completed ?? '');
   return <>
-    <button type="button" className="chip" disabled={busy || state.loading} onClick={() => void activate()}>
+    <button type="button" className="chip" title={label} data-download-status={completed ? "done" : running ? "active" : action} disabled={busy || state.loading} onClick={() => void activate()}>
       {completed ? <CheckIcon /> : <DownloadIcon />}
       <span>{label}</span>
     </button>

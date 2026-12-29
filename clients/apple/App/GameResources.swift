@@ -196,6 +196,8 @@ import UIKit
   var status: Int32?
   var showEmpty = false
   var hasOtherDownloads = false
+  var onQueueChange: ((Bool) -> Void)? = nil
+  var importComic: (() -> Void)? = nil
   let tr: (String) -> String
   @EnvironmentObject private var queue: DownloadQueue
   @Environment(\.scenePhase) private var phase
@@ -212,13 +214,21 @@ import UIKit
       if records == nil && !failed { ProgressView() }
       ForEach(visible) { row in GameDownloadRow(session:session,row:row,tr:tr) }
       if showEmpty, let records, visible.isEmpty, !failed {
-        let filtered = hasOtherDownloads || !records.isEmpty
+        let filtered = hasOtherDownloads || !records.isEmpty || media != nil || status != nil
         ParkEmptyStateView(
           icon: "arrow.down.to.line",
           title: tr(filtered ? "没有符合条件的作品" : "没有下载任务"),
           subtitle: tr(filtered ? "调整搜索或筛选条件试试" : "在作品详情页点击下载按钮，下载后可离线阅读或观看\n也可以导入本地的 CBZ / ZIP 漫画")
         )
         .listRowBackground(Color.clear)
+        if !filtered, let importComic {
+          Button(action: importComic) {
+            Label(tr("导入本地漫画"), systemImage: "square.and.arrow.down")
+          }
+          .buttonStyle(ParkPrimaryPillButtonStyle())
+          .frame(maxWidth: .infinity)
+          .listRowBackground(Color.clear)
+        }
       }
       if failed {
         Text(tr("加载失败")); Button(tr("重试")) { retry += 1 }
@@ -229,6 +239,7 @@ import UIKit
         while true {
           let next=try await session.gameDownloads()
           try Task.checkCancellation()
+          if records?.isEmpty != next.isEmpty { onQueueChange?(!next.isEmpty) }
           records=next;failed=false
           if !next.contains(where: { $0.active }) { break }
           try await Task.sleep(nanoseconds:750_000_000)

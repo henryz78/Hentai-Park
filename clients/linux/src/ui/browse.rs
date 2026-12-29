@@ -6,6 +6,8 @@ mod comments;
 mod community;
 pub(super) mod covers;
 mod filters;
+mod migration;
+use migration::migrate;
 mod recommendations;
 pub(super) mod suggestions;
 
@@ -29,7 +31,7 @@ pub(super) fn site(shell: Rc<Shell>, source: String, name: String) {
             }
         });
         let feeds = rows(&list.manifest["feeds"]);
-        if !feeds.is_empty() {
+        if feeds.len() > 1 {
             let labels: Vec<_> = feeds.iter().map(|f| s.tr(&string(f, "label"))).collect();
             let choices =
                 gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
@@ -66,7 +68,7 @@ pub(super) fn site(shell: Rc<Shell>, source: String, name: String) {
         } else {
             bind_directory_focus(&list, &p);
         }
-        let actions = row(6);
+        let actions = column(2);
         let (s1, m) = (s.clone(), list.manifest.clone());
         actions.append(&button(&s.tr("站点设置"), move || {
             super::site_settings::open(s1.clone(), m.clone())
@@ -89,8 +91,11 @@ pub(super) fn site(shell: Rc<Shell>, source: String, name: String) {
                 open_site(s.clone(), p.clone(), k.clone(), url.clone())
             }));
         }
-        p.body.append(&actions);
         community::actions(&list, &actions);
+        let more = more_menu(&actions, &s.tr("更多"));
+        more.set_hexpand(!can_search);
+        more.set_halign(gtk::Align::End);
+        toolbar.append(&more);
         list.mount();
         if !list.feed.borrow().is_empty() {
             list.enter_feed();
@@ -176,7 +181,7 @@ fn open_site_search(c: &Rc<Catalog>) {
     search.grab_focus();
 }
 
-fn manifest(
+pub(super) fn manifest(
     shell: Rc<Shell>,
     page: Page,
     source: String,
@@ -1045,7 +1050,7 @@ fn short_video_button(
             string(manifest, "key"),
             Rc::new(entries.to_vec()),
         );
-        out.append(&button(&s.clone().tr("短视频模式"), move || {
+        let shorts = button(&s.clone().tr("短视频模式"), move || {
             crate::media::paged_short_videos(
                 &s.window,
                 s.app.clone(),
@@ -1053,7 +1058,10 @@ fn short_video_button(
                 videos.clone(),
                 next.clone(),
             )
-        }));
+        });
+        shorts.set_halign(gtk::Align::Start);
+        shorts.add_css_class("suggested-action");
+        out.append(&shorts);
     }
 }
 
@@ -1691,9 +1699,9 @@ fn render_detail(
     if m["metadataOnly"] != true {
         let value = Rc::new(Cell::new(favorite));
         let fav = gtk::Button::with_label(&shell.tr(if favorite {
-            "取消收藏"
+            "取消本地收藏"
         } else {
-            "加入收藏"
+            "加入本地收藏"
         }));
         let (store, s, site, summary) = (
             shell.app.store.clone(),
@@ -1726,7 +1734,7 @@ fn render_detail(
                     Ok(Ok(v)) => {
                         s.favorite_changed(&src, &id, v);
                         value.set(v);
-                        b.set_label(&s.tr(if v { "取消收藏" } else { "加入收藏" }));
+                        b.set_label(&s.tr(if v { "取消本地收藏" } else { "加入本地收藏" }));
                     }
                     _ => s.toast(&s.tr("操作失败，请重试")),
                 }
@@ -1735,7 +1743,8 @@ fn render_detail(
         actions.append(&fav);
         if !shell.app.incognito() {
             let (s, work, target) = (shell.clone(), item.clone(), site.clone());
-            actions.append(&button(&shell.tr("迁移到其他站点"), move || {
+            let management = column(2);
+            management.append(&button(&shell.tr("迁移到其他站点"), move || {
                 migrate(s.clone(), target.clone(), work.clone())
             }));
             for author in rows(&item["authors"])
@@ -1801,8 +1810,9 @@ fn render_detail(
                         },
                     );
                 });
-                actions.append(&toggle);
+                management.append(&toggle);
             }
+            actions.append(&more_menu(&management, &shell.tr("更多")));
         }
     }
     if m["capabilities"]["comments"] == true && item["commentsAvailable"] != false {
@@ -2652,103 +2662,4 @@ fn thumbnails(shell: Rc<Shell>, page: Page, manifest: Rc<Value>, work: Rc<Value>
     } else {
         show(Ok(json!({"thumbnails":work["thumbnails"]})));
     }
-}
-
-fn migrate(s: Rc<Shell>, target: String, work: Rc<Value>) {
-    let page = s.page(&s.tr("迁移选项"), false);
-    let store = s.app.store.clone();
-    page.body.append(&label(&format!(
-        "→ {} · {}",
-        target,
-        string(&work, "title")
-    )));
-    let categories = gtk::CheckButton::with_label(&s.tr("复制分类"));
-    let progress = gtk::CheckButton::with_label(&s.tr("阅读进度"));
-    let remove = gtk::CheckButton::with_label(&s.tr("取消收藏"));
-    categories.set_active(true);
-    progress.set_active(true);
-    page.body.append(&categories);
-    page.body.append(&progress);
-    page.body.append(&remove);
-    page.scope.clone().run(
-        move |_| store.library_works().map_err(|_| "加载失败"),
-        move |result| {
-            let Ok(items) = result else {
-                page.body.append(&label(&s.tr("加载失败")));
-                return;
-            };
-            let mut choices = items
-                .into_iter()
-                .filter(|v| v.favorite && v.source != target && v.media == work["mediaKind"])
-                .collect::<Vec<_>>();
-            choices.sort_by_key(|v| v.title != string(&work, "title"));
-            if choices.is_empty() {
-                page.body.append(&label(&s.tr("没有可迁移的目标站点")));
-                return;
-            }
-            for v in choices {
-                let (s, target, work, scope, c, p, d) = (
-                    s.clone(),
-                    target.clone(),
-                    work.clone(),
-                    page.scope.clone(),
-                    categories.clone(),
-                    progress.clone(),
-                    remove.clone(),
-                );
-                page.body.append(&button(
-                    &format!("{} · {}", v.source, v.title),
-                    move || {
-                        let (s, scope, src, id, title, to, data, cat, prog, del) = (
-                            s.clone(),
-                            scope.clone(),
-                            v.source.clone(),
-                            v.work_id.clone(),
-                            v.title.clone(),
-                            target.clone(),
-                            work.to_string(),
-                            c.is_active(),
-                            p.is_active(),
-                            d.is_active(),
-                        );
-                        let token = scope.token();
-                        let dest = string(&work, "title");
-                        glib::spawn_future_local(async move {
-                            let dialog = gtk::AlertDialog::builder()
-                                .message(format!("{src} · {title} → {to} · {dest}"))
-                                .buttons([s.tr("取消"), s.tr("迁移")])
-                                .cancel_button(0)
-                                .default_button(0)
-                                .build();
-                            if dialog.choose_future(Some(&s.window)).await != Ok(1)
-                                || !scope.current(&token)
-                                || s.app.incognito()
-                            {
-                                return;
-                            }
-                            let store = s.app.store.clone();
-                            scope.run(
-                                move |_| {
-                                    store
-                                        .migrate_favorite(src, id, to, data, cat, prog, del)
-                                        .map_err(|_| "操作失败，请重试")
-                                },
-                                move |result| match result {
-                                    Ok(removed) => {
-                                        s.pop();
-                                        s.toast(&s.tr(if del && !removed {
-                                            "已复制到新的站点；未匹配的进度保留在原收藏中"
-                                        } else {
-                                            "已保存"
-                                        }))
-                                    }
-                                    Err(e) => s.toast(&s.tr(e)),
-                                },
-                            );
-                        });
-                    },
-                ));
-            }
-        },
-    );
 }

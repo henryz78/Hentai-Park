@@ -24,6 +24,7 @@ fn settings(data: &Path) -> serde_json::Value {
 }
 
 fn child(
+    app: &std::rc::Rc<App>,
     parent: &gtk::ApplicationWindow,
     title: &str,
     width: i32,
@@ -38,6 +39,35 @@ fn child(
         .build();
     window.set_titlebar(Some(&gtk::HeaderBar::new()));
     window.set_application(parent.application().as_ref());
+    // Window titles and replacement children can change during background autoplay.
+    let original = std::rc::Rc::new(std::cell::RefCell::new(title.to_string()));
+    let state = app.clone();
+    let weak = window.downgrade();
+    let protect: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let hidden = !w.is_active() && (state.pref_bool("secureScreen") || state.pref_bool("appLock"));
+        if let Some(view) = w.child() {
+            view.set_opacity(if hidden { 0.0 } else { 1.0 });
+            view.update_state(&[gtk::accessible::State::Hidden(hidden)]);
+        }
+        let current = w.title().unwrap_or_default();
+        let mask = state.tr("内容已隐藏");
+        if current.as_str() != mask {
+            original.replace(current.to_string());
+        }
+        let next = if hidden { mask } else { original.borrow().clone() };
+        if current.as_str() != next { w.set_title(Some(&next)); }
+    });
+    {
+        let mut windows = app.media_privacy.borrow_mut();
+        windows.retain(|f| f.strong_count() > 0);
+        windows.push(std::rc::Rc::downgrade(&protect));
+    }
+    let on_active = protect.clone();
+    let on_child = protect.clone();
+    window.connect_is_active_notify(move |_| on_active());
+    window.connect_child_notify(move |_| on_child());
+    window.connect_title_notify(move |_| protect());
     let child = window.downgrade();
     parent.connect_close_request(move |_| {
         if let Some(window) = child.upgrade() {

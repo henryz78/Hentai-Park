@@ -43,6 +43,13 @@ export function SearchBox({
   const { incognito, allowSuggestions, recordInput } = useSearchInputPrivacy();
   const prefs = usePreferences();
   const [value, setValue] = useState(initial);
+  useEffect(() => {
+    if (!incognito) return;
+    const clear = () => setValue('');
+    const events = ['hp:before-navigate', 'hp:app-locked', 'popstate', 'pagehide'];
+    for (const name of events) window.addEventListener(name, clear);
+    return () => { for (const name of events) window.removeEventListener(name, clear); };
+  }, [incognito]);
   const appliedId = useId();
   const toolsId = useId();
   const [toolsOpen, setToolsOpen] = useState(false);

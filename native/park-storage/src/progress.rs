@@ -441,18 +441,18 @@ const LIBRARY:Layout=Layout {
 download_work:true,
 chapters: CHAPTERS,
 work_exists: "SELECT EXISTS(SELECT 1 FROM works WHERE source=? AND id=?)",
-set_page: "INSERT INTO chapters(source,work_id,chapter_id,title,last_page,page_count,progress_updated_at,read,date_read)
-            VALUES(?1,?2,?3,COALESCE(?4,''),?5,?6,?7,?8,CASE WHEN ?8 THEN ?7 END)
+set_page: "INSERT INTO chapters(source,work_id,chapter_id,title,last_page,page_count,progress_updated_at,read,date_read,reading_started)
+            VALUES(?1,?2,?3,COALESCE(?4,''),?5,?6,?7,?8,CASE WHEN ?8 THEN ?7 END,1)
             ON CONFLICT(source,work_id,chapter_id) DO UPDATE SET last_page=excluded.last_page,
-            page_count=excluded.page_count,progress_updated_at=excluded.progress_updated_at,
+            page_count=excluded.page_count,progress_updated_at=excluded.progress_updated_at,reading_started=1,
             read=chapters.read OR excluded.read,date_read=COALESCE(chapters.date_read,excluded.date_read)",
 page_history: "INSERT INTO history(source,work_id,time,chapter_id,chapter_title,page,page_count)
             VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(source,work_id) DO UPDATE SET
             time=excluded.time,chapter_id=excluded.chapter_id,chapter_title=excluded.chapter_title,
             page=excluded.page,page_count=excluded.page_count WHERE excluded.time>=history.time",
-set_position: "INSERT INTO chapters(source,work_id,chapter_id,title,position,duration,position_updated_at,read,date_read) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,CASE WHEN ?8 THEN ?7 END)
+set_position: "INSERT INTO chapters(source,work_id,chapter_id,title,position,duration,position_updated_at,read,date_read,reading_started) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,CASE WHEN ?8 THEN ?7 END,1)
             ON CONFLICT(source,work_id,chapter_id) DO UPDATE SET position=excluded.position,duration=CASE WHEN excluded.duration>0 THEN excluded.duration ELSE chapters.duration END,
-            position_updated_at=excluded.position_updated_at,read=chapters.read OR excluded.read,date_read=COALESCE(chapters.date_read,excluded.date_read)",
+            position_updated_at=excluded.position_updated_at,reading_started=1,read=chapters.read OR excluded.read,date_read=COALESCE(chapters.date_read,excluded.date_read)",
 // 详情可能先创建只有访问时间的行；首次播放器检查点可补齐它，但不倒退访问排序或覆盖较新的实际进度。
 position_history: "INSERT INTO history(source,work_id,time,chapter_id,chapter_title,position) VALUES(?1,?2,?3,?4,?5,?6)
             ON CONFLICT(source,work_id) DO UPDATE SET time=MAX(history.time,excluded.time),chapter_id=excluded.chapter_id,chapter_title=excluded.chapter_title,position=excluded.position,page=0,page_count=0

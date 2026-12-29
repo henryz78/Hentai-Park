@@ -269,6 +269,10 @@ private enum SiteFavoriteState: Equatable {
     @State private var error: String?
     @State private var busy = false
     @State private var rating = 3.0
+    @State private var siteName = ""
+    @State private var pendingChange: SitePreference?
+    @State private var pendingLabel = ""
+    @State private var confirmingChange = false
     @State private var target: InstalledSite?
     @State private var folders: [ProgressSession.SiteFolder] = []
     @State private var choosing = false
@@ -276,12 +280,16 @@ private enum SiteFavoriteState: Equatable {
     @State private var reload = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(tr("原站互动")).font(.headline); Text(work.title)
+            Text(tr("原站互动")).font(.headline)
+            Text((siteName.isEmpty ? work.source : siteName) + " · " + work.title)
+            Text(tr("使用当前登录账号，保存到原站用于表达喜好")).font(.footnote)
             if let interactions {
                 ForEach(interactions) { item in
                     if item.type == "rating" {
                         Stepper(value:$rating,in:0.5...5,step:0.5) { Text(tr("原站评分") + " · " + String(rating)) }
-                        Button(tr("原站评分")) { update(.rating(stars: rating)) }
+                        Button(tr("原站评分")) {
+                            propose(.rating(stars: rating), label: tr("原站评分") + " · " + String(rating))
+                        }
                     } else if item.type == "favorite", let target {
                         let favorite = SiteFavoriteState(item)
                         Button { choosing = true } label: {
@@ -316,7 +324,11 @@ private enum SiteFavoriteState: Equatable {
                     } else {
                         let active = item.value == .flag(true)
                         Toggle(tr(item.type == "like" ? "原站点赞" : "原站收藏"), isOn: Binding(get: { active },set: { on in
-                            update(item.type == "like" ? .like(enabled:on) : .favorite(enabled:on))
+                            if item.type == "like" {
+                                propose(.like(enabled: on), label: tr(on ? "原站点赞" : "取消点赞"))
+                            } else {
+                                propose(.favorite(enabled: on), label: tr(on ? "原站收藏" : "取消原站收藏"))
+                            }
                         })).disabled(item.type == "favorite" ? SiteFavoriteState(item) == .readOnly : active && item.canUnset == false)
                     }
                 }
@@ -328,6 +340,13 @@ private enum SiteFavoriteState: Equatable {
             Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
         }.padding().disabled(busy).interactiveDismissDisabled(busy)
         .task(id: reload) { await perform(nil) }
+        .confirmationDialog(pendingLabel, isPresented: $confirmingChange, titleVisibility: .visible) {
+            Button(tr("确定")) {
+                if let change = pendingChange { update(change) }
+                pendingChange = nil
+            }
+            Button(tr("取消"), role: .cancel) { pendingChange = nil }
+        } message: { Text((siteName.isEmpty ? work.source : siteName) + " · " + work.title) }
         .siteConfirmation(prompt, tr: tr)
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
             if event.object as? String == work.source {
@@ -337,6 +356,12 @@ private enum SiteFavoriteState: Equatable {
                 dismiss()
             }
         }
+    }
+    private func propose(_ change: SitePreference, label: String) {
+        guard !busy else { return }
+        pendingChange = change
+        pendingLabel = label
+        confirmingChange = true
     }
     private func update(_ change: SitePreference) { guard !busy else { return }; Task { await perform(change) } }
     private func perform(_ change: SitePreference?) async {
@@ -354,7 +379,9 @@ private enum SiteFavoriteState: Equatable {
         do {
             if change == nil {
                 let sites = try await session.installedSites(library)
-                target = sites.first { $0.key == work.source && $0.favoriteTarget }
+                let site = sites.first { $0.key == work.source }
+                siteName = site?.name ?? work.source
+                target = site?.favoriteTarget == true ? site : nil
             }
             let next = try await session.siteInteractions(library,work:work,change:change)
             try Task.checkCancellation()

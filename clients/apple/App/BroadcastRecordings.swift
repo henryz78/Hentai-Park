@@ -76,11 +76,11 @@ import UIKit
         recording: selection)
     } else {
       VStack(alignment: .leading) {
-        Button(tr("返回"), action: back).padding(.horizontal)
+        ParkSubpageHeader(title: tr("录制分卷"), backLabel: tr("返回"), back: back) { EmptyView() }
         if failed {
           Button(tr("无法读取录制文件") + " · " + tr("重试")) { retry += 1 }
         } else if let rows {
-          if rows.isEmpty { Text(tr("暂无内容")).padding() }
+          if rows.isEmpty { ParkEmptyStateView(icon: "record.circle", title: tr("暂无内容")) }
           List(rows) { row in
             VStack(alignment: .leading) {
               Text(row.title)

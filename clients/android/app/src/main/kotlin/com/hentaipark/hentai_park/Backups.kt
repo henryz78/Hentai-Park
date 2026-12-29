@@ -40,6 +40,27 @@ import java.util.Locale
 import kotlinx.coroutines.*
 import uniffi.park_ffi.*
 
+private const val MAX_BACKUP_BYTES = 128L * 1024 * 1024
+
+private suspend fun stageBackup(context: Context, uri: Uri, file: File) {
+    requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+        file.outputStream().use { output ->
+            val buffer = ByteArray(64 * 1024)
+            var remaining = MAX_BACKUP_BYTES
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining + 1).toInt())
+                if (count < 0) break
+                require(count <= remaining)
+                output.write(buffer, 0, count)
+                remaining -= count
+            }
+        }
+    }
+}
+
+private data class BackupRow(val file: File, val modified: Long, val bytes: Long)
+
 internal fun backupDirectory(context: Context) = File(context.getExternalFilesDir(null) ?: context.filesDir, "backups")
 internal fun backupTimestamp() = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
 
@@ -49,7 +70,11 @@ internal fun StoragePathRow(prefs: ReaderPreferences, label: String, path: Strin
     ListItem(
         colors = ListItemDefaults.colors(containerColor = settingsGroupColor()),
         headlineContent = { Text(prefs.tr(label)) },
-        supportingContent = { SelectionContainer { Text(path) } },
+        supportingContent = {
+            SelectionContainer {
+                Text(path, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+        },
         trailingContent = {
             TextButton(onClick = {
                 context.getSystemService(ClipboardManager::class.java)
@@ -125,16 +150,30 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
     var deleteFile by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
     var external by rememberSaveable { mutableStateOf<String?>(null) }
+    val externalInfo by produceState<Pair<String,Long?>?>(null, external) {
+        value = null
+        val uri = external?.let(Uri::parse) ?: return@produceState
+        value = withContext(Dispatchers.IO) {
+            val columns = arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)
+            try {
+                context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0)?.let { it to if (cursor.isNull(1)) null else cursor.getLong(1) }
+                    else null
+                }
+            } catch (_: Exception) { null }
+        }
+    }
     var complete by remember { mutableStateOf(false) }
     var missing by remember { mutableStateOf(emptyList<RestoredSource>()) }
     var reviewing by remember { mutableStateOf(false) }
     val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> external=uri?.toString() }
     var revision by remember { mutableIntStateOf(0) }
-    var files by remember { mutableStateOf(emptyList<File>()) }
+    var files by remember { mutableStateOf(emptyList<BackupRow>()) }
     LaunchedEffect(revision,dir,prefs.backupRevision) {
         files = withContext(Dispatchers.IO) {
             if (!dir.exists()) emptyList() else dir.listFiles { f -> f.isFile && f.extension == "parkbak" }
-                ?.sortedByDescending { it.name } ?: emptyList<File>().also { error = "加载失败" }
+                ?.map { BackupRow(it, it.lastModified(), it.length()) }
+                ?.sortedByDescending { it.modified } ?: emptyList<BackupRow>().also { error = "加载失败" }
         }
     }
     val embedded = LocalEmbeddedSettingsPane.current
@@ -176,17 +215,17 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
                 color = MaterialTheme.colorScheme.error)
             SettingsGroup { StoragePathRow(prefs,"备份目录",dir.absolutePath) }
             } }
-            items(files,key={it.name}) { file ->
+            items(files, key = { it.file.name }) { (file, modified, bytes) ->
                 var menu by remember { mutableStateOf(false) }
                 ListItem(modifier=Modifier.clickable(enabled=active==null && !deleting){restoreFile=file.name},headlineContent={
                     Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
-                        .format(Date(file.lastModified())))
+                        .format(Date(modified)) + " · " + android.text.format.Formatter.formatShortFileSize(context, bytes))
                 }, supportingContent = {
                     Text(file.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.MiddleEllipsis)
                 }, trailingContent={
                     Box {
                         IconButton(enabled=active==null && !deleting,onClick={menu=true}) {
-                            Icon(painterResource(R.drawable.more_action), prefs.tr("更多"))
+                            Icon(painterResource(R.drawable.more_action), prefs.tr("更多") + " · " + file.name)
                         }
                         DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
                             DropdownMenuItem(text={Text(prefs.tr("复制"))},onClick={
@@ -206,10 +245,15 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
                             })
                             DropdownMenuItem(text={Text(prefs.tr("分享"))},onClick={
                                 menu=false
-                                val uri=ExportFileProvider.grant(context,file)
-                                val send=Intent(Intent.ACTION_SEND).setType("application/octet-stream").putExtra(Intent.EXTRA_STREAM,uri)
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                context.startActivity(Intent.createChooser(send,prefs.tr("分享")))
+                                scope.launch {
+                                    try {
+                                        val uri=withContext(Dispatchers.IO) { ExportFileProvider.grant(context,file) }
+                                        val send=Intent(Intent.ACTION_SEND).setType("application/octet-stream").putExtra(Intent.EXTRA_STREAM,uri)
+                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        context.startActivity(Intent.createChooser(send,prefs.tr("分享")))
+                                    } catch(e:CancellationException) { throw e }
+                                    catch (_:Exception) { error="操作失败，请重试" }
+                                }
                             })
                             DropdownMenuItem(text={Text(prefs.tr("删除"))},onClick={menu=false;deleteFile=file.name})
                         }
@@ -289,11 +333,22 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
         fun dismiss() {restoreFile=null;external=null;password=""}
         AlertDialog(onDismissRequest=::dismiss,title={Text(prefs.tr("恢复备份？"))},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                val label = restoreFile ?: externalInfo?.first ?: external?.let { Uri.parse(it).lastPathSegment?.substringAfterLast('/') }
+                label?.let { SelectionContainer { Text(it) } }
+                externalInfo?.second?.takeIf { it >= 0 }?.let {
+                    Text(android.text.format.Formatter.formatFileSize(context,it) + " / 128 MiB",
+                        color=if(it>MAX_BACKUP_BYTES) MaterialTheme.colorScheme.error else LocalContentColor.current)
+                }
                 Text(prefs.tr("备份会与当前数据合并：收藏与进度保留合并规则，设置会被覆盖；如果包含登录与确认状态，也会替换对应站点的当前会话。"))
                 BackupPassword(prefs.tr("备份密码（本机或未加密备份留空）"),password) { password=it }
             }
         },confirmButton={TextButton(onClick={
             val secret=password.takeIf { it.isNotEmpty() }
+            if ((externalInfo?.second ?: 0) > MAX_BACKUP_BYTES) {
+                dismiss()
+                error="不是有效的备份文件"
+                return@TextButton
+            }
             val name=restoreFile
             val uri=external?.let(Uri::parse)
             dismiss()
@@ -308,7 +363,7 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
                             val input=if (uri!=null) {
                                 File.createTempFile("restore-",".parkbak",context.cacheDir).also { f ->
                                     temporary=f
-                                    requireNotNull(context.contentResolver.openInputStream(uri)).use { src -> f.outputStream().use { src.copyTo(it) } }
+                                    stageBackup(context,uri,f)
                                 }
                             } else File(dir,requireNotNull(name)).canonicalFile.also { require(it.parentFile==dir.canonicalFile) }
                             val script=context.assets.open("park_polyfills.js").bufferedReader().use {it.readText()}

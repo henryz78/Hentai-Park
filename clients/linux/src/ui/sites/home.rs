@@ -162,20 +162,20 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
                 .to_owned();
             let header = row(6);
             let (s, id) = (shell.clone(), source.clone());
-            let open = button(&name.clone(), move || {
+            let title = name.clone();
+            let open = button(&title, move || {
                 browse::site(s.clone(), id.clone(), name.clone())
             });
             header.add_css_class("park-shelf-header");
             open.add_css_class("flat");
             open.add_css_class("park-shelf-title");
+            open.set_tooltip_text(Some(&title));
+            open.set_hexpand(true);
             if let Some(label) = open.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
                 label.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 label.set_xalign(0.0);
             }
             header.append(&open);
-            let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            spacer.set_hexpand(true);
-            header.append(&spacer);
             if index == 0 && group.len() > 1 {
                 let expand = toggle(
                     shell,

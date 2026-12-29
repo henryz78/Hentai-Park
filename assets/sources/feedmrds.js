@@ -1,7 +1,7 @@
 /* 由 tools/build_feed_sources.mjs 生成；请修改模板与站点配置。 */
 (function () {
   'use strict';
-  const SITE = {"key":"feedmrds","name":"每日大赛","names":{"zh-Hant":"每日大賽","en":"MRDS","ja":"毎日大賽","ko":"매일대회","es":"MRDS","ru":"MRDS","ar":"MRDS"},"homepage":"https://mrdsk.com","home":"https://www.mrds66.com","domain":"mrds66.com","release":"https://mrdsk.com/","encodedRelease":true,"releaseSelector":"a[href]","hostPattern":"^(?:(?:www\\.)?mrds[0-9]+\\.com|[a-z]+\\.(?:accgbdui|svkbflcv|xxkorvzz|ebmwmdfit)\\.cc)$","linkPattern":"(?:www\\.)?mrds[0-9]+\\.com","articleTags":true,"tagSubscriptions":true};
+  const SITE = {"key":"feedmrds","name":"每日大赛","names":{"zh-Hant":"每日大賽","en":"MRDS","ja":"毎日大賽","ko":"매일대회","es":"MRDS","ru":"MRDS","ar":"MRDS"},"homepage":"https://mrdsk.com","home":"https://www.mrds66.com","domain":"mrds66.com","release":"https://mrdsk.com/","encodedRelease":true,"releaseSelector":"a[href]","hostPattern":"^(?:(?:www\\.)?mrds[0-9]+\\.com|[a-z]+\\.(?:accgbdui|svkbflcv|xxkorvzz|ebmwmdfit|nugyacgin|wxpqacsd)\\.cc)$","linkPattern":"(?:www\\.)?mrds[0-9]+\\.com","articleTags":true,"tagSubscriptions":true};
   const catalogCache = new Map();
   const option = (key, label) => ({key, label, type: 'multi', default: [], dynamic: true, values: []});
   const text = node => Park.html.text(node);
@@ -195,7 +195,7 @@
     return {root, blocks, videos};
   }
   Park.register({
-    key: SITE.key, name: SITE.name, version: '0.0.18', minAppVersion: '0.13.6',
+    key: SITE.key, name: SITE.name, version: '0.0.20', minAppVersion: '0.13.6',
     type: 'article', category: 'feed', color: '#488A7B', language: 'zh',
     description: '吃瓜图文，支持分类、标签、搜索与视频',
     i18n: {
@@ -222,20 +222,27 @@
       ]},
     ],
     async document(path) {
-      // 搜索和标签页需要浏览器加载。仅在当前线路为声明的站点时使用同源文档。
-      if (/^\/(?:search\/|tag\/|tags[./])/.test(path) && resolver.current(this) === SITE.home) {
-        const url = new URL(path, SITE.home);
-        try {
-          const response = this.http.ensureOk(await this.http.get(url.href, {
-            mode: 'browser', origin: SITE.home, document: true, timeout: 30000,
-          }));
-          if (Park.url.response(this, response, url.href).origin !== SITE.home) throw Park.error('BLOCKED', '访问受限');
-          const doc = Park.html.parse(response.body);
-          doc.__feedOrigin = SITE.home;
-          return doc;
-        } catch (error) {
-          if (error.code !== 'UNSUPPORTED') throw error;
+      // 轮换线路只供原生请求使用。上次缓存的线路过期后，主站仍能通过隔离浏览器访问。
+      const url = new URL(path, SITE.home);
+      if (url.origin !== SITE.home || url.username || url.password) throw Park.error('BLOCKED', '访问受限');
+      try {
+        const options = {mode: 'browser', origin: SITE.home, document: true, timeout: 20000};
+        let response = await this.http.get(url.href, options);
+        // 线路有时先返回正在重新加载的短文档。用同一浏览器会话重读一次公开页面。
+        if (response.status === 403 && response.body.length < 4096 &&
+            /document\.cookie/i.test(response.body) && /location\.reload/i.test(response.body)) {
+          response = await this.http.get(url.href, {...options, document: false});
         }
+        this.http.ensureOk(response);
+        if (Park.url.response(this, response, url.href).origin !== SITE.home) throw Park.error('BLOCKED', '访问受限');
+        const doc = Park.html.parse(response.body);
+        doc.__feedOrigin = SITE.home;
+        return doc;
+      } catch (error) {
+        const retry = error.code === 'UNSUPPORTED' || error.code === 'TIMEOUT' ||
+          (error.code === 'HTTP' && [403, 502, 503, 504].includes(error.status)) ||
+          (error.code === 'NETWORK' && ['DNS', 'CONNECTION', 'CONNECT_TIMEOUT', 'RECEIVE_TIMEOUT', 'SEND_TIMEOUT', 'NETWORK'].includes(error.diagnostics?.reason));
+        if (!retry) throw error;
       }
       const {response: res, origin} = resolver
         ? await resolver.request(this, path, {method: 'GET', timeout: 20000})

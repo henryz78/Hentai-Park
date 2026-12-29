@@ -19,6 +19,7 @@ import './tokens.css';
 import './styles.css';
 import './controls.css';
 import './desktop.css';
+import './search-box.css';
 import './refactor-ux.css';
 import './mobile-browse.css';
 import './interaction.css';
@@ -58,7 +59,7 @@ import {
   useSharedState,
   useThemeMode,
 } from './native.js';
-import { PageHeader, PageLoading, errorMessage, useAsync, useServerVersion } from './page-ui.js';
+import { RecoveryPage, PageLoading, errorMessage, useAsync, useServerVersion } from './page-ui.js';
 import { DiscoverPage } from './pages/discover-page.js';
 import { CommentLinkDestination } from './content-controls.js';
 import { PreferenceSettingsContext as PreferenceContext, PreferencesProvider, usePreferences } from './preferences.js';
@@ -568,13 +569,20 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
   }, [mobileOpen]);
 
   useEffect(() => {
-    if (mobileOpen) document.querySelector<HTMLAnchorElement>('#mobile-navigation nav a')?.focus();
+    if (!mobileOpen) return;
+    const drawer = document.getElementById('mobile-navigation');
+    drawer?.querySelector<HTMLButtonElement>('.nav-close')?.focus({ preventScroll: true });
+    if (drawer) drawer.scrollTop = 0;
+    const wide = matchMedia('(min-width: 840px)');
+    const dismiss = () => setMobileOpen(false);
+    wide.addEventListener('change', dismiss);
+    return () => wide.removeEventListener('change', dismiss);
   }, [mobileOpen]);
 
   const currentPath = location.split('?')[0]!.split('#')[0]!;
   const browsePage = /^\/(discover)?$/.test(currentPath)
     ? 'home'
-    : /^\/(domain|source|work)\//.exec(currentPath)?.[1];
+    : currentPath === '/sites' ? 'domain' : /^\/(domain|source|work|post)\//.exec(currentPath)?.[1];
   const isConsuming = /^\/(?:read|watch|offline)\//.test(currentPath);
   const sidebarCollapsed = isConsuming ? readingCollapsed : navigationCollapsed;
   const isKeepAliveRoot =
@@ -801,8 +809,37 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
     }
   }, [location]);
 
+  // Keep the full private search in React only. Back/forward and reload open a blank search.
+  const privateSearch = shared.incognito === true || preferences.settings.incognito === true;
+  useLayoutEffect(() => {
+    if (!privateSearch) return;
+    const state = window.history.state ?? {};
+    const params = new URLSearchParams(window.location.search);
+    if (window.location.pathname === '/search' && window.location.search &&
+        (params.get('mode') !== 'reverse' || params.has('q'))) {
+      window.history.replaceState({}, '', '/search');
+      setLocation('/search');
+    } else if (typeof state.hpFrom === 'string' && state.hpFrom.startsWith('/search?')) {
+      window.history.replaceState({...state, hpFrom:'/search'}, '');
+    }
+  }, [privateSearch, location]);
+  useEffect(() => {
+    const clear = () => {
+      if (privateSearch && window.location.pathname === '/search') setLocation('/search');
+    };
+    window.addEventListener('pagehide',clear);
+    window.addEventListener('hp:app-locked',clear);
+    return () => {
+      window.removeEventListener('pagehide',clear);
+      window.removeEventListener('hp:app-locked',clear);
+    };
+  }, [privateSearch]);
   const navigate = useCallback((to: string, replace = false) => {
-    if (to === currentRoute()) return;
+    const internal = to;
+    const query = privateSearch && to.startsWith('/search?') ? new URLSearchParams(to.slice(8)) : null;
+    const search = query && (query.get('mode') !== 'reverse' || query.has('q'));
+    if (to === currentRoute() && !(privateSearch && to === '/search')) return;
+    if (search) to = '/search';
     if (!window.dispatchEvent(new CustomEvent('hp:before-navigate', { cancelable: true }))) return;
     if (consumeBackDismissForNavigation(replace)) {
       // 弹层已经占了一次历史记录。进入目标后，后退应直接抵达打开弹层的页面。
@@ -815,9 +852,9 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
       recordInternalPush();
       window.history.pushState({ hpFrom: currentRoute() }, '', to);
     }
-    setLocation(to);
+    setLocation(internal);
     setMobileOpen(false);
-  }, []);
+  }, [privateSearch]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -869,6 +906,10 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
               data-browse={browsePage}
               className={'app-shell' + (rootNavigation ? ' has-root-navigation' : '') + (isConsuming ? ' is-consuming' : '')}
             >
+              {mobileOpen && <div className="nav-scrim" aria-hidden="true" onClick={() => {
+                setMobileOpen(false);
+                document.getElementById('navigation-toggle')?.focus();
+              }} />}
               <aside
                 onBlur={(event) => {
                   if (mobileOpen && event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) {
@@ -881,13 +922,13 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
               >
                 {mobileOpen ? (
                   <button
-                    className="chip nav-close"
+                    className="chip nav-close" aria-label={t('关闭导航')}
                     onClick={() => {
                       setMobileOpen(false);
                       document.getElementById('navigation-toggle')?.focus();
                     }}
                   >
-                    {t('关闭导航')}
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
                   </button>
                 ) : null}
                 <a className="brand" href="/discover" onClick={(event) => navigateClick(event, navigate, '/discover')}>
@@ -896,7 +937,6 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
                   </span>
                   <span className="brand-copy">
                     <strong>HentaiPark</strong>
-                    <small>{t('内容管理工作台')}</small>
                   </span>
                 </a>
                 <nav>
@@ -1097,9 +1137,11 @@ function LocationTrail({
         'reverse-search': '图片反搜',
         logs: '诊断日志',
         licenses: '开源许可',
+        'game-download': '下载',
+        'open-comment': '打开原站',
       } as Record<string, string>
     )[parts[1] ?? ''] ??
-    '页面';
+    '页面不存在';
   const currentTitle = t(path === '/' ? '发现' : label);
   useEffect(() => {
     document.title = incognito ? 'HentaiPark' : `${currentTitle} · HentaiPark`;
@@ -1320,9 +1362,11 @@ function RouterSwitch({
           ) : path === '/rankings' ? (
             <RankingsPage search={search ?? ''} navigate={navigate} />
           ) : path === '/reverse-search' || (path === '/search' && params.get('mode') === 'reverse') ? (
-            <ReverseSearch navigate={navigate} />
+            <ReverseSearch standalone navigate={navigate} />
           ) : path === '/search' ? (
             <SearchPage
+              key={incognito ? location : 'search'}
+              search={search ?? ''}
               selection={JSON.stringify({
                 sources: params.getAll('sources'),
                 mediaKind: params.get('mediaKind') ?? undefined,
@@ -1387,12 +1431,11 @@ function RouterSwitch({
           ) : path === '/licenses' ? (
             <LicensesPage navigate={navigate} />
           ) : (
-            <>
-              <PageHeader title={'404 · ' + t('页面不存在')} description={t('请检查链接，或返回发现继续浏览。')} />
-              <a href="/discover" onClick={(event) => navigateClick(event, navigate, '/discover')}>
+            <RecoveryPage title={'404 · ' + t('页面不存在')} detail={t('请检查链接，或返回发现继续浏览。')}>
+              <a className="primary-link" href="/discover" onClick={(event) => navigateClick(event, navigate, '/discover')}>
                 {t('返回发现')}
               </a>
-            </>
+            </RecoveryPage>
           )}
         </Suspense>
       ) : null}

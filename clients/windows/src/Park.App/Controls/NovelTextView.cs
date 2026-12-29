@@ -16,7 +16,8 @@ internal sealed class NovelTextView : UserControl
     private sealed record SpreadSlice(int LeftStart, int LeftEnd, int RightStart, int RightEnd);
 
     private readonly TextChapterData _chapter;
-    private readonly bool _twoColumns;
+    private readonly bool _paged;
+    private bool _facingPages;
     private readonly Brush _ink;
     private readonly string[]? _translations;
     private readonly List<Paragraph> paragraphs = [];
@@ -37,13 +38,13 @@ internal sealed class NovelTextView : UserControl
     internal NovelTextView(TextChapterData chapter, bool twoColumns, int savedOffset, Action<int> save, Brush ink, string[]? translations = null)
     {
         _chapter = chapter;
-        _twoColumns = twoColumns && chapter.Paragraphs.Count >= 2;
+        _paged = twoColumns && chapter.Paragraphs.Count >= 2;
         _ink = ink;
         _translations = translations;
         this.save = save;
         offset = Math.Clamp(savedOffset, 0, chapter.FullText.Length);
 
-        if (_twoColumns)
+        if (_paged)
         {
             Content = spreadHost;
             Loaded += (_, _) => RebuildSpreads();
@@ -142,7 +143,10 @@ internal sealed class NovelTextView : UserControl
 
         var settings = AppSettings.Instance;
         const double spineGap = 44;
-        var colWidth = Math.Max(200, (width - spineGap) / 2.0);
+        // Preserve paged navigation and the source offset when resizing a book.
+        var minPageWidth = Math.Max(300, settings.NovelFontSize * 16);
+        _facingPages = width >= 2 * minPageWidth + spineGap;
+        var colWidth = _facingPages ? (width - spineGap) / 2.0 : width;
         var usableHeight = Math.Max(140, height - 34);
         var gap = settings.NovelParagraphGap;
 
@@ -187,7 +191,7 @@ internal sealed class NovelTextView : UserControl
         while (cursor < heights.Length)
         {
             int leftEnd = FillColumn(cursor);
-            int rightEnd = FillColumn(leftEnd);
+            int rightEnd = _facingPages ? FillColumn(leftEnd) : leftEnd;
             nextSpreads.Add(new SpreadSlice(cursor, leftEnd, leftEnd, rightEnd));
             cursor = rightEnd;
         }
@@ -221,8 +225,11 @@ internal sealed class NovelTextView : UserControl
 
         var cols = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
         cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
-        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        if (_facingPages)
+        {
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        }
 
         var leftStack = new StackPanel { Spacing = settings.NovelParagraphGap };
         var rightStack = new StackPanel { Spacing = settings.NovelParagraphGap };
@@ -280,12 +287,15 @@ internal sealed class NovelTextView : UserControl
         Grid.SetColumn(spine, 1);
         Grid.SetColumn(rightScroll, 2);
         cols.Children.Add(leftScroll);
-        cols.Children.Add(spine);
-        cols.Children.Add(rightScroll);
+        if (_facingPages)
+        {
+            cols.Children.Add(spine);
+            cols.Children.Add(rightScroll);
+        }
         spreadHost.Children.Add(cols);
 
         int totalPages = _spreads.Sum(sp => (sp.LeftEnd > sp.LeftStart ? 1 : 0) + (sp.RightEnd > sp.RightStart ? 1 : 0));
-        int leftPageNum = _currentSpread * 2 + 1;
+        int leftPageNum = _currentSpread * (_facingPages ? 2 : 1) + 1;
         bool hasRight = slice.RightEnd > slice.RightStart;
         var pageText = hasRight
             ? $"{leftPageNum}–{leftPageNum + 1} / {Math.Max(1, totalPages)}"
@@ -318,7 +328,7 @@ internal sealed class NovelTextView : UserControl
 
     internal bool TurnPage(int direction)
     {
-        if (_twoColumns)
+        if (_paged)
         {
             if (_spreads.Count == 0) return true;
             _autoDistance = 0;
@@ -350,7 +360,7 @@ internal sealed class NovelTextView : UserControl
 
     internal bool Advance(double pixels)
     {
-        if (_twoColumns)
+        if (_paged)
         {
             // Consume the visible height of each column at the configured pixels/sec
             // before paging. A long paragraph can scroll inside its own column.

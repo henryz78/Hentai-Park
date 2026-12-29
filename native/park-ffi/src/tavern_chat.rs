@@ -35,9 +35,24 @@ pub fn preview_tavern_book(content: String, sample: String) -> Result<String> {
 pub struct TavernChat {
     db: Arc<ProgressStore>,
     saved: Mutex<String>,
-    private: bool,
+    private: std::sync::atomic::AtomicBool,
+}
+impl ProgressStore {
+    /// Old tabs must never flush private text when normal mode is restored.
+    pub fn detach_saved_chats(&self) {
+        let mut cache = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        for chat in cache.drain().filter_map(|(_, weak)| weak.upgrade()) {
+            chat.make_private();
+        }
+    }
 }
 impl TavernChat {
+    pub fn make_private(&self) {
+        self.private.store(true, std::sync::atomic::Ordering::Release);
+    }
+    fn is_private(&self) -> bool {
+        self.private.load(std::sync::atomic::Ordering::Acquire)
+    }
     pub(crate) fn from_private_card(
         db: Arc<ProgressStore>,
         uid: &str,
@@ -56,7 +71,7 @@ impl TavernChat {
         Arc::new(Self {
             db,
             saved: Mutex::new(saved),
-            private,
+            private: private.into(),
         })
     }
 }
@@ -179,16 +194,17 @@ impl TavernChat {
             chat::apply(&mut next, &op).map_err(|_| StorageError::InvalidTavernResource)?;
         }
         *current =
-            store::updated_session(&mut db, Some(&current), &mut next, now()?, self.private)?;
+            store::updated_session(&mut db, Some(&current), &mut next, now()?, self.is_private())?;
         Ok(current.clone())
     }
     pub fn branch(&self, index: u32) -> Result<Arc<TavernChat>> {
         let mut next = chat::branch(&parse(&self.document()?)?, &new_id()?, index as usize)
             .map_err(|_| StorageError::InvalidTavernResource)?;
         let mut db = self.db.lock()?;
-        let raw = store::updated_session(&mut db, None, &mut next, now()?, self.private)?;
+        let private = self.is_private();
+        let raw = store::updated_session(&mut db, None, &mut next, now()?, private)?;
         drop(db);
-        if !self.private {
+        if !private {
             return self.db.clone().open_tavern_chat(
                 next["id"]
                     .as_str()
@@ -197,7 +213,7 @@ impl TavernChat {
                 false,
             );
         }
-        Ok(Self::new(self.db.clone(), raw, self.private))
+        Ok(Self::new(self.db.clone(), raw, private))
     }
     pub fn prompt(&self, config: String, terms: String, mode: String) -> Result<String> {
         let doc = parse(&self.document()?)?;

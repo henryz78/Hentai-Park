@@ -52,7 +52,7 @@ function WorkIdentityActions({ title, id, code, address }: {
   };
   const nativeShare = !!url && typeof navigator.share === 'function' &&
     (!navigator.canShare || navigator.canShare({ title, text: title, url }));
-  return <div className="action-row">
+  return <div className="identity-actions">
     <button type="button" className="chip" onClick={() => void copy(title)}>{t('复制标题')}</button>
     <button type="button" className="chip" onClick={() => void copy(id)}>{t('复制作品编号')}</button>
     {typeof code === 'string' && code.trim() && code !== id &&
@@ -249,7 +249,7 @@ export function WorkPage({
   if (work?.mediaKind === 'article' && !work.capabilities.metadataOnly && firstReadable) {
     return (
       <>
-        <div className="action-row">
+        <div className="action-row article-actions media-work-actions">
           <a
             className="secondary-link navigation-link"
             href={'/source/' + encodeURIComponent(source)}
@@ -269,9 +269,9 @@ export function WorkPage({
           ) : null}
         </div>
         {updateRead.error ? <button className="chip" onClick={updateRead.retry}>{t('标为已读')}</button> : null}
+        {renderArticleReader([source, id, firstReadable.chapterId].map(encodeURIComponent))}
         {tagSheet}
         {tags}
-        {renderArticleReader([source, id, firstReadable.chapterId].map(encodeURIComponent))}
         <details className="detail-secondary">
           <summary>{t('更多')}</summary>
           <CategoryEditor source={source} workId={id} title={work.title} />
@@ -313,8 +313,10 @@ export function WorkPage({
         <section className="detail-layout work-overview detail-skeleton" aria-busy="true" aria-label={t('正在加载')}>
           <div className="detail-cover skeleton-block" />
           <div className="work-overview-content">
-            <div className="skeleton-line skeleton-line-title" />
-            <div className="skeleton-line skeleton-line-meta" />
+            <div className="skeleton-heading">
+              <div className="skeleton-line skeleton-line-title" />
+              <div className="skeleton-line skeleton-line-meta" />
+            </div>
             <div className="skeleton-actions">
               <span className="skeleton-button" />
               <span className="skeleton-button" />
@@ -385,6 +387,7 @@ export function WorkPage({
                     {t(' · 编号：')}
                     {typeof work.workCode === 'string' && work.workCode ? work.workCode : work.workId}
                   </p>
+                  <WorkFacts work={work} />
                 </WorkHeading>
                 {Array.isArray(work.actors) && work.actors.length ? (
                   <p>
@@ -446,19 +449,12 @@ export function WorkPage({
                 ) : null}
                 {work.capabilities.tavernAsset ? <TavernSourcePanel source={source} workId={id} /> : null}
 
-                <WorkFacts work={work} />
-                {!work.capabilities.metadataOnly ? (
-                  <CategoryEditor
-                    key={workIdentityKey({ source, id })}
-                    source={source}
-                    workId={id}
-                    title={work.title}
-                  />
-                ) : null}
+
               </div>
             </section>
 
             <section className="detail-body">
+              <WorkFacts work={work} expanded />
               {work.summary?.trim() && work.summary !== work.subtitle ? (
                 <details className="detail-summary" open>
                   <summary>{t('简介')}</summary>
@@ -469,8 +465,16 @@ export function WorkPage({
 
               {tags}
 
-              <details className="detail-secondary">
+              <details className="detail-secondary work-actions">
                 <summary>{t('更多')}</summary>
+                {!work.capabilities.metadataOnly ? (
+                  <CategoryEditor
+                    key={workIdentityKey({ source, id })}
+                    source={source}
+                    workId={id}
+                    title={work.title}
+                  />
+                ) : null}
                 {work.tags?.length ? <TagPackReminder source={source} /> : null}
                 <WorkIdentityActions key={workIdentityKey({ source, id })} title={work.title} id={id} code={work.workCode} address={work.sourceUrl} />
               </details>

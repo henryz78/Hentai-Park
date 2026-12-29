@@ -730,7 +730,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 val shortLandscape = configuration.screenHeightDp < 520 &&
                     configuration.screenWidthDp >= 600 * configuration.fontScale.coerceIn(1f, 1.5f)
                 @Composable
-                fun PhoneDiscoveryHeader() {
+                fun DiscoveryHeader() {
                     if (shortLandscape) {
                         DiscoveryToolbar { DiscoveryCategories(inline = true) }
                         HorizontalDivider(Modifier.padding(horizontal = ParkGap.page),
@@ -794,41 +794,23 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                         }
                     }
                 }
-                val phoneHome = tab==0 && configuration.smallestScreenWidthDp < 600
                 // The outgoing LazyColumn may still measure after navigation changes homeDomain.
                 val domain = homeDomain
                 val domainList = homeLists[domain]
                 if (tab == 0 && domain.isNotEmpty() && domainList != null) {
                     domainStates.SaveableStateProvider(domain) {
                         Column(Modifier.fillMaxSize()) {
-                            if (phoneHome) {
-                                PhoneDiscoveryHeader()
-                                ActiveScopeBar(
-                                    prefs = prefs,
-                                    current = homeDomain,
-                                    openSheet = { homeScopeSheet = true },
-                                ) { homeDomain = it }
-                            }
+                            DiscoveryHeader()
+                            ActiveScopeBar(
+                                prefs = prefs,
+                                current = homeDomain,
+                                openSheet = { homeScopeSheet = true },
+                            ) { homeDomain = it }
                             PullToRefreshBox(isRefreshing=refreshing,onRefresh={ refresh() }) {
                                 LazyColumn(
                                     state = domainList,
                                     contentPadding = PaddingValues(bottom = 16.dp),
                                 ) {
-                                    if (!phoneHome) {
-                                        item {
-                                            DiscoveryToolbar()
-                                        }
-                                        item {
-                                            DiscoveryCategories()
-                                        }
-                                        item {
-                                            ActiveScopeBar(
-                                                prefs = prefs,
-                                                current = homeDomain,
-                                                openSheet = { homeScopeSheet = true },
-                                            ) { homeDomain = it }
-                                        }
-                                    }
                                     recentHistory()
                                     homeShelves(shelves,store,prefs,domain,chapterId==null,shelfProgress,{ retry++ },{homeDomain=it},::openShelf,domainList) { openDiscovery() }
                                 }
@@ -918,41 +900,24 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                 val libraryColumns = if (libraryGrid) columns else 1
                 val queueActions = tab == 2 && !selectionMode && (tabRows.isNotEmpty() || gameTasks.isNotEmpty())
                 // 筛选与状态提示共用一行，录制、异常下载和游戏任务单列，不计入普通作品序号。
-                val libraryHeaders = 1 + (if (queueActions) 1 else 0) + damagedRows.size + recordingRows.size + visibleGames.size
+                val showLibraryTools = filtered || filters.query.isNotEmpty() || tabRows.isNotEmpty() ||
+                    (tab == 2 && (gameTasks.isNotEmpty() || !recordingsData?.getOrNull().isNullOrEmpty()))
+                val libraryHeaders = (if (showLibraryTools) 1 else 0) + (if (queueActions) 1 else 0) + damagedRows.size + recordingRows.size + visibleGames.size
                 if (tab in 1..2) PreserveWorkAnchor(lists[tab], libraryColumns, entries.size, libraryHeaders, libraryAnchors[tab])
                 val pageContent: @Composable ()->Unit = { LazyColumn(state = lists[tab], modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, contentPadding = PaddingValues(top=if(configuration.smallestScreenWidthDp >= 600) 8.dp else 0.dp,bottom=12.dp)) {
-                    if (!phoneHome && tab !in 1..2) item {
-                        if (tab == 0) {
-                            DiscoveryToolbar()
-                        }
-                        else Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (tab == 3) item {
+                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             ParkBarTitle(prefs.tr(rootLabels[tab]))
-                            if (tab == 3) {
-                                Text(
-                                    text = "HentaiPark",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontFamily = FontFamily.Serif,
-                                )
-                            }
+                            Text(
+                                text = "HentaiPark",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontFamily = FontFamily.Serif,
+                            )
                         }
                     }
                     when (tab) {
-                        0 -> {
-                            if (!phoneHome) {
-                                item {
-                                    DiscoveryCategories()
-                                }
-                                item {
-                                    ActiveScopeBar(
-                                        prefs = prefs,
-                                        current = "",
-                                        openSheet = { homeScopeSheet = true },
-                                    ) { homeDomain = it }
-                                }
-                            }
-                            recentHistory()
-                        }
+                        0 -> recentHistory()
                         2 -> if (queueActions) item {
                             FlowRow(
                                 Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -1006,7 +971,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                         }
                     }
                     if (tab == 1 || tab == 2) {
-                        item(key = "filters/$tab") {
+                        if (showLibraryTools) item(key = "filters/$tab") {
                             LibraryScopeChoices(tabRows, filters, prefs,store,shelves.catalog.orEmpty(),retry,
                                 if (tab == 2) recordingsData?.getOrNull().orEmpty() else emptyList(), if (tab == 2) gameTasks else emptyList())
                             if (tab == 1 && filtered && !selectionMode) {
@@ -1051,6 +1016,10 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                             else "在作品详情页点击下载按钮，下载后可离线阅读或观看\n也可以导入本地的 CBZ / ZIP 漫画",
                             action = if (tab == 2 && !filtered) {{
                                 Button(onClick = importComic) { Text(prefs.tr("导入本地漫画")) }
+                            }} else if (tab == 1 && !filtered) {{
+                                Button(onClick = { settingsNavigation.navigate { lastBackAt = 0L; tab = 0 } }) {
+                                    Text(prefs.tr("发现"))
+                                }
                             }} else null)
                     }
                     if (tab == 2) items(recordingRows, key={ "recording/" + it.getString("id") }) { row ->
@@ -1202,7 +1171,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                                     }
                                     catch (_: StorageException) { bulkError = true }
                                 }
-                            }, actions, onUpdates={ shelfUpdates=true }, select = beginSelection)
+                            }, actions, onUpdates={ shelfUpdates=true }, select = beginSelection, showTools = showLibraryTools)
                             PullToRefreshBox(isRefreshing=refreshing,onRefresh={refresh()}) { content() }
                         }
                     }
@@ -1221,7 +1190,7 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                             }, listOf("导入本地漫画" to importComic, "只读文件夹" to { folderLibrary = true },
                                 "导出文件" to { exportFiles=true },
                                 "下载并发设置" to { concurrencySheet=true }, "管理分类" to { categories=true },
-                                "录制分卷" to { recordings=true }), select = beginSelection)
+                                "录制分卷" to { recordings=true }), select = beginSelection, showTools = showLibraryTools)
                         } else LibrarySelectionHeader(
                             prefs, selectedRows.size, entries.size, !bulkWorking,
                             ::clearSelection, ::selectAll, showActions = !phoneSelectionBottomBar,
@@ -1246,15 +1215,15 @@ internal fun OfflineLibrary(store: ProgressStore, prefs: ReaderPreferences, rest
                         }
                         content()
                     }
-                } else if (phoneHome) Column(Modifier.fillMaxSize()) {
-                    PhoneDiscoveryHeader()
+                } else if (tab == 0) Column(Modifier.fillMaxSize()) {
+                    DiscoveryHeader()
                     ActiveScopeBar(
                         prefs = prefs,
                         current = "",
                         openSheet = { homeScopeSheet = true },
                     ) { homeDomain = it }
                     PullToRefreshBox(isRefreshing=refreshing,onRefresh={ refresh() },modifier=Modifier.weight(1f)) { content() }
-                } else if(tab==0) PullToRefreshBox(isRefreshing=refreshing,onRefresh={ refresh() },modifier=Modifier.fillMaxSize()) { content() }
+                }
                 else content()
                 }
             }

@@ -6,7 +6,7 @@ import { InteractionPanel } from '../content-controls.js';
 import { t } from '../i18n.js';
 import { errorMessage } from '../page-ui.js';
 
-export function HistoryCardActions({ work }: { work: ApiWork }) {
+export function HistoryCardActions({ work, onChanged }: { work: ApiWork; onChanged: () => void }) {
   const source = useContext(SourceCatalog).data?.find(item => item.source === work.source);
   const capabilities = source?.manifest?.capabilities as Record<string, unknown> | undefined;
   const [interaction, setInteraction] = useState(false);
@@ -48,7 +48,13 @@ export function HistoryCardActions({ work }: { work: ApiWork }) {
       const value = work.source + ':' + (author ?? work.workId);
       const current = settings[key];
       const values = Array.isArray(current) ? current : [];
-      if (!values.includes(value)) await api.updateSettings({ [key]: [...values, value] }, version);
+      if (values.includes(value)) {
+        onChanged();
+        showToast(t('已屏蔽'), 'info');
+        return;
+      }
+      const saved = await api.updateSettings({ [key]: [...values, value] }, version);
+      onChanged();
       window.dispatchEvent(new Event('hp:invalidate'));
       showToast(t(author ? '已屏蔽作者' : '已屏蔽作品'), 'success', {
         actionLabel: t('撤销'),
@@ -56,6 +62,10 @@ export function HistoryCardActions({ work }: { work: ApiWork }) {
           try {
             const latest = await api.settings();
             const list = Array.isArray(latest.settings[key]) ? (latest.settings[key] as unknown[]) : [];
+            if (!list.includes(value)) return;
+            if (latest.version !== saved.version && JSON.stringify(list) !== JSON.stringify(saved.settings[key])) {
+              throw new Error(t('设置已更改，请重新检查屏蔽规则。'));
+            }
             await api.updateSettings({ [key]: list.filter((item) => item !== value) }, latest.version);
             window.dispatchEvent(new Event('hp:invalidate'));
           } catch (reason) {
@@ -83,7 +93,7 @@ export function HistoryCardActions({ work }: { work: ApiWork }) {
     </fieldset>}
     {source?.enabled && capabilities?.interaction === true && <details onToggle={event => setInteraction(event.currentTarget.open)}>
       <summary>{t('原站互动')}</summary>
-      {interaction && <InteractionPanel source={work.source} workId={work.workId} />}
+      {interaction && <InteractionPanel source={work.source} workId={work.workId} title={work.title} />}
     </details>}
     {error && <p role="alert">{error}</p>}
   </>;

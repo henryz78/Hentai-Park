@@ -43,6 +43,7 @@
 | POST | `/api/v1/reverse-search` | 图片反搜；上传内容只存在当前请求/会话 |
 | GET | `/api/v1/works` | 作品列表、筛选、排序和游标分页 |
 | GET | `/api/v1/works/:source/:workId` | 作品详情和能力快照 |
+| GET | `/api/v1/works/:source/:workId/cover` | 按库内作品身份为当前会话取得封面授权，拒绝被屏蔽的作品，不接受客户端提供的图片地址 |
 | GET | `/api/v1/works/:source/:workId/chapters` | 章节列表和阅读状态 |
 | POST | `/api/v1/works/:source/:workId/chapters/read-state` | 事务标记真实章节已读/未读；版本校验和幂等 |
 | GET | `/api/v1/reader/:source/:workId/:chapterId` | 阅读器内容和页/媒体授权元数据 |
@@ -51,7 +52,9 @@
 
 发现货架保留来源顺序，包含 `sourceName`、`category`、`layout`、`feedKey`，真实分区另有 `sectionIndex`。`hasNext` 是上游 feed 的分页事实，不代表分区可独立分页。全局/域使用 `limit` 预览，并返回 `itemCount`、`previewTruncated`；指定 `source` 时真实分区完整返回，普通 feed 仍通过 `/works?source=...&feed=...` 进入分页列表。无上游分区链接时不制造 link。`category` 在调用插件前过滤，`source` 与 `category` 同时提供时取交集。
 
-站点列表/详情的 `candidate` 为可信索引候选 `{manifest,version,sha256,permissions:{added,removed}}`，当前 `manifest`/`version` 仍表示已安装版本。页面在安装/更新前展示当前到目标版本、SHA、权限变化与风险，确认后提交。更新 body 可携带 `expectedSha256`、`expectedVersion`、`expectedCurrentVersion`（未安装为 null）作为并发前置条件；候选或当前版本变化返回 `CONFLICT`，不执行安装。包 SHA、真实 manifest 与原子事务校验继续由宿主执行。
+列表、发现、榜单和搜索在单个站点的响应中隔离格式错误的条目，整批无有效条目时返回 `PARSE`。只有标题的换行和制表符转为空格，正文和描述保持原文。普通详情可带同站、同编号、同插件版本的库内公开预览。列表、榜单和搜索的随机游标已失效时，服务端返回 `400 BAD_REQUEST` 并附 `details.reason = CURSOR_EXPIRED`，客户端从第一页恢复。已有游标与请求参数不匹配时仍返回普通参数错误。
+
+站点列表/详情的 `bundledUpdate` 表示无独立安装来源的已安装包可升级至更高版本。站点列表/详情的 `candidate` 为可信索引候选 `{manifest,version,sha256,permissions:{added,removed}}`，当前 `manifest`/`version` 仍表示已安装版本。页面在安装/更新前展示当前到目标版本、SHA、权限变化与风险，确认后提交。更新 body 可携带 `expectedSha256`、`expectedVersion`、`expectedCurrentSha256`、`expectedCurrentVersion`（未安装为 null）作为并发前置条件；候选或当前版本变化返回 `CONFLICT`，不执行安装。包 SHA、真实 manifest 与原子事务校验继续由宿主执行。
 
 `filter-options` body 为 `{scope:'feed'|'search',feed?,filter,keyword?,values?}`；`values` 只含该动态项声明的直接父条件。缺失父条件、未声明项、越界字段或非法输入不能调用任意插件方法。返回 `{items:[{value:string|number,label,color?}],requestId}`，最多 500 个不重名候选；失败保留稳定错误，不静默截断。缓存按源版本、scope、feed/关键词、筛选项及父条件区分，最多保留两分钟；只读查询不发送业务变更事件。控件取消过时请求，上级变化清除下级，支持加载失败重试，数字值保持数字。
 
@@ -238,7 +241,8 @@ legacy参数仅在source-runtime单一适配器转换：metadataDetail接收(id,
 - 公开搜索、列表和详情遇到可处理的验证时，错误或搜索结果的单站状态携带 `details.verificationId`。混合搜索或单站多关键词全部失败时仍按首个错误返回 HTTP 状态，验证入口位于 `error.details.sources` 对应项中。验证标识仅在内存中保留，绑定当前实例会话、站点、插件版本和失败地址，最长有效 15 分钟。客户端不能提交目标 URL。标识失效返回 `409 VERIFICATION_EXPIRED`，需重新读取。站点管理可不带标识打开首页。
 - 搜索验证成功后，以失败项的站点为 `source`、`details.retryCursor` 为 `cursor`，保留原关键词列表、站点选择、筛选和页大小，向 `POST /search` 请求一次。服务端只读取本次验证对应的关键词和上游页。再次遇到验证时沿用该位置。成功响应只含此次恢复的结果，`page.nextCursor` 供原查询继续分页，包含其他站点与关键词尚未展示的结果。没有可用重读游标时不签发搜索验证标识。
 - 验证窗口打开后最长可操作 15 分钟。搜索专用重读游标、触发验证的站点列表和音声目录游标从出现验证起保留 30 分钟，以覆盖等待和操作时间。普通分页游标的有效期不变。
-- 人工验证复用 `/source-logins/:id` 的 `frame`、`status`、`control`、`complete` 和 DELETE。拖动使用 `fromX/fromY`、`toX/toY`。完成时检查主文档、站点声明的就绪条件和 Cookie，成功返回 `verification: "completed"`，发送 `account.updated` 事件并标明 `operation: "sources.verify-browser"`。原读取由发起页面恢复一次。取消不导入会话。
+- 人工验证复用 `/source-logins/:id` 的 `frame`、`status`、`control`、`complete` 和 DELETE。`status` 只返回原站来源，`verificationState` 可为 `loading`、`challenge`、`pending`、`ready`、`blocked`、`denied`、`limited`、`login` 或 `failed`。`readyToComplete` 是当前观察结果，提交时仍须重新检查。前端按顺序发送 `down`、`move`、`up` 和画面坐标 `x`、`y`，兼容原有的 `click` 和 `drag`。
+- 完成时检查主文档、站点声明的就绪条件和 Cookie，成功返回 `verification: "completed"`，发送 `account.updated` 事件并标明 `operation: "sources.verify-browser"`。原读取由发起页面恢复一次。重读再次遇到验证时，新的验证入口可带有 `details.verificationRetry: true`。取消不导入会话。
 - GET/PATCH /sources/:key/settings 为实际Host设置，PATCH带settings、version、requestKey。GET /sources/:key/account、POST logout/managed；managed必须confirmed。网页登录使用login-browser及source-logins下的frame/control/complete/DELETE，只导入声明的Cookie和localStorage键。
 - `GET /sources/:source/favorite-folders` 读取原站收藏夹，`GET /sources/:source/favorites` 接收 `folder`、`page` 和 `cursor`，返回原站作品页。需要对应的站点能力和登录会话。
 - `GET /works/:source/:workId/danmaku?episodeId=…` 读取分集的只读时间轴弹幕。仅在用户开启时请求，不用于直播。

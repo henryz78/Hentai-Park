@@ -6,6 +6,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,15 +21,27 @@ import uniffi.park_ffi.*
 @Composable
 internal fun SiteFavorites(store: ProgressStore, prefs: ReaderPreferences, catalog: List<JSONObject>,
                            back: () -> Unit, open: (String, JSONObject) -> Unit) {
-    BackHandler(onBack = back)
     val sites = catalog.filter { it.optBoolean("favorites") && it.optBoolean("enabled", true) }
     var selected by rememberSaveable { mutableStateOf("") }
-    val current = sites.firstOrNull { it.optString("key") == selected } ?: sites.firstOrNull()
+    val current = sites.firstOrNull { it.optString("key") == selected }
+    LaunchedEffect(current, sites.isNotEmpty()) {
+        if (current == null && sites.isNotEmpty()) selected = ""
+    }
+    BackHandler { if (current == null) back() else selected = "" }
     Column(Modifier.fillMaxSize().padding(horizontal = ParkGap.page)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = back) { Text(prefs.tr("本地收藏")) }
-            for (site in sites) FilterChip(site === current, { selected = site.getString("key") },
-                { Text(site.optString("name")) })
+            if (current != null) OutlinedButton(onClick = { selected = "" }) {
+                Text(current.optString("name", selected) + " · " + prefs.tr("切换站点"))
+            }
+        }
+        if (current == null) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(prefs.tr(if (sites.isEmpty()) "暂无内容" else "选择站点"), style = MaterialTheme.typography.titleMedium)
+                for (site in sites) TextButton(onClick = { selected = site.getString("key") }) {
+                    Text(site.optString("name", site.getString("key")))
+                }
+            }
         }
         if (current != null) key(current.getString("key")) { FavoritePages(store, prefs, current, open) }
     }
@@ -119,7 +132,7 @@ private fun FavoritePages(store: ProgressStore, prefs: ReaderPreferences, site: 
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column {
                     if (busy) CircularProgressIndicator()
-                    else if (error != null) Failure(requireNotNull(error),prefs::tr) { retry++ }
+                    else if (error != null) SourceReadFailure(source,requireNotNull(error),prefs) { retry++ }
                     else {
                         if (visible.isEmpty()) Text(prefs.tr("暂无内容"))
                         if (next) TextButton(onClick = { if (!busy) { busy = true; page++ } }) { Text(prefs.tr("加载更多")) }

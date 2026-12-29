@@ -1,6 +1,10 @@
 // Run after pnpm build. Uses an isolated temporary database and a single loopback Chromium.
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {gunzipSync} from 'node:zlib';
+import {migrateLibraryRows} from '../apps/api/dist/library-migration.js';
+import {encodeParkbak, exportBackup, importBackup, normalizeIncomingBackup, previewBackupImport} from '../apps/api/dist/backup.js';
+import {VolumeKey} from '../apps/api/dist/data-key.js';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -11,10 +15,72 @@ import {SourceCatalog} from '../apps/api/dist/catalog.js';
 import {buildApp} from '../apps/api/dist/index.js';
 import {validateManifest} from '../packages/source-contract/dist/index.js';
 
+function checkLibraryMerge() {
+  const fixture=new AppDatabase(':memory:');
+  const sql=fixture.db;
+  try {
+    // Mirror the additional columns installed by park-daemon on a file database.
+    sql.exec('ALTER TABLE chapters ADD COLUMN page_count INTEGER; ALTER TABLE chapters ADD COLUMN page_updated_ms INTEGER; ALTER TABLE chapters ADD COLUMN position_updated_ms INTEGER;');
+    const time=1700000000000;
+    const sample=(source,title,values={})=>normalizeIncomingBackup({
+      format:'parkbak',version:1,createdAt:time,library:{
+        works:[{source,id:'book',item:{title:'Sample',mediaKind:'comic'},favorite:true}],
+        chapters:[{source,workId:'book',chapterId:'a',title,read:false,lastPage:15,pageCount:90,
+          progressUpdatedAt:time,position:0,duration:0,...values}],
+      },
+    },sql);
+    const original=sample('demo','第1章 上');
+    importBackup(sql,original);
+    const query=sql.prepare("SELECT * FROM chapters WHERE source='demo'");
+    assert.equal(query.get().page_count,90);
+    assert.equal(query.get().position_updated_ms,null);
+    const roundtrip=JSON.parse(gunzipSync(encodeParkbak(exportBackup(sql,['works','chapters']))));
+    assert.equal(roundtrip.library.chapters[0].pageCount,90);
+    assert.equal(roundtrip.library.chapters[0].positionUpdatedAt,null);
+    sql.exec("UPDATE chapters SET title='New',version=8,page_progress=44,progress_updated_at='2025-01-01T00:00:00.000Z' WHERE source='demo'");
+    const previous=query.get();
+    assert.equal(previewBackupImport(sql,original).partitions.chapters.retained,1);
+    assert.deepEqual(query.get(),previous);
+    for(let i=0;i<2;i++)importBackup(sql,original);
+    assert.deepEqual(query.get(),previous);
+    const newer=sample('demo','Old',{progressUpdatedAt:1800000000000});
+    for(let i=0;i<2;i++)importBackup(sql,newer);
+    assert.equal(query.get().version,9);
+    assert.equal(query.get().title,'New');
+    sql.exec("UPDATE chapters SET title='第1章 上' WHERE source='demo'");
+    importBackup(sql,sample('peer','第1章 下'));
+    sql.exec("UPDATE chapters SET page_progress=NULL,read_state='unread',progress_updated_at=NULL WHERE source='peer'");
+    const migrate=()=>migrateLibraryRows(fixture,{source:'demo',workId:'book'},{source:'peer',workId:'book'},
+        {progress:true,categories:true,removeOld:true});
+    assert.equal(migrate().removed,false);
+    sql.prepare("UPDATE chapters SET title='第1章 上',node_metadata_json=? WHERE source='peer'")
+      .run(JSON.stringify({absentFromDirectory:true}));
+    const hidden=migrate();
+    assert.equal(hidden.unmatched,1);
+    assert.equal(hidden.removed,false);
+    assert.equal(sql.prepare("SELECT page_progress FROM chapters WHERE source='peer'").get().page_progress,null);
+    sql.exec("UPDATE chapters SET node_metadata_json='{}' WHERE source='peer'");
+    assert.equal(migrate().removed,true);
+    const unread=sample('zero','A',{lastPage:0,positionUpdatedAt:time}).chapters[0];
+    assert.equal(unread.read_state,'unread');
+    assert.equal(unread.video_position,null);
+    const zero=sample('zero','A',{lastPage:0,readState:'reading'}).chapters[0];
+    assert.equal(zero.page_progress,0);
+    const novel=normalizeIncomingBackup({format:'parkbak',version:1,createdAt:time,library:{chapters:[
+      {source:'novel',workId:'book',chapterId:'a',mediaKind:'novel',lastPage:2468,pageCount:5555,progressUpdatedAt:time},
+    ]}},sql).chapters[0];
+    assert.equal(novel.text_offset,2468);
+    assert.equal(novel.page_progress,null);
+    console.log('PASS backup replay, progress units, hidden chapters and migration');
+  } finally {sql.close();}
+}
+checkLibraryMerge();
+
 const root=fileURLToPath(new URL('../',import.meta.url)), dist=join(root,'apps/web/dist');
 const {chromium}=createRequire(join(root,'apps/browser-worker/package.json'))('playwright');
 const data=await mkdtemp(join(tmpdir(),'park-navigation-'));
 const db=new AppDatabase(join(data,'fixture.sqlite')), token=randomUUID(), calls=[];
+new VolumeKey(randomBytes(32)).bind(db.db);
 const site='https://fixture.invalid/', url=id=>site+encodeURIComponent(id);
 const manifest=(key,category,type,capabilities,extra={})=>({
   apiVersion:2,key,name:key,version:'0.0.1',minAppVersion:'0.16.1',category,type,
@@ -110,18 +176,18 @@ try {
 
   const work='/work/voice_demo/record', watch='/watch/voice_demo/record/',folder=k=>work+'?directory='+k;
   await goto(work);await link(folder('beta')).click();await link(folder('nested')).click();await link(watch+'deep').click();
-  const nav=()=>page.getByRole('navigation',{name:'阅读目录与章节'});
+  const nav=()=>page;
   async function ids(expected) {
-    await nav().getByRole('button',{name:'章节目录'}).click();const dlg=page.getByRole('dialog');
+    await nav().getByRole('button',{name:'音声目录'}).click();const dlg=page.getByRole('dialog');
     await dlg.getByRole('link',{name:expected[0],exact:true}).waitFor();
     assert.deepEqual(await dlg.getByRole('link').evaluateAll(as=>as.map(a=>decodeURIComponent(new URL(a.href).pathname.split('/').at(-1)))),expected);
     await dlg.getByRole('button',{name:'关闭'}).click();
   }
   await ids(['deep']);await goto(folder('alpha'));await link(watch+'a').click();await page.waitForFunction(()=>document.querySelector('audio')?.duration>=4);
   await page.locator('.media-surface').getByRole('button',{name:'播放',exact:true}).click();await page.waitForFunction(()=>document.querySelector('audio')?.currentTime>.2);
-  await ids(['a','b']);const next=nav().getByRole('link',{name:'下一章'});assert.equal(await next.getAttribute('href'),watch+'b');await next.click();
-  await nav().getByRole('link',{name:'上一章'}).waitFor();assert.equal(await nav().getByRole('link',{name:'上一章'}).getAttribute('href'),watch+'a');
-  assert(await nav().getByRole('button',{name:'下一章'}).isDisabled());
+  await ids(['a','b']);const next=nav().getByRole('link',{name:'下一条'});assert.equal(await next.getAttribute('href'),watch+'b');await next.click();
+  await nav().getByRole('link',{name:'上一条'}).waitFor();assert.equal(await nav().getByRole('link',{name:'上一条'}).getAttribute('href'),watch+'a');
+  assert(await nav().getByRole('button',{name:'下一条'}).isDisabled());
   await goto(folder('beta'));await link(watch+'a2').click();await ids(['a2','a3']);
   db.db.prepare("INSERT INTO chapters(source,work_id,chapter_id,title,sort,node_type,node_metadata_json) VALUES('voice_demo','record','legacy','legacy',0,'audio','{}')").run();
   await goto(watch+'legacy');await ids(['legacy']);
@@ -133,6 +199,28 @@ try {
     const j=await r.json();assert.equal(j.previous,null);assert.equal(j.next.chapterId,'ch2');assert.deepEqual(j.items.map(x=>x.chapterId),['ch1','ch2']);
   }
   console.log('PASS ordinary comic and novel navigation retains order and adjacent chapter');
+
+  db.db.prepare('INSERT OR REPLACE INTO app_settings(key,value_json,updated_at) VALUES(?,?,?)').run('incognito','true',now);
+  await goto('/discover');
+  await page.getByText('暂无可刷新的推荐',{exact:true}).first().waitFor();
+  assert.equal(await btn('刷新推荐').count(),0);
+  const search=page.locator('.search-box input:visible').first();
+  const before=calls.length;
+  await search.fill('Sample Maps');
+  await search.press('Enter');
+  await page.waitForURL(origin+'/search');
+  await page.getByText('Paper result',{exact:true}).first().waitFor();
+  assert(calls.slice(before).some(row=>row[1]==='search'));
+  await link('/library').click();
+  await page.waitForURL(origin+'/library');
+  const state=()=>page.evaluate(()=>JSON.stringify([location.href,history.state,sessionStorage.getItem('hp-last-search')]));
+  assert(!/Sample/.test(await state()));
+  await page.goBack();
+  await page.waitForURL(origin+'/search');
+  await search.waitFor();
+  assert.equal(await search.inputValue(),'');
+  assert(!/Sample/.test(await state()));
+  console.log('PASS empty discovery and private search history');
 } finally {
   await browser?.close();await app.close();db.db.close();await rm(data,{recursive:true,force:true});
 }

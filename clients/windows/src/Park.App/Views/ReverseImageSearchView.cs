@@ -58,14 +58,15 @@ internal sealed class ReverseImageSearchView : UserControl
         var colors = ParkTheme.Current;
         body.Children.Add(ParkKit.SerifHeader(L.Tr("寻找图片出处"), 26));
         body.Children.Add(Label(L.Tr("从截图或插画查找出处，再用作品名或番号搜索资源")));
-        var missing = Label(L.Tr("没有启用的反搜服务"));
-        body.Children.Add(missing);
         bool managing = false;
-        body.Children.Add(ParkKit.TonalButton(L.Tr("站点管理"), onClick: () =>
+        void Manage()
         {
             managing = true;
             host.OpenSourceManagement();
-        }));
+        }
+        var missing = ParkKit.EmptyState("\uEB9F", L.Tr("没有启用的反搜服务"),
+            action: ParkKit.PrimaryButton(L.Tr("站点管理"), onClick: Manage));
+        body.Children.Add(missing);
         _placeholder.Children.Add(new FontIcon { Glyph = "\uEB9F", FontSize = 38, Foreground = colors.OnSurfaceVariant });
         _placeholder.Children.Add(new TextBlock { Text = L.Tr("选择图片"), FontSize = 17, HorizontalAlignment = HorizontalAlignment.Center });
         _placeholder.Children.Add(Label(L.Tr("拖入图片或使用粘贴快捷键，也可点击选择")));
@@ -104,11 +105,13 @@ internal sealed class ReverseImageSearchView : UserControl
         _remove = ParkKit.TonalButton(L.Tr("移除图片"), "\uE74D", onClick: ClearImage);
         tools.Children.Add(_remove);
         tools.Children.Add(_titles.Controls);
+        tools.Children.Add(ParkKit.TonalButton(L.Tr("站点管理"), onClick: Manage));
         body.Children.Add(tools);
         var groups = new StackPanel { Spacing = 12 };
         body.Children.Add(groups);
         var notice = Label(L.Tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"));
         body.Children.Add(notice);
+        var history = ParkKit.TonalButton(L.Tr("反搜历史"), onClick: async () => await HistoryAsync());
         void RefreshServices()
         {
             InvalidateQuery();
@@ -168,6 +171,7 @@ internal sealed class ReverseImageSearchView : UserControl
             }
             var available = _services.Count > 0;
             missing.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
+            history.HorizontalAlignment = available ? HorizontalAlignment.Left : HorizontalAlignment.Center;
             groups.Visibility = input.Visibility = tools.Visibility = notice.Visibility =
                 available ? Visibility.Visible : Visibility.Collapsed;
             paste.IsEnabled = available;
@@ -175,7 +179,6 @@ internal sealed class ReverseImageSearchView : UserControl
         }
         _search = ParkKit.PrimaryButton(L.Tr("开始反搜"), onClick: async () => await SearchAsync());
         _cancel = ParkKit.TonalButton(L.Tr("取消"), onClick: InvalidateQuery);
-        var history = ParkKit.TonalButton(L.Tr("反搜历史"), onClick: async () => await HistoryAsync());
         history.Visibility = AppSettings.Instance.Incognito ? Visibility.Collapsed : Visibility.Visible;
         body.Children.Add(history);
         _search.HorizontalAlignment = _cancel.HorizontalAlignment = HorizontalAlignment.Stretch;

@@ -408,3 +408,66 @@ pub fn finish_chapter(
     tx.commit()?;
     Ok(finished)
 }
+
+#[cfg(test)]
+mod replan_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn mid_flight_enqueued_chapters_are_picked_up_on_replan() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::desktop::open(&dir.path().join("test.db")).unwrap();
+        let root = dir.path().join("downloads");
+        {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            enqueue_chapters(
+                &tx,
+                "wnacg",
+                &json!({"id": "w1", "title": "Work 1"}),
+                &[json!({"id": "c1", "title": "Ch 1"})],
+                &root,
+                "comic",
+                None,
+                1000,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        let first_plan = plan(&db, "wnacg", "w1").unwrap();
+        assert_eq!(first_plan.chapters.len(), 1);
+
+        // User appends c2 while c1 is downloading.
+        {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            enqueue_chapters(
+                &tx,
+                "wnacg",
+                &json!({"id": "w1", "title": "Work 1"}),
+                &[json!({"id": "c2", "title": "Ch 2"})],
+                &root,
+                "comic",
+                None,
+                1001,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        let finished =
+            finish_chapter(&mut db, "wnacg", "w1", "c1", 512, None, &first_plan).unwrap();
+        assert!(!finished);
+
+        let next_plan = plan(&db, "wnacg", "w1").unwrap();
+        let ids: Vec<&str> = next_plan.chapters.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["c2"]);
+
+        // Pausing turns plan() into Unavailable instead of a storage error.
+        change_status(&mut db, "wnacg", "w1", false).unwrap();
+        assert!(matches!(plan(&db, "wnacg", "w1"), Err(Error::Unavailable)));
+    }
+}

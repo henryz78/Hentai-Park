@@ -42,6 +42,7 @@ pub(super) struct Shelf {
     selected: RefCell<HashSet<Identity>>,
     committing: Cell<bool>,
     select: gtk::Button,
+    origins: gtk::Box,
     selection: gtk::Box,
     count: gtk::Label,
     all: gtk::Button,
@@ -60,6 +61,44 @@ pub(super) struct Shelf {
     source_names: RefCell<HashMap<String, String>>,
     pending: RefCell<Vec<(String, gtk::Picture, String)>>,
     loading: Cell<bool>,
+}
+
+fn load_origins(shell: Rc<Shell>, scope: Scope, host: gtk::Box) {
+    clear(&host);
+    let service = shell.app.service.clone();
+    scope.clone().run(
+        move |r| parse(&service.discovery_sources(r).map_err(source_error)?),
+        move |result| {
+            let data = match result {
+                Ok(data) => data,
+                Err(_) => {
+                    let target = host.downgrade();
+                    host.append(&pill_button(&shell.tr("站点加载失败，请重试"), move || {
+                        if let Some(host) = target.upgrade() {
+                            load_origins(shell.clone(), scope.clone(), host);
+                        }
+                    }));
+                    return;
+                }
+            };
+            let menu = gtk::Popover::new();
+            let options = column(4);
+            for site in rows(&data).iter().filter(|s| s["enabled"] != false && s["favorites"] == true) {
+                let (owner, key, pop) = (shell.clone(), string(site, "key"), menu.downgrade());
+                options.append(&button(&string(site, "name"), move || {
+                    if let Some(pop) = pop.upgrade() { pop.popdown(); }
+                    site_settings::open_favorites(owner.clone(), key.clone());
+                }));
+            }
+            if options.first_child().is_some() {
+                let scroll = gtk::ScrolledWindow::builder().child(&options)
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .max_content_height(320).propagate_natural_height(true).build();
+                menu.set_child(Some(&scroll));
+                host.append(&gtk::MenuButton::builder().label(shell.tr("原站收藏")).popover(&menu).build());
+            }
+        },
+    );
 }
 
 pub(super) fn open(shell: Rc<Shell>) {
@@ -82,35 +121,21 @@ pub(super) fn open(shell: Rc<Shell>) {
     bar.append(&pill_button(&shell.tr("分类"), move || {
         categories::open(s.clone(), None)
     }));
-    let s = shell.clone();
-    bar.append(&pill_button(&shell.tr("只读文件夹"), move || {
-        folders::open(s.clone())
-    }));
-    let s = shell.clone();
-    bar.append(&pill_button(&shell.tr("酒馆"), move || {
-        tavern::open(s.clone())
-    }));
-    page.body.append(&bar);
     let origins = row(6);
-    let strip = gtk::ScrolledWindow::builder().child(&origins)
-        .vscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).build();
-    page.body.append(&strip);
-    let service = shell.app.service.clone();
-    let owner = shell.clone();
-    page.scope.run(
-        move |r| parse(&service.discovery_sources(r).map_err(source_error)?),
-        move |result| {
-            let Ok(data) = result else { return };
-            for site in rows(&data).iter().filter(|s| s["enabled"] != false && s["favorites"] == true) {
-                let s = owner.clone();
-                let mut manifest = site.clone();
-                manifest["capabilities"] = json!({"favoriteFolders":site["favoriteFolders"]});
-                let manifest = Rc::new(manifest);
-                let label = format!("{} · {}", owner.tr("原站收藏"), string(site, "name"));
-                origins.append(&pill_button(&label, move || site_settings::favorites(s.clone(), manifest.clone())));
-            }
-        },
-    );
+    bar.append(&origins);
+    let more = gtk::Popover::new();
+    let actions = column(4);
+    for (title, folders_only) in [("只读文件夹", true), ("酒馆", false)] {
+        let (s, pop) = (shell.clone(), more.downgrade());
+        actions.append(&button(&shell.tr(title), move || {
+            if let Some(pop) = pop.upgrade() { pop.popdown(); }
+            if folders_only { folders::open(s.clone()); } else { tavern::open(s.clone()); }
+        }));
+    }
+    more.set_child(Some(&actions));
+    bar.append(&gtk::MenuButton::builder().label(shell.tr("更多")).popover(&more).build());
+    page.body.append(&bar);
+    load_origins(shell.clone(), page.scope.clone(), origins.clone());
 
     // The GridView must own its viewport for recycling to work.
     page.scroll.set_vscrollbar_policy(gtk::PolicyType::Never);
@@ -147,6 +172,7 @@ pub(super) fn open(shell: Rc<Shell>) {
         mark,
         remove,
         select,
+        origins,
         selection,
         private,
         shell: shell.clone(),
@@ -282,6 +308,7 @@ pub(super) fn open(shell: Rc<Shell>) {
                 shelf.matches.borrow_mut().clear();
                 shelf.list.remove_all();
             }
+            shelf.origins.set_visible(selected && !shelf.selecting.get());
             shelf.reload();
         });
     }
@@ -472,19 +499,25 @@ impl Shelf {
             self.status.append(&header);
         }
         if count == 0 {
-            let empty = dim_label(&shell.tr(if total > 0 {
+            let text = shell.tr(if total > 0 {
                 "没有匹配的记录"
             } else if favorites {
                 "还没有收藏"
             } else {
                 "暂无浏览记录"
-            }));
-            empty.set_halign(gtk::Align::Center);
-            empty.set_margin_top(32);
-            self.status.append(&empty);
+            });
+            let icon = if total > 0 {
+                "edit-find-symbolic"
+            } else if favorites {
+                "starred-symbolic"
+            } else {
+                "document-open-recent-symbolic"
+            };
+            self.status.append(&page_message(icon, &text));
             if favorites && total == 0 {
                 let hint = dim_label(&shell.tr("在作品详情页点“收藏”，作品就会出现在这里"));
                 hint.set_halign(gtk::Align::Center);
+                hint.set_justify(gtk::Justification::Center);
                 self.status.append(&hint);
             }
         }
@@ -523,6 +556,7 @@ impl Shelf {
     fn update_selection(&self) {
         let active = self.selecting.get();
         self.selection.set_visible(active);
+        self.origins.set_visible(self.favorites.get() && !active);
         if !active {
             return;
         }

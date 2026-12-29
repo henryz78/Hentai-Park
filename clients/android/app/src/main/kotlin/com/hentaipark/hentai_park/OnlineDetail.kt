@@ -296,20 +296,23 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
     }
     val isGame=!metadata && site.optString("category")=="onlineGame" && site.optJSONObject("capabilities")?.optBoolean("onlineGame")==true
     var playingGame by rememberSaveable{mutableStateOf(false)}
-    if(isGame && playingGame){
+    if (isGame && playingGame) {
+        UseReaderToolbar()
         BackHandler{playingGame=false}
         GameScreen(source,id,prefs,title=title){playingGame=false};return
     }
     var voice by rememberSaveable {mutableStateOf(initialEpisode!=null)}
     var voiceTrack by rememberSaveable(source,id){mutableStateOf(initialEpisode)}
     val isVoice=!metadata && site.optString("type")=="voice"
-    if(isVoice && voice){
+    if (isVoice && voice) {
+        UseReaderToolbar()
         VoiceDirectory(store,prefs,source,id,item,voiceTrack){voice=false}
         return
     }
     val live=!metadata && site.optString("category")=="live"
     var playingLive by rememberSaveable {mutableStateOf(false)}
-    if(live && playingLive){
+    if (live && playingLive) {
+        UseReaderToolbar()
         BackHandler{playingLive=false}
         LivePlayer(source,id,title,site,prefs,back={playingLive=false})
         return
@@ -521,7 +524,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
                 if (capabilities?.optBoolean("favorites") == true && capabilities.optBoolean("interaction")) {
                     var original by remember(source,id) { mutableStateOf(false) }
                     FilledTonalButton(onClick = { original = true }) { Text(prefs.tr("原站收藏")) }
-                    if (original) SiteInteractionDialog(source,id,prefs) { original = false }
+                    if (original) SiteInteractionDialog(source,id,prefs,item.optString("title",id)) { original = false }
                 }
                 DetailMoreActions(source,id,item,prefs,favorite,capabilities?.optBoolean("interaction")==true && !capabilities.optBoolean("favorites"),
                     search={keyword->navigate(JSONObject().put("type","allSites").put("keyword",keyword))},migrate={migrating=true})

@@ -223,6 +223,13 @@ export async function generateIndex({ root = defaultRoot, commit, previousIndex,
     if (entry.category === 'tavern' && (entry.type !== 'tavern' || manifest.type !== 'tavern' || !manifest.capabilities.detail || !manifest.capabilities.tavernAsset)) {
       throw new Error(`${entry.file} 的酒馆类型或资源能力无效`);
     }
+    for (const options of [manifest.searchFilters, ...(manifest.feeds ?? []).map(feed => feed.options)]) {
+      if (!Array.isArray(options)) continue;
+      for (const option of options) {
+        if (option.dependsOn !== undefined && option.dynamic !== true)
+          throw new Error(`${key} 的筛选项 ${option.key} 只有动态项可声明 dependsOn`);
+      }
+    }
     validateMedia(manifest);
     validateChat(manifest);
     if (manifest.capabilities.reverseSearch) {

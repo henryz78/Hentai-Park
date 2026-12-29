@@ -84,6 +84,8 @@ struct DownloadView {
     cards: RefCell<HashMap<Work, Card>>,
     games: RefCell<HashMap<Game, (Value, gtk::Box)>>,
     status: gtk::Label,
+    placeholder: gtk::Box,
+    symbol: gtk::Image,
 }
 
 impl DownloadView {
@@ -110,7 +112,8 @@ impl DownloadView {
                 Ok(Ok(snapshot)) => view.apply(&window, snapshot),
                 _ => {
                     view.status.set_text(&view.app.tr("加载失败"));
-                    view.status.set_visible(true);
+                    view.symbol.set_icon_name(Some("dialog-warning-symbolic"));
+                    view.placeholder.set_visible(true);
                     QUEUE.with_borrow(|q| !q.running.is_empty() || !q.games.is_empty())
                 }
             };
@@ -196,8 +199,14 @@ impl DownloadView {
         }
         let empty = cards.is_empty() && games.is_empty();
         self.batch.set_visible(!empty);
-        self.status.set_visible(failed || empty);
+        self.placeholder.set_visible(failed || empty);
+        self.placeholder.set_vexpand(empty);
         if failed || empty {
+            self.symbol.set_icon_name(Some(if failed {
+                "dialog-warning-symbolic"
+            } else {
+                "folder-download-symbolic"
+            }));
             self.status.set_text(&self.app.tr(if failed {
                 "下载记录恢复失败"
             } else {
@@ -241,6 +250,7 @@ impl DownloadView {
             });
             group.append(&button);
         }
+        let secondary = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let remove =
             gtk::Button::with_label(&self.app.tr(if pending { "重试" } else { "删除下载" }));
         remove.set_halign(gtk::Align::Start);
@@ -248,7 +258,7 @@ impl DownloadView {
         if row.media == "comic" && !row.chapters.is_empty() {
             for pdf in [false, true] {
                 let kind = actions::Export::Comic(row.source.clone(), row.work_id.clone(), pdf);
-                group.append(&actions::export_button(window, &self.app, kind));
+                secondary.append(&actions::export_button(window, &self.app, kind));
             }
         }
         let title = row.title;
@@ -267,7 +277,12 @@ impl DownloadView {
                 );
             }
         });
-        group.append(&remove);
+        if pending {
+            group.append(&remove);
+        } else {
+            remove.add_css_class("destructive-action");
+            secondary.append(&remove);
+        }
         for chapter in row.chapters {
             let key = ChapterKey {
                 source: row.source.clone(),
@@ -279,8 +294,9 @@ impl DownloadView {
             if !matches!(media.as_str(), "comic" | "novel" | "video" | "bundle") {
                 continue;
             }
+            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             if media == "video" {
-                group.append(&actions::export_button(
+                actions.append(&actions::export_button(
                     window,
                     &app,
                     actions::Export::Video(key.clone()),
@@ -305,7 +321,19 @@ impl DownloadView {
                     _ => crate::ui::offline_reader(&w, app.clone(), key.clone(), title.clone()),
                 }
             });
-            group.append(&button);
+            button.set_hexpand(true);
+            actions.prepend(&button);
+            group.append(&actions);
+        }
+        if secondary.first_child().is_some() {
+            let popover = gtk::Popover::new();
+            popover.set_child(Some(&secondary));
+            let more = gtk::MenuButton::builder()
+                .label(self.app.tr("更多"))
+                .halign(gtk::Align::Start)
+                .popover(&popover)
+                .build();
+            group.append(&more);
         }
         group.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         Card {
@@ -327,13 +355,22 @@ pub fn mount_downloads(parent: &gtk::ApplicationWindow, app: Rc<App>, body: &gtk
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&list)
         .build();
-    crate::ui::download_imports(parent, &app, body);
+    let tools = crate::ui::download_imports(parent, &app, body);
     crate::media::live::library(parent, &app, body);
-    let batch = actions::toolbar(body, parent, &app);
+    let batch = actions::toolbar(body, &tools, parent, &app);
     scroll.set_vexpand(true);
     body.append(&scroll);
     let status = gtk::Label::new(Some(&app.tr("加载中…")));
-    list.append(&status);
+    status.set_wrap(true);
+    status.add_css_class("park-section-title");
+    let placeholder = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    placeholder.set_valign(gtk::Align::Center);
+    let symbol = gtk::Image::from_icon_name("folder-download-symbolic");
+    symbol.add_css_class("park-message-icon");
+    symbol.set_pixel_size(40);
+    placeholder.append(&symbol);
+    placeholder.append(&status);
+    list.append(&placeholder);
     let view = Rc::new(DownloadView {
         batch,
         window: parent.downgrade(),
@@ -341,6 +378,8 @@ pub fn mount_downloads(parent: &gtk::ApplicationWindow, app: Rc<App>, body: &gtk
         list: list.clone(),
         loading: Cell::new(false),
         status,
+        placeholder,
+        symbol,
         scheduled: Cell::new(false),
         dirty: Cell::new(false),
         cards: RefCell::default(),
@@ -354,7 +393,7 @@ pub fn mount_downloads(parent: &gtk::ApplicationWindow, app: Rc<App>, body: &gtk
 
 #[allow(dead_code)]
 pub fn open_downloads(parent: &gtk::ApplicationWindow, app: Rc<App>) {
-    let window = child(parent, &app.tr("下载任务"), 640, 560);
+    let window = child(&app, parent, &app.tr("下载任务"), 640, 560);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
     body.set_margin_start(14);
     body.set_margin_end(14);

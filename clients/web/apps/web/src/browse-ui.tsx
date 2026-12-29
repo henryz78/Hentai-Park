@@ -113,6 +113,7 @@ export function ContentShelf({
   renderItem,
   navigate,
   heading = true,
+  action,
   local = false,
   onReachEnd,
   loadingMore = false,
@@ -122,6 +123,7 @@ export function ContentShelf({
   renderItem: (work: ApiWork, coverAspect: number) => ReactNode;
   navigate: (url: string) => void;
   heading?: boolean;
+  action?: ReactNode;
   local?: boolean;
   onReachEnd?: () => void;
   loadingMore?: boolean;
@@ -208,8 +210,9 @@ export function ContentShelf({
       aria-label={shelf.title}
     >
       <div className="section-header">
-        <div>{heading ? <h3>{shelf.title}</h3> : null}</div>
+        <div>{heading ? (action ? <h2>{shelf.title}</h2> : <h3>{shelf.title}</h3>) : null}</div>
         <div className="shelf-actions">
+          {action}
           {scrollable ? (
             <>
               <button
@@ -320,6 +323,9 @@ export function NavigationIcon({ name }: { name: string }) {
     'grid': 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
     'list': 'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11',
     'more': 'M4 12h1m6.5 0h1m6.5 0h1',
+    'up': 'm5 15 7-7 7 7',
+    'down': 'm5 9 7 7 7-7',
+    'info': 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 11v5 M12 8v.1',
     'favorite': 'M12 20 4.5 12.4C-1 6.7 7 0 12 6c5-6 13 .7 7.5 6.4Z',
     '/search': 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M15 15l6 6',
     '/library': 'M4 3v18 M9 3v18 M14 3v18 M18 3l4 17',

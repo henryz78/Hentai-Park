@@ -77,6 +77,7 @@ struct ParkApp: App {
         #if os(macOS)
         Settings {
             MacSettingsScene(access: access)
+                .environmentObject(desktop)
                 .environmentObject(downloads)
                 .environmentObject(downloads.recordings)
                 .preferredColorScheme(access.colorScheme)
@@ -130,6 +131,7 @@ struct ParkApp: App {
 #endif
 
 @MainActor private final class LibraryAccess: ObservableObject {
+    let backupStatus = ScheduledBackupStatus()
     @Published private(set) var privacy: LibraryPrivacy?
     @Published private var protection = LibraryLockState()
     var locked: Bool { protection.locked }
@@ -421,6 +423,12 @@ private extension FocusedValues {
 
 @MainActor private struct MacSettingsScene: View {
     @ObservedObject var access: LibraryAccess
+    @EnvironmentObject private var desktop: DesktopActivation
+    @State private var mainWindow = false
+    private var obscured: Bool {
+        !access.locked && (!desktop.active || !mainWindow)
+            && (access.privacy?.secureScreen == true || access.privacy?.appLock == true)
+    }
     @State private var section: AppleSettingsSection = .appearance
     @State private var session: ProgressSession?
 
@@ -429,7 +437,7 @@ private extension FocusedValues {
             AppleContentRulePage(session: session, tr: access.tr, back: {}, hideHeader: true)
         } else {
             AppleSettingsPanel(access: access, section: section, session: session,
-                               scheduledBackupFailed: false, hideHeader: true, back: {})
+                               backupStatus: access.backupStatus, hideHeader: true, back: {})
         }
     }
 
@@ -469,6 +477,10 @@ private extension FocusedValues {
                 }
             }
         }
+        .opacity(obscured ? 0 : 1)
+        .allowsHitTesting(!obscured)
+        .accessibilityHidden(obscured)
+        .background(DesktopWindowActivity(main: $mainWindow))
         .frame(minWidth: 680, minHeight: 480)
         .task {
             if access.privacy == nil { await access.load() }
@@ -594,19 +606,25 @@ private enum LibraryDestination {
     @State private var novelAnchor: NovelReaderAnchor?
     @State private var expandedDownloads = Set<LibraryWorkID>()
     @State private var downloadMode = "list"
+    @State private var hasGameDownloads = false
+    @State private var importingComic = false
     @State private var savingDownloadMode = false
     @State private var downloadModeError = false
     @State private var showServiceSettings = false
     @State private var presentedHistory: HistoryShelf.Scope?
+    @State private var selectedDomain: AppleCategoryOption?
+    @State private var returnDomain: AppleCategoryOption?
+    @State private var domainSite: String?
     @State private var historyReader: LibraryDestination?
     @State private var historyNovelAnchor: NovelReaderAnchor?
     @State private var showingComicExports = false
-    @State private var scheduledBackupFailed = false
     private let labels = librarySections
     private let symbols = ["safari", "heart", "arrow.down.circle", "person.crop.circle"]
     @Environment(\.sizeCategory) private var textSize
     @Environment(\.scenePhase) private var phase
     #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @ObservedObject private var notices = SubscriptionNotifications.shared
     @Environment(\.windowSceneIdentifier) private var sceneIdentifier
     @Environment(\.privacyObscured) private var obscured
@@ -627,17 +645,26 @@ private enum LibraryDestination {
         }
     }
 
-    @ViewBuilder private var wideDetailCanvas: some View {
-        if group == 3 {
+    private var wideDetailCanvas: some View {
+        GeometryReader { pane in
+            detailCanvas(availableWidth: pane.size.width)
+        }
+    }
+
+    @ViewBuilder private func detailCanvas(availableWidth: CGFloat) -> some View {
+        // Measure the detail pane after the system sidebar has taken its share.
+        let indexWidth: CGFloat = textSize.isAccessibilityCategory ? 360 : min(300, max(248, availableWidth * 0.34))
+        let minimumDetail: CGFloat = textSize.isAccessibilityCategory ? 520 : 420
+        if group == 3 && availableWidth >= indexWidth + minimumDetail + 1 {
             HStack(spacing: 0) {
-                section(3).frame(width: textSize.isAccessibilityCategory ? 360 : 300)
+                section(3).frame(width: indexWidth)
                 Divider()
                 Group {
                     if destination != nil {
                         detail(showBack: false, hideSettingsHeader: true)
                     } else {
                         AppleSettingsPanel(access: access, section: .appearance, session: model.session,
-                                           scheduledBackupFailed: scheduledBackupFailed, hideHeader: true, back: {})
+                                           backupStatus: access.backupStatus, hideHeader: true, back: {})
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -653,7 +680,8 @@ private enum LibraryDestination {
         GeometryReader { geometry in
             let fitsColumns = geometry.size.width >= (textSize.isAccessibilityCategory ? 1024 : 740)
             #if os(iOS)
-            let wide = UIDevice.current.userInterfaceIdiom == .pad && fitsColumns
+            // 展开和分屏会改变可用空间。横屏但高度紧凑的窗口仍用标签页。
+            let wide = fitsColumns && horizontalSizeClass == .regular && verticalSizeClass != .compact
             #else
             let wide = fitsColumns
             #endif
@@ -709,7 +737,7 @@ private enum LibraryDestination {
     var body: some View {
         libraryLayout
         .environmentObject(siteDisplayOrder)
-        .sheet(item: $presentedHistory) { scope in
+        .sheet(item: $presentedHistory, onDismiss: restoreDomain) { scope in
             if let session = model.session {
                 HistoryShelf(session: session, model: model, locale: access.locale, incognito: access.privacy?.incognito == true, tr: access.tr, scope: scope, resume: { work,chapter in
                     historyNovelAnchor=nil
@@ -751,12 +779,7 @@ private enum LibraryDestination {
             #if os(iOS)
             try? await notices.deliver(session)
             #endif
-            do {
-                try await session.checkScheduledBackup()
-                scheduledBackupFailed = false
-            } catch {
-                if !Task.isCancelled { scheduledBackupFailed = true }
-            }
+            await access.backupStatus.check(session)
             if let library = InstalledSources.library,
                let check = try? await session.checkFavorites(library, category: nil, force: false),
                (check.chapters ?? 0) > 0 { downloads.didEnqueue() }
@@ -774,7 +797,15 @@ private enum LibraryDestination {
     }
 
     private func choose(_ index: Int) {
-        if index != group { shelf.finishSelection(); downloadSelection.finish(); destination = nil; group = index }
+        if index != group {
+            returnDomain = nil
+            selectedDomain = nil
+            domainSite = nil
+            shelf.finishSelection()
+            downloadSelection.finish()
+            destination = nil
+            group = index
+        }
     }
 
     private var selection: Binding<Int> { Binding(get: { group }, set: choose) }
@@ -900,22 +931,28 @@ private enum LibraryDestination {
             if textSize.isAccessibilityCategory {
                 Text(verbatim: "HentaiPark").font(.title2.bold()).accessibilityAddTraits(.isHeader)
             }
-            HStack(spacing: ParkGap.s) {
+            HStack(spacing: 0) {
                 if !textSize.isAccessibilityCategory {
-                    Text(verbatim: "HentaiPark").font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                    Text(verbatim: "HentaiPark").font(.title2.bold()).lineLimit(1).layoutPriority(1)
                         .accessibilityAddTraits(.isHeader)
                 }
                 Spacer(minLength: 0)
                 Button { destination = .search } label: {
                     Label(access.tr("搜索"), systemImage: "magnifyingglass").labelStyle(.iconOnly)
-                }.buttonStyle(ParkCircleGlassButtonStyle())
+                        .font(.body.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
                 Button { destination = .subscriptions } label: {
                     Label(access.tr("订阅"), systemImage: "bell").labelStyle(.iconOnly)
-                }.buttonStyle(ParkCircleGlassButtonStyle())
-                Button { destination = .manageSites } label: {
-                    Label(access.tr("站点管理"), systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
-                }.buttonStyle(ParkCircleGlassButtonStyle()).accessibilityIdentifier("home-manage-sites")
+                        .font(.body.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
                 Menu {
+                    Button { destination = .manageSites } label: {
+                        Label(access.tr("站点管理"), systemImage: "slider.horizontal.3")
+                    }.accessibilityIdentifier("home-manage-sites")
                     Button { destination = .rankings } label: { Label(access.tr("排行榜"), systemImage: "chart.bar") }
                     Button { destination = .reverseImage } label: { Label(access.tr("图片反搜"), systemImage: "photo") }
                         .accessibilityIdentifier("reverse-image")
@@ -924,7 +961,10 @@ private enum LibraryDestination {
                     Button { homeRefresh += 1 } label: { Label(access.tr("刷新"), systemImage: "arrow.clockwise") }
                 } label: {
                     Label(access.tr("更多"), systemImage: "ellipsis").labelStyle(.iconOnly)
-                }.buttonStyle(ParkCircleGlassButtonStyle())
+                        .font(.body.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
             }
         }.padding(.top, ParkGap.s)
     }
@@ -958,11 +998,8 @@ private enum LibraryDestination {
         if index == 3 {
             let themeLabel = ["跟随系统", "浅色", "深色"][min(max(access.privacy?.themeMode ?? 0, 0), 2)]
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(access.tr("我的")).font(.largeTitle.bold())
-                    Spacer()
-                    Text("HentaiPark").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                }
+                Text(access.tr("我的")).font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 20)
                 .padding(.top, 10)
                 .padding(.bottom, 6)
@@ -1067,6 +1104,7 @@ private enum LibraryDestination {
                     if let session = model.session, let library = InstalledSources.library {
                         HomeSiteGroups(session: session, library: library, interests: access.privacy?.homeCategories ?? [],
                             locale: access.locale, incognito: access.privacy?.incognito == true, revision: homeRefresh, tr: access.tr,
+                            selectedDomain: $selectedDomain, returnDomain: $returnDomain, domainSite: $domainSite,
                             history: { presentedHistory = .domain($0) }, search: { destination = .domainSearch($0) },
                             references: { destination = .references($0, $1) },
                             capabilities: { interactionSources = Set($0.filter(\.interaction).map(\.key)) }) { destination = .site($0) }
@@ -1091,6 +1129,7 @@ private enum LibraryDestination {
                         }
                         Button { destination = .updates(shelf.category) } label: {
                             Text(access.tr("更新")).font(.title3.weight(.medium)).foregroundStyle(.secondary)
+                                .frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                         Spacer()
                         Button { destination = .authorPlaylists } label: {
@@ -1119,6 +1158,7 @@ private enum LibraryDestination {
                         .padding(.vertical, ParkGap.s)
                 } else if index == 2, let session = model.session {
                     DownloadControls(selection: downloadSelection, works: filtered, allWorks: rows,
+                                     hasGameDownloads: hasGameDownloads, showImport: $importingComic,
                                      untypedSources: Set(rows.filter { $0.downloaded && !$0.invalidDownload && $0.itemKind == nil }.map(\.source)),
                                      session: session, tr: access.tr, incognito: access.privacy?.incognito == true, showExports: { showingComicExports = true },
                                      manageCategories: { destination = .categories }, recordings: { destination = .recordings }) {
@@ -1153,6 +1193,10 @@ private enum LibraryDestination {
                                         title: access.tr(hasFavorites ? "没有符合条件的作品" : "还没有收藏"),
                                         subtitle: access.tr(hasFavorites ? "调整搜索或筛选条件试试" : "在作品详情页点“收藏”，作品就会出现在这里")
                                     )
+                                    if !hasFavorites {
+                                        Button(access.tr("发现")) { choose(0) }
+                                            .buttonStyle(ParkPrimaryPillButtonStyle())
+                                    }
                                 } else if let session = model.session {
                                     ShelfWorkGrid(options: shelf, works: filtered, session: session, locale: access.locale, tr: access.tr,
                                         details: showDetails, open: open)
@@ -1198,6 +1242,7 @@ private enum LibraryDestination {
                             GameQueueRows(session: session, media: downloadSelection.kind, status: downloadSelection.status,
                                           showEmpty: filtered.isEmpty && damaged.isEmpty,
                                           hasOtherDownloads: rows.contains { $0.downloaded || $0.invalidDownload },
+                                          onQueueChange: { hasGameDownloads = $0 }, importComic: { importingComic = true },
                                           tr: access.tr)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilityCategory ? 220 : 145), alignment: .topLeading)], alignment: .leading, spacing: 16) {
                                 downloadRows(filtered, session: session)
@@ -1224,6 +1269,7 @@ private enum LibraryDestination {
                                 GameQueueRows(session: session, media: downloadSelection.kind, status: downloadSelection.status,
                                               showEmpty: filtered.isEmpty && damaged.isEmpty,
                                               hasOtherDownloads: rows.contains { $0.downloaded || $0.invalidDownload },
+                                              onQueueChange: { hasGameDownloads = $0 }, importComic: { importingComic = true },
                                               tr: access.tr)
                                 downloadRows(filtered, session: session)
                             }
@@ -1393,7 +1439,7 @@ private enum LibraryDestination {
                 AppleContentRulePage(session: session, tr: access.tr, back: back, hideHeader: hideSettingsHeader)
             } else {
                 AppleSettingsPanel(access: access, section: section, session: model.session,
-                                   scheduledBackupFailed: scheduledBackupFailed, hideHeader: hideSettingsHeader, back: back)
+                                   backupStatus: access.backupStatus, hideHeader: hideSettingsHeader, back: back)
             }
         } else if case .references(let domain, let sources)? = route.wrappedValue, let session = model.session,
                   let library = InstalledSources.library {
@@ -1464,9 +1510,16 @@ private enum LibraryDestination {
         }
     }
 
+    private func restoreDomain() {
+        guard group == 0, destination == nil, let domain = returnDomain else { return }
+        returnDomain = nil
+        selectedDomain = domain
+    }
+
     private func leaveChapter() {
         refreshAfterReading(destination)
         destination = nil
+        restoreDomain()
     }
 
     private func showDetails(_ work:LibraryWork){
@@ -2392,6 +2445,9 @@ private struct HomeShelfViewport: ViewModifier {
     let incognito: Bool
     let revision: Int
     let tr: (String) -> String
+    @Binding var selectedDomain: AppleCategoryOption?
+    @Binding var returnDomain: AppleCategoryOption?
+    @Binding var domainSite: String?
     let history: (String) -> Void
     let search: (String) -> Void
     let references: (String, [InstalledSite]) -> Void
@@ -2407,7 +2463,7 @@ private struct HomeShelfViewport: ViewModifier {
     @Environment(\.sizeCategory) private var textSize
     @State private var expandedDomains = Set<String>()
     @State private var hidden = Set<String>()
-    @State private var selectedDomain: AppleCategoryOption?
+    @State private var afterDismiss: (() -> Void)?
     @Environment(\.dataSavingMode) private var savingMode
     private var dataSaver: Bool { !savingMode.showsHomeFeeds }
     @State private var feedRevision = 0
@@ -2530,6 +2586,7 @@ private struct HomeShelfViewport: ViewModifier {
                             }
                             Button(tr("进入域")) {
                                 ParkHaptics.light()
+                                domainSite = nil
                                 selectedDomain = option
                             }
                             .font(.subheadline.weight(.medium))
@@ -2605,14 +2662,27 @@ private struct HomeShelfViewport: ViewModifier {
                              changed: { attempt += 1 }, signedIn: { optionsSite = nil })
         }
         #if os(iOS)
-        .fullScreenCover(item: $selectedDomain) { option in
+        .fullScreenCover(item: $selectedDomain, onDismiss: continueFromDomain) { option in
             domainPage(for: option)
         }
         #else
-        .sheet(item: $selectedDomain) { option in
+        .sheet(item: $selectedDomain, onDismiss: continueFromDomain) { option in
             domainPage(for: option).frame(minWidth: 520, minHeight: 460)
         }
         #endif
+    }
+
+    private func leaveDomain(_ option: AppleCategoryOption, site: String? = nil, then action: @escaping () -> Void) {
+        returnDomain = option
+        domainSite = site ?? domainSite
+        afterDismiss = action
+        selectedDomain = nil
+    }
+
+    private func continueFromDomain() {
+        let action = afterDismiss
+        afterDismiss = nil
+        action?()
     }
 
     @ViewBuilder private func domainPage(for option: AppleCategoryOption) -> some View {
@@ -2624,31 +2694,24 @@ private struct HomeShelfViewport: ViewModifier {
                     Image(systemName: "arrow.clockwise")
                 }.buttonStyle(ParkCircleGlassButtonStyle())
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    Button {
-                        selectedDomain = nil
-                        search(option.id)
-                    } label: { Label(tr("搜索"), systemImage: "magnifyingglass") }
-                    .buttonStyle(ParkGlassPillButtonStyle())
-                    .accessibilityIdentifier("domain-search:" + option.id)
-
-                    Button {
-                        selectedDomain = nil
-                        history(option.id)
-                    } label: { Label(tr("浏览历史"), systemImage: "clock") }
-                    .buttonStyle(ParkGlassPillButtonStyle())
+            HStack(spacing: 10) {
+                Button { leaveDomain(option) { search(option.id) } } label: {
+                    Label(tr("搜索"), systemImage: "magnifyingglass").lineLimit(1)
+                }
+                .buttonStyle(ParkGlassPillButtonStyle())
+                .accessibilityIdentifier("domain-search:" + option.id)
+                Spacer(minLength: 0)
+                Menu {
+                    Button { leaveDomain(option) { history(option.id) } } label: {
+                        Label(tr("浏览历史"), systemImage: "clock")
+                    }
                     .accessibilityIdentifier("domain-history:" + option.id)
-
                     if !catalogs.isEmpty {
-                        Button {
-                            selectedDomain = nil
-                            references(option.id, catalogs)
-                        } label: { Label(tr("搜索作品资料"), systemImage: "doc.text.magnifyingglass") }
-                        .buttonStyle(ParkGlassPillButtonStyle())
+                        Button { leaveDomain(option) { references(option.id, catalogs) } } label: {
+                            Label(tr("搜索作品资料"), systemImage: "doc.text.magnifyingglass")
+                        }
                         .accessibilityIdentifier("domain-references:" + option.id)
                     }
-
                     if let first = rows.first, rows.count > 1 {
                         Menu {
                             ForEach(rows) { site in
@@ -2665,46 +2728,55 @@ private struct HomeShelfViewport: ViewModifier {
                         } label: {
                             Label(tr("选择展示站点"), systemImage: "slider.horizontal.3")
                         }
-                        .buttonStyle(ParkGlassPillButtonStyle())
                         .accessibilityIdentifier("choose-featured-site:" + option.id)
                     }
+                } label: {
+                    Label(tr("更多"), systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .padding(.horizontal)
-                .padding(.bottom, 10)
             }
+            .padding(.horizontal)
+            .padding(.bottom, 10)
             Divider()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(rows) { site in
-                        VStack(alignment: .leading, spacing: 10) {
-                            Button {
-                                selectedDomain = nil
-                                open(site)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    ParkSiteBadge(name: site.name ?? site.key, size: 26)
-                                    Text(site.name ?? site.key).font(.headline).foregroundStyle(.primary)
-                                    Spacer()
-                                    Text(tr("进入")).font(.caption).foregroundStyle(.secondary)
-                                    Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary)
-                                }.contentShape(Rectangle())
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        ForEach(rows) { site in
+                            VStack(alignment: .leading, spacing: 10) {
+                                Button {
+                                    leaveDomain(option, site: site.key) { open(site) }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        ParkSiteBadge(name: site.name ?? site.key, size: 26)
+                                        Text(site.name ?? site.key).font(.headline).foregroundStyle(.primary)
+                                        Spacer()
+                                        Text(tr("进入")).font(.caption).foregroundStyle(.secondary)
+                                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary)
+                                    }.contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(tr("站点设置")) { optionsSite = site }
+                                    visibilityButton(site)
+                                }
+                                if !dataSaver && !hidden.contains(site.key) && site.entryFeed != nil {
+                                    HomeFeedPreview(session: session, library: library, site: site, locale: locale,
+                                                    incognito: incognito, tr: tr, translation: translation, revision: feedRevision)
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button(tr("站点设置")) { optionsSite = site }
-                                visibilityButton(site)
-                            }
-                            if !dataSaver && !hidden.contains(site.key) && site.entryFeed != nil {
-                                HomeFeedPreview(session: session, library: library, site: site, locale: locale,
-                                                incognito: incognito, tr: tr, translation: translation, revision: feedRevision)
-                            }
+                            .padding(14)
+                            .parkSurfaceCard(cornerRadius: 16)
+                            .id(site.key)
                         }
-                        .padding(14)
-                        .parkSurfaceCard(cornerRadius: 16)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .onAppear {
+                    if let domainSite { proxy.scrollTo(domainSite, anchor: .top) }
+                }
             }
             .modifier(HomeShelfViewport())
         }
@@ -3037,6 +3109,17 @@ private struct MissingRestoredSite:Identifiable {
     @State private var creating = false
     @State private var picking = false
     @State private var selectedBackup: URL?
+    @State private var selectedSize: Int?
+    private func readSelectedSize() async {
+        selectedSize = nil
+        guard let url = selectedBackup else { return }
+        let size = await Task.detached { () -> Int? in
+            let granted = url.startAccessingSecurityScopedResource()
+            defer { if granted { url.stopAccessingSecurityScopedResource() } }
+            return try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        }.value
+        if !Task.isCancelled && url == selectedBackup { selectedSize = size }
+    }
     @State private var retryBackup: URL?
     @State private var restored = false
     @State private var missingSites = [MissingRestoredSite]()
@@ -3194,6 +3277,11 @@ private struct MissingRestoredSite:Identifiable {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(tr("恢复备份？")).font(.headline)
                         Text(verbatim: selectedBackup?.lastPathComponent ?? "")
+                            .task(id: selectedBackup) { await readSelectedSize() }
+                        if let selectedSize {
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(selectedSize), countStyle: .file) + " / 128 MiB")
+                                .foregroundColor(selectedSize > BackupImportLimit.bytes ? .red : .secondary)
+                        }
                         Text(tr("备份会与当前数据合并：收藏与进度保留合并规则，设置会被覆盖；如果包含登录与确认状态，也会替换对应站点的当前会话。"))
                         SecureField(tr("备份密码（本机或未加密备份留空）"), text: $password)
                         HStack {
@@ -3203,7 +3291,9 @@ private struct MissingRestoredSite:Identifiable {
                                 guard let url = selectedBackup else { return }
                                 selectedBackup = nil
                                 restore(url, password: password.isEmpty ? nil : password)
-                            }.accessibilityIdentifier("backup-restore-confirm")
+                            }
+                            .disabled((selectedSize ?? 0) > BackupImportLimit.bytes)
+                            .accessibilityIdentifier("backup-restore-confirm")
                         }
                     }.padding()
                     #if os(macOS)
@@ -3455,7 +3545,7 @@ private struct AppleSettingsForm<Content: View>: View {
     @AppStorage("siteDnsFallback") private var siteDnsFallback = false
     let section: AppleSettingsSection
     let session: ProgressSession?
-    let scheduledBackupFailed: Bool
+    @ObservedObject var backupStatus: ScheduledBackupStatus
     var hideHeader = false
     let back: () -> Void
     private let allCategories = Set(appleCategoryOptions.map { $0.id })
@@ -3700,7 +3790,10 @@ private struct AppleSettingsForm<Content: View>: View {
             }
             if section == .backup, let session {
                 AppleBackupSettings(session: session, tr: access.tr) { await access.load(afterRestore: true) }
-                if scheduledBackupFailed { Text(access.tr("导出失败，请重试")) }
+                if backupStatus.failed {
+                    Text(access.tr("导出失败，请重试"))
+                    Button(access.tr("重试")) { Task { await backupStatus.check(session) } }
+                }
             }
             if section == .searchTranslation, session != nil, InstalledSources.library != nil {
                 searchSettings

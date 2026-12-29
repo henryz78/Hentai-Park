@@ -81,7 +81,7 @@ internal fun WorkActions(store: ProgressStore, prefs: ReaderPreferences, source:
         android.widget.Toast.makeText(context,prefs.tr(message),android.widget.Toast.LENGTH_SHORT).show()
     }
     val summary=item
-    if(page=="interaction") { SiteInteractionDialog(source,id,prefs,dismiss);return }
+    if(page=="interaction") { SiteInteractionDialog(source,id,prefs,title,dismiss);return }
     if(page=="categories" && summary!=null) {
         FavoriteCategories(store,prefs,source,id,dismiss) { ids->
             withContext(Dispatchers.IO){store.favoriteWithCategories(source,summary.toString(),ids)}

@@ -114,6 +114,8 @@ pub struct App {
     filter: RefCell<Arc<ContentFilter>>,
     filter_revision: RefCell<Rc<str>>,
     preferences: RefCell<Value>,
+    pub media_privacy: RefCell<Vec<std::rc::Weak<dyn Fn()>>>,
+    pub playback_writes: RefCell<Arc<park_ffi::Request>>,
     pub exclusions: Rc<RefCell<Vec<Value>>>,
     pub geometry: Value,
     pub polyfills: String,
@@ -185,6 +187,9 @@ impl App {
         prefs[key] = value;
     }
     pub fn apply_preferences(&self, updates: Vec<(String, Value)>) {
+        let update_windows = updates
+            .iter()
+            .any(|(k, _)| matches!(k.as_str(), "appLock" | "secureScreen"));
         {
             let mut prefs = self.preferences.borrow_mut();
             if !prefs.is_object() {
@@ -192,6 +197,12 @@ impl App {
             }
             let mut dirty = false;
             for (k, v) in updates {
+                if k == "incognito" && (prefs[&k] == true) != (v == true) {
+                    self.playback_writes
+                        .replace(park_ffi::Request::new())
+                        .cancel();
+                    self.store.detach_saved_chats();
+                }
                 dirty |= FILTER_KEYS.contains(&k.as_str()) && prefs[&k] != v;
                 prefs[k] = v;
             }
@@ -200,6 +211,17 @@ impl App {
                     *self.filter.borrow_mut() = next;
                     *self.filter_revision.borrow_mut() = revision;
                 }
+            }
+        }
+        if update_windows {
+            let callbacks: Vec<_> = self
+                .media_privacy
+                .borrow()
+                .iter()
+                .filter_map(|f| f.upgrade())
+                .collect();
+            for refresh in callbacks {
+                refresh();
             }
         }
         self.service
@@ -373,6 +395,8 @@ async fn initialize() -> Result<App, &'static str> {
         filter: RefCell::new(filter),
         filter_revision: RefCell::new(filter_revision),
         preferences: RefCell::new(preferences),
+        media_privacy: RefCell::default(),
+        playback_writes: RefCell::new(park_ffi::Request::new()),
         exclusions,
         geometry,
         polyfills,

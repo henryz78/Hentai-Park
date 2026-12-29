@@ -1920,7 +1920,7 @@ public static class DiscoverAndSearchViews
             header.Children.Add(new TextBlock
             {
                 Text = L.Tr("历史"),
-                FontFamily = ParkTheme.SerifFont,
+                FontFamily = ParkTheme.SansFont,
                 FontSize = 19,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = ParkTheme.Current.OnSurface,
@@ -1932,7 +1932,12 @@ public static class DiscoverAndSearchViews
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
             foreach (var entry in history)
             {
-                var card = WorkCardBuilder.CreateCard(entry.Item, callbacks, width: 152, bindTitle: titles.Bind);
+                // Align mixed portrait, square and landscape artwork along a common baseline.
+                var aspect = CoverLayoutHelper.ItemAspect(entry.Item,
+                    AppHost.Instance.Sources.GetSource(entry.Item.Source)?.Manifest.Category);
+                var card = WorkCardBuilder.CreateCard(entry.Item, callbacks,
+                    width: Math.Round(164 * aspect) + 12, aspectRatio: aspect, bindTitle: titles.Bind);
+                card.VerticalAlignment = VerticalAlignment.Top;
                 var index = row.Children.Count;
                 var menu = (MenuFlyout)card.ContextFlyout;
                 var remove = new MenuFlyoutItem { Text = L.Tr("移除"), Icon = new FontIcon { Glyph = "\uE74D" } };

@@ -117,6 +117,7 @@ impl Sequence {
             .map(|f| f.title.clone())
             .unwrap_or_else(|| self.app.tr("短视频"));
         let window = child(
+            &self.app,
             parent,
             &title,
             if self.automatic { 480 } else { 860 },

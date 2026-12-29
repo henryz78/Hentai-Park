@@ -90,7 +90,7 @@ Park.register({
   },
   key: 'ehentai',
   name: 'E-Hentai',
-  version: '0.0.28', minAppVersion: '0.13.6',
+  version: '0.0.29', minAppVersion: '0.13.6',
   type: 'comic',
   category: 'doujin',
   color: '#9C2A2A',
@@ -386,7 +386,8 @@ Park.register({
 
   checkResponse(res) {
     const body = String(res.body || '');
-    if (body.includes('Your IP address has been temporarily banned')) {
+    if (body.includes('Your IP address has been temporarily banned') ||
+        (body.length < 4096 && /temporarily banned/i.test(body) && /IP address/i.test(body) && /automated|excessive/i.test(body))) {
       throw Park.error('BLOCKED', 'IP 被 E-Hentai 临时封禁，请稍后再试或更换网络');
     }
     if (res.status === 404 || /Key missing, or incorrect key provided|This gallery has been removed/.test(body)) {

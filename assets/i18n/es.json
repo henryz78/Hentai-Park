@@ -1,4 +1,14 @@
 {
+  "加入本地收藏": "Añadir a favoritos locales",
+  "取消本地收藏": "Quitar de favoritos locales",
+  "已在本地收藏": "En favoritos locales",
+  "已取消本地收藏": "Se ha quitado de favoritos locales",
+  "选择站点": "Seleccionar sitio",
+  "切换站点": "Cambiar de sitio",
+  "取消点赞": "Quitar Me gusta",
+  "上一曲": "Pista anterior",
+  "下一曲": "Pista siguiente",
+  "部分文件夹记录无法读取，已保留原记录。": "No se pudieron leer algunos registros de carpetas. Se conservaron los originales.",
   "优先最新": "Lo más reciente",
   "正在通过内置浏览器加载": "Cargando en el navegador integrado",
   "正在自动处理人机验证": "Verificación automática en curso",
@@ -2347,5 +2357,8 @@
   "优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。": "Resuelve los dominios de sitios y medios con este servicio, sin alternativa. Deja en blanco para restaurar los valores predeterminados.",
   "请输入有效的公网 HTTPS DoH 地址": "Introduce una URL pública de DoH por HTTPS válida",
   "解析地址被安全策略拒绝，请检查 DNS 或代理": "La política de seguridad bloqueó la dirección resuelta. Revisa el DNS o el proxy.",
-  "代理连接失败，请检查代理设置": "Error de conexión al proxy. Revisa su configuración."
+  "代理连接失败，请检查代理设置": "Error de conexión al proxy. Revisa su configuración.",
+  "缩小": "Alejar",
+  "放大": "Acercar",
+  "图片预览": "Vista previa de la imagen"
 }

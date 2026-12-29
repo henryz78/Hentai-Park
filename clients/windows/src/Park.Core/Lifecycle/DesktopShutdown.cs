@@ -41,17 +41,27 @@ public sealed class PendingDisposals
     private readonly Lock _lock = new();
     private readonly HashSet<Task> _pending = [];
 
+    private Exception? _failure;
+
     public void Add(Task task)
     {
-        if (task.IsCompleted) return;
+        if (task.IsCompletedSuccessfully) return;
         lock (_lock)
         {
-            _pending.Add(task);
+            if (!_pending.Add(task)) return;
         }
-        _ = task.ContinueWith(t =>
+        _ = task.ContinueWith(Observe, CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private void Observe(Task task)
+    {
+        lock (_lock)
         {
-            lock (_lock) _pending.Remove(t);
-        }, TaskScheduler.Default);
+            if (!_pending.Remove(task)) return;
+            if (task.Exception is { } error) _failure ??= error.GetBaseException();
+            else if (task.IsCanceled) _failure ??= new TaskCanceledException(task);
+        }
     }
 
     public async Task DrainAsync()
@@ -61,10 +71,18 @@ public sealed class PendingDisposals
             Task[] current;
             lock (_lock)
             {
-                if (_pending.Count == 0) return;
+                if (_pending.Count == 0)
+                {
+                    var failure = _failure;
+                    _failure = null;
+                    if (failure != null) throw new InvalidOperationException("Pending operation failed", failure);
+                    return;
+                }
                 current = [.. _pending];
             }
-            await Task.WhenAll(current).ConfigureAwait(false);
+            try { await Task.WhenAll(current).ConfigureAwait(false); }
+            catch { /* Observe all completions, including failures, before reporting. */ }
+            foreach (var task in current) Observe(task);
         }
     }
 }

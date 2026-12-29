@@ -116,12 +116,14 @@ export function SourceStatus({ source, manifest }: { source: Source; manifest: R
 
 export function SourcePackageReview({
   item,
+  batch = false,
   action,
   busy,
   onConfirm,
   onCancel,
 }: {
   item: ReviewSource;
+  batch?: boolean;
   action: 'install' | 'update';
   busy: boolean;
   onConfirm: () => void;
@@ -183,14 +185,14 @@ export function SourcePackageReview({
           ? t('确认后执行插件代码，并允许访问上述声明的网络与能力。')
           : t('更新会替换当前插件；新增权限可能扩大可访问范围。校验或安装失败时保留上一可用版本，可在站点页回滚。')}
       </p>
-      <div className="action-row">
+      {!batch && <div className="action-row">
         <button className="primary-link" disabled={busy} onClick={onConfirm}>
           {action === 'install' ? t('确认安装') : t('确认更新')}
         </button>
         <button className="secondary-link" disabled={busy} onClick={onCancel}>
           {t('取消审阅')}
         </button>
-      </div>
+      </div>}
     </section>
   );
 }
@@ -636,6 +638,9 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<ReviewSource>();
 
+  const [updates, setUpdates] = useState<ReviewSource[]>([]);
+  const pending = (state.data as ReviewSource[] | undefined)?.filter(item =>
+    item.bundledUpdate && item.candidate && item.installedSha256 && item.version) ?? [];
   const [selecting, setSelecting] = useState(false);
   const [chosen, setChosen] = useState<string[]>([]);
   const installed = state.data?.filter(item => item.installed !== false) ?? [];
@@ -789,6 +794,31 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
     }
   };
 
+  const applyUpdates = async () => {
+    if (busy || !updates.length) return;
+    setBusy(true);
+    const failures: string[] = [];
+    try {
+      for (const item of updates) {
+        try {
+          const result = await api.sourceAction(item.source, 'update', {
+            action: 'update', expectedVersion: item.candidate!.version, expectedSha256: item.candidate!.sha256,
+            expectedCurrentVersion: item.version, expectedCurrentSha256: item.installedSha256,
+          });
+          if (result.status !== 'completed') throw new Error(t('服务端未确认操作完成'));
+        } catch (error) {
+          failures.push(item.source + ' · ' + errorMessage(error));
+        }
+      }
+      const summary = t('更新') + ' ' + (updates.length - failures.length) + ' / ' + updates.length;
+      notify([summary, ...failures].join(' · '), !!failures.length);
+      setUpdates([]);
+      window.dispatchEvent(new Event('hp:invalidate'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const install = async () => {
     if (!review) return;
     setBusy(true);
@@ -804,6 +834,7 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
         expectedSha256: review.candidate?.sha256,
         expectedVersion: review.candidate?.version,
         expectedCurrentVersion: review.version ?? null,
+        expectedCurrentSha256: review.installedSha256,
       });
       if (value.status !== 'completed') throw new Error(t('服务端未确认安装完成'));
       setMessage(t('服务端安装状态：') + String(value.status));
@@ -842,8 +873,34 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
           <div className="action-row">
             <button ref={startSelection} type="button" className="chip" disabled={busy || !visibleInstalled.length}
               onClick={() => { lastRow.current = null; setSelecting(true); }}>{t('批量操作')}</button>
+            {pending.length > 0 && !updates.length && (
+              <button type="button" className="chip" disabled={busy}
+                onClick={() => { setReview(undefined); setMessage(''); setUpdates(pending); }}>
+                {t('更新前审阅')} · {pending.length}
+              </button>
+            )}
           </div>
         )}
+        {updates.length > 0 && <>
+          {updates.map(item => (
+            <div key={item.source}>
+              <SourcePackageReview item={item} action="update" batch busy={busy}
+                onCancel={() => setUpdates([])} onConfirm={() => void applyUpdates()} />
+              <button type="button" className="chip" disabled={busy}
+                onClick={() => setUpdates(list => list.filter(row => row.source !== item.source))}>
+                {t('取消审阅')} · {String(item.manifest?.name ?? item.source)}
+              </button>
+            </div>
+          ))}
+          <div className="action-row">
+            <button className="primary-link" type="button" disabled={busy} onClick={() => void applyUpdates()}>
+              {t('确认更新')} · {updates.length}
+            </button>
+            <button className="secondary-link" type="button" disabled={busy} onClick={() => setUpdates([])}>
+              {t('取消审阅')}
+            </button>
+          </div>
+        </>}
         <ul className="chapter-list source-manager-list">
           {filters.visible.map((item) => {
             const href = '/source/' + encodeURIComponent(item.source);
@@ -861,7 +918,7 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
                     {name}
                   </label>
                 ) : <a href={href} onClick={(event) => navigateClick(event, navigate, href)}>{name}</a>}
-                <div className="action-row" style={{ margin: 0 }}>
+                <div className="site-row-actions">
                   <span className="chapter-state">
                     {item.installed === false ? t('未安装') : item.enabled ? t('已启用') : t('已停用')} ·{' '}
                     {categoryTitle(categoryOf(item))} · {String(item.manifest?.version ?? '')}
@@ -870,6 +927,7 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
                     <button
                       type="button"
                       className={removable ? 'chip danger-action' : 'chip'}
+                      aria-label={t(removable ? '卸载' : item.enabled ? '停用站点' : '启用站点') + ' · ' + name}
                       disabled={busy}
                       onClick={event => {
                         event.currentTarget.focus({ preventScroll: true });
@@ -944,7 +1002,8 @@ export function SourcePage({
   const { current: savedView, change: changeView } = useBrowseView();
   const layoutOverride = savedView === 'list' || savedView === 'grid' ? savedView : undefined;
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
-  const [searchOpened, setSearchOpened] = useState('');
+  const [searchOpened, setSearchOpened] = useState(false);
+  useBackDismissable(searchOpened, () => setSearchOpened(false));
   const [managementOpened, setManagementOpened] = useState('');
   useBackDismissable(filterDrawerOpen, () => setFilterDrawerOpen(false));
 
@@ -1060,6 +1119,7 @@ export function SourcePage({
         expectedSha256: review.candidate?.sha256,
         expectedVersion: review.candidate?.version,
         expectedCurrentVersion: review.version ?? null,
+        expectedCurrentSha256: review.installedSha256,
       });
       setReview(undefined);
     } catch (error) {
@@ -1160,11 +1220,19 @@ export function SourcePage({
             <a
               className="chip"
               href={'/search?source=' + encodeURIComponent(source) + '&view=' + effectiveLayout + (capabilities.search === true ? '' : '&scope=metadata')}
-              onClick={(event) => navigateClick(event, navigate, event.currentTarget.getAttribute('href')!)}
+              aria-haspopup="dialog"
+              onClick={(event) => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+                event.preventDefault();
+                setSearchOpened(true);
+              }}
             >
               <span className="mobile-browse-only"><NavigationIcon name="/search" /></span><span className="browse-action-label">{t('站内搜索')}</span>
             </a>
           ) : null}
+          {details?.enabled && details.installed !== false && capabilities.favorites === true &&
+            <a className="chip" href={'/library?favoriteSite=' + encodeURIComponent(source)}
+              onClick={event => navigateClick(event, navigate, event.currentTarget.getAttribute('href')!)}>{t('原站收藏')}</a>}
           {hasAccount ? (
             <button
               type="button"
@@ -1222,14 +1290,11 @@ export function SourcePage({
               })}
             </nav>
           ) : null}
-          {!directoryOpen && (capabilities.search === true || capabilities.metadataSearch === true) ? (
-            // 动态筛选项要读一次站点，展开后再加载，免得排在目录列表前面。
-            <details key={source} id="source-search" className="browse-tools"
-              onToggle={(event) => { if (event.currentTarget.open) setSearchOpened(source); }}>
-              <summary>{t('站内搜索与筛选')}</summary>
-              {searchOpened === source ? <SourceSearchForm key={source} source={source} manifest={manifest} navigate={navigate} view={effectiveLayout} /> : null}
-            </details>
-          ) : null}
+          {searchOpened && (
+            <AdaptiveSheet open side="right" title={t('站内搜索与筛选')} closeLabel={t('关闭')} onClose={() => setSearchOpened(false)}>
+              <SourceSearchForm key={source} source={source} manifest={manifest} navigate={navigate} view={effectiveLayout} />
+            </AdaptiveSheet>
+          )}
         </>
       ) : null}
 
@@ -1316,7 +1381,7 @@ export function SourcePage({
               ) : null}
             </div>
 
-            {canLoadFeed && capabilities.feed === true && feed.data && (
+            {canLoadFeed && capabilities.feed === true && feed.data && (cursor || browseCursor || feed.jumping || feed.data.lastPage > 1) && (
               <details className="detail-secondary" key={source + ':' + browseFeed}>
                 <summary>{t('跳转指定页')}</summary>
                 <form className="action-row" onSubmit={event => {

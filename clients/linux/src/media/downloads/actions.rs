@@ -8,9 +8,13 @@ fn control(label: &str, action: impl Fn() + 'static) -> gtk::Button {
     button
 }
 
-pub(super) fn toolbar(body: &gtk::Box, window: &gtk::ApplicationWindow, app: &Rc<App>) -> gtk::Box {
+pub(super) fn toolbar(
+    body: &gtk::Box,
+    tools: &gtk::Box,
+    window: &gtk::ApplicationWindow,
+    app: &Rc<App>,
+) -> gtk::Box {
     let batch = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     for resume in [false, true] {
         let (weak, a) = (window.downgrade(), app.clone());
         batch.append(&control(
@@ -28,12 +32,18 @@ pub(super) fn toolbar(body: &gtk::Box, window: &gtk::ApplicationWindow, app: &Rc
     }
     let (weak, a) = (window.downgrade(), app.clone());
     body.append(&batch);
-    line.append(&control(&app.tr("下载并发设置"), move || {
+    let settings = gtk::Button::from_icon_name("preferences-system-symbolic");
+    settings.set_hexpand(true);
+    settings.set_halign(gtk::Align::End);
+    let hint = app.tr("下载并发设置");
+    settings.set_tooltip_text(Some(&hint));
+    settings.update_property(&[gtk::accessible::Property::Label(&hint)]);
+    settings.connect_clicked(move |_| {
         if let Some(window) = weak.upgrade() {
             limits(&window, a.clone());
         }
-    }));
-    body.append(&line);
+    });
+    tools.append(&settings);
     let (weak, a) = (window.downgrade(), app.clone());
     let cleanup = control(&app.tr("删除已读章节的下载"), move || {
         let Some(window) = weak.upgrade() else { return };
@@ -157,7 +167,7 @@ fn bulk(window: &gtk::ApplicationWindow, app: Rc<App>, resume: bool) {
 }
 
 pub(crate) fn limits(parent: &gtk::ApplicationWindow, app: Rc<App>) {
-    let window = child(parent, &app.tr("下载并发设置"), 460, 300);
+    let window = child(&app, parent, &app.tr("下载并发设置"), 460, 300);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let mut fields = Vec::new();
     for (key, title, default) in [
@@ -359,7 +369,7 @@ pub(super) fn export_button(
                 .as_i64()
                 .unwrap_or(0)
                 .clamp(0, 5000) as i32;
-            let job = child(&window, &title, 280, 100);
+            let job = child(&app, &window, &title, 280, 100);
             let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
             body.append(&gtk::Label::new(Some(&app.tr("正在导出…"))));
             let stop = job.downgrade();

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import ParkCore
 
 private struct HomePreviewCacheEntry: Encodable, Sendable {
@@ -27,32 +28,69 @@ extension HomePreviewRecord: Encodable where Item: Encodable {}
 // the main actor. A cached preview never supplies a detail or a paging cursor.
 actor HomePreviewCache {
     static let shared = HomePreviewCache()
-    private let prefix = "hentai-park.home-preview."
+    private let files = FileManager.default
+    private let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+        .first?.appendingPathComponent("ParkHomePreviews", isDirectory: true)
+    private let perSite = 1_048_576
+    private var nextSweep = Date.distantPast
 
-    private func key(_ site: String) -> String {
-        prefix + site.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
-    }
-
-    func clearAll() {
+    private init() {
         let defaults = UserDefaults.standard
-        for name in defaults.dictionaryRepresentation().keys where name.hasPrefix(prefix) {
+        for name in defaults.dictionaryRepresentation().keys where name.hasPrefix("hentai-park.home-preview.") {
             defaults.removeObject(forKey: name)
         }
     }
 
-    func clear(site: String) { UserDefaults.standard.removeObject(forKey: key(site)) }
+    private func file(_ site: String) -> URL? {
+        let key = SHA256.hash(data: Data(site.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory?.appendingPathComponent(key + ".json")
+    }
+
+    func clearAll() {
+        if let directory { try? files.removeItem(at: directory) }
+    }
+
+    func clear(site: String) {
+        if let url = file(site) { try? files.removeItem(at: url) }
+    }
+
+    private func sweep() {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        guard let directory,
+              let urls = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else { return }
+        let now = Date()
+        var rows: [(URL, Date, Int)] = []
+        for url in urls where url.pathExtension == "json" {
+            guard let info = try? url.resourceValues(forKeys: keys), info.isRegularFile == true,
+                  let size = info.fileSize, size <= perSite, let date = info.contentModificationDate,
+                  (0...900).contains(now.timeIntervalSince(date)) else {
+                try? files.removeItem(at: url)
+                continue
+            }
+            rows.append((url, date, size))
+        }
+        var remaining = 8 * perSite
+        for (url, _, size) in rows.sorted(by: { $0.1 > $1.1 }) {
+            if size > remaining { try? files.removeItem(at: url) }
+            else { remaining -= size }
+        }
+        nextSweep = now.addingTimeInterval(60)
+    }
 
     func load(site: String, identity: String) -> [SiteWork] {
-        guard !Task.isCancelled,
-              let data = UserDefaults.standard.data(forKey: key(site)),
-              data.count <= 1_048_576,
+        guard !Task.isCancelled, let url = file(site) else { return [] }
+        if Date() >= nextSweep { sweep() }
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= perSite,
+              let data = try? Data(contentsOf: url), data.count <= perSite,
               let record = try? JSONDecoder().decode(HomePreviewRecord<SiteWork>.self, from: data),
-              record.identity == identity,
               (0...900).contains(Date().timeIntervalSince(record.savedAt)),
               record.items.count <= 40,
               record.items.allSatisfy({ !$0.id.isEmpty }),
-              Set(record.items.map { $0.id }).count == record.items.count else { return [] }
-        return Array(record.items.prefix(40))
+              Set(record.items.map { $0.id }).count == record.items.count else {
+            clear(site: site)
+            return []
+        }
+        return record.identity == identity ? record.items : []
     }
 
     func save(works: [SiteWork], site: String, identity: String) {
@@ -64,7 +102,12 @@ actor HomePreviewCache {
                 badgeColor: $0.badgeColor, uploaded: $0.uploaded)
         }
         guard let data = try? JSONEncoder().encode(HomePreviewRecord(savedAt: Date(), identity: identity, items: items)),
-              data.count <= 1_048_576 else { clear(site: site); return }
-        UserDefaults.standard.set(data, forKey: key(site))
+              data.count <= perSite else { clear(site: site); return }
+        guard !Task.isCancelled, let directory, let url = file(site) else { return }
+        do {
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            sweep()
+        } catch { clear(site: site) }
     }
 }

@@ -17,7 +17,7 @@ public sealed class VoiceTimeline
     readonly Dictionary<string, string> choices = new();
     bool joined;
 
-    internal void Attach(Panel bar, MediaPlayer player, WorkDetail detail, string id, Action<ChapterInfo, int> jump, CancellationToken ct)
+    internal void Attach(Panel bar, MediaPlayer player, WorkDetail detail, string id, Action<ChapterInfo, double, bool> jump, CancellationToken ct)
     {
         var tracks = detail.EffectiveChapters.ToList();
         var index = tracks.FindIndex(c => c.Id == id);
@@ -56,10 +56,11 @@ public sealed class VoiceTimeline
             picker.SelectedIndex = Math.Max(0, captions.FindIndex(c => c.Id == choices.GetValueOrDefault(id)));
         }
         var merge = new CheckBox { Content = L.Tr("合并曲目时间轴与字幕"), IsChecked = joined };
-        var slider = new Slider { Width = 240, Minimum = 0, Visibility = Visibility.Collapsed };
-        var stamp = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        var slider = new SeekSlider { Width = 240, Minimum = 0, Visibility = Visibility.Collapsed };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(slider, L.Tr("合并曲目时间轴与字幕"));
+        var stamp = new TextBlock { VerticalAlignment = VerticalAlignment.Center, FlowDirection = FlowDirection.LeftToRight };
         var cueMenu = new ComboBox { PlaceholderText = L.Tr("字幕时间轴"), MaxWidth = 280, Visibility = Visibility.Collapsed };
-        var links = new List<(ChapterInfo Track, int Second)>();
+        var links = new List<(ChapterInfo Track, double Second)>();
         void RefreshCues()
         {
             links.Clear();
@@ -72,9 +73,9 @@ public sealed class VoiceTimeline
                 if (choices.TryGetValue(t.Id, out var selected) && subtitles.TryGetValue(selected, out var lines))
                     foreach (var cue in lines)
                     {
-                        var second = (int)(cue.StartMs / 1000);
+                        var second = cue.StartMs / 1000d;
                         links.Add((t, second));
-                        labels.Add(TimeSpan.FromSeconds(elapsed + second).ToString(@"hh\:mm\:ss") + " · " + cue.Text);
+                        labels.Add(PlaybackClock.FormatTime(elapsed + second) + " · " + cue.Text);
                     }
                 if (ready) elapsed += durations[t.Id];
             }
@@ -86,50 +87,59 @@ public sealed class VoiceTimeline
             if (cueMenu.SelectedIndex < 0) return;
             var link = links[cueMenu.SelectedIndex];
             cueMenu.SelectedIndex = -1;
-            jump(link.Track, link.Second);
+            jump(link.Track, link.Second, false);
         };
         if (tracks.Count > 1) { bar.Children.Add(merge); bar.Children.Add(slider); bar.Children.Add(stamp); bar.Children.Add(cueMenu); }
-        var syncing = false;
-        merge.Click += (_, _) => joined = merge.IsChecked == true;
-        slider.ValueChanged += (_, e) =>
+        merge.Click += (_, _) => { slider.CancelPreview(); joined = merge.IsChecked == true; };
+        slider.Commit = seconds =>
         {
-            if (syncing || !joined || ct.IsCancellationRequested) return;
-            var seconds = e.NewValue;
+            if (!joined || ct.IsCancellationRequested) return;
             foreach (var track in tracks)
             {
                 if (!durations.TryGetValue(track.Id, out var length)) return;
-                if (seconds < length || track == tracks[^1]) { jump(track, (int)seconds); return; }
+                if (seconds < length || track == tracks[^1]) { jump(track, seconds, player.PlaybackSession.PlaybackState == MediaPlaybackState.Paused); return; }
                 seconds -= length;
             }
         };
+        var known = tracks.Count(t => durations.ContainsKey(t.Id));
+        var prefix = tracks.Take(index).Sum(t => durations.GetValueOrDefault(t.Id));
+        var total = tracks.Sum(t => durations.GetValueOrDefault(t.Id));
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         timer.Tick += (_, _) =>
         {
             if (ct.IsCancellationRequested) return;
             var session = player.PlaybackSession;
             var duration = session.NaturalDuration.TotalSeconds;
-            if (duration > 0) durations[id] = duration;
+            if (duration > 0 && durations.GetValueOrDefault(id) != duration)
+            {
+                if (!durations.TryGetValue(id, out var old)) known++;
+                durations[id] = duration;
+                total += duration - old;
+            }
             var seconds = session.Position.TotalSeconds;
-            var combined = joined && tracks.All(t => durations.ContainsKey(t.Id));
-            var prefix = combined ? tracks.Take(index).Sum(t => durations[t.Id]) : 0;
+            var combined = joined && known == tracks.Count;
             if (choices.TryGetValue(id, out var node) && subtitles.TryGetValue(node, out var cues) && cues.Length > 0)
             {
-                var now = (prefix + seconds) * 1000;
-                var cue = cues.LastOrDefault(c => prefix * 1000 + c.StartMs <= now);
-                line.Text = cue != null && (cue.EndMs == null || cue.EndMs + prefix * 1000 > now) ? cue.Text : "";
+                var now = seconds * 1000;
+                int low = 0, high = cues.Length;
+                while (low < high)
+                {
+                    var mid = low + (high - low) / 2;
+                    if (cues[mid].StartMs <= now) low = mid + 1;
+                    else high = mid;
+                }
+                var cue = low == 0 ? null : cues[low - 1];
+                line.Text = cue != null && (cue.EndMs == null || cue.EndMs > now) ? cue.Text : "";
             }
             cueMenu.Visibility = joined ? Visibility.Visible : Visibility.Collapsed;
             slider.Visibility = combined ? Visibility.Visible : Visibility.Collapsed;
-            if (!combined) { stamp.Text = joined ? $"{tracks.Count(t => durations.ContainsKey(t.Id))} / {tracks.Count}" : ""; return; }
-            syncing = true;
-            slider.Maximum = tracks.Sum(t => durations[t.Id]);
-            slider.Value = prefix + seconds;
-            syncing = false;
-            stamp.Text = TimeSpan.FromSeconds(prefix + seconds).ToString(@"hh\:mm\:ss") + " / " + TimeSpan.FromSeconds(slider.Maximum).ToString(@"hh\:mm\:ss");
+            if (!combined) { stamp.Text = joined ? $"{known} / {tracks.Count}" : ""; return; }
+            slider.Sync(prefix + seconds, total);
+            stamp.Text = PlaybackClock.FormatTime(slider.Value) + " / " + PlaybackClock.FormatTime(slider.Maximum);
         };
         void Ended(MediaPlayer sender, object args) => bar.DispatcherQueue.TryEnqueue(() =>
         {
-            if (joined && index + 1 < tracks.Count && !ct.IsCancellationRequested) jump(tracks[index + 1], 0);
+            if (joined && index + 1 < tracks.Count && !ct.IsCancellationRequested) jump(tracks[index + 1], 0, false);
         });
         player.MediaEnded += Ended;
         ct.Register(() => { timer.Stop(); player.MediaEnded -= Ended; });

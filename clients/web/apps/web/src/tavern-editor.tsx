@@ -1,3 +1,4 @@
+import { FilePicker } from './file-picker.js';
 import { uuid } from './uuid.js';
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { confirmAction } from '@hentai-park/design-system';
@@ -352,11 +353,22 @@ export function TavernAssetEditor({ asset, onSaved, onExit }: { asset: Row; onSa
   return (
     <section className={onExit ? 'tavern-editor tavern-create' : 'detail-secondary tavern-editor'}>
       {onExit ? (
-        <header className="page-header">
-          <h1>{asset.kind === 'lorebook' ? t('新建世界书') : t('新建角色卡')}</h1>
-          <button type="button" className="chip" disabled={saving} onClick={() => void exitCreation()}>
-            {t('返回资源列表')}
+        <header className="editor-bar">
+          <button type="button" className="chip" disabled={saving} onClick={() => void exitCreation()}
+            aria-label={t('返回资源列表')} title={t('返回资源列表')}>
+            <svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true">
+              <path d="M20 12H4m7 7-7-7 7-7"/>
+            </svg>
           </button>
+          <h1>{asset.kind === 'lorebook' ? t('新建世界书') : t('新建角色卡')}</h1>
+          <button className="primary-link" disabled={saving} type="button" onClick={() => void save()}
+            aria-label={saving ? t('正在保存') : t('保存')} title={saving ? t('正在保存') : t('保存')}>
+            <span>{saving ? t('正在保存') : t('保存')}</span>
+            <svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true">
+              <path d={saving ? 'M5 12h.1M12 12h.1M19 12h.1' : 'm5 12 4 4L19 6'} />
+            </svg>
+          </button>
+          {message && <span role="status">{message}</span>}
         </header>
       ) : <h4>{asset.kind === 'lorebook' ? t('编辑世界书') : t('编辑角色卡')}</h4>}
       {recovered && (
@@ -537,38 +549,26 @@ export function TavernAssetEditor({ asset, onSaved, onExit }: { asset: Row; onSa
           </details>
         )}
       </details>
-      {asset.kind === 'lorebook' && (
-        <label className="form-row">
-          {t('名称')}
-          <input value={String(card.name ?? '')} onChange={(e) => setField('name', e.target.value)} />
-        </label>
-      )}
+      <label className="form-row">
+        {t('名称')}
+        <input value={String(card.name ?? '')} onChange={(e) => setField('name', e.target.value)} />
+      </label>
       {asset.kind !== 'lorebook' ? (
         <>
-          <label className="form-row">
-            {t('头像')} · PNG
-            <input
-              type="file"
-              accept="image/png,.png"
-              disabled={saving}
-              onChange={(e) => {
-                const file = e.currentTarget.files?.[0];
+          <div className="editor-portrait">
+            {(portrait || typeof asset.originalPng === 'string') && (
+              <img width={64} height={64} alt={t('头像')}
+                src={'data:image/png;base64,' + (portrait ?? asset.originalPng)} />
+            )}
+            <FilePicker label={t('头像') + ' · PNG'} accept="image/png,.png" disabled={saving}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
                 if (file) void pickPortrait(file);
-              }}
-            />
-          </label>
-          {(portrait || typeof asset.originalPng === 'string') && (
-            <img
-              width={80}
-              height={80}
-              style={{ objectFit: 'cover' }}
-              alt={t('头像')}
-              src={'data:image/png;base64,' + (portrait ?? asset.originalPng)}
-            />
-          )}
+                event.currentTarget.value = '';
+              }} />
+          </div>
           {(
             [
-              'name',
               'description',
               'personality',
               'scenario',
@@ -580,7 +580,6 @@ export function TavernAssetEditor({ asset, onSaved, onExit }: { asset: Row; onSa
             <label className="form-row" key={key}>
               {
                 {
-                  name: t('名称'),
                   description: t('描述'),
                   personality: t('性格'),
                   scenario: t('场景'),
@@ -592,7 +591,7 @@ export function TavernAssetEditor({ asset, onSaved, onExit }: { asset: Row; onSa
               <textarea
                 value={String(card[key] ?? '')}
                 onChange={(event) => setField(key, event.target.value)}
-                rows={key === 'name' ? 1 : 4}
+                rows={4}
               />
             </label>
           ))}
@@ -646,18 +645,12 @@ export function TavernAssetEditor({ asset, onSaved, onExit }: { asset: Row; onSa
       >
         {t('新增')}
       </button>
-      <label className="form-row">
-        {t('导入世界书词条')}
-        <input
-          type="file"
-          accept=".json,application/json"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) void importEntries(file);
-            e.target.value = '';
-          }}
-        />
-      </label>
+      <FilePicker label={t('导入世界书词条')} accept=".json,application/json" disabled={saving}
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          if (file) void importEntries(file);
+          event.currentTarget.value = '';
+        }} />
       {!!entries.length && (
         <details>
           <summary>{t('测试触发')}</summary>
@@ -799,7 +792,7 @@ export function TavernAssetEditor({ asset, onSaved, onExit }: { asset: Row; onSa
           </div>
         </div>
       ))}
-      <div className="action-row">
+      {!onExit && <div className="action-row">
         <button className="primary-link" disabled={saving} onClick={() => void save()}>
           {saving ? t('正在保存') : t('保存')}
         </button>
@@ -809,7 +802,7 @@ export function TavernAssetEditor({ asset, onSaved, onExit }: { asset: Row; onSa
           </button>
         )}
         {message ? <span role="status">{message}</span> : null}
-      </div>
+      </div>}
     </section>
   );
 }

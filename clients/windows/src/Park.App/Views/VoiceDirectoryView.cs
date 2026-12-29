@@ -101,6 +101,7 @@ internal static class VoiceDirectoryView
             }
             var tracks = folder.Entries.Where(x => (x.Type is "audio" or "video") && Match(x))
                 .Select(x => new ChapterInfo(x.Id, x.Name) {
+                    Kind = x.Type,
                     Subtitles=folder.Entries.Where(t=>t.Type=="subtitle" && (x.SubtitleIds.Contains(t.Id) ||
                         Path.GetFileNameWithoutExtension(t.Name)==Path.GetFileNameWithoutExtension(x.Name)))
                         .OrderByDescending(t=>t.SubtitleLanguage=="zh").Select(t=>(t.Id,t.Name))
@@ -120,7 +121,7 @@ internal static class VoiceDirectoryView
                 var label = directory ? L.Tr("目录") : L.Tr("播放");
                 var open = ParkKit.TonalButton(label, directory ? "\uE8B7" : "\uE768", onClick: () =>
                 {
-                    if (!directory) { play(album, new ChapterInfo(node.Id, node.Name)); return; }
+                    if (!directory) { play(album, tracks.First(track => track.Id == node.Id)); return; }
                     parents.Push((folder, name));
                     folder = VoiceFolder.Open(node.Id);
                     name = node.Name;

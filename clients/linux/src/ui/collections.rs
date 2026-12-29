@@ -4,6 +4,29 @@ use std::collections::VecDeque;
 mod files;
 pub(crate) use files::download_imports;
 
+fn action_group() -> gtk::Box {
+    let group = column(0);
+    group.add_css_class("park-action-group");
+    group
+}
+
+fn append_action(group: &gtk::Box, action: &gtk::Button, icon: &str) {
+    if group.first_child().is_some() {
+        group.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    }
+    let title = action.label().unwrap_or_default();
+    let content = row(12);
+    let name = label(&title);
+    name.set_hexpand(true);
+    content.append(&gtk::Image::from_icon_name(icon));
+    content.append(&name);
+    content.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+    action.set_child(Some(&content));
+    action.add_css_class("flat");
+    action.update_property(&[gtk::accessible::Property::Label(&title)]);
+    group.append(action);
+}
+
 pub(super) fn open(shell: Rc<Shell>) {
     let page = shell.page(&shell.tr("更多"), true);
     let query = gtk::SearchEntry::new();
@@ -144,25 +167,29 @@ pub(super) fn open(shell: Rc<Shell>) {
     page.scroll.connect_map(move |_| load_range());
     page.scroll
         .connect_unrealize(move |_| editor_scope.cancel());
-    let actions = row(8);
-    let next = shell.clone();
-    actions.append(&button(&shell.tr("订阅更新"), move || {
-        subscriptions(next.clone())
-    }));
-    let next = shell.clone();
-    actions.append(&button(&shell.tr("书库更新"), move || {
-        updates(next.clone())
-    }));
-    let next = shell.clone();
-    actions.append(&button(&shell.tr("播放列表"), move || {
-        author_lists::saved(next.clone())
-    }));
-    page.body.append(&actions);
-    files::controls(shell.clone(), page.clone());
+    let shortcuts = column(14);
+    page.body.append(&shortcuts);
+    let actions = action_group();
+    shortcuts.append(&actions);
+    for (key, icon, open) in [
+        (
+            "订阅更新",
+            "mail-unread-symbolic",
+            subscriptions as fn(Rc<Shell>),
+        ),
+        ("书库更新", "view-refresh-symbolic", updates),
+        ("播放列表", "view-list-symbolic", author_lists::saved),
+    ] {
+        let next = shell.clone();
+        let action = button(&shell.tr(key), move || open(next.clone()));
+        append_action(&actions, &action, icon);
+    }
+    files::controls(shell.clone(), page.clone(), &shortcuts);
     let out = column(8);
     page.body.append(&out);
     let (results, active) = (out.clone(), page.scope.clone());
     query.connect_changed(move |entry| {
+        shortcuts.set_visible(entry.text().trim().is_empty());
         if entry.text().trim().is_empty() {
             active.cancel();
             clear(&results);
@@ -583,7 +610,10 @@ fn load_subscriptions(shell: Rc<Shell>, page: Page, out: gtk::Box) {
                 out.append(&line);
             }
             if rows(&data["events"]).is_empty() {
-                out.append(&label(&shell.tr("暂无订阅更新")));
+                out.append(&crate::ui::page_message(
+                    "mail-unread-symbolic",
+                    &shell.tr("暂无订阅更新"),
+                ));
             }
             for event in rows(&data["events"]) {
                 let line = row(4);

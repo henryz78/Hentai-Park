@@ -1247,11 +1247,7 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
             SiteBrowseSkeleton(prefs, grid, columns, gridAspect, live)
             return@PullToRefreshBox
         }
-        LazyColumn(
-            state = list,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 4.dp, bottom = if (pagedResults) 80.dp else 16.dp),
-        ) {
+        val results: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
             if (linkHeader != null) item(key = "link-header") { linkHeader() }
             if (chartHeader != null) item(key = "chart-header") {
                 Column(Modifier.fillMaxWidth()) {
@@ -1445,10 +1441,22 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
                 }
             }
         }
-        if (pagedResults) {
-            WorkScrollToTop(list, prefs, columns, view.size, headerCount,
-                pageAt = { pages.pageOf(view[it]) },
-                choosePage = { selectedPage = it; choosingPage = true })
-        } else WorkScrollToTop(list, prefs, columns, view.size, headerCount)
+        Column(Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+                content = results,
+            )
+            if (pagedResults && view.isNotEmpty()) {
+                HorizontalDivider()
+                Box(Modifier.fillMaxWidth()) {
+                    WorkScrollToTop(list, prefs, columns, view.size, headerCount,
+                        pageAt = { pages.pageOf(view[it]) },
+                        choosePage = { selectedPage = it; choosingPage = true })
+                }
+            }
+        }
+        if (!pagedResults) WorkScrollToTop(list, prefs, columns, view.size, headerCount)
     }
 }

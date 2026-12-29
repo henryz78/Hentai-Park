@@ -4,10 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,12 +29,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -110,36 +107,40 @@ private fun RankingDropdownField(
     choices: Map<String, String>,
     enabled: Boolean = true,
     translations: ChoiceLabels? = null,
+    compact: Boolean = false,
     choose: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var expanded by remember { mutableStateOf(false) }
     val rawCurrent = choices[value].orEmpty()
     val current = translations?.display(rawCurrent) ?: rawCurrent
-    Box(Modifier.fillMaxWidth()) {
+    val width = if (compact) Modifier else Modifier.fillMaxWidth()
+    val shape = if (compact) RoundedCornerShape(ParkRadii.small) else RoundedCornerShape(ParkRadii.medium)
+    Box(width) {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .clip(RoundedCornerShape(ParkRadii.medium))
+            modifier = width
+                .heightIn(min = if (compact) 48.dp else 56.dp)
+                .clip(shape)
                 .clickable(enabled = enabled, role = Role.DropdownList) { expanded = true }
                 .semantics {
                     contentDescription = if (current.isBlank() || current == label) label else "$label · $current"
                     if (expanded) collapse { expanded = false; true }
-                    else expand { expanded = true; true }
+                    else if (enabled) expand { expanded = true; true }
                 },
-            shape = RoundedCornerShape(ParkRadii.medium),
-            color = rankingTonalFill(),
+            shape = shape,
+            color = if (compact) colors.surfaceContainer else rankingTonalFill(),
             contentColor = colors.onSurface,
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = ParkGap.l, end = ParkGap.m, top = ParkGap.s, bottom = ParkGap.s),
+                modifier = width.padding(
+                    start = if (compact) ParkGap.m else ParkGap.l,
+                    end = if (compact) ParkGap.xs else ParkGap.m,
+                    top = ParkGap.s, bottom = ParkGap.s,
+                ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
+                Column(Modifier.weight(1f, fill = !compact), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (!compact) Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant,
@@ -148,14 +149,14 @@ private fun RankingDropdownField(
                     )
                     val render: @Composable (String) -> Unit = { text -> Text(
                         text = text.ifBlank { label },
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyLarge,
                         color = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.38f),
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     ) }
                     if (translations == null) render(current) else translations.Label(rawCurrent, render)
                 }
-                Spacer(Modifier.width(ParkGap.s))
+                Spacer(Modifier.width(if (compact) ParkGap.xs else ParkGap.s))
                 Icon(
                     painterResource(R.drawable.dropdown_arrow),
                     contentDescription = null,
@@ -169,9 +170,15 @@ private fun RankingDropdownField(
             onDismissRequest = { expanded = false },
             containerColor = rankingElevatedFill(),
         ) {
+            if (compact) Text(label, Modifier.padding(horizontal = ParkGap.l, vertical = ParkGap.s),
+                style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             choices.forEach { (id, text) ->
                 val isSelected = id == value
                 DropdownMenuItem(
+                    modifier = Modifier.semantics { selected = isSelected },
+                    trailingIcon = if (isSelected) {
+                        { Icon(painterResource(R.drawable.check_action), null, tint = colors.primary) }
+                    } else null,
                     text = {
                         Box(
                             modifier = Modifier
@@ -187,7 +194,7 @@ private fun RankingDropdownField(
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = if (isSelected) colors.onSecondaryContainer else colors.onSurface,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             ) }
                             if (translations == null) render(text) else translations.Label(text, render)
@@ -228,7 +235,7 @@ internal fun RankingEmptyState(
         }
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
@@ -481,32 +488,37 @@ internal fun Rankings(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    RankingDropdownField(
-                        label = prefs.tr("分类"),
-                        value = active.category,
-                        choices = categories.associateWith { prefs.tr(domainNames[it] ?: it) },
-                        enabled = !pending,
-                    ) { select(chooseBoard(all, saved, it)) }
-                    RankingDropdownField(
-                        label = prefs.tr("来源"),
-                        value = active.section,
-                        choices = sectionNames.filterKeys { s -> rows.any { it.section == s } }
-                            .mapValues { prefs.tr(it.value) },
-                        enabled = !pending,
-                    ) { select(chooseBoard(all, saved, active.category, section = it)) }
-                    RankingDropdownField(
-                        label = prefs.tr("类型"),
-                        value = active.kind,
-                        choices = kindNames.filterKeys { k -> inSection.any { it.kind == k } }
-                            .mapValues { prefs.tr(it.value) },
-                        enabled = !pending,
-                    ) { select(chooseBoard(all, saved, active.category, active.section, it)) }
-                    RankingDropdownField(
-                        label = prefs.tr("榜单"),
-                        value = active.id,
-                        choices = available.associate { it.id to (it.manifest.getString("name") + " · " + it.label) },
-                        enabled = !pending,
-                    ) { id -> select(available.first { it.id == id }) }
+                    val sections = sectionNames.filterKeys { s -> rows.any { it.section == s } }
+                    val kinds = kindNames.filterKeys { k -> inSection.any { it.kind == k } }
+                    if (categories.size > 1 || sections.size > 1 || kinds.size > 1) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
+                            verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+                            if (categories.size > 1) RankingDropdownField(
+                                prefs.tr("分类"), active.category, categories.associateWith { prefs.tr(domainNames[it] ?: it) },
+                                enabled = !pending, compact = true,
+                            ) { select(chooseBoard(all, saved, it)) }
+                            if (sections.size > 1) RankingDropdownField(
+                                prefs.tr("来源"), active.section, sections.mapValues { prefs.tr(it.value) },
+                                enabled = !pending, compact = true,
+                            ) { select(chooseBoard(all, saved, active.category, section = it)) }
+                            if (kinds.size > 1) RankingDropdownField(
+                                prefs.tr("类型"), active.kind, kinds.mapValues { prefs.tr(it.value) },
+                                enabled = !pending, compact = true,
+                            ) { select(chooseBoard(all, saved, active.category, active.section, it)) }
+                        }
+                    }
+                    val boardName = active.manifest.getString("name") + " · " + active.label
+                    if (available.size == 1) {
+                        Text(boardName, Modifier.semantics { heading() }.padding(vertical = ParkGap.s),
+                            style = MaterialTheme.typography.titleMedium)
+                    } else {
+                        RankingDropdownField(
+                            label = prefs.tr("榜单"),
+                            value = active.id,
+                            choices = available.associate { it.id to (it.manifest.getString("name") + " · " + it.label) },
+                            enabled = !pending,
+                        ) { id -> select(available.first { it.id == id }) }
+                    }
                 }
             }
             RankingResults(
@@ -653,7 +665,10 @@ private fun RankingOptionBar(
                         rawValues[slot] = raw
                         if (sameOptionValue(raw, current)) activeIndex = slot
                     }
-                    RankingDropdownField(label = label, value = activeIndex, choices = choiceMap, translations = translations) { slot ->
+                    if (choices.size == 1 && !remote) {
+                        Text("$label · ${choiceMap.getValue(activeIndex)}", style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant)
+                    } else RankingDropdownField(label = label, value = activeIndex, choices = choiceMap, translations = translations) { slot ->
                         rawValues[slot]?.let { chosen ->
                             val next = JSONObject(selected.toString()).put(key, chosen)
                             onSelect(next)
@@ -662,13 +677,10 @@ private fun RankingOptionBar(
                 }
                 type == "multi" && choices.isNotEmpty() -> {
                     val current = selected.optJSONArray(key) ?: JSONArray()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (options.size > 1) {
                             Text(
@@ -687,7 +699,7 @@ private fun RankingOptionBar(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .clip(CircleShape)
-                                    .selectable(checked, role = Role.Checkbox) {
+                                    .toggleable(checked, role = Role.Checkbox) {
                                         val nextList = JSONArray()
                                         for (i in 0 until current.length()) {
                                             if (!sameOptionValue(current.opt(i), raw)) nextList.put(current.get(i))
@@ -702,14 +714,18 @@ private fun RankingOptionBar(
                                     color = if (checked) colors.secondaryContainer else tonal,
                                     contentColor = if (checked) colors.onSecondaryContainer else colors.onSurface,
                                 ) {
-                                    translations.Label(text) { name -> Text(
-                                        text = name,
-                                        modifier = Modifier.padding(horizontal = ParkGap.m, vertical = ParkGap.s),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    ) }
+                                    Row(Modifier.padding(horizontal = ParkGap.m, vertical = ParkGap.s),
+                                        horizontalArrangement = Arrangement.spacedBy(ParkGap.xs),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        if (checked) Icon(painterResource(R.drawable.check_action), null, Modifier.size(16.dp))
+                                        translations.Label(text) { name -> Text(
+                                            text = name,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        ) }
+                                    }
                                 }
                             }
                         }
@@ -863,51 +879,15 @@ private fun RankingResults(
 private data class RankingAction(val label: String, val onClick: () -> Unit)
 
 @Composable
-private fun RankingActionBar(actions: List<RankingAction>, widths: List<Dp>, maxWidth: Dp) {
-    val colors = MaterialTheme.colorScheme
-    val tonal = rankingTonalFill()
-    val rows = remember(actions, widths, maxWidth) {
-        val grouped = mutableListOf<List<RankingAction>>()
-        var current = mutableListOf<RankingAction>()
-        var widest = 0.dp
-        actions.forEachIndexed { index, action ->
-            val needed = widths.getOrElse(index) { 48.dp }
-            val nextWidest = maxOf(widest, needed)
-            if (current.isNotEmpty() &&
-                nextWidest * (current.size + 1) + ParkGap.s * current.size > maxWidth
+private fun RankingActionBar(actions: List<RankingAction>) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ParkGap.s, Alignment.End)) {
+        for (action in actions) {
+            TextButton(
+                onClick = action.onClick,
+                modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = ParkGap.m, vertical = ParkGap.s),
             ) {
-                grouped += current
-                current = mutableListOf()
-                widest = 0.dp
-            }
-            current += action
-            widest = maxOf(widest, needed)
-        }
-        if (current.isNotEmpty()) grouped += current
-        grouped
-    }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
-        for (row in rows) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ParkGap.s)) {
-                for (action in row) {
-                    Button(
-                        onClick = action.onClick,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        shape = CircleShape,
-                        elevation = null,
-                        contentPadding = PaddingValues(horizontal = ParkGap.m, vertical = ParkGap.s),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = tonal,
-                            contentColor = colors.onSurface,
-                        ),
-                    ) {
-                        Text(
-                            text = action.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
+                Text(action.label, textAlign = TextAlign.Center)
             }
         }
     }
@@ -1005,7 +985,6 @@ internal fun RankingResultRow(
                         actionsBelow = true
                     }
                 }
-                val inlineActionsWidth = if (cover != null) (contentWidth - coverWidth - ParkGap.m).coerceAtLeast(0.dp) else contentWidth
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                         if (cover != null) {
@@ -1083,14 +1062,12 @@ internal fun RankingResultRow(
                                 }
                             }
                             if (!actionsBelow && actions.isNotEmpty()) {
-                                Spacer(Modifier.height(ParkGap.m))
-                                RankingActionBar(actions, actionWidths, inlineActionsWidth)
+                                RankingActionBar(actions)
                             }
                         }
                     }
                     if (actionsBelow && actions.isNotEmpty()) {
-                        Spacer(Modifier.height(ParkGap.m))
-                        RankingActionBar(actions, actionWidths, contentWidth)
+                        RankingActionBar(actions)
                     }
                 }
             }

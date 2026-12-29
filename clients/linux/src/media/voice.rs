@@ -245,12 +245,17 @@ fn captions(track: &Value, rows: &[Value]) -> Vec<(String, String)> {
 }
 
 pub fn open_voice(parent: &gtk::ApplicationWindow, app: Rc<App>, source: String, item: Rc<Value>) {
-    let window = child(parent, &text(&item, "title"), 560, 460);
+    let window = child(&app, parent, &text(&item, "title"), 560, 460);
     let data = entries(&item);
     let work = text(&item, "id");
-    let download = gtk::Button::with_label(&app.tr("下载"));
+    let download = gtk::Button::from_icon_name("folder-download-symbolic");
+    let label = app.tr("下载");
+    download.set_tooltip_text(Some(&label));
+    download.update_property(&[gtk::accessible::Property::Label(&label)]);
+    let header = gtk::HeaderBar::new();
+    header.pack_end(&download);
+    window.set_titlebar(Some(&header));
     let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    root.append(&download);
     let target = window.downgrade();
     let (s, a) = (source.clone(), app.clone());
     let album = item.clone();
@@ -296,6 +301,10 @@ pub fn open_voice(parent: &gtk::ApplicationWindow, app: Rc<App>, source: String,
 
 fn list(window: &gtk::ApplicationWindow, root: &gtk::Box) -> gtk::Box {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    list.set_margin_top(12);
+    list.set_margin_bottom(16);
+    list.set_margin_start(14);
+    list.set_margin_end(14);
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
         .vexpand(true)
@@ -311,7 +320,7 @@ pub(super) fn open_bundle(
     key: ChapterKey,
     title: String,
 ) {
-    let window = child(parent, &title, 560, 460);
+    let window = child(&app, parent, &title, 560, 460);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let list = list(&window, &root);
     let store = app.store.clone();
@@ -403,6 +412,8 @@ fn render(
     ]);
     filters.append(&form);
     filters.append(&language);
+    filters.set_margin_bottom(8);
+    filters.set_visible(!rows.is_empty());
     list.append(&filters);
     let album_tracks = Rc::new(
         rows.iter()
@@ -431,7 +442,26 @@ fn render(
     for row in &rows {
         let title = text(row, "name");
         let id = text(row, "id");
-        let button = gtk::Button::with_label(&title);
+        let button = gtk::Button::new();
+        button.add_css_class("flat");
+        button.set_tooltip_text(Some(&title));
+        button.update_property(&[gtk::accessible::Property::Label(&title)]);
+        let icon = match row["type"].as_str() {
+            Some("directory") => "folder-symbolic",
+            Some("audio") => "audio-x-generic-symbolic",
+            Some("video") => "video-x-generic-symbolic",
+            Some("image") => "image-x-generic-symbolic",
+            _ => "text-x-generic-symbolic",
+        };
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        content.set_height_request(34);
+        content.append(&gtk::Image::from_icon_name(icon));
+        let label = gtk::Label::new(Some(&title));
+        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        label.set_xalign(0.);
+        label.set_hexpand(true);
+        content.append(&label);
+        button.set_child(Some(&content));
         let (target, a, site, work, origin) = (
             window.downgrade(),
             app.clone(),
@@ -509,7 +539,12 @@ fn render(
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             button.set_hexpand(true);
             line.append(&button);
-            let save = gtk::Button::with_label(&app.tr("下载"));
+            let save = gtk::Button::from_icon_name("folder-download-symbolic");
+            save.add_css_class("flat");
+            save.set_width_request(44);
+            let hint = format!("{} · {}", app.tr("下载"), text(row, "name"));
+            save.set_tooltip_text(Some(&hint));
+            save.update_property(&[gtk::accessible::Property::Label(&hint)]);
             let mut node = json!({"id":row["id"],"type":row["type"],"name":row["name"]});
             let ids: Vec<_> = captions(row, &rows).into_iter().map(|(id, _)| id).collect();
             node["subtitleIds"] = json!(ids);
@@ -585,7 +620,7 @@ fn preview(
     kind: String,
     origin: Origin,
 ) {
-    let window = child(parent, &title, 540, 540);
+    let window = child(&app, parent, &title, 540, 540);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
     window.set_child(Some(&body));
     mount_preview(&body, app, key, kind, origin);

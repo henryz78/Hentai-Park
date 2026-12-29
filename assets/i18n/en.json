@@ -1,4 +1,14 @@
 {
+  "加入本地收藏": "Add to local favorites",
+  "取消本地收藏": "Remove from local favorites",
+  "已在本地收藏": "In local favorites",
+  "已取消本地收藏": "Removed from local favorites",
+  "选择站点": "Select site",
+  "切换站点": "Switch site",
+  "取消点赞": "Unlike",
+  "上一曲": "Previous track",
+  "下一曲": "Next track",
+  "部分文件夹记录无法读取，已保留原记录。": "Some folder records could not be read. The originals were kept.",
   "优先最新": "Latest first",
   "正在通过内置浏览器加载": "Loading in the built-in browser",
   "正在自动处理人机验证": "Verifying automatically",
@@ -2347,5 +2357,8 @@
   "优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。": "Resolve site and media domains with this service, without fallback. Leave blank to restore defaults.",
   "请输入有效的公网 HTTPS DoH 地址": "Enter a valid public HTTPS DoH URL",
   "解析地址被安全策略拒绝，请检查 DNS 或代理": "The resolved address was blocked by security policy. Check DNS or proxy settings.",
-  "代理连接失败，请检查代理设置": "Proxy connection failed. Check proxy settings."
+  "代理连接失败，请检查代理设置": "Proxy connection failed. Check proxy settings.",
+  "缩小": "Zoom out",
+  "放大": "Zoom in",
+  "图片预览": "Image preview"
 }

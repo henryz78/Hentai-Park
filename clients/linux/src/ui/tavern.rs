@@ -95,7 +95,10 @@ fn catalog(shell: Rc<Shell>, page: Page, list: gtk::Box) {
                 }
             };
             if items.is_empty() {
-                list.append(&label(&shell.tr("暂无内容")));
+                list.append(&crate::ui::page_message(
+                    "user-available-symbolic",
+                    &shell.tr("暂无内容"),
+                ));
             }
             for item in items {
                 let key = match item.kind.as_str() {
@@ -491,6 +494,9 @@ fn conversation(shell: Rc<Shell>, page: Page, result: UiResult<Arc<TavernChat>>)
             return;
         }
     };
+    if shell.app.incognito() {
+        chat.make_private();
+    }
     let history = column(8);
     let state = label("");
     let config = gtk::Expander::new(Some(&shell.tr("模型名称")));

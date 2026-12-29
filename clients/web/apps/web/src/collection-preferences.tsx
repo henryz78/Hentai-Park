@@ -3,6 +3,7 @@ import {useEffect,useState} from 'react';
 import {api,allPages,type Source} from './api.js';
 import {domainOrder,categoryLabels} from './browse-ui.js';
 import {t} from './i18n.js';
+import {searchable} from './search-scope.js';
 import {languages} from '@hentai-park/domain-model';
 export function CollectionPreferences({settings,onChange,kind,disabled=false}:{settings:Record<string,unknown>;onChange:(patch:Record<string,string[]>)=>void;kind:'home'|'sources'|'languages';disabled?:boolean}){
  const [sources,setSources]=useState<Source[]>([]),[error,setError]=useState('');
@@ -11,7 +12,8 @@ export function CollectionPreferences({settings,onChange,kind,disabled=false}:{s
  const selected=Array.isArray(settings[key])?settings[key] as string[]:[];
  const order=Array.isArray(settings.domainOrder)?settings.domainOrder as string[]:[];
  const domains=[...order.filter(value=>domainOrder.includes(value)),...domainOrder.filter(value=>!order.includes(value))];
- const choices=kind==='home'?domains.map(id=>[id,t(categoryLabels[id]??id)]):kind==='sources'?sources.map(source=>[source.source,String(source.manifest?.name??source.source)]):Object.values(languages).map(info=>[info.translationId,t(info.name)]);
+ const eligible = new Set([...searchable(sources,'all'), ...searchable(sources,'metadata')]);
+ const choices=kind==='home'?domains.map(id=>[id,t(categoryLabels[id]??id)]):kind==='sources'?sources.filter(source=>eligible.has(source)).map(source=>[source.source,String(source.manifest?.name??source.source)]):Object.values(languages).map(info=>[info.translationId,t(info.name)]);
  const move=(index:number,direction:number)=>{const next=[...domains];[next[index],next[index+direction]]=[next[index+direction]!,next[index]!];onChange({domainOrder:next});};
  const chosen=kind==='home'&&!selected.length?domains:selected;
  const toggle=(id:string,checked:boolean)=>{

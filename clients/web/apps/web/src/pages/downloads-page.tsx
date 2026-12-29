@@ -1,7 +1,7 @@
 import { lineTitle } from '../shared/download-lines.js';
 import { FolderBooks } from '../folder-books.js';
 import { uuid } from '../uuid.js';
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AdaptiveSheet, StatusMessage, confirmAction } from '@hentai-park/design-system';
 import { allPages, api, request, requestErrorMessage, type DownloadTask } from '../api.js';
 import { navigateClick, SourceCatalog } from '../app/app-context.js';
@@ -331,7 +331,7 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string, re
     <>
       {pdfExport ? <PdfExportOptions href={pdfExport} close={() => setPdfExport(undefined)} /> : null}
       {lineTask && <DownloadLineOptions task={lineTask} close={() => setLineTask(undefined)} saved={() => {setLineTask(undefined);retry();}} />}
-      <PageHeader title={t('下载')} description={items.length ? undefined : t('按作品聚合管理离线任务，支持边下边读与服务端无损导出。')}>
+      <PageHeader title={t('下载')}>
         {state.loading || state.error ? (
           <span className="muted" aria-label={t('下载列表同步状态')}>
             {state.error ? t('更新失败') : t('正在同步')}
@@ -341,7 +341,7 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string, re
       <GameDownloadList active={active} onEmpty={setGamesEmpty} />
       <ShelfTools title={t('搜索')} value={query} onChange={value => filter('q', value)}
         total={visible.length} lookup={items.length > 0} filtered={Boolean(kind || status || source)}>
-        <details className="browse-tools">
+        <details className="browse-tools download-import">
           <summary>{t('导入本地漫画')}</summary>
           <ImportComic />
           <FolderBooks />
@@ -498,10 +498,9 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string, re
           return (
             <section className="download-work-card" key={key}>
               <div className="download-work-header">
-                <div className="download-progress-ring" style={{ '--progress': recording ? 0 : progressPct } as CSSProperties}>
-                  <div className="download-progress-ring-inner" style={{ display: 'grid', placeItems: 'center', padding: 6 }}>
+                <div className="download-cover">
+                  <div className="download-thumbnail">
                     {head.coverAuthorization && <CoverImage authorization={head.coverAuthorization} alt="" scope="cards" />}
-                    {!recording && <strong className="download-cover-percent">{progressPct}%</strong>}
                     <a className="download-cover-target" href={coverHref}
                       aria-label={(grid && readerHref ? t('开始阅读') : t('作品详情')) + ' · ' + (head.workTitle || head.workId)}
                       onClick={e => navigateClick(e, navigate, coverHref)} />
@@ -515,11 +514,16 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string, re
                     </a>
                   </h2>
                   <p className="chapter-state" style={{ margin: 0 }}>
-                    {sourceLabel(head.source)} · {recording
-                      ? statusLabel(recording)
-                      : <>{completedChapters}/{group.length} {t('章节')}</>} · {size(totalBytes)}
-                    {activeSpeed > 0 ? ` · ${size(activeSpeed)}/s` : ''}
+                    {sourceLabel(head.source)}
+                    {!recording && totalFiles > 0 && <> · {progressPct}%</>}
+                    {group.length > 1 && <>
+                      {' · '}{recording ? statusLabel(recording) : <>{completedChapters}/{group.length} {t('章节')}</>}
+                      {' · '}{size(totalBytes)}{activeSpeed > 0 ? ` · ${size(activeSpeed)}/s` : ''}
+                    </>}
                   </p>
+                  {!recording && totalFiles > 0 && progressPct < 100 && (
+                    <progress aria-label={t('下载进度')} value={doneFiles} max={totalFiles} />
+                  )}
                 </div>
 
                 <div className="action-row" style={{ margin: 0 }}>
@@ -555,7 +559,7 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string, re
               </div>
 
               {isOpen ? (
-                <ul className="chapter-list" style={{ marginTop: 14 }} aria-busy={state.loading}>
+                <ul className="chapter-list" aria-busy={state.loading}>
                   {group.map((item) => {
                     const id = item.taskId;
                     const total = item.totalCount ?? 0;
@@ -600,11 +604,16 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string, re
                                 <p>{requestErrorMessage(item.failureCode)}</p>
                               </div>
                             ) : null}
-                            {total && !item.recording ? <progress max={total} value={item.completedCount ?? 0} aria-label={t('下载进度')} /> : null}
+                            {group.length > 1 && total && !item.recording ? <progress max={total} value={item.completedCount ?? 0} aria-label={t('下载进度')} /> : null}
                           </span>
                         </div>
-                        <span className="action-row">
+                        <div className="action-row">
                           <b>{statusLabel(item)}</b>
+                          {item.status === 'completed' && (
+                            <a className="primary-link" href={offlineHref} onClick={e => navigateClick(e, navigate, offlineHref)}>
+                              {t('离线打开')}
+                            </a>
+                          )}
                           {canOpenPartial ? (
                             <a
                               className="chip"
@@ -631,18 +640,21 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string, re
                               {t('重试')}
                             </button>
                           ) : null}
-                          {['queued', 'running', 'paused', 'failed'].includes(item.status) ? (
-                            <button className="chip" disabled={batchBusy || !!busy} onClick={() => void run(item, 'cancel')}>
-                              {t('取消')}
-                            </button>
-                          ) : null}
-                          <button className="chip danger-action" disabled={batchBusy || !!busy} onClick={() => void run(item, 'delete')}>
-                            {t('删除')}
-                          </button>
-                        </span>
-                        <div className="download-extra">
                           <StopRecording task={item} />
-                          <DownloadExtras task={item} configurePdf={() => setPdfExport(exportUrl(item.source, item.workId, 'pdf', null, item.taskId))} />
+                          <details className="download-extra">
+                            <summary>{t('更多')}</summary>
+                            <div className="action-row">
+                            {['queued', 'running', 'paused', 'failed'].includes(item.status) ? (
+                              <button className="chip" disabled={batchBusy || !!busy} onClick={() => void run(item, 'cancel')}>
+                                {t('取消')}
+                              </button>
+                            ) : null}
+                            <button className="chip danger-action" disabled={batchBusy || !!busy} onClick={() => void run(item, 'delete')}>
+                              {t('删除')}
+                            </button>
+                            </div>
+                            <DownloadExtras task={item} configurePdf={() => setPdfExport(exportUrl(item.source, item.workId, 'pdf', null, item.taskId))} />
+                          </details>
                         </div>
                       </li>
                     );

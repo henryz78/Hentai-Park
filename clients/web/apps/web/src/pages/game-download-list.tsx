@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { confirmAction, showToast } from '@hentai-park/design-system';
 import { request } from '../api.js';
+import { AppNavigate, navigateClick } from '../app/app-context.js';
 import { errorMessage } from '../page-ui.js';
 import { FileActionsDialog } from '../file-actions-dialog.js';
 import { t } from '../i18n.js';
@@ -14,6 +15,7 @@ interface GameTask {
 const states = {running:'下载中', completed:'下载完成', missing:'本地文件已被删除', cancelled:'已取消', failed:'下载失败'};
 
 export function GameDownloadList({active, onEmpty}: {active:boolean; onEmpty: (empty: boolean) => void}) {
+  const navigate = useContext(AppNavigate);
   const [items,setItems]=useState<GameTask[]>([]);
   const [revision,refresh]=useState(0);
   const [failure,setFailure]=useState('');
@@ -72,7 +74,7 @@ export function GameDownloadList({active, onEmpty}: {active:boolean; onEmpty: (e
             <button className="chip" onClick={()=>void copy(task.fileUrl!)}>{t('复制文件路径')}</button>
           </>}
           {task.status==='running' ? <button className="chip" disabled={!!busy} onClick={()=>void act(task,false)}>{t('取消下载')}</button> : <>
-            <a className="chip" href={work+'?'+params}>{t('重新下载')}</a>
+            <a className="chip" href={work+'?'+params} onClick={(e)=>navigateClick(e,navigate,work+'?'+params)}>{t('重新下载')}</a>
             <button className="chip" disabled={!!busy} onClick={()=>void act(task,true)}>{t('移除任务（保留文件）')}</button>
           </>}
         </div>

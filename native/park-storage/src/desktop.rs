@@ -56,10 +56,34 @@ pub fn open(path: &Path) -> Result<Connection, Error> {
     Ok(db)
 }
 
+// Older v10 databases cannot distinguish a first-page checkpoint from an
+// explicit unread reset. NULL preserves the legacy interpretation of old rows.
+fn has_reading_state(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chapters') WHERE name='reading_started')",
+        [],
+        |r| r.get(0),
+    )
+}
+
+fn ensure_reading_state(db: &Connection) -> rusqlite::Result<()> {
+    if !has_reading_state(db)? {
+        db.execute_batch("ALTER TABLE chapters ADD COLUMN reading_started INTEGER CHECK(reading_started IN (0,1))")?;
+    }
+    Ok(())
+}
+
 pub fn upgrade(db: &mut Connection) -> Result<(), Error> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match version {
-        10 => Ok(()),
+        10 => {
+            if !has_reading_state(db)? {
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                ensure_reading_state(&tx)?;
+                tx.commit()?;
+            }
+            Ok(())
+        }
         7 => {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // 基线 Windows 的同名业务表字段与移动端一致，仅新增订阅元数据和酒馆编辑历史。
@@ -75,6 +99,7 @@ pub fn upgrade(db: &mut Connection) -> Result<(), Error> {
                 tx.prepare(sql).map_err(|_| Error::Invalid)?;
             }
             tx.execute_batch(crate::SCHEMA)?;
+            ensure_reading_state(&tx)?;
             tx.commit()?;
             Ok(())
         }

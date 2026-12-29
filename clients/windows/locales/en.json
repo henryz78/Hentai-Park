@@ -25,6 +25,8 @@
   "关闭主窗口时最小化到系统托盘": "Minimize to system tray on close",
   "双页并排": "Dual-page spread",
   "首页封面单页对齐": "Single-page cover alignment",
+  "翻页阅读": "Pages",
+  "滚动阅读": "Scrolling",
   "双栏书页": "Two-column book pages",
   "单栏限宽": "Single-column reading width",
   "Windows Hello 解锁": "Unlock with Windows Hello",
@@ -84,5 +86,9 @@
   "电脑缺少 Microsoft Edge WebView2 组件，所有站点都无法加载。安装后点“重试”即可": "Microsoft Edge WebView2 is not installed, so no site can load. Install it, then select Retry",
   "Microsoft Edge WebView2 组件启动失败，所有站点都无法加载。请重启电脑后再试": "Microsoft Edge WebView2 failed to start, so no site can load. Restart your PC and try again",
   "下载 WebView2": "Download WebView2",
-  "全局搜索": "Global search"
+  "全局搜索": "Global search",
+  "静音": "Mute",
+  "取消静音": "Unmute",
+  "播放位置": "Playback position",
+  "正在播放": "Now playing"
 }

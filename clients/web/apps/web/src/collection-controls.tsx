@@ -177,17 +177,19 @@ export function ChapterDownloads({ source, workId, chapters, renderChapter, isVi
             onClick={() => setSelected(allChosen ? new Set() : new Set(eligibleIds))}>
             {t(allChosen ? '取消全选' : '全选已加载章节')}
           </button>
-          {!isVideo && <button className="chip" aria-haspopup="dialog" disabled={busy}
+          {!isVideo && <button className="chip" aria-haspopup="dialog" disabled={busy || incognito || (!chosen.length && !previous.length)}
             onClick={() => readActions.current?.showModal()}>{t('更多')}</button>}
         </div>
         {!isVideo && (
           <dialog ref={readActions} aria-label={t('章节选择操作')} className="chapter-selection-dialog">
+            <h3>{t('章节选择操作')}</h3>
             {incognito && <p>{t('无痕模式下无法更改已读状态')}</p>}
             <form method="dialog">
               <button className="chip" disabled={busy || incognito || !chosen.length} onClick={() => void mark(chosen, 'read')}>{t('标为已读')}</button>
               <button className="chip" disabled={busy || incognito || !chosen.length} onClick={() => void mark(chosen, 'unread')}>{t('标为未读')}</button>
               <button className="chip" disabled={busy || incognito || !previous.length} onClick={() => void mark(previous, 'read')}>
-                {t('此前已加载章节标为已读')}
+                {t('按章节正序标为已读')} · {previous.length}
+                {previous.length > 0 && <span>　<bdi>{previous[0]!.title}</bdi> — <bdi>{previous.at(-1)!.title}</bdi></span>}
               </button>
               <button className="chip">{t('关闭')}</button>
             </form>

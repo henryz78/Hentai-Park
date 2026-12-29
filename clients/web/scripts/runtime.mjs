@@ -181,6 +181,10 @@ export async function createRuntime(config = {}) {
     }
 
     const sourceOperations = new SourceOperations(host, browser, packages, join(root, 'assets/sources'));
+    const upgraded = await sourceOperations.upgradeBundled((source, code) => {
+      diagnosticsLogger.record({ level: 'warn', event: 'runtime.bootstrapSources', source, code });
+    });
+    if (upgraded) diagnosticsLogger.record({ level: 'info', event: 'runtime.bootstrapSources', count: upgraded });
     for (const record of host.registry.list()) {
       const saved = db.db.prepare('SELECT enabled FROM source_registry WHERE source=?').get(record.source);
       if (saved && Boolean(saved.enabled) !== record.enabled) {

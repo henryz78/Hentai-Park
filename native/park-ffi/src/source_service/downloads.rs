@@ -685,25 +685,29 @@ impl SourceService {
         else {
             return Ok(false);
         };
-        let plan = {
-            let mut db = store.lock().map_err(storage)?;
-            match queue::plan(&db, &source, &work) {
-                Ok(plan) => plan,
-                Err(_) => {
-                    if !request.cancelled.is_cancelled() {
-                        let _ = queue::record_failure(&mut db, &source, &work, None, "STORAGE");
+        let mut complete = false;
+        loop {
+            request.check().map_err(|_| SourceFailure::Cancelled)?;
+            let plan = {
+                let mut db = store.lock().map_err(storage)?;
+                match queue::plan(&db, &source, &work) {
+                    Ok(plan) => plan,
+                    Err(park_storage::downloads::Error::Unavailable) => {
+                        return Ok(complete);
                     }
-                    return Err(SourceFailure::Storage);
+                    Err(_) => {
+                        if !request.cancelled.is_cancelled() {
+                            let _ = queue::record_failure(&mut db, &source, &work, None, "STORAGE");
+                        }
+                        return Err(SourceFailure::Storage);
+                    }
                 }
-            }
-        };
-        let selection = (plan.media == "video").then_some(&plan.selection);
-        let result = (|| {
-            if plan.chapters.is_empty() {
-                return Err(SourceFailure::Unsupported);
-            }
-            let mut complete = false;
-            for (chapter, title) in &plan.chapters {
+            };
+            let Some((chapter, title)) = plan.chapters.first() else {
+                return Ok(complete);
+            };
+            let selection = (plan.media == "video").then_some(&plan.selection);
+            let result = (|| {
                 let job = ChapterJob {
                     store: &store,
                     service: self,
@@ -730,7 +734,7 @@ impl SourceService {
                 })?;
                 request.check().map_err(|_| SourceFailure::Cancelled)?;
                 let mut db = store.lock().map_err(storage)?;
-                complete = queue::finish_chapter(
+                queue::finish_chapter(
                     &mut db,
                     &source,
                     &work,
@@ -739,27 +743,34 @@ impl SourceService {
                     video.as_deref(),
                     &plan,
                 )
-                .map_err(|_| SourceFailure::Storage)?;
-            }
-            Ok(complete)
-        })();
-        if let Err(error) = &result {
-            if request.cancelled.is_cancelled() {
-                return Err(SourceFailure::Cancelled);
-            }
-            let mut db = store.lock().map_err(storage)?;
-            if matches!(error, SourceFailure::Cancelled) {
-                return Ok(false);
-            }
-            let code = source_failure_code(error);
-            if !queue::record_failure(&mut db, &source, &work, Some(&plan), code)
-                .map_err(|_| SourceFailure::Storage)?
-            {
-                // 书库已接受其他窗口的选择，由调度器领取最新任务。
-                return Ok(false);
+                .map_err(|_| SourceFailure::Storage)
+            })();
+            match result {
+                Ok(finished) => {
+                    complete = finished;
+                    if finished {
+                        return Ok(true);
+                    }
+                }
+                Err(error) => {
+                    if request.cancelled.is_cancelled() {
+                        return Err(SourceFailure::Cancelled);
+                    }
+                    let mut db = store.lock().map_err(storage)?;
+                    if matches!(error, SourceFailure::Cancelled) {
+                        return Ok(false);
+                    }
+                    let code = source_failure_code(&error);
+                    if !queue::record_failure(&mut db, &source, &work, Some(&plan), code)
+                        .map_err(|_| SourceFailure::Storage)?
+                    {
+                        // 书库已接受其他窗口的选择，由调度器领取最新任务。
+                        return Ok(false);
+                    }
+                    return Err(error);
+                }
             }
         }
-        result
     }
 }
 

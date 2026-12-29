@@ -4,7 +4,7 @@ import { registerBackupRoutes } from './backup-routes.js';
 import { registerHistoryRoutes } from './history-routes.js';
 import {
     HttpError, CONTROL, appendEvent, bad, bodyObject, boolValue, canonicalJson, categoryScope,
-    conflict, ensureSource, ensureWork, idempotent, identifier, integer, nextCursor, notFound,
+    conflict, sqlValue, ensureSource, ensureWork, idempotent, identifier, integer, nextCursor, notFound,
     pageArgs, queryObject, requestKey, sourceKey, stringValue, unavailable, type Query, type Row,
 } from './route-contract.js';
 // 待恢复的站点账号和配置与宿主文件共享卷外密钥，按字段及站点隔离。
@@ -24,7 +24,7 @@ import {SourcePackages} from './source-packages.js';
 import {registerSourceManagementRoutes} from './source-management.js';
 import {registerDataRoutes,markContentRead,subscriptionUnread} from './data-service.js';
 import {dirname,join} from 'node:path';
-import {HostError, backgroundRead, browserProgress, type BrowserStage} from '@hentai-park/source-host';
+import {HostError, backgroundRead, browserProgress, verificationPage, verificationReads, type VerificationPage, type BrowserStage} from '@hentai-park/source-host';
 import {isSourceKey,toPluginError} from '@hentai-park/source-contract';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
@@ -33,6 +33,7 @@ import type { SourceOperations } from './source-operations.js';
 import { WebDaemon } from './daemon.js';
 import { SearchSuggestions } from './search-suggestions.js';
 import { AppDatabase, listedChapter } from './database.js';
+import { migrateLibraryRows } from './library-migration.js';
 import { MediaProxy } from './media.js';
 import type { SourceCatalog } from './catalog.js';
 import {registerAuthorPlaylists} from './author-playlists.js';
@@ -46,7 +47,6 @@ import {registerWebPlayerRoutes} from './web-player.js';
 import {sourceContract} from '@hentai-park/source-contract';
 function jsonValue(value: unknown, field: string, maxBytes = 64000): unknown { const encoded = JSON.stringify(value); if (encoded === undefined || Buffer.byteLength(encoded, 'utf8') > maxBytes)
     throw bad(`${field} is invalid`); return value; }
-function sqlValue(value: unknown): string | number | null { return value === null || value === undefined ? null : typeof value === 'string' || typeof value === 'number' ? value : JSON.stringify(value); }
 function mapWork(row: Row) { return { ...JSON.parse(String(row.metadata_json ?? '{}')), source: row.source, workId: row.work_id, title: row.title, cover: row.cover ?? null, mediaKind: row.media_kind, category: row.category, sourceCategory: row.source_category ?? null, summary: row.summary ?? null, sourceUrl: row.source_url, capabilities: JSON.parse(String(row.capability_json ?? '{}')), sourceVersion: row.source_version ?? null, updatedAt: row.updated_at,contentUpdatedAt:row.content_updated_at??null, version: row.version }; }
 function storedObject(raw: unknown): Row | undefined {
     if (typeof raw !== 'string') return undefined;
@@ -73,18 +73,6 @@ function recordingState(raw: unknown) {
 }
 function mapDownload(row: Row) { return { taskId: row.task_id, source: row.source, workId: row.work_id, chapterId: row.chapter_id, ...recordingState(row.recording_json), mediaKind:row.media_kind,workTitle: row.work_title ?? row.work_id, chapterTitle: row.chapter_title ?? row.chapter_id, variant: row.variant, resourceKey: row.resource_key, status: row.status, completedCount: row.completed_count, totalCount: row.total_count, bytes: row.bytes, speed: row.speed ?? null, failureCode: row.failure_code ?? null, retryCount: row.retry_count, recoverable: Boolean(row.recoverable), createdAt: row.created_at, updatedAt: row.updated_at, version: row.version }; }
 function mapSubscription(row: Row,intervalMs:number|null=null) { return { subscriptionId: row.subscription_id, source: row.source, dimension: row.dimension, target: row.target, label: row.label ?? null, resourceKey: row.resource_key, enabled: Boolean(row.enabled), notify: Boolean(row.notify), baseline: row.baseline ?? null, lastSuccess: row.last_success ?? null, nextDue: row.next_due ?? null, lastCheckedAt:row.last_checked_at??null, lastError:row.last_check_success===0?row.last_error_code??'SUBSCRIPTION_CHECK_FAILED':null, intervalMs, failures: row.failures, contextHash: row.context_hash ?? null, updatedAt: row.updated_at, version: row.version }; }
-function migrationTitle(value: unknown): string {
-    const title = String(value ?? '').toLowerCase();
-    return title.replace(/[\s\p{P}\p{S}]+/gu, (separator, index: number) =>
-        /\d/.test(title[index - 1] ?? '') && /\d/.test(title[index + separator.length] ?? '') ? separator : '');
-}
-function migrationChapterNumber(value: unknown): string | undefined {
-    const title = String(value ?? '');
-    if (/vol(?:ume)?\.?\s*\d+|第\s*[0-9零〇一二两三四五六七八九十百千]+\s*[卷册冊]/i.test(title)) return;
-    const numbers = title.match(/\d+(?:\.\d+)?/g);
-    return numbers?.length === 1 ? numbers[0] : undefined;
-}
-function migrationHasProgress(row: Row): boolean { return row.read_state !== 'unread' || row.page_progress !== null && row.page_progress !== undefined || row.video_position !== null && row.video_position !== undefined || row.text_offset !== null && row.text_offset !== undefined || row.progress_updated_at !== null && row.progress_updated_at !== undefined; }
 function comparisonTitle(title: string): string {
     let plain = title;
     const brackets = /[\[(【（{「『〔][^\[(【（{「『〔\])】）}」』〕]*[\])】）}」』〕]/gu;
@@ -96,79 +84,6 @@ function comparisonTitle(title: string): string {
     return (plain.trim() || title).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '') || title.trim().toLowerCase();
 }
 
-function migrateLibraryRows(db: AppDatabase, from: { source: string; workId: string }, to: { source: string; workId: string }, options: { categories: boolean; progress: boolean; removeOld: boolean }) {
-    if (from.source === to.source) throw conflict('Choose a different site for migration');
-    const sourceWork = db.db.prepare('SELECT * FROM works WHERE source=? AND work_id=?').get(from.source, from.workId) as Row | undefined;
-    const targetWork = db.db.prepare('SELECT * FROM works WHERE source=? AND work_id=?').get(to.source, to.workId) as Row | undefined;
-    const original = db.db.prepare('SELECT * FROM work_collections WHERE source=? AND work_id=?').get(from.source, from.workId) as Row | undefined;
-    if (!sourceWork || !targetWork || !original || Number(original.favorite) !== 1) throw notFound('Favorite work not found');
-    if (sourceWork.media_kind !== targetWork.media_kind || JSON.parse(String(targetWork.capability_json ?? '{}')).metadataOnly === true) throw new HttpError(422, 'UNSUPPORTED', 'Target work cannot receive this migration', 'source');
-    const targetCollection = db.db.prepare('SELECT * FROM work_collections WHERE source=? AND work_id=?').get(to.source, to.workId) as Row | undefined;
-    const sourceCategories = JSON.parse(String(original.category_ids_json ?? '[]')) as string[];
-    const targetCategories = JSON.parse(String(targetCollection?.category_ids_json ?? '[]')) as string[];
-    const categories = [...new Set(options.categories ? [...targetCategories, ...sourceCategories] : targetCategories)];
-    const now = new Date().toISOString();
-    const targetKey = workCollectionResourceKey({ source: to.source, id: to.workId });
-    db.db.prepare('INSERT INTO work_collections(source,work_id,favorite,favorited_at,category_ids_json,updated_at,resource_key) VALUES(?,?,1,?,?,?,?) ON CONFLICT(source,work_id) DO UPDATE SET favorite=1,favorited_at=COALESCE(work_collections.favorited_at,excluded.favorited_at),category_ids_json=excluded.category_ids_json,updated_at=excluded.updated_at,version=work_collections.version+1').run(to.source, to.workId, now, JSON.stringify(categories), now, targetKey);
-    const oldChapters = db.db.prepare('SELECT * FROM chapters WHERE source=? AND work_id=?').all(from.source, from.workId) as Row[];
-    const newChapters = db.db.prepare('SELECT * FROM chapters WHERE source=? AND work_id=?').all(to.source, to.workId) as Row[];
-    const oldNotes = options.progress ? db.db.prepare('SELECT * FROM novel_notes WHERE source=? AND work_id=?').all(from.source, from.workId) as Row[] : [];
-    const noteChapterIds = new Set(oldNotes.map(note => String(note.chapter_id)));
-    if (oldChapters.some(row => row.node_type === 'directory') || newChapters.some(row => row.node_type === 'directory')) throw new HttpError(422, 'UNSUPPORTED', 'Directory chapters must be loaded before migration', 'source');
-    const byKey = (rows: Row[], key: (row: Row) => string | undefined) => { const map = new Map<string, Row[]>(); for (const row of rows) { const value = key(row); if (value) map.set(value, [...(map.get(value) ?? []), row]); } return map; };
-    const oldTitle = byKey(oldChapters, row => migrationTitle(row.title)); const newTitle = byKey(newChapters, row => migrationTitle(row.title));
-    const oldNumber = byKey(oldChapters, row => migrationChapterNumber(row.title)); const newNumber = byKey(newChapters, row => migrationChapterNumber(row.title));
-    const matched = new Map<string, Row>();
-    const used = new Set<Row>();
-    // Reserve all unambiguous title matches before considering a numeric fallback.
-    for (const [left, right] of [[oldTitle, newTitle], [oldNumber, newNumber]] as const) {
-        for (const [key, candidates] of left) {
-            const targets = right.get(key);
-            if (candidates.length !== 1 || targets?.length !== 1) continue;
-            const id = String(candidates[0]!.chapter_id);
-            const target = targets[0]!;
-            if (matched.has(id) || used.has(target)) continue;
-            matched.set(id, target);
-            used.add(target);
-        }
-    }
-    let unmatched = 0;
-    for (const old of oldChapters) {
-        const id = String(old.chapter_id);
-        if (!options.progress || !(migrationHasProgress(old) || noteChapterIds.has(id))) {
-            matched.delete(id);
-            continue;
-        }
-        const target = matched.get(id);
-        if (!target) { unmatched++; continue; }
-        // Keep the entire latest snapshot, including deliberate rewinds and unread resets.
-        if (!migrationHasProgress(old) || (migrationHasProgress(target) &&
-            String(old.progress_updated_at ?? '') <= String(target.progress_updated_at ?? ''))) continue;
-        db.db.prepare('UPDATE chapters SET read_state=?,page_progress=?,video_position=?,duration=?,text_offset=?,progress_updated_at=?,version=version+1 WHERE source=? AND work_id=? AND chapter_id=?')
-            .run(String(old.read_state), sqlValue(old.page_progress), sqlValue(old.video_position),
-                sqlValue(old.duration ?? target.duration), sqlValue(old.text_offset), sqlValue(old.progress_updated_at),
-                to.source, to.workId, String(target.chapter_id));
-    }
-    if (options.progress) {
-        const oldHistory = db.db.prepare('SELECT * FROM history WHERE source=? AND work_id=?').all(from.source, from.workId) as Row[];
-        for (const history of oldHistory) {
-            const target = history.chapter_id === null || history.chapter_id === undefined ? undefined : matched.get(String(history.chapter_id));
-            if (history.chapter_id !== null && history.chapter_id !== undefined && !target) continue;
-            if (target && String(target.progress_updated_at ?? '') >= String(history.updated_at)) continue;
-            const chapterId = target ? String(target.chapter_id) : null, scopeKey = JSON.stringify([to.source, to.workId, chapterId]);
-            const current = db.db.prepare('SELECT updated_at FROM history WHERE scope_key=?').get(scopeKey) as Row | undefined;
-            if (!current || String(history.updated_at) > String(current.updated_at)) db.db.prepare('INSERT INTO history(source,work_id,chapter_id,chapter_title,page,page_count,position,updated_at,scope_key) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(scope_key) DO UPDATE SET chapter_title=excluded.chapter_title,page=excluded.page,page_count=excluded.page_count,position=excluded.position,updated_at=excluded.updated_at').run(to.source, to.workId, chapterId, sqlValue(history.chapter_title ?? null), sqlValue(history.page ?? null), sqlValue(history.page_count ?? null), sqlValue(history.position ?? null), String(history.updated_at), scopeKey);
-        }
-        for (const note of oldNotes) {
-            const target = matched.get(String(note.chapter_id)); if (!target) continue;
-            const exists = db.db.prepare('SELECT 1 FROM novel_notes WHERE source=? AND work_id=? AND chapter_id=? AND offset=? AND end_offset=? AND note=?').get(to.source, to.workId, String(target.chapter_id), sqlValue(note.offset), sqlValue(note.end_offset), sqlValue(note.note));
-            if (!exists) db.db.prepare('INSERT INTO novel_notes(id,source,work_id,chapter_id,offset,end_offset,quote,note,bookmark,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(randomUUID(), to.source, to.workId, String(target.chapter_id), sqlValue(note.offset), sqlValue(note.end_offset), String(note.quote ?? ''), String(note.note ?? ''), sqlValue(note.bookmark), String(note.updated_at ?? now));
-        }
-    }
-    const removed = options.removeOld && (!options.progress || unmatched === 0);
-    if (removed) db.db.prepare('UPDATE work_collections SET favorite=0,favorited_at=NULL,updated_at=?,version=version+1 WHERE source=? AND work_id=?').run(now, from.source, from.workId);
-    return { matched: matched.size, unmatched, removed, categories };
-}
 export interface ApiOptions extends SessionOptions {
     dataDirectory?:string;
     downloadDir?: string;
@@ -231,7 +146,11 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
       const previewBlocked=blocked && prefs.hidePreviews===true && item.previewOnly===true && !isWorkBlocked(item,{...prefs,hidePreviews:false});
       return {...item,blocked,previewBlocked};
     });};
-    const catalog = options.catalog;if(catalog)app.addHook('onClose',()=>catalog.close());if(catalog?.webPlayers)registerWebPlayerRoutes(app,catalog.webPlayers,sessions);
+    const catalog = options.catalog;
+    if (catalog) catalog.onInvalidItems = (source, count) => logger.record({
+      level:'warn', event:'api.error', source, code:'PARSE', count,
+    });
+    if(catalog)app.addHook('onClose',()=>catalog.close());if(catalog?.webPlayers)registerWebPlayerRoutes(app,catalog.webPlayers,sessions);
     const validateSubscription=(source:string,dimension:string)=>{ensureSource(db,source);if(catalog){const manifest=catalog.manifest(source);if(!manifest.capabilities?.subscriptionUpdates)throw new HttpError(422,'UNSUPPORTED','Source does not support update subscriptions','source');if(!manifest.updateSubscriptions?.dimensions?.some(value=>value.key===dimension))throw bad('dimension is not declared by source');}}; catalog?.syncRegistry();
     const normalizeSubscriptionTarget=async(source:string,dimension:string,input:unknown,active?:AbortSignal)=>{validateSubscription(source,dimension);if(!catalog)throw unavailable('source host unavailable');const raw=await catalog.invoke(source,'updateSubscriptions.normalize',{dimension,input},active);const value=bodyObject(raw);return stringValue(value.id,'target',16384);};
     const cancellations = new WeakMap<FastifyRequest, AbortController>();
@@ -303,10 +222,14 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
     });
     app.addHook('onSend', async (request, reply, payload) => {reply.header('cross-origin-resource-policy','same-origin').header('x-content-type-options','nosniff').header('referrer-policy','no-referrer').header('x-frame-options','DENY').header('x-request-id',request.id);return payload;});
     // 缓存的搜索结果可能由另一个会话读取，验证标识必须在发送响应时按接收方生成。
+    const verificationDetails = (item: object, verificationId: string) => {
+      const retried = verificationPage in item && (item[verificationPage] as VerificationPage).retried;
+      return { verificationId, ...(retried ? { verificationRetry: true } : {}) };
+    };
     const searchStatuses = (rows: Row[], request: FastifyRequest) => rows.map(row => {
       if (row.status !== 'error' || !logins) return row;
       const verificationId = logins.offer(row, sessions.id(request));
-      return verificationId ? { ...row, details: { ...(row.details as Row), verificationId } } : row;
+      return verificationId ? { ...row, details: { ...(row.details as Row), ...verificationDetails(row, verificationId) } } : row;
     });
     app.setErrorHandler((error:Error&{failedSources?:Row[];statusCode?:number;code?:string;publicError?:boolean;retryable?:boolean;causeCategory?:string;details?:unknown},request,reply)=>{
       const publicInfo=error as {statusCode?:number;retryable?:boolean;causeCategory?:string;details?:unknown};const sqliteConflict=/UNIQUE constraint failed|constraint failed/i.test(error.message),mapped=toPluginError(error),host=error instanceof HostError;
@@ -330,19 +253,20 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
           (search || route === '/api/v1/works' || route === '/api/v1/works/:source/:workId' ||
            route === '/api/v1/works/:source/:workId/chapters')) {
         const verificationId = logins.offer(error, sessions.id(request));
-        if (verificationId) details = { ...(details as Row), verificationId };
+        if (verificationId) details = { ...(details as Row), ...verificationDetails(error, verificationId) };
       }
-      if(status>=500||host&&code!=='CANCELLED'){
+      const sourceFailure = host || lowLevel || publicInfo.causeCategory === 'source' || publicInfo.causeCategory === 'network';
+      if(status>=500 || (sourceFailure && code!=='CANCELLED')){
         const p=request.params as Record<string,unknown>|undefined;
-        const isUpstream=host||lowLevel||publicInfo.causeCategory==='source'||publicInfo.causeCategory==='network';
+        const isUpstream=sourceFailure;
         // 聚合分组请求通过正文指定站点。只允许已注册的单站键进入日志，不记录搜索词和筛选条件。
-        const candidate = search ? (request.body as Row | undefined)?.source : p?.source ?? p?.key;
+        const candidate = search ? (request.body as Row | undefined)?.source : p?.source ?? p?.key ?? (request.query as Row | undefined)?.source;
         let source: string | undefined;
         if (isSourceKey(candidate)) {
           try { if (db.db.prepare('SELECT 1 FROM source_registry WHERE source=?').get(candidate)) source = candidate; }
           catch { /* 数据库错误仍由原请求处理，诊断可以省略站点。 */ }
         }
-        logger.record({level:status>=500&&!isUpstream?'error':'warn',event:'api.error',source,code,status,requestId:request.id});
+        logger.record({level:status>=500&&!isUpstream?'error':'warn',event:'api.error',source,code,status,durationMs:reply.elapsedTime,requestId:request.id});
       }
       reply.status(status).send({error:{code,messageKey:'error.'+code.toLowerCase(),retryable:host||lowLevel?mapped.retryable:known?publicInfo.retryable===true:status>=500,requestId:request.id,operation:request.routeOptions.url,causeCategory:lowLevel?'network':known?publicInfo.causeCategory??(host?'source':'validation'):sqliteConflict?'conflict':status>=500?'internal':'request',...((known||lowLevel)&&details!==undefined?{details}:{})}});
     });
@@ -351,6 +275,13 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
         // Progress is ephemeral, scoped to this authenticated session and request.
         // The browser only receives a stage enum, never the verification target.
         const steps = new Map<string, Map<string, BrowserStage>>();
+        router.addHook('preHandler', (request, _reply, done) => {
+            const route = request.routeOptions.url;
+            if (!logins || !route || !['/api/v1/search', '/api/v1/works', '/api/v1/works/:source/:workId',
+              '/api/v1/works/:source/:workId/chapters'].includes(route)) return done();
+            const owner = sessions.id(request);
+            verificationReads.run(key => logins?.resume(owner, key), done);
+        });
         router.addHook('preHandler', (request, reply, done) => {
             const id = request.headers['x-request-id'];
             if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id) ||
@@ -440,6 +371,16 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
           const where=[...(source?['source=?']:[]),...(category?['category=?']:[])];const values=[...(source?[source]:[]),...(category?[category]:[])];
           const rows=db.db.prepare(`SELECT * FROM works ${where.length?'WHERE '+where.join(' AND '):''} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...values,limit,offset) as Row[];
           return {items:presentWorks(request,visible(rows.map(mapWork))),page:{limit,nextCursor:nextCursor(offset,rows.length,limit)},requestId:request.id};
+        });
+        router.get('/works/:source/:workId/cover', async request => {
+          if (!catalog) throw unavailable('source host unavailable');
+          const params = request.params as Query;
+          const source = sourceKey(params.source);
+          const work = catalog.work(source, stringValue(params.workId, 'workId', 512));
+          if (isBlocked(work)) throw new HttpError(403, 'BLOCKED', 'Blocked work', 'source');
+          const grant = catalog.presentWork(work, sessions.id(request)).coverAuthorization;
+          if (!grant) throw new HttpError(404, 'NOT_FOUND', 'No cover available', 'source');
+          return grant;
         });
         router.get('/works/:source/:workId', async (request) => { const params = request.params as Query; const source = sourceKey(params.source); const workId = stringValue(params.workId, 'workId',512); if(catalog){const work=await catalog.detail(source,workId,signal(request),sessions.id(request),visible,queryObject(request).shortSummary==='true');return {...present(request,work),blocked:isBlocked(work),requestId:request.id};} const work=mapWork(ensureWork(db,source,workId));return {...present(request,work),blocked:isBlocked(work),requestId:request.id}; });
         router.get('/works/:source/:workId/chapters',async(request)=>{const params=request.params as Query;const source=sourceKey(params.source);const workId=stringValue(params.workId,'workId',512);if(catalog&&!db.db.prepare('SELECT 1 FROM works WHERE source=? AND work_id=?').get(source,workId))await catalog.detail(source,workId,signal(request));const work=ensureWork(db,source,workId);if(catalog){const value=catalog.work(source,workId);if(value.voiceRoot&&typeof value.voiceRoot==='object'&&(value.voiceRoot as Row).type==='directory'){const query=queryObject(request);const limit=query.limit===undefined?50:integer(query.limit,'limit',1,200);return {...await catalog.voiceDirectory(source,workId,query.directoryId===undefined?undefined:stringValue(query.directoryId,'directoryId',512),query.cursor===undefined?undefined:stringValue(query.cursor,'cursor',256),limit,signal(request)),requestId:request.id};}if(!db.db.prepare('SELECT 1 FROM chapters WHERE source=? AND work_id=?').get(source,workId))await catalog.detail(source,workId,signal(request));}const {limit,offset}=pageArgs(request);const chapterFilter=JSON.parse(String(work.metadata_json??'{}')).presentation==='work'?" AND json_extract(node_metadata_json,'$.postMediaId') IS NULL AND COALESCE(json_extract(node_metadata_json,'$.postText'),0)<>1":'';const rows=db.db.prepare(`SELECT * FROM chapters WHERE source=? AND work_id=? AND ${listedChapter}`+chapterFilter+' ORDER BY sort,chapter_id LIMIT ? OFFSET ?').all(source,workId,limit,offset) as Row[];return {items:rows.map(row=>({source:row.source,workId:row.work_id,chapterId:row.chapter_id,title:row.title,sort:row.sort,readState:row.read_state,pageProgress:row.page_progress??null,videoPosition:row.video_position??null,duration:row.duration??null,progressUpdatedAt:row.progress_updated_at??null,version:row.version,...(row.node_type?{nodeType:row.node_type}:{})})),page:{limit,nextCursor:nextCursor(offset,rows.length,limit)},requestId:request.id};});

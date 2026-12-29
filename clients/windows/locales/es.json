@@ -25,6 +25,8 @@
   "关闭主窗口时最小化到系统托盘": "Minimizar a la bandeja al cerrar",
   "双页并排": "Doble página",
   "首页封面单页对齐": "Portada en página individual",
+  "翻页阅读": "Por páginas",
+  "滚动阅读": "Desplazamiento",
   "双栏书页": "Páginas a dos columnas",
   "单栏限宽": "Columna única con ancho limitado",
   "Windows Hello 解锁": "Desbloquear con Windows Hello",
@@ -84,5 +86,9 @@
   "电脑缺少 Microsoft Edge WebView2 组件，所有站点都无法加载。安装后点“重试”即可": "Falta Microsoft Edge WebView2 y no se puede cargar ningún sitio. Instálalo y pulsa Reintentar",
   "Microsoft Edge WebView2 组件启动失败，所有站点都无法加载。请重启电脑后再试": "Microsoft Edge WebView2 no pudo iniciarse y no se puede cargar ningún sitio. Reinicia el PC e inténtalo de nuevo",
   "下载 WebView2": "Descargar WebView2",
-  "全局搜索": "Búsqueda global"
+  "全局搜索": "Búsqueda global",
+  "静音": "Silenciar",
+  "取消静音": "Activar sonido",
+  "播放位置": "Posición de reproducción",
+  "正在播放": "En reproducción"
 }

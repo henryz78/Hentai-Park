@@ -15,5 +15,6 @@ jobs:
         with: {fetch-depth: 0}
       - uses: actions/setup-node@v4
         with: {node-version: '22'}
+      - run: cargo test --locked --lib -p park-storage -p park-net
       - shell: pwsh
         run: ./tools/check.ps1

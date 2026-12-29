@@ -18,7 +18,7 @@ jobs:
       matrix: ${{ fromJSON(inputs.matrix) }}
     runs-on: ${{ matrix.os }}
     environment: ${{ inputs.release && 'release' || 'build' }}
-    timeout-minutes: 55
+    timeout-minutes: ${{ matrix.platform == 'apple' && 90 || 55 }}
     defaults:
       run: {shell: bash}
     steps:
@@ -80,6 +80,16 @@ jobs:
           pnpm --dir clients/web install --frozen-lockfile
           python3 tools/build_apple_core.py
           bash tools/package_apple.sh
+          python3 - <<'PY'
+          import glob, plistlib, zipfile
+          ipa, = glob.glob('test/distribution/*-ios-arm64-unsigned.ipa')
+          with zipfile.ZipFile(ipa) as archive:
+              info = plistlib.loads(archive.read('Payload/HentaiPark.app/Info.plist'))
+          sdk = info['DTPlatformVersion']
+          print(f'iOS SDK {sdk}, minimum iOS {info["MinimumOSVersion"]}')
+          if tuple(map(int, sdk.split('.')[:2])) < (27, 1):
+              raise SystemExit('iPhone Duo 全屏适配要求使用 iOS 27.1 或更高版本的 SDK')
+          PY
       - if: matrix.platform == 'android'
         run: node tools/platform_build.mjs package '${{ matrix.platform }}' '${{ matrix.arch }}'
       - uses: actions/upload-artifact@v4

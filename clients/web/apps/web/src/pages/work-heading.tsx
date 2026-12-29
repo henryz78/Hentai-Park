@@ -1,26 +1,40 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { AdaptiveSheet, showToast } from '@hentai-park/design-system';
 import { DiscoveryTitle } from '../discovery-translation.js';
 import { t } from '../i18n.js';
+import { useBackDismissable } from '../native.js';
 
 export function WorkHeading({ source, title, subtitle, children }: { source: string; title: string; subtitle?: string; children: ReactNode }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const origin = useRef({ x: 0, y: 0 });
   const cancel = () => clearTimeout(hold.current);
   useEffect(() => cancel, [title]);
+  useBackDismissable(open, () => setOpen(false));
 
   const full = subtitle && subtitle !== title ? title + '\n' + subtitle : title;
+  const canCopy = typeof navigator !== 'undefined' && !!navigator.clipboard;
+  const copyTitle = async () => {
+    if (!canCopy) return;
+    try {
+      await navigator.clipboard.writeText(full);
+      showToast(t('已复制'), 'success');
+      setOpen(false);
+    } catch {
+      showToast(t('复制失败，请重试'), 'danger');
+    }
+  };
   return (
     <div className="work-heading">
       <div className="work-title" title={full} tabIndex={0} aria-haspopup="dialog"
         onKeyDown={event => {
-          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); dialog.current?.showModal(); }
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setOpen(true); }
         }}
         onPointerDown={event => {
           if (event.pointerType === 'mouse' || !event.isPrimary) return;
           cancel();
           origin.current = { x: event.clientX, y: event.clientY };
-          hold.current = setTimeout(() => dialog.current?.showModal(), 500);
+          hold.current = setTimeout(() => setOpen(true), 500);
         }}
         onPointerMove={event => {
           if (Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y) > 10) cancel();
@@ -30,10 +44,15 @@ export function WorkHeading({ source, title, subtitle, children }: { source: str
         {subtitle && subtitle !== title && <p className="chapter-state">{subtitle}</p>}
       </div>
       {children}
-      <dialog ref={dialog} className="work-title-dialog" aria-label={title}>
-        <p>{full}</p>
-        <form method="dialog"><button className="chip">{t('关闭')}</button></form>
-      </dialog>
+      <AdaptiveSheet
+        open={open}
+        title={t('标题')}
+        closeLabel={t('关闭')}
+        onClose={() => setOpen(false)}
+        footer={canCopy ? <button type="button" className="primary-link" onClick={() => void copyTitle()}>{t('复制')}</button> : undefined}
+      >
+        <p className="work-title-full-copy">{full}</p>
+      </AdaptiveSheet>
     </div>
   );
 }

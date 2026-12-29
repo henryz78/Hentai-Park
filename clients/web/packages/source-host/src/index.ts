@@ -25,6 +25,7 @@ import {
 } from '@hentai-park/source-contract';
 import { backgroundRead } from './background-read.js';
 import { HostError, type NetworkRequest, type NetworkResponse } from './network-primitives.js';
+import { BrowserDocumentQueue } from './browser-document-queue.js';
 import { validateNetworkUrl } from './network-target.js';
 import { chatRequest, connectChat, validateChatUrl, type ChatConnection, type ChatEvent } from './chat-network.js';
 import { challengePage, firewallPage, responseChallenge } from './challenge.js';
@@ -42,7 +43,9 @@ export { backgroundRead } from './background-read.js';
 export { configureFakeIpAllowed, isFakeIpAllowed, isPrivateAddress } from './network-primitives.js';
 export { lookupSite } from './doh.js';
 export { HostError, validateNetworkUrl, type NetworkRequest, type NetworkResponse };
+export { BrowserDocumentQueue };
 export { nativeCookieJar } from './native-cookie-backup.js';
+export { inspectVerificationDocument } from './challenge.js';
 export {
   challengePage,
   chatRequest,
@@ -90,8 +93,14 @@ export interface SourceBrowserInput {
   session?: boolean;
 }
 
+export interface BrowserNetworkResponse extends NetworkResponse {
+  cookies?: SourceBrowserCookie[];
+  /** 仅宿主可确认此请求最终持久化的本站快照。不会传给插件。 */
+  cookiesCommitted?: (snapshot: SourceBrowserCookie[]) => void;
+}
+
 export interface SourceBrowserExecutor {
-  request(input: SourceBrowserInput): Promise<NetworkResponse & { cookies?: SourceBrowserCookie[] }>;
+  request(input: SourceBrowserInput): Promise<BrowserNetworkResponse>;
   dispose?(source?: string): Promise<void>;
 }
 
@@ -534,11 +543,20 @@ export class IsolatedStore {
 export type BrowserStage = 'challenge' | 'confirmation' | 'resuming';
 export const browserProgress = new AsyncLocalStorage<(stage: BrowserStage) => void>();
 export const verificationPage = Symbol('verificationPage');
-export interface VerificationPage { source: string; url: string; artifact: string }
+export interface VerificationPage {
+  source: string; url: string; artifact: string; readKey?: string; retried?: boolean;
+}
+// 只把回调放在服务端调用记录中。子进程的网络消息不能指定会话、读取摘要或替代执行器。
+type ResumeRead = (input: SourceBrowserInput) => ReturnType<SourceBrowserExecutor['request']> | undefined;
+export const verificationReads = new AsyncLocalStorage<(key: string) => ResumeRead | undefined>();
+type RequestBroker = {
+  request(request: NetworkRequest, resume?: ResumeRead): Promise<NetworkResponse>;
+};
 
 let sandboxReported = false;
 
 interface Pending {
+  resume?: ResumeRead;
   background?: boolean;
   browserIdle?: boolean;
   report?: (stage: BrowserStage) => void;
@@ -566,7 +584,7 @@ export class SourceRunnerClient {
   constructor(
     private readonly runnerPath: string,
     private readonly sourcePath: string,
-    private readonly broker?: Pick<NetworkBroker, 'request'>,
+    private readonly broker?: RequestBroker,
     private readonly runtimePath?: string,
     private readonly native?: (operation: string, args: Record<string, unknown>) => Promise<unknown>,
   ) {}
@@ -728,13 +746,14 @@ export class SourceRunnerClient {
           if (pending && !read) pending.unsafe = true;
           this.network.set(msg.id, { controller, invocationId });
           // 后台标记只跟随发起这次调用的请求；运行进程的输出回调可能继承了别的请求的上下文，所以每次都重新设定。
+          const resume = read && !pending?.unsafe ? pending?.resume : undefined;
           const send = () => this.broker!.request({
             ...msg.request!,
             signal: controller.signal,
             searchDeadlineAt: pending?.searchDeadlineAt,
             challengeDeadlineAt: pending?.challengeDeadlineAt,
             reportStage: pending?.report,
-          });
+          }, resume);
           void (pending?.background ? backgroundRead.run(true, send) : backgroundRead.exit(send))
             .then(
               (result) => {
@@ -772,7 +791,7 @@ export class SourceRunnerClient {
     this.network.clear();
   }
 
-  request(method: string, params: unknown, timeoutMs = 45000, signal?: AbortSignal, searchDeadlineAt?: number): Promise<unknown> {
+  request(method: string, params: unknown, timeoutMs = 45000, signal?: AbortSignal, searchDeadlineAt?: number, resume?: ResumeRead): Promise<unknown> {
     if (signal?.aborted) return Promise.reject(runnerError(toAbortError(signal)));
     if (this.closed) return Promise.reject(runnerError(toPluginError({ code: 'CANCELLED' })));
     this.start();
@@ -813,7 +832,7 @@ export class SourceRunnerClient {
       const budgetMs = Math.min(Math.max(Number.isFinite(timeoutMs) ? timeoutMs : 45000, 1), 300000);
       const deadlineAt = Date.now() + Math.ceil(budgetMs);
       const timer = setTimeout(() => stop('TIMEOUT'), budgetMs);
-      this.pending.set(id, { report: browserProgress.getStore(), resolve: done, reject, timer, signal, cancel, searchDeadlineAt, challengeDeadlineAt: searchDeadlineAt ?? deadlineAt, background: backgroundRead.getStore() === true });
+      this.pending.set(id, { resume, report: browserProgress.getStore(), resolve: done, reject, timer, signal, cancel, searchDeadlineAt, challengeDeadlineAt: Math.min(searchDeadlineAt ?? Infinity, deadlineAt), background: backgroundRead.getStore() === true });
       signal?.addEventListener('abort', cancel, { once: true });
       this.write(child, JSON.stringify({ id, method, params, deadlineAt }) + '\n');
     });
@@ -874,6 +893,7 @@ function envNumber(name: string, fallback: number, min: number, max: number): nu
 }
 
 export class SourceHost {
+  private readonly browserDocuments = new BrowserDocumentQueue();
   private idleTimer?: ReturnType<typeof setInterval>;
   private mutation: Promise<unknown> = Promise.resolve();
   private browserExecutor?: SourceBrowserExecutor;
@@ -894,9 +914,12 @@ export class SourceHost {
     cookies: SourceBrowserCookie[],
     initial?: SourceBrowserCookie[],
     signal?: AbortSignal,
+    cookiesCommitted?: BrowserNetworkResponse['cookiesCommitted'],
   ) {
     if (signal?.aborted) throw runnerError(toAbortError(signal));
-    const jar = CookieJar.deserializeSync(state.jar.serializeSync()!);
+    // 未改变任何条目时不克隆、加密或重写站点私有状态。
+    let changed: CookieJar | undefined;
+    const writable = () => changed ??= CookieJar.deserializeSync(state.jar.serializeSync()!);
     const key = (c: SourceBrowserCookie) => [c.domain.replace(/^\./, ''), c.path ?? '/', c.name].join('\n');
     // 验证期间本站可能已续期或退出。只合并浏览器本次修改且宿主没有另外更新的条目。
     const before = new Map(initial?.map(c => [key(c), c]));
@@ -905,7 +928,7 @@ export class SourceHost {
     for (const [id, c] of before) {
       if (!final.has(id) && isDeepStrictEqual(current?.get(id), c)) {
         const domain = c.domain.replace(/^\./, '');
-        jar.setCookieSync(
+        writable().setCookieSync(
           new Cookie({ key: c.name, value: '', domain, path: c.path ?? '/', maxAge: 0 }),
           'https://' + domain + '/',
         );
@@ -915,7 +938,7 @@ export class SourceHost {
       const domain = c.domain.replace(/^\./, '');
       if (!cookieDomainAllowed(c.domain, manifest.domains)) continue;
       if (current && (!isDeepStrictEqual(current.get(id), before.get(id)) || isDeepStrictEqual(before.get(id), c))) continue;
-      jar.setCookieSync(
+      writable().setCookieSync(
         new Cookie({
           key: c.name,
           value: c.value,
@@ -931,7 +954,16 @@ export class SourceHost {
       );
     }
     if (signal?.aborted) throw runnerError(toAbortError(signal));
+    const jar = changed;
+    const canReuse = cookiesCommitted && current && isDeepStrictEqual(before, current);
+    if (!jar) {
+      if (canReuse) cookiesCommitted([...current.values()]);
+      return;
+    }
     const previous = state.jar;
+    // 宿主会合并重复键、限制域名并强制安全属性。只允许本次读取独占的快照回到原上下文。
+    // 写入期间其他请求的更新或登录变化不能让旧页面获得新的凭据。
+    const snapshot = canReuse ? this.cookiesForBrowser(manifest, { ...state, jar }) : undefined;
     state.jar = jar;
     try {
       await this.persistState(manifest.key);
@@ -939,6 +971,7 @@ export class SourceHost {
       if (state.jar === jar) state.jar = previous;
       throw error;
     }
+    if (snapshot && state.jar === jar && !signal?.aborted) cookiesCommitted?.(snapshot);
   }
 
   async completeVerification(
@@ -998,9 +1031,9 @@ export class SourceHost {
     return;
   }
 
-  private sourceBroker(manifest: PluginManifest, state: PrivateSourceState): Pick<NetworkBroker, 'request'> {
+  private sourceBroker(manifest: PluginManifest, state: PrivateSourceState): RequestBroker {
     return {
-      request: async (request) => {
+      request: async (request, resume) => {
         if (request.mode !== 'browser') {
           const result = await new NetworkBroker(
             manifest,
@@ -1013,6 +1046,7 @@ export class SourceHost {
           const code = responseChallenge(
             {
               ...result,
+              readySelector: manifest.network?.confirmation?.readySelector,
               body: request.responseType === 'base64' ? Buffer.from(result.body, 'base64').toString('utf8') : result.body,
             },
             true,
@@ -1028,18 +1062,26 @@ export class SourceHost {
           }
           return result;
         }
-        if (!this.browserExecutor) throw new HostError('UNSUPPORTED', 'browser request executor is unavailable');
+        const executor = this.browserExecutor;
+        if (!executor) throw new HostError('UNSUPPORTED', 'browser request executor is unavailable');
         await validateNetworkUrl(request.url, manifest.domains);
-        const initial = await this.browserCookies(manifest.key);
-        const direct = await this.readWithoutBrowser(manifest, state, request, initial);
-        if (direct) return direct;
-        const result = await this.browserExecutor.request({ source: manifest.key, manifest, request, cookies: initial });
-        if (request.signal?.aborted) throw runnerError(toAbortError(request.signal));
-        if (result.cookies && result.status >= 200 && result.status < 300) {
-          await validateNetworkUrl(result.url, manifest.domains);
-          await this.syncBrowserCookies(manifest, state, result.cookies, initial, request.signal);
+        if (!resume) {
+          const direct = await this.readWithoutBrowser(manifest, state, request, await this.browserCookies(manifest.key));
+          if (direct) return direct;
         }
-        return { status: result.status, headers: result.headers, body: result.body, url: result.url };
+        // 排到队首再读取本站快照。下一次请求必须等到本次回写完成，包括人工验证后的重读。
+        return this.browserDocuments.run(manifest.key, request.signal, async () => {
+          const initial = await this.browserCookies(manifest.key);
+          if (request.signal?.aborted) throw runnerError(toAbortError(request.signal));
+          const input = { source: manifest.key, manifest, request, cookies: initial };
+          const result = await (resume?.(input) ?? executor.request(input));
+          if (request.signal?.aborted) throw runnerError(toAbortError(request.signal));
+          if (result.cookies && result.status >= 200 && result.status < 300) {
+            await validateNetworkUrl(result.url, manifest.domains);
+            await this.syncBrowserCookies(manifest, state, result.cookies, initial, request.signal, result.cookiesCommitted);
+          }
+          return { status: result.status, headers: result.headers, body: result.body, url: result.url };
+        });
       },
     };
   }
@@ -1233,7 +1275,7 @@ export class SourceHost {
   private withSourceExecution<T>(
     source: string,
     options: { signal?: AbortSignal; timeoutMs?: number },
-    action: (signal: AbortSignal) => Promise<T>,
+    action: (signal: AbortSignal, deadlineAt: number) => Promise<T>,
   ): Promise<T> {
     if (options.signal?.aborted) return Promise.reject(runnerError(toAbortError(options.signal)));
     let queue = this.sourceExecutions.get(source);
@@ -1246,6 +1288,7 @@ export class SourceHost {
       return Promise.reject(new HostError('RATE_LIMITED', 'operation limit'));
     }
     const budget = Math.min(Math.max(Number.isFinite(options.timeoutMs) ? options.timeoutMs! : 45000, 1), 300000);
+    const deadlineAt = Date.now() + Math.ceil(budget);
     const signal = AbortSignal.any([
       current.controller.signal,
       AbortSignal.timeout(Math.ceil(budget)),
@@ -1274,7 +1317,7 @@ export class SourceHost {
           signal.removeEventListener('abort', job.cancel);
           try {
             if (signal.aborted) throw runnerError(toAbortError(signal));
-            resolve(await action(signal));
+            resolve(await action(signal, deadlineAt));
           } catch (error) {
             reject(error);
           }
@@ -1410,7 +1453,7 @@ export class SourceHost {
 
   constructor(
     private readonly runnerPath: string,
-    private readonly appVersion = '0.18.6',
+    private readonly appVersion = '0.19.1',
     private readonly options: SourceHostOptions = {},
   ) {
     this.browserExecutor = options.browserExecutor;
@@ -1458,7 +1501,7 @@ export class SourceHost {
     params?: unknown,
     options: { timeoutMs?: number; signal?: AbortSignal; searchDeadlineAt?: number } = {},
   ) {
-    return this.withSourceExecution(manifest.key, options, async (signal) => {
+    return this.withSourceExecution(manifest.key, options, async (signal, deadlineAt) => {
       const m = this.loadManifest(manifest);
       const state = await this.privateState(m.key);
       if (signal.aborted) throw runnerError(toAbortError(signal));
@@ -1467,14 +1510,25 @@ export class SourceHost {
       if (!operationCapability(method) || m.capabilities?.[operationCapability(method)!] !== true) {
         throw new HostError('UNSUPPORTED', 'capability is not declared');
       }
+      const canVerify = ['feed','search','searchLink','metadataSearch','detail','metadataDetail','voiceDirectory'].includes(method);
+      const readKey = canVerify && registered ? createHash('sha256')
+        .update(JSON.stringify([m.key, registered.sha256 ?? registered.packagePath, method, params])).digest('hex') : undefined;
+      const claim = readKey ? verificationReads.getStore()?.(readKey) : undefined;
+      let retried = false;
+      const resume: ResumeRead | undefined = claim && (input => {
+        const result = claim(input);
+        if (result) retried = true;
+        return result;
+      });
       const entry = await this.reserveClient(m, pluginPath, state, signal);
       try {
         const result = await entry.client.request(
           'invoke',
           { method, params, expectedManifest: m, stateSnapshot: { data: state.data, settings: pluginSettings(state.settings) } },
-          options.timeoutMs,
+          Math.max(1, deadlineAt - Date.now()),
           signal,
           options.searchDeadlineAt,
+          resume,
         );
         if (['chapter', 'videos', 'voiceResource', 'resolveImage', 'album'].includes(method)) {
           this.rememberMedia(
@@ -1491,11 +1545,13 @@ export class SourceHost {
         const failure = toPluginError(error);
         const target = error instanceof HostError && verificationPage in error ? error[verificationPage] : undefined;
         if (registered && typeof target === 'string' && target.length <= 8192 &&
-            ['feed','search','searchLink','metadataSearch','detail','metadataDetail','voiceDirectory'].includes(method) &&
+            canVerify &&
             (failure.code !== 'CONFIRM_REQUIRED' || m.network?.confirmation)) {
           const page = new URL(target);
           if (page.protocol === 'https:' && !page.port && !page.username && !page.password && hostAllowed(page.hostname, m.domains)) {
-            const context: VerificationPage = { source: m.key, url: page.href, artifact: registered.sha256 ?? registered.packagePath };
+            const context: VerificationPage = {
+              source: m.key, url: page.href, artifact: registered.sha256 ?? registered.packagePath, readKey, retried,
+            };
             Object.assign(failure, { [verificationPage]: context });
           }
         }
@@ -1724,13 +1780,15 @@ export class SourceHost {
   async rollback(source: string) {
     const previous = this.registry.previous(source);
     if (!previous) throw new HostError('CONFIG', 'no previous plugin version');
-    return this.install(
-      source,
-      previous.packagePath,
-      previous.manifest,
-      sha256(await readFile(previous.packagePath)),
-      previous.origin,
-    );
+    // Match the SDK's projection for older select declarations. Installation still
+    // checks the registered digest and compares the entire inspected manifest.
+    const manifest = structuredClone(previous.manifest);
+    for (const setting of manifest.settings ?? []) {
+      if (setting.type === 'select' && setting.values === undefined && Array.isArray(setting.options)) {
+        setting.values = setting.options;
+      }
+    }
+    return this.install(source, previous.packagePath, manifest, previous.sha256, previous.origin);
   }
 
   async setEnabled(source: string, enabled: boolean) {
@@ -1805,7 +1863,10 @@ export class SourceHost {
           r.manifest.imageNetwork?.mode === 'browser' &&
           imageOrigin?.origin === target.origin &&
           hostAllowed(imageOrigin.hostname, r.manifest.domains);
-        const initial = imageSession ? await this.browserCookies(source) : [];
+        const imageState = imageSession ? await this.privateState(source) : undefined;
+        const initial = imageState ? this.cookiesForBrowser(r.manifest, imageState) : [];
+        // 浏览器只返回图片源地址适用的 Cookie。其他域名或路径的缺失不等于用户退出。
+        const imageInitial = imageState && imageOrigin ? this.cookiesForBrowser(r.manifest, imageState, imageOrigin.href) : [];
         const result = await this.browserExecutor.request({
           source,
           manifest: r.manifest,
@@ -1827,8 +1888,8 @@ export class SourceHost {
         const bytes = Buffer.from(result.body, 'base64');
         if (options.image && result.status >= 200 && result.status < 300 && options.method !== 'HEAD') {
           const decoded = decodeImage(bytes, r.manifest.imageDecrypt, url);
-          if (imageSession && result.cookies && new URL(result.url).origin === imageOrigin?.origin) {
-            await this.syncBrowserCookies(r.manifest, await this.privateState(source), result.cookies, initial, options.signal);
+          if (imageState && result.cookies && new URL(result.url).origin === imageOrigin?.origin) {
+            await this.syncBrowserCookies(r.manifest, imageState, result.cookies, imageInitial, options.signal);
           }
           this.browserImageRoutes.add(routeKey);
           const outHeaders = new Headers(result.headers);
@@ -1979,7 +2040,7 @@ export class SourceHost {
   }
 
   /** 将同一时刻的有效本站 Cookie 转成浏览器使用的域名与期限格式。 */
-  private cookiesForBrowser(manifest: PluginManifest, state: PrivateSourceState) {
+  private cookiesForBrowser(manifest: PluginManifest, state: PrivateSourceState, url?: string) {
     const cookies: Array<{
       name: string;
       value: string;
@@ -1990,8 +2051,8 @@ export class SourceHost {
       secure: boolean;
       sameSite?: 'Strict' | 'Lax' | 'None';
     }> = [];
-    for (const value of state.jar.serializeSync()!.cookies) {
-      const cookie = Cookie.fromJSON(value);
+    const entries = url ? state.jar.getCookiesSync(url) : state.jar.serializeSync()!.cookies.map(value => Cookie.fromJSON(value));
+    for (const cookie of entries) {
       if (!cookie?.domain || !cookieDomainAllowed((cookie.hostOnly ? '' : '.') + cookie.domain, manifest.domains)) continue;
       const expires = cookie.expiryTime() ?? Infinity;
       if (expires <= Date.now()) continue;

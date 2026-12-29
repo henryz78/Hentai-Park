@@ -99,7 +99,7 @@
     return {items: rows, page, hasNext};
   }
   Park.register({
-    key: 'gamcore', name: 'Gamcore', version: '0.0.5', minAppVersion: '0.13.0',
+    key: 'gamcore', name: 'Gamcore', version: '0.0.6', minAppVersion: '0.13.0',
     type: 'game', category: 'onlineGame', color: '#F5681B',
     description: '在线 HTML 与 Flash 游戏，支持分类和搜索', homepage: BASE, language: 'multi',
     domains: ['gamcore.com'], network: {mode: 'auto', vpnHint: true},
@@ -125,7 +125,12 @@
     async document(url) {
       const response = this.http.ensureOk(await this.http.get(url));
       if (!siteUrl(response.url || url)) throw fail();
-      return Park.html.parse(response.body);
+      const doc = Park.html.parse(response.body);
+      if (new URL(url).pathname === '/search' && !doc.querySelector('.all_items') &&
+          /captcha/i.test(response.body) && /challenge/i.test(response.body)) {
+        throw Park.error('BLOCKED', '访问受限');
+      }
+      return doc;
     },
     async feed(key, {page = 1, options = {}} = {}) {
       page = pageOf(page);
@@ -147,7 +152,7 @@
       try {
         return results(await this.document(url.href), page, true);
       } catch (error) {
-        if (error.code !== 'HTTP' || error.status !== 403) throw error;
+        if (error.code !== 'BLOCKED' && (error.code !== 'HTTP' || error.status !== 403)) throw error;
         return searchTitles(this, q, page);
       }
     },

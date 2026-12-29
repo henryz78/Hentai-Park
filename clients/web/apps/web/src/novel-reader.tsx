@@ -134,7 +134,6 @@ function chapterEdges() {
 
 export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, navigate }: NovelReaderProps) {
   const chrome = useReadingChrome();
-  const panel = useRef<HTMLDivElement>(null);
   const panelFocus = useRef<HTMLElement | null>(null);
   const panelSelection = useRef<{ offset: number; endOffset: number; quote: string } | undefined>(undefined);
   const prefs = usePreferences();
@@ -740,7 +739,6 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
     if (!chrome.mobile || !chrome.open) return;
     panelSelection.current = selected();
     panelFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    panel.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
     return () => {
       const previous = panelFocus.current;
       if (previous?.isConnected) previous.focus({ preventScroll: true });
@@ -849,7 +847,9 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
     </>
   );
 
-  const percent = Math.round((position.offset / Math.max(1, body.length)) * 100);
+  // Save the first visible character for resuming, but let the progress control reach the end.
+  const atScrollEnd = !paged && edges.end && !edges.start;
+  const percent = atScrollEnd ? 100 : Math.round((position.offset / Math.max(1, body.length)) * 100);
   const first = paged ? position.page === 0 : edges.start;
   const last = paged ? position.page >= position.pages - 1 : edges.end;
   const workHref = '/work/' + [reader.source, reader.workId].map(encodeURIComponent).join('/');
@@ -1073,7 +1073,6 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
           <div
             hidden={!chrome.open}
             style={{ background: 'var(--browse-surface)', color: 'var(--browse-text)' }}
-            ref={panel}
             className="mobile-reading-panel novel-mobile-panel"
             role="region"
             aria-label={t('阅读工具')}
@@ -1081,14 +1080,17 @@ export function NovelReader({ reader, initialOffset, onOffsetChange, adjacent, n
               if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
-                chrome.toggle();
+                if (chrome.settings) chrome.toggleSettings();
+                else chrome.toggle();
               }
             }}
           >
             {settingTools}
-            {pageTools}
-            {noteTools}
-            <SelectedTextTranslation readSelection={() => panelSelection.current?.quote} />
+            <div hidden={chrome.settings}>{pageTools}</div>
+            <div hidden={!chrome.settings}>
+              {noteTools}
+              <SelectedTextTranslation readSelection={() => panelSelection.current?.quote} />
+            </div>
           </div>
         </>
       ) : (

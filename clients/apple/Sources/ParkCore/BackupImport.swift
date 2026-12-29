@@ -38,6 +38,10 @@ private final class RestoredReviewScope: @unchecked Sendable {
 
 // Stage a regular file while its provider grants access. Never hand an external
 // path (or a symlink in place of a document) to the native restore transaction.
+public enum BackupImportLimit {
+    public static let bytes = 128 * 1024 * 1024
+}
+
 enum BackupImportFile {
     static func withSnapshot<T>(from selected: URL, _ body: (URL) throws -> T) throws -> T {
         guard selected.isFileURL, selected.pathExtension.lowercased() == "parkbak" else {
@@ -50,11 +54,32 @@ enum BackupImportFile {
         defer { try? files.removeItem(at: directory) }
         let local = directory.appendingPathComponent("restore.parkbak")
         func copyRegularFile(_ original: URL) throws {
-            let values = try original.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            let values = try original.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true else {
                 throw CocoaError(.fileReadInvalidFileName)
             }
-            try files.copyItem(at: original, to: local)
+            let limit = BackupImportLimit.bytes
+            guard (values.fileSize ?? 0) <= limit else { throw CocoaError(.fileReadTooLarge) }
+            try Task.checkCancellation()
+            let input = try FileHandle(forReadingFrom: original)
+            defer { try? input.close() }
+            guard files.createFile(atPath: local.path, contents: nil, attributes: [.posixPermissions: 0o600])
+                else { throw CocoaError(.fileWriteUnknown) }
+            let output = try FileHandle(forWritingTo: local)
+            do {
+                var remaining = limit
+                while true {
+                    try Task.checkCancellation()
+                    guard let data = try input.read(upToCount: min(65536, remaining + 1)), !data.isEmpty else { break }
+                    guard data.count <= remaining else { throw CocoaError(.fileReadTooLarge) }
+                    try output.write(contentsOf: data)
+                    remaining -= data.count
+                }
+                try output.close()
+            } catch {
+                try? output.close()
+                throw error
+            }
         }
         #if os(iOS) || os(macOS)
         let scoped = selected.startAccessingSecurityScopedResource()
@@ -73,6 +98,7 @@ enum BackupImportFile {
         #else
         try copyRegularFile(selected)
         #endif
+        try Task.checkCancellation()
         return try body(local)
     }
 }

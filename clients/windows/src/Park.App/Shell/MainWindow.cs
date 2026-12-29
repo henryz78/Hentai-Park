@@ -1350,7 +1350,7 @@ public sealed class MainWindow : Window
             onSearchSource: src => OpenSource(src.Key, returnView: CurrentActiveView, focusSearch: true));
     }
 
-    private void OpenDiscoverDomain(string? domainFilter)
+    internal void OpenDiscoverDomain(string? domainFilter)
     {
         // Clicking a domain capsule on Discover preserves Back history instead of wiping it.
         _primarySectionTag = domainFilter is null ? "discover" : "domain:" + domainFilter;
@@ -1475,7 +1475,7 @@ public sealed class MainWindow : Window
             RestorePlayerLayout();
             return;
         }
-        if (frame.Child is not MediaPlayerElement player || !NativeWindowHelper.ToggleCompactOverlay(this)) return;
+        if (frame.Child is not Grid player || !NativeWindowHelper.ToggleCompactOverlay(this)) return;
         _videoFrame = frame;
         frame.Child = null;
         _compactPlayer = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Black) };

@@ -74,7 +74,25 @@ pub(crate) fn atomic(root: &Path, name: &str, data: &[u8]) -> Result<(), Error> 
         .and_then(|_| temp.as_file().sync_all())
         .map_err(|_| Error::IoFailure)?;
     let dest = root.join(name);
+    // Never let an older recovery copy undo a privacy or lock change.
+    let settings = name == "settings.json";
+    if settings {
+        match std::fs::remove_file(root.join("settings.json.recovery")) {
+            Ok(()) => sync_directory(root)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Error::IoFailure),
+        }
+    }
     temp.persist(&dest).map_err(|_| Error::IoFailure)?;
+    if settings
+        && matches!(
+            serde_json::from_slice::<serde_json::Value>(data),
+            Ok(serde_json::Value::Object(_))
+        )
+    {
+        // The primary write has already succeeded. Rebuild a missing copy at startup.
+        let _ = atomic(root, "settings.json.recovery", data);
+    }
     if let Some(dir) = dest.parent().filter(|d| *d != root) {
         sync_directory(dir)?;
     }
@@ -204,6 +222,12 @@ pub fn recover(
         }
         for (name, bytes) in before {
             let target = asset_path(root, &name)?;
+            if bytes.is_none() && name == "settings.json" {
+                let copy = root.join("settings.json.recovery");
+                if copy.try_exists().map_err(|_| Error::IoFailure)? {
+                    fs::remove_file(copy).map_err(|_| Error::IoFailure)?;
+                }
+            }
             if let Some(bytes) = bytes {
                 atomic(root, &name, &bytes)?;
             } else if let Err(e) = fs::remove_file(&target) {

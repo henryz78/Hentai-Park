@@ -164,10 +164,9 @@ internal fun FavoriteOptions(prefs: ReaderPreferences, rows: List<LibraryWork>, 
                 if(tab==0)item {
                     Text(prefs.tr("站点"),style=MaterialTheme.typography.titleMedium)
                     if(siteFailure)Failure("站点加载失败，请重试",prefs::tr){retry++}
-                    val options=remember(rows,sites,prefs) {
-                        rows.associate { it.source to it.source } + sites + ("local" to prefs.tr("本地"))
-                    }
-                    FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { for ((key,label) in options) {
+                    val options = rows.mapTo(linkedSetOf()) { it.source } + prefs.favoriteSources
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { for (key in options) {
+                        val label = if (key == "local") prefs.tr("本地") else sites[key] ?: key
                         val chosen=key in prefs.favoriteSources
                         ParkFilterChip(chosen,{save{prefs.setFavoriteSourceFilter(if(chosen)prefs.favoriteSources-key else prefs.favoriteSources+key)}},
                             {Text(label)},enabled=!busy)

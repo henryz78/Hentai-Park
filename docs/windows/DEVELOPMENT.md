@@ -15,7 +15,7 @@ Windows 原生客户端位于 `clients/windows`，采用 **.NET 10（C#）+ Wind
 | `clients/windows/scripts/` | 契约代码生成、共享资产同步（`sync-assets.mjs`）与八语言文案静态校验（`check-localizations.mjs`） |
 | `clients/windows/locales/` | Windows 桌面补充界面文案（八语言同步，与根 `assets/i18n/` 叠加生效） |
 | `clients/windows/src/Park.Core/` | 公共契约、领域模型、八语言国际化、12 领域 `AppSettings`、内容屏蔽匹配器、白名单 `Diagnostics` 与 `DesktopShutdown` |
-| `clients/windows/src/Park.Library/` | 对齐 Android Schema v7 的 SQLite WAL 书库、串行写入队列、进度合并、换源迁移、三级并发下载协调器与 `.parkbak` 流式备份互通 |
+| `clients/windows/src/Park.Library/` | 与原生客户端共用 Schema 10 的 SQLite WAL 书库、串行写入队列、进度合并、换源迁移、三级并发下载协调器与 `.parkbak` 流式备份互通 |
 | `clients/windows/src/Park.Engine/` | 公网 IP/TLS SNI 校验网络栈、按源分区 Cookie、密码学与图片 AES-CBC 解密、WebView2 多 Profile 隔离宿主及站点交互 |
 | `clients/windows/src/Park.Native/` | 为 Windows 生成并封装 Rust 绑定，管理窗口进度请求与播放会话的寿命 |
 | `clients/windows/src/Park.App/` | WinUI 3 现代桌面界面（Mica Alt / Acrylic 暖调主题、沉浸标题栏、多标签与画中画、全品类浏览/阅读/播放/酒馆视图、Windows Hello 与防截屏桥接） |
@@ -48,7 +48,7 @@ node 'clients/windows/scripts/package-release.mjs' package x64
 ## 发布流水线
 
 - `.github/workflows/windows-ci.yml`：仅供 `workflow_call` 调用，在 `windows-latest` 执行共享资产同步、八语言文案扫描与 WinUI 3 Release 编译检查。
-- `.github/workflows/windows-release.yml` 由主发布工作流调用。推送对应版本标签后，Windows 检查通过即构建 x64 和 ARM64 安装程序、便携 ZIP 及校验文件，由主流程与移动端产物一起上传。每个目标独立构建对应架构的 `park_ffi.dll`。打包前核对主程序和核心 DLL 的 PE 架构。
+- [全平台发布](../DEVELOPMENT.md#跨平台构建与发布)的 `build` 和 `build-and-publish` 模式会调用 `.github/workflows/windows-release.yml`。Windows 检查通过后构建 x64 和 ARM64 安装程序、便携 ZIP 及校验文件，发布时由主流程与其他平台的产物一起上传。每个目标独立构建对应架构的 `park_ffi.dll`。打包前核对主程序和核心 DLL 的 PE 架构。
 - 代码签名：`release` 环境同时配置 `WINDOWS_PFX_BASE64` 与 `WINDOWS_PFX_PASSWORD` 时自动对主程序与安装包执行 SHA-256 Authenticode 签名及校验，结束后在 `always()` 步骤销毁 `test/signing/` 临时证书材料；部分缺失直接失败，完全未配置时输出带 `-unsigned` 标识的分发包。
 
 ## 运行机制与安全边界
@@ -110,9 +110,15 @@ Windows 站内搜索框支持插件声明的 `searchSuggestions`。在线联想�
 
 打开原生视频时，WebView2 从同一插件实例取出运行时清单和一次 `videos` 调用的返回值。Park.Native 把两者、站点标识、代理解析回调和系统信任根交给核心。核心校验授权域和请求头，选择线路，为系统播放器提供只在回环生效的会话地址。长 TS 点播按窗转封装为 fMP4。退出播放页会撤销回环地址并取消在途传输，画中画转交沿用原播放会话。
 
+主播放器的 [PlaybackCheckpoint](../../clients/windows/src/Park.App/Views/PlaybackCheckpoint.cs) 在播放期间每 5 秒采样，暂停、提交跳转和离页时立即采样。写入期间只保留最新候选，成功后才按位置和时长去重。失败且没有更新的候选时重试一次。直播不走这条路径。`LibraryStore` 在入队和执行时复核播放历史权限。
+
+[VoiceTimeline](../../clients/windows/src/Park.App/Views/VoiceTimeline.cs) 按字幕开始时间二分定位。跳转使用带小数的秒数，时间显示按总小时计算，持久化仍按[公共备份](../DEVELOPMENT.md#备份)的整数秒约定。
+
 ## 既有数据目录
 
 WinUI 将既有数据目录的数据库路径交给 Park.Native。park-storage 在一个事务中把 Windows Schema 7 补齐到 Schema 10；原有下载目录、原始文件与设置沿用。离线漫画从下载任务的目录读取原页清单。
+
+Schema 10 的已有库也会检查并补齐 `reading_started`。启动时的设置恢复与原生核心共用[同一套文件名和恢复顺序](../DEVELOPMENT.md#数据语义)。退出时 `PendingDisposals` 收集已经结束及仍在进行的任务，等待队列排空后报告首个失败，供关停流程决定是否恢复运行。
 
 Windows 漫画下载按最终图片的文件头选择扩展名，未知格式保留 `.img`。完成后原子写入 `pages.json`，其中 `extensions` 按从零开始的页序记录每一页的后缀，长度必须等于 `count`。离线阅读和导出沿用同一后缀白名单。旧清单缺少该字段时所有页仍按 `.img` 读取，已有文件不批量改名。旧版客户端无法读取含其他后缀的新章节。
 

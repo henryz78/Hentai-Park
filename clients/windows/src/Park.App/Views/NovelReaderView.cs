@@ -153,25 +153,32 @@ internal static class NovelReaderView
         outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         outer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        var colToggle = ParkKit.TonalButton(twoCol ? L.Tr("双栏书页") : L.Tr("单栏限宽"), "\uE8FD");
+        var toolbar = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
+        var colToggle = ParkKit.TonalButton(twoCol ? L.Tr("翻页阅读") : L.Tr("滚动阅读"), "\uE8FD");
         var typeButton = ParkKit.TonalButton(L.Tr("阅读设置"), "\uE8D2");
         var aids = ParkKit.TonalButton(L.Tr("阅读辅助"), "\uE712");
         var ttsBtn = ParkKit.TonalButton(L.Tr("朗读本章"), "\uE767");
         outer.RefreshLabels = () =>
         {
-            ParkKit.SetTonalButtonLabel(colToggle, L.Tr(twoCol ? "双栏书页" : "单栏限宽"));
+            ParkKit.SetTonalButtonLabel(colToggle, L.Tr(twoCol ? "翻页阅读" : "滚动阅读"));
             ParkKit.SetTonalButtonLabel(typeButton, L.Tr("阅读设置"));
             ParkKit.SetTonalButtonLabel(ttsBtn, L.Tr("朗读本章"));
         };
-        toolbar.Children.Add(ParkKit.SerifHeader(chapterTitle, 20));
         toolbar.Children.Add(colToggle);
         toolbar.Children.Add(typeButton);
         toolbar.Children.Add(aids);
         toolbar.Children.Add(ttsBtn);
         toolbar.Children.Add(ttsAudioHost);
         toolbar.Children.Add(ParkKit.TonalButton(L.Tr("全屏"), "\uE740", onClick: () => NativeWindowHelper.ToggleFullScreen(hostWindow)));
-        outer.Children.Add(new HorizontalShelfScroller(true) { ShelfContent = toolbar });
+        var chapterHeading = ParkKit.SerifHeader(chapterTitle, 20);
+        chapterHeading.MaxLines = 1;
+        chapterHeading.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(chapterHeading, chapterTitle);
+        outer.Children.Add(new StackPanel
+        {
+            Spacing = 8,
+            Children = { chapterHeading, toolbar },
+        });
 
         var bodyHost = new Border
         {
@@ -186,7 +193,9 @@ internal static class NovelReaderView
 
         TextChapterData? loadedText = null;
         string[]? bilingual = null;
-        var autoScroll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        var scrolling = false;
+        long lastFrame = 0;
+        double remainder = 0;
         var autoItem = new ToggleMenuFlyoutItem { Text = L.Tr("自动滚动") };
         int? pendingScroll=null;
         long lastScrollWrite=0;
@@ -199,12 +208,24 @@ internal static class NovelReaderView
             Park.Core.Lifecycle.PendingDisposals.Instance.Add(AppHost.Instance.Library.RecordReadingProgressAsync(
                 detail.Item,chapterId,chapterTitle,updated,length+1,updated==length));
         }
-        void StopScroll() { autoScroll.Stop(); autoItem.IsChecked = false; FlushScroll(); }
-        autoScroll.Tick += (_, _) =>
+        void StopScroll()
         {
+            if (scrolling) CompositionTarget.Rendering -= AdvanceScroll;
+            scrolling = false;
+            autoItem.IsChecked = false;
+            FlushScroll();
+        }
+        void AdvanceScroll(object? sender, object args)
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var elapsed = Math.Min(.1, System.Diagnostics.Stopwatch.GetElapsedTime(lastFrame, now).TotalSeconds);
+            lastFrame = now;
+            remainder += elapsed * AppSettings.Instance.NovelAutoScroll;
+            var pixels = Math.Floor(remainder);
+            remainder -= pixels;
             if (!outer.IsLoaded || hostWindow.IsGated || !hostWindow.IsActiveWindow ||
-                bodyHost.Child is not NovelTextView view || !view.Advance(AppSettings.Instance.NovelAutoScroll / 10d)) StopScroll();
-        };
+                bodyHost.Child is not NovelTextView view || (pixels > 0 && !view.Advance(pixels))) StopScroll();
+        }
 
         void SyncNovelDisplayRequest()
         {
@@ -245,7 +266,7 @@ internal static class NovelReaderView
             {
                 sourceOffset = updated;
                 pendingScroll=updated;
-                if (!autoScroll.IsEnabled || updated==length || Environment.TickCount64-lastScrollWrite>=1500) FlushScroll();
+                if (!scrolling || updated==length || Environment.TickCount64-lastScrollWrite>=1500) FlushScroll();
             }, paper.Ink, bilingual);
         }
 
@@ -289,17 +310,20 @@ internal static class NovelReaderView
         }
         outer.PreviewKeyDown += (_, e) =>
         {
-            if (!ReaderSurface.AcceptsShortcut(hostWindow, e) || bodyHost.Child is not NovelTextView view) return;
+            if (!ReaderSurface.AcceptsShortcut(hostWindow, e, allowShiftSpace: true) || bodyHost.Child is not NovelTextView view) return;
             if (e.Key == VirtualKey.F11)
             {
                 if (!e.KeyStatus.WasKeyDown) NativeWindowHelper.ToggleFullScreen(hostWindow);
                 e.Handled = true;
                 return;
             }
+            var reverse = e.Key == VirtualKey.Space && Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
             var direction = e.Key switch
             {
                 VirtualKey.Left or VirtualKey.PageUp => -1,
-                VirtualKey.Right or VirtualKey.PageDown or VirtualKey.Space => 1,
+                VirtualKey.Right or VirtualKey.PageDown => 1,
+                VirtualKey.Space => reverse ? -1 : 1,
                 _ => 0
             };
             if (direction == 0) return;
@@ -412,7 +436,7 @@ internal static class NovelReaderView
         {
             twoCol = !twoCol;
             AppSettings.Instance.NovelTwoColumn = twoCol;
-            ParkKit.SetTonalButtonLabel(colToggle, L.Tr(twoCol ? "双栏书页" : "单栏限宽"));
+            ParkKit.SetTonalButtonLabel(colToggle, L.Tr(twoCol ? "翻页阅读" : "滚动阅读"));
             RenderNovel();
         };
 
@@ -432,7 +456,15 @@ internal static class NovelReaderView
             }
             chapterMenu.Items.Add(menu);
         }
-        autoItem.Click += (_, _) => { if (autoItem.IsChecked) autoScroll.Start(); else StopScroll(); };
+        autoItem.Click += (_, _) =>
+        {
+            if (!autoItem.IsChecked) { StopScroll(); return; }
+            if (scrolling) return;
+            scrolling = true;
+            remainder = 0;
+            lastFrame = System.Diagnostics.Stopwatch.GetTimestamp();
+            CompositionTarget.Rendering += AdvanceScroll;
+        };
         chapterMenu.Items.Add(autoItem);
         AddSpeed("自动滚动速度", [10, 20, 30, 50, 75, 100], () => AppSettings.Instance.NovelAutoScroll, v => AppSettings.Instance.NovelAutoScroll = (int)v);
         AddSpeed("朗读速度", [.4, .6, .8, 1, 1.2, 1.4, 1.6], () => AppSettings.Instance.NovelSpeechRate * 2, v =>

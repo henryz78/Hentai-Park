@@ -50,8 +50,7 @@ export const routes: Route[] = [
   { path: '/sources', label: '站点管理' },
 ];
 
-export function searchSelectionQuery() {
-  const params = new URLSearchParams(window.location.search);
+export function searchSelectionQuery(params: URLSearchParams) {
   const selected = new URLSearchParams();
   for (const name of ['sources', 'mediaKind', 'category']) {
     for (const value of params.getAll(name)) selected.append(name, value);

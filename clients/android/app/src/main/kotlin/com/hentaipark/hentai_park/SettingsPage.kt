@@ -191,12 +191,7 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                 SettingsGroup {
                     SettingsInset {
                         Text(prefs.tr("主题"), style = MaterialTheme.typography.bodyLarge)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(ParkGap.s)) {
-                            listOf("跟随", "浅色", "深色").forEachIndexed { mode, label ->
-                                ParkFilterChip(prefs.mode == mode, { save { prefs.theme(mode) } },
-                                    { Text(prefs.tr(label)) }, enabled = !saving)
-                            }
-                        }
+                        ThemeChoices(prefs, !saving) { mode -> save { prefs.theme(mode) } }
                     }
                     SettingsDivider()
                     SettingsInset {
@@ -602,6 +597,40 @@ private fun DownloadLimitSlider(label: String, saved: Int, enabled: Boolean, cha
 }
 
 @Composable
+private fun ThemeChoices(prefs: ReaderPreferences, enabled: Boolean, choose: (Int) -> Unit) {
+    val options = listOf("跟随", "浅色", "深色").map { prefs.tr(it) }
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelLarge
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    BoxWithConstraints(Modifier.widthIn(max = 480.dp).fillMaxWidth().selectableGroup()) {
+        val cellWidth = constraints.maxWidth / options.size
+        val inline = options.all { measurer.measure(it, style).size.width + with(density) { 40.dp.roundToPx() } <= cellWidth }
+        if (inline) {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                options.forEachIndexed { mode, label ->
+                    SegmentedButton(
+                        selected = prefs.mode == mode, enabled = enabled, onClick = { choose(mode) },
+                        shape = SegmentedButtonDefaults.itemShape(mode, options.size),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                    ) { Text(label, style = style) }
+                }
+            }
+        } else {
+            Column {
+                options.forEachIndexed { mode, label ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(prefs.mode == mode, enabled, Role.RadioButton) { choose(mode) },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = prefs.mode == mode, enabled = enabled, onClick = null)
+                        Text(label, Modifier.padding(start = ParkGap.s))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AccentChoices(prefs: ReaderPreferences, enabled: Boolean, choose: (Long) -> Unit) {
     val context = LocalContext.current
     val dynamicSupported = supportsDynamicAccent()
@@ -614,20 +643,29 @@ private fun AccentChoices(prefs: ReaderPreferences, enabled: Boolean, choose: (L
     Text(prefs.tr("强调色"), style = MaterialTheme.typography.bodyLarge)
     Text(prefs.tr("只用在主要操作、进度、未读和选中状态上"), style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    FlowRow(Modifier.widthIn(max = 420.dp).fillMaxWidth().selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        for ((seed, name) in colors) {
-            val active = seed == prefs.accentSeed
-            val scheme = remember(seed, dark) { parkColors(context, dark, seed) }
-            val label = prefs.tr(name)
-            Box(Modifier.size(44.dp).selectable(active, enabled = enabled, role = Role.RadioButton) { choose(seed) }
-                .semantics { contentDescription = label }.padding(4.dp).background(scheme.primary, CircleShape)
-                .then(if (active) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier),
-                contentAlignment = Alignment.Center) {
-                if (active) {
-                    Icon(painterResource(R.drawable.check_action), null, Modifier.size(20.dp), tint = scheme.onPrimary)
-                } else if (seed == DYNAMIC_ACCENT_SEED) {
-                    Icon(painterResource(R.drawable.settings_palette), null, Modifier.size(18.dp), tint = scheme.onPrimary)
+    BoxWithConstraints(Modifier.widthIn(max = 420.dp).fillMaxWidth().selectableGroup()) {
+        val capacity = (maxWidth / 48.dp).toInt().coerceAtLeast(1)
+        val rows = (colors.size + capacity - 1) / capacity
+        val columns = (colors.size + rows - 1) / rows
+        val gap = ((maxWidth - 48.dp * columns) / (columns - 1).coerceAtLeast(1)).coerceIn(0.dp, 12.dp)
+        Column {
+            for (line in colors.entries.chunked(columns)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    for ((seed, name) in line) {
+                        val active = seed == prefs.accentSeed
+                        val scheme = remember(seed, dark) { parkColors(context, dark, seed) }
+                        val label = prefs.tr(name)
+                        Box(Modifier.size(48.dp).selectable(active, enabled = enabled, role = Role.RadioButton) { choose(seed) }
+                            .semantics { contentDescription = label }.padding(6.dp).background(scheme.primary, CircleShape)
+                            .then(if (active) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier),
+                            contentAlignment = Alignment.Center) {
+                            if (active) {
+                                Icon(painterResource(R.drawable.check_action), null, Modifier.size(20.dp), tint = scheme.onPrimary)
+                            } else if (seed == DYNAMIC_ACCENT_SEED) {
+                                Icon(painterResource(R.drawable.settings_palette), null, Modifier.size(18.dp), tint = scheme.onPrimary)
+                            }
+                        }
+                    }
                 }
             }
         }

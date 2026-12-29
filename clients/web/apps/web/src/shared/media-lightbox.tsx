@@ -86,17 +86,44 @@ export function MediaLightboxModal({
   const dragRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
   const swipeRef = useRef<{ x: number; y: number } | null>(null);
-  const lastTapRef = useRef(0);
+  const lastTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const limitPan = useCallback((point: { x: number; y: number }, scale: number) => {
+    const viewport = stage.current;
+    const image = viewport?.querySelector('img');
+    if (!image || !viewport || scale <= 1) return { x: 0, y: 0 };
+    const dx = Math.max(0, (image.clientWidth * scale - viewport.clientWidth) / 2);
+    const dy = Math.max(0, (image.clientHeight * scale - viewport.clientHeight) / 2);
+    return { x: Math.max(-dx, Math.min(dx, point.x)), y: Math.max(-dy, Math.min(dy, point.y)) };
+  }, []);
+  const changeZoom = (scale: number) => {
+    const value = Math.max(1, Math.min(4, scale));
+    setZoom(value);
+    setPan(point => limitPan(point, value));
+  };
+  useEffect(() => {
+    const viewport = stage.current;
+    if (!viewport || zoom <= 1) return;
+    const observer = new ResizeObserver(() => setPan(point => limitPan(point, zoom)));
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [zoom, limitPan, open]);
 
   useBackDismissable(open, onClose);
 
   const resetTransform = useCallback(() => {
+    lastTapRef.current = null;
+    pinchRef.current = dragRef.current = swipeRef.current = null;
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }, []);
 
   useEffect(() => {
     resetTransform();
+    // An image-only control can disappear when the next item is a video.
+    if (open && dialogRef.current?.open && document.activeElement === document.body) {
+      dialogRef.current.querySelector<HTMLButtonElement>('.lightbox-close')?.focus({ preventScroll: true });
+    }
   }, [index, open, resetTransform]);
 
   useEffect(() => {
@@ -121,6 +148,11 @@ export function MediaLightboxModal({
     [index, items.length, onIndexChange],
   );
 
+  const stepAcross = (direction: 1 | -1) => {
+    const dialog = dialogRef.current;
+    step(dialog && getComputedStyle(dialog).direction === 'rtl' ? -direction : direction);
+  };
+
   if (!open || !items.length) return null;
   const current = items[Math.max(0, Math.min(items.length - 1, index))]!;
 
@@ -135,25 +167,24 @@ export function MediaLightboxModal({
           (e.target instanceof Element && e.target.closest('.media-surface,input,select,textarea'))) return;
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
-          step(-1);
+          stepAcross(-1);
         } else if (e.key === 'ArrowRight') {
           e.preventDefault();
-          step(1);
+          stepAcross(1);
         }
       }}
     >
       <header className="media-lightbox-bar">
-        <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {title ? `${title} · ` : ''}
-          {index + 1} / {items.length}
-        </strong>
+        <strong title={title}>{title}</strong>
+        <span className="lightbox-count" aria-live="polite"><bdi dir="ltr">{index + 1} / {items.length}</bdi></span>
         <div className="action-row" style={{ margin: 0 }}>
           {current.type === 'image' ? (
             <>
               <button
                 type="button"
                 className="chip"
-                onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+                aria-label={t('缩小')} aria-disabled={zoom <= 1}
+                onClick={() => changeZoom(zoom - .5)}
               >
                 −
               </button>
@@ -161,54 +192,56 @@ export function MediaLightboxModal({
               <button
                 type="button"
                 className="chip"
-                onClick={() => setZoom((z) => Math.min(4, Number((z + 0.5).toFixed(1))))}
+                aria-label={t('放大')} aria-disabled={zoom >= 4}
+                onClick={() => changeZoom(zoom + .5)}
               >
                 +
               </button>
             </>
           ) : null}
-          <button type="button" className="chip" onClick={onClose}>
-            {t('关闭')}
+          <button type="button" className="chip lightbox-close" onClick={onClose} aria-label={t('关闭')} title={t('关闭')}>
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
           </button>
         </div>
       </header>
 
       <div
-        className="media-lightbox-stage"
+        className="media-lightbox-stage" ref={stage}
         onWheel={(e) => {
           if (current.type !== 'image') return;
           if (e.ctrlKey || zoom > 1) {
             e.preventDefault();
             const next = Math.max(1, Math.min(4, zoom * (e.deltaY < 0 ? 1.15 : 0.87)));
-            setZoom(next);
-            if (next === 1) setPan({ x: 0, y: 0 });
+            changeZoom(next);
           }
         }}
         onPointerDown={(e) => {
           if (current.type !== 'image') return;
+          if (!e.isPrimary || e.button !== 0) return;
+          if (e.pointerType === 'mouse') e.preventDefault();
           const now = Date.now();
-          if (now - lastTapRef.current < 280) {
-            setZoom((z) => {
-              const next = z > 1 ? 1 : 2.5;
-              if (next === 1) setPan({ x: 0, y: 0 });
-              return next;
-            });
-            lastTapRef.current = 0;
+          const last = lastTapRef.current;
+          if (last && now - last.at < 280 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 28) {
+            changeZoom(zoom > 1 ? 1 : 2.5);
+            lastTapRef.current = null;
             return;
           }
-          lastTapRef.current = now;
+          lastTapRef.current = { at: now, x: e.clientX, y: e.clientY };
           if (zoom > 1) {
+            e.currentTarget.setPointerCapture(e.pointerId);
             dragRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
           }
         }}
         onPointerMove={(e) => {
-          if (dragRef.current && zoom > 1) {
-            setPan({
+          if (dragRef.current && !pinchRef.current && zoom > 1) {
+            setPan(limitPan({
               x: dragRef.current.panX + (e.clientX - dragRef.current.x),
               y: dragRef.current.panY + (e.clientY - dragRef.current.y),
-            });
+            }, zoom));
           }
         }}
+        onPointerCancel={() => { dragRef.current = lastTapRef.current = null; }}
+        onDragStart={event => { if (current.type === 'image') event.preventDefault(); }}
         onPointerUp={() => {
           dragRef.current = null;
         }}
@@ -219,6 +252,7 @@ export function MediaLightboxModal({
           if (e.touches.length === 2 && current.type === 'image') {
             const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
             const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
+            dragRef.current = lastTapRef.current = null;
             pinchRef.current = { dist: Math.hypot(dx, dy), zoom };
             swipeRef.current = null;
           } else if (e.touches.length === 1 && zoom <= 1) {
@@ -230,7 +264,7 @@ export function MediaLightboxModal({
             const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
             const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
             const ratio = Math.hypot(dx, dy) / Math.max(1, pinchRef.current.dist);
-            setZoom(Math.max(1, Math.min(4, pinchRef.current.zoom * ratio)));
+            changeZoom(pinchRef.current.zoom * ratio);
           }
         }}
         onTouchEnd={(e) => {
@@ -239,7 +273,7 @@ export function MediaLightboxModal({
             const dx = e.changedTouches[0].clientX - swipeRef.current.x;
             const dy = e.changedTouches[0].clientY - swipeRef.current.y;
             if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.8) {
-              step(dx < 0 ? 1 : -1);
+              stepAcross(dx < 0 ? 1 : -1);
             }
           }
           swipeRef.current = null;
@@ -253,7 +287,7 @@ export function MediaLightboxModal({
             current.type === 'image'
               ? {
                   transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                  transition: dragRef.current || pinchRef.current ? 'none' : 'transform 120ms ease-out',
+                  transition: dragRef.current || pinchRef.current ? 'none' : undefined,
                 }
               : undefined
           }
@@ -274,13 +308,25 @@ export function MediaLightboxModal({
       </div>
 
       <footer className="media-lightbox-footer">
-        <button type="button" className="chip" disabled={index <= 0} onClick={() => step(-1)}>
-          {t('上一张')}
-        </button>
-        {current.caption ? <span className="muted">{current.caption}</span> : null}
-        <button type="button" className="chip" disabled={index >= items.length - 1} onClick={() => step(1)}>
-          {t('下一张')}
-        </button>
+        {items.length > 1 && (
+          <button type="button" className="chip" aria-label={t('上一张')} title={t('上一张')}
+            aria-disabled={index <= 0} onClick={() => step(-1)}>
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m15 5-7 7 7 7" />
+            </svg>
+            <span>{t('上一张')}</span>
+          </button>
+        )}
+        {current.caption && <span className="muted" dir="auto">{current.caption}</span>}
+        {items.length > 1 && (
+          <button type="button" className="chip" aria-label={t('下一张')} title={t('下一张')}
+            aria-disabled={index >= items.length - 1} onClick={() => step(1)}>
+            <span>{t('下一张')}</span>
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m9 5 7 7-7 7" />
+            </svg>
+          </button>
+        )}
       </footer>
     </dialog>
   );

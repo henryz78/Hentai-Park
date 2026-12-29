@@ -5,19 +5,17 @@
   html .app-shell {
     font-size: 14px;
     line-height: 1.5;
-    background: radial-gradient(ellipse at 3% 12%,var(--desktop-cool),transparent 48%), radial-gradient(ellipse at 98% 0%,var(--desktop-warm),transparent 48%), radial-gradient(ellipse at 65% 100%,var(--desktop-lilac),transparent 58%);
-    background-attachment: fixed;
   }
   html .app-shell .sidebar {
-    inset: 12px auto 12px 12px;
-    width: 220px;
-    padding: 18px 10px 14px;
-    border: 1px solid var(--desktop-rim);
-    border-radius: 20px;
-    background: linear-gradient(112deg,var(--desktop-reflection),transparent 30%,transparent 56%,var(--desktop-reflection) 76%,transparent),var(--desktop-fill);
-    box-shadow: var(--desktop-glass-shadow);
-    backdrop-filter: blur(28px) saturate(125%);
-    -webkit-backdrop-filter: blur(28px) saturate(125%);
+    inset: 0 auto 0 0;
+    width: 232px;
+    padding: 22px 14px 16px;
+    border: none;
+    border-inline-end: 1px solid var(--browse-border);
+    border-radius: 0;
+    background: var(--browse-surface);
+    box-shadow: none;
+    backdrop-filter: none;
   }
   html .sidebar > nav { min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 4px; margin-inline: -4px; }
   html .sidebar .brand { justify-content: flex-start; padding: 4px 8px 18px; font-size: 14px; }
@@ -27,7 +25,7 @@
   html .sidebar .brand-mark { flex-shrink: 0; width: 34px; height: 34px; border-radius: 11px; background: var(--browse-text); color: var(--desktop-solid); box-shadow: 0 4px 12px rgb(0 0 0 / 16%); }
   html .sidebar .nav-heading { margin: 16px 10px 6px; font-size: 11px; letter-spacing: 0; color: var(--browse-muted); }
   html .sidebar .nav-link { flex-direction: row; justify-content: flex-start; gap: 10px; min-height: 40px; margin-block: 3px; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px; font-size: 14px; color: var(--browse-text); }
-  html .sidebar .nav-link.active { color: var(--browse-text); background: var(--navigation-selected); border-color: var(--desktop-rim); box-shadow: inset 0 1px 0 var(--desktop-highlight),0 3px 10px rgb(0 0 0 / 7%); }
+  html .sidebar .nav-link.active { color: var(--browse-text); background: var(--navigation-selected); border-color: transparent; box-shadow: none; }
   html .sidebar .nav-link:hover { color: var(--browse-text); background-color: var(--desktop-selected); }
   .sidebar-footer { padding: 14px 10px 0; font-size: 12px; text-align: start; color: var(--browse-muted); border-top: 1px solid var(--desktop-rim); }
   .desktop-preferences { display: grid; gap: 10px; }
@@ -48,7 +46,7 @@
   .novel-autoscroll-stop { inset-inline-end: 50%; transform: translateX(50%); }
   [dir="rtl"] .novel-autoscroll-stop { transform: translateX(-50%); }
   [dir='rtl'] .desktop-back svg { transform: rotate(180deg); }
-  html .app-shell[data-navigation-collapsed='true'] .sidebar { width: 68px; padding-inline: 8px; }
+  html .app-shell[data-navigation-collapsed='true'] .sidebar { width: 80px; padding-inline: 8px; }
   html .app-shell[data-navigation-collapsed='true'] .main-column { margin-left: 80px; }
   html .app-shell[data-navigation-collapsed='true'] .brand { justify-content: center; padding-inline: 0; }
   html .app-shell[data-navigation-collapsed='true'] .sidebar .nav-link { justify-content: center; padding-inline: 0; }
@@ -57,13 +55,12 @@
   html[dir='rtl'] .app-shell[data-navigation-collapsed='true'] .main-column { margin-left: 0; margin-right: 80px; }
   [dir='rtl'] .desktop-navigation-toggle svg, [dir='rtl'] .desktop-language svg { transform: scaleX(-1); }
   html .app-shell .topbar {
-    width: calc(100% - 24px); max-width: none; min-height: 48px;
-    margin: 12px auto 0; padding: 6px 12px; gap: 12px; flex-wrap: nowrap;
-    border: 1px solid var(--desktop-rim); border-radius: 14px;
-    background: linear-gradient(110deg,var(--desktop-highlight),transparent 65%),var(--desktop-fill);
-    box-shadow: inset 0 1px 0 var(--desktop-highlight),0 4px 16px rgb(0 0 0 / 4%);
-    backdrop-filter: blur(20px) saturate(120%);
-    -webkit-backdrop-filter: blur(20px) saturate(120%);
+    width: 100%; max-width: none; min-height: 56px;
+    margin: 0; padding: 8px 24px; gap: 12px; flex-wrap: nowrap;
+    border: 0; border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
   }
   .breadcrumbs { font-size: 12px; color: var(--browse-muted); line-height: 1.25; }
   .breadcrumbs strong { color: var(--browse-text); }
@@ -111,8 +108,6 @@
   html .app-shell :is(.search-box,.settings-panel,.dialog-form,.subscriptions-dialog,.continue-card,.settings-section-content > form) {
     color: var(--browse-text); background: var(--desktop-panel); border-color: var(--desktop-rim); border-radius: 16px; box-shadow: var(--desktop-shadow);
   }
-  html .app-shell .search-box { padding: 16px 20px; }
-  html .app-shell .search-box input { background: var(--control-surface); padding: 8px 12px; border: 1px solid var(--control-border); border-radius: 8px; }
   .discovery-search > p { font-size: 12px; margin-block: 8px 0; }
   .settings-layout { grid-template-columns: 200px minmax(0,1fr); gap: 24px; }
   .settings-index-link { min-height: 48px; padding: 10px 12px; border: 1px solid transparent; }
@@ -125,12 +120,11 @@
   html .app-shell .secondary-link { color: var(--browse-text); background: var(--control-surface); border-color: var(--control-border); }
   html .app-shell :is(input,textarea,select):not([type='checkbox'],[type='radio'],[type='range'],[type='file'],[type='hidden']) { font-size: 14px; min-height: 40px; padding-block: 8px; }
   html .app-shell dialog { color: var(--browse-text); background: var(--desktop-solid); border: 1px solid var(--desktop-rim); border-radius: 16px; box-shadow: var(--desktop-glass-shadow); }
-  html .app-shell .empty-state { border-radius: 16px; background: var(--desktop-panel); border: 1px solid var(--desktop-rim); padding: 40px 24px; }
   html .app-shell :focus-visible { outline-color: var(--control-accent); }
-  [dir='rtl'] .app-shell .sidebar { inset-inline-start: 12px; inset-inline-end: auto; }
+  [dir='rtl'] .app-shell .sidebar { inset-inline-start: 0; inset-inline-end: auto; }
   [dir='rtl'] .main-column { margin-left: 0; margin-right: 232px; }
   @media (max-width: 1000px) {
-    html .app-shell .sidebar { width: 180px; }
+    html .app-shell .sidebar { width: 192px; }
     .main-column { margin-left: 192px; }
     [dir='rtl'] .main-column { margin-left: 0; margin-right: 192px; }
     html .sidebar .brand { padding-inline: 0; gap: 6px; }

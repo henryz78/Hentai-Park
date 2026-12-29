@@ -295,6 +295,8 @@ extension Notification.Name {
   @EnvironmentObject private var queue: DownloadQueue
   let works: [LibraryWork]
   let allWorks: [LibraryWork]
+  let hasGameDownloads: Bool
+  @Binding var showImport: Bool
   let untypedSources: Set<String>
   let session: ProgressSession
   let tr: (String) -> String
@@ -307,7 +309,6 @@ extension Notification.Name {
   @State private var showLimits = false
   let incognito: Bool
   @State private var showFolders = false
-  @State private var showImport = false
   @State private var importMessage: String?
   let showExports: () -> Void
   let manageCategories: () -> Void
@@ -317,6 +318,11 @@ extension Notification.Name {
   private let kinds = [("comic", "漫画"), ("video", "视频"), ("voice", "音声"), ("novel", "小说"),
                        ("tavern", "酒馆"), ("game", "游戏"), ("article", "吃瓜"), ("mixed", "混合"), ("unknown", "未知")]
   private let statuses = ["等待下载", "下载中", "已暂停", "下载完成", "下载失败"]
+
+  private var needsTools: Bool {
+    selection.kind != nil || selection.status != nil || hasGameDownloads ||
+      allWorks.contains { $0.downloaded || $0.invalidDownload }
+  }
 
   private var selectable: [LibraryWork] { works.filter { $0.pendingDeletion == nil } }
   private var selectedWorks: [LibraryWork] { selectable.filter { selection.selected.contains($0.libraryID) } }
@@ -361,9 +367,11 @@ extension Notification.Name {
 
   private var actions: some View {
     Menu {
-      queueButton(resume: false, selected: false)
-      queueButton(resume: true, selected: false)
-      Divider()
+      if works.contains(where: { $0.downloaded }) {
+        queueButton(resume: false, selected: false)
+        queueButton(resume: true, selected: false)
+        Divider()
+      }
       Button { showFolders = true } label: { Label(tr("只读文件夹"), systemImage: "folder") }
       Button { showImport = true } label: { Label(tr("导入本地漫画"), systemImage: "square.and.arrow.down") }
       Button(action: showExports) { Label(tr("导出任务"), systemImage: "square.and.arrow.up") }
@@ -393,7 +401,7 @@ extension Notification.Name {
           Button(tr("取消")) { selection.finish(); failed = false }
             .keyboardShortcut(.cancelAction).buttonStyle(ParkGlassPillButtonStyle())
         } else {
-          modeButton()
+          if needsTools { modeButton() }
           actions
         }
       }.padding(.horizontal, 16)
@@ -407,7 +415,7 @@ extension Notification.Name {
               confirming = !targets.isEmpty
             }.disabled(selectedWorks.isEmpty)
           }
-        } else { filters }
+        } else if needsTools { filters }
       }.padding(.horizontal, 16).padding(.vertical, 3)
       if let importMessage { Text(tr(importMessage)).padding(.horizontal) }
       if failed { Text(tr("操作失败，请重试")).padding(.horizontal) }
@@ -422,7 +430,7 @@ extension Notification.Name {
     .onChange(of: selectable.map(\.libraryID)) { ids in selection.selected.formIntersection(ids) }
     .onChange(of: selection.kind) { _ in selection.finish() }
     .onChange(of: selection.status) { _ in selection.finish() }
-    .sheet(isPresented: $showFolders) { FolderBooks(tr: tr, incognito: incognito) }
+    .sheet(isPresented: $showFolders) { FolderBooks(tr: tr, incognito: incognito).id(incognito) }
     .sheet(isPresented: $showLimits) {
       DownloadLimitSettings(session: session, tr: tr, changed: queue.refresh, wifiChanged: queue.changeWiFiRule)
     }
@@ -478,12 +486,12 @@ extension Notification.Name {
   }
 
   @ViewBuilder private func queueButton(resume: Bool, selected: Bool) -> some View {
-    let scope = selected ? selectedWorks : allWorks
+    let scope = selected ? selectedWorks : works
     let eligible = scope.filter { work in
       guard work.downloaded, !work.invalidDownload, work.pendingDeletion == nil, let state = work.downloadStatus else { return false }
       return resume ? state == 2 || state == 4 : state == 0 || state == 1
     }
-    let label = selected ? (resume ? "继续下载" : "暂停下载") : (resume ? "全部继续" : "全部暂停")
+    let label = selected || works.count != allWorks.count ? (resume ? "继续下载" : "暂停下载") : (resume ? "全部继续" : "全部暂停")
     if !selected || !eligible.isEmpty {
       Button(tr(label) + " · " + String(eligible.count)) {
         guard !busy, !eligible.isEmpty else { return }
@@ -1029,7 +1037,10 @@ extension Notification.Name {
         }
         Section(header: Text(tr("已导出"))) {
           if failed { Text(tr("加载失败")); Button(tr("重试")) { retry += 1 } }
-          else if files.isEmpty && jobs.jobs.isEmpty { Text(tr("还没有导出文件")) }
+          else if files.isEmpty && jobs.jobs.isEmpty {
+            ParkEmptyStateView(icon: "square.and.arrow.up", title: tr("还没有导出文件"))
+              .listRowBackground(Color.clear)
+          }
           ForEach(files, id: \.self) { file in
             VStack(alignment: .leading) {
               SavedFileExportButton(url: file, filename: file.lastPathComponent, label: file.lastPathComponent, tr: tr)
@@ -1148,6 +1159,10 @@ private struct FolderReference: Codable, Identifiable, Sendable {
   let incognito: Bool
   @Environment(\.dismiss) private var dismiss
   @AppStorage("localFolderBookmarks") private var saved = Data()
+  @AppStorage("localFolderBookmarks.recovery") private var recovery = Data()
+  @State private var invalidRows: [Data] = []
+  @State private var unreadable = false
+  @State private var loaded = false
   @State private var roots: [FolderReference] = []
   @State private var selected: UUID?
   @State private var book: String?
@@ -1159,8 +1174,39 @@ private struct FolderReference: Codable, Identifiable, Sendable {
   @State private var picking = false
   @State private var removing: UUID?
 
+  private func readFolders() {
+    guard !loaded else { return }
+    loaded = true
+    guard !incognito, !saved.isEmpty else { return }
+    guard let rows = (try? JSONSerialization.jsonObject(with: saved)) as? [Any] else {
+      unreadable = true
+      if recovery.isEmpty { recovery = saved }
+      return
+    }
+    var ids = Set<UUID>()
+    for row in rows {
+      guard let bytes = try? JSONSerialization.data(withJSONObject: row, options: .fragmentsAllowed) else {
+        unreadable = true
+        break
+      }
+      if let ref = try? JSONDecoder().decode(FolderReference.self, from: bytes), ids.insert(ref.id).inserted {
+        roots.append(ref)
+      } else { invalidRows.append(bytes) }
+    }
+    if (unreadable || !invalidRows.isEmpty) && recovery.isEmpty { recovery = saved }
+  }
+
   private func persist() {
-    if !incognito, let data = try? JSONEncoder().encode(roots) { saved = data }
+    guard !incognito, loaded, !unreadable else { return }
+    do {
+      if invalidRows.isEmpty {
+        saved = try JSONEncoder().encode(roots)
+      } else {
+        let valid = try roots.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
+        let preserved = try invalidRows.map { try JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed) }
+        saved = try JSONSerialization.data(withJSONObject: valid + preserved)
+      }
+    } catch { failed = true }
   }
 
   private func load(_ id: UUID, book title: String?, at page: Int? = nil) {
@@ -1205,6 +1251,7 @@ private struct FolderReference: Codable, Identifiable, Sendable {
         if let selected { Button(tr("刷新")) { load(selected, book: book) } }
       }
       if busy { ProgressView() }
+      if unreadable || !invalidRows.isEmpty { Text(tr("部分文件夹记录无法读取，已保留原记录。")) }
       if failed { Text(tr("请重新选择文件夹以授予读取权限")) }
       if let selected {
         if names.isEmpty && !busy && !failed { Text(tr("没有找到")) }
@@ -1220,7 +1267,7 @@ private struct FolderReference: Codable, Identifiable, Sendable {
         }
       } else {
         Text(tr("选择漫画所在的父文件夹，每个子文件夹为一本漫画。")).font(.callout)
-        Button(tr("添加文件夹")) { picking = true }
+        Button(tr("添加文件夹")) { picking = true }.disabled(unreadable)
         List(roots) { root in
           HStack {
             Button(root.name) { load(root.id, book: nil) }
@@ -1231,9 +1278,7 @@ private struct FolderReference: Codable, Identifiable, Sendable {
       }
     }
     .padding().disabled(busy)
-    .onAppear {
-      if !incognito && !saved.isEmpty { roots = (try? JSONDecoder().decode([FolderReference].self, from: saved)) ?? [] }
-    }
+    .onAppear { readFolders() }
     .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
       do {
         let url = try result.get()

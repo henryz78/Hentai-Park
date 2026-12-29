@@ -214,7 +214,7 @@ public static class WorkDetailAndReadersViews
                         actionRow.Children.Add(primary);
                     }
 
-                    var favBtn = ParkKit.TonalButton(L.Tr("收藏"), isFav ? "\uE735" : "\uE734", selected: isFav);
+                    var favBtn = ParkKit.TonalButton(L.Tr("本地收藏"), isFav ? "\uE735" : "\uE734", selected: isFav);
                     var favoriteStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
                     int favoriteRevision = 0;
                     async Task ReadFavoriteAsync()
@@ -431,9 +431,12 @@ public static class WorkDetailAndReadersViews
                         heroGrid.RowSpacing = sideBySide ? 0 : 18;
                         heroGrid.ColumnDefinitions[0].Width = sideBySide ? new GridLength(coverWidth) : new GridLength(1, GridUnitType.Star);
                         heroGrid.ColumnDefinitions[1].Width = sideBySide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-                        var targetWidth = sideBySide ? coverWidth : aspect > 1 ? 420 : 204;
+                        var ratio = Math.Clamp(aspect, 0.5, 1.9);
+                        // Leave room for the title and primary action above the fold.
+                        var stackedHeight = Math.Clamp(width * .4, 132, 204);
+                        var targetWidth = sideBySide ? coverWidth : stackedHeight * ratio;
                         coverBox.Width = Math.Min(targetWidth, width);
-                        coverBox.Height = Math.Min(420, coverBox.Width / Math.Clamp(aspect, 0.5, 1.9));
+                        coverBox.Height = Math.Min(420, coverBox.Width / ratio);
                         var scale = textSettings.TextScaleFactor;
                         var reserved = 48 + rightCol.Spacing + (hasSubtitle ? 20 * scale + rightCol.Spacing : 0);
                         title.MaxLines = sideBySide ? Math.Clamp((int)((coverBox.Height - reserved) / (38 * scale)), 1, 6) : 3;

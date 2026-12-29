@@ -116,7 +116,7 @@
     {
       "key": "feedmrds",
       "name": "每日大赛",
-      "version": "0.0.18",
+      "version": "0.0.20",
       "type": "article",
       "category": "feed",
       "file": "feedmrds.js",
@@ -206,7 +206,7 @@
     {
       "key": "gelbooru",
       "name": "Gelbooru",
-      "version": "0.0.15",
+      "version": "0.0.16",
       "type": "comic",
       "category": "illustration",
       "file": "gelbooru.js",
@@ -216,7 +216,7 @@
     {
       "key": "ehentai",
       "name": "E-Hentai",
-      "version": "0.0.28",
+      "version": "0.0.29",
       "type": "comic",
       "category": "doujin",
       "file": "ehentai.js",
@@ -246,7 +246,7 @@
     {
       "key": "wnacg",
       "name": "绅士漫画",
-      "version": "0.0.11",
+      "version": "0.0.12",
       "type": "comic",
       "category": "doujin",
       "file": "wnacg.js",
@@ -436,7 +436,7 @@
     {
       "key": "tubesafari",
       "name": "TubeSafari",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "video",
       "category": "adult",
       "file": "tubesafari.js",
@@ -894,7 +894,7 @@
     {
       "key": "gamcore",
       "name": "Gamcore",
-      "version": "0.0.5",
+      "version": "0.0.6",
       "type": "game",
       "category": "onlineGame",
       "file": "gamcore.js",
@@ -1032,7 +1032,7 @@
     {
       "key": "metadata-javdb",
       "name": "JavDB",
-      "version": "0.0.7",
+      "version": "0.0.8",
       "minAppVersion": "0.11.0",
       "type": "video",
       "category": "jav",

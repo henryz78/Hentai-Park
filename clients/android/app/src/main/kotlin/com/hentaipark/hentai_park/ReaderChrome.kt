@@ -1,6 +1,5 @@
 package com.hentaipark.hentai_park
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.core.CubicBezierEasing
@@ -51,7 +50,7 @@ internal object ReaderMotion {
     val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     val Standard = CubicBezierEasing(0.33f, 1f, 0.68f, 1f)
 
-    fun duration(ms: Int): Int = if (ValueAnimator.areAnimatorsEnabled()) ms else 0
+    fun duration(ms: Int): Int = if (motionAllowed()) ms else 0
 }
 
 internal object ReaderPalette {

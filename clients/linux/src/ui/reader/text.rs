@@ -1,5 +1,9 @@
 use super::*;
-use std::{cell::RefCell, process::Child, process::Command, time::Duration};
+use std::{
+    cell::RefCell,
+    process::{Child, Command},
+    time::Duration,
+};
 mod tools;
 mod viewport;
 
@@ -108,13 +112,21 @@ fn load(
                 .build();
             let bar = row(6);
             margins(&bar, 6);
-            let tool_rows = column(0);
-            tool_rows.append(&bar);
-            let strip = gtk::ScrolledWindow::builder()
-                .vscrollbar_policy(gtk::PolicyType::Never)
-                .child(&tool_rows)
+            let options = column(8);
+            margins(&options, 12);
+            let settings = gtk::Popover::new();
+            settings.set_child(Some(&options));
+            let appearance = gtk::MenuButton::builder()
+                .label("Aa")
+                .tooltip_text(app.tr("阅读设置"))
+                .popover(&settings)
                 .build();
-            content.append(&strip);
+            bar.append(&appearance);
+            let more = column(6);
+            margins(&more, 8);
+            let extras = gtk::Popover::new();
+            extras.set_child(Some(&more));
+            content.append(&bar);
             content.append(&scroll);
             let keys = gtk::EventControllerKey::new();
             let page = scroll.downgrade();
@@ -123,10 +135,12 @@ fn load(
                 let Some(view) = page.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
-                if !flags.is_empty() {
+                let reverse = key == gdk::Key::space && flags == gdk::ModifierType::SHIFT_MASK;
+                if !flags.is_empty() && !reverse {
                     return glib::Propagation::Proceed;
                 }
                 let step = match key {
+                    gdk::Key::space if reverse => -1.,
                     gdk::Key::Left | gdk::Key::Page_Up => -1.,
                     gdk::Key::Right | gdk::Key::Page_Down | gdk::Key::space => 1.,
                     _ => return glib::Propagation::Proceed,
@@ -144,7 +158,8 @@ fn load(
                     .clamp(12., 42.),
             );
             size.set_tooltip_text(Some(&app.tr("字号")));
-            bar.append(&size);
+            options.append(&label(&app.tr("字号")));
+            options.append(&size);
             let themes = [
                 ("system", "跟随系统"),
                 ("paper", "纸张"),
@@ -167,47 +182,63 @@ fn load(
                     .position(|(id, _)| app.pref("novelTheme").as_str() == Some(*id))
                     .unwrap_or(0) as u32,
             );
-            bar.append(&selector);
-            let assists = row(8);
-            margins(&assists, 6);
-            tool_rows.append(&assists);
+            options.append(&selector);
             let speed = gtk::SpinButton::with_range(0.4, 1.6, 0.1);
             speed.set_value(app.pref_f64("novelSpeechRate").unwrap_or(0.5) * 2.);
-            assists.append(&label(&app.tr("朗读速度")));
-            assists.append(&speed);
+            options.append(&label(&app.tr("朗读速度")));
+            options.append(&speed);
             let auto = gtk::ToggleButton::with_label(&app.tr("自动滚动"));
             let pixels = gtk::SpinButton::with_range(10., 100., 5.);
             pixels.set_value(app.pref_f64("novelAutoScroll").unwrap_or(30.));
             pixels.set_tooltip_text(Some(&app.tr("自动滚动速度")));
-            assists.append(&auto);
-            assists.append(&pixels);
+            bar.append(&auto);
+            options.append(&label(&format!("{} (px/s)", app.tr("自动滚动速度"))));
+            options.append(&pixels);
             let stop_auto = auto.clone();
             let target = scroll.downgrade();
-            glib::timeout_add_local(Duration::from_millis(100), move || {
+            auto.connect_toggled(move |button| {
+                if !button.is_active() {
+                    return;
+                }
                 let Some(view) = target.upgrade() else {
-                    return glib::ControlFlow::Break;
+                    return;
                 };
-                if auto.is_active() {
+                let active = button.downgrade();
+                let rate = pixels.clone();
+                let previous = std::cell::Cell::new(None);
+                view.add_tick_callback(move |view, clock| {
+                    let Some(active) = active.upgrade().filter(|b| b.is_active()) else {
+                        return glib::ControlFlow::Break;
+                    };
                     let a = view.vadjustment();
-                    if !view.is_mapped()
-                        || !view
-                            .root()
-                            .and_then(|r| r.downcast::<gtk::Window>().ok())
-                            .is_some_and(|w| w.is_active())
+                    if !view
+                        .root()
+                        .and_downcast::<gtk::Window>()
+                        .is_some_and(|w| w.is_active())
                         || a.value() + a.page_size() >= a.upper() - 0.5
                     {
-                        auto.set_active(false);
-                    } else {
-                        a.set_value(a.value() + pixels.value() / 10.);
+                        active.set_active(false);
+                        return glib::ControlFlow::Break;
                     }
-                }
-                glib::ControlFlow::Continue
+                    let now = clock.frame_time();
+                    let delta =
+                        (now - previous.replace(Some(now)).unwrap_or(now)).clamp(0, 100_000);
+                    a.set_value(a.value() + rate.value() * delta as f64 / 1_000_000.);
+                    glib::ControlFlow::Continue
+                });
             });
             let speech: Rc<RefCell<Option<Child>>> = Rc::new(RefCell::new(None));
             let watching = Rc::downgrade(&speech);
             let speak = gtk::Button::with_label(&app.tr("朗读"));
             speak.set_tooltip_text(Some(&app.tr("系统朗读")));
             bar.append(&speak);
+            bar.append(
+                &gtk::MenuButton::builder()
+                    .icon_name("view-more-symbolic")
+                    .tooltip_text(app.tr("更多"))
+                    .popover(&extras)
+                    .build(),
+            );
             let control = speak.downgrade();
             let idle_label = app.tr("朗读");
             glib::timeout_add_local(Duration::from_millis(500), move || {
@@ -301,7 +332,7 @@ fn load(
                 .build();
             content.append(&panel);
             tools::add(
-                &bar,
+                &more,
                 &view,
                 app.clone(),
                 key.clone(),

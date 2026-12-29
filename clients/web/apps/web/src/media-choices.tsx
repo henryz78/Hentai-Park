@@ -95,6 +95,7 @@ export function MediaChoices({
     select.current(next.mirrorAuthorizations?.[mirror] ?? next.mediaAuthorization, next.format);
   }, [failed, items]);
 
+  if (!loading && !error && !items.length && !failed) return null;
   return (
     <div className="reader-controls" role="group" aria-label={audio ? t('播放线路') : t('媒体线路与清晰度')}>
       {loading ? <p role="status">{t('正在读取播放线路')}</p> : null}

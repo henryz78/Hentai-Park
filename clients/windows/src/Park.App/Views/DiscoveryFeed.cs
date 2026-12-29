@@ -245,16 +245,17 @@ internal static class DiscoveryFeed
                 else if (session.LastError is not null)
                 {
                     var verify = VerificationView.Action(session.LastError, RetryAsync);
-                    var errRow = new StackPanel
+                    var errRow = new FlowWrapPanel
                     {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 12,
+                        VerticalSpacing = 8,
+                        HorizontalSpacing = 12,
                         VerticalAlignment = VerticalAlignment.Center,
-                        Padding = new Thickness(4, 12, 4, 12),
+                        Margin = new Thickness(4, 12, 4, 12),
                     };
                     errRow.Children.Add(new TextBlock
                     {
                         Text = verify is null ? L.Tr("加载失败") : L.Tr("站点验证暂未完成"),
+                        TextWrapping = TextWrapping.Wrap,
                         Foreground = ParkTheme.Current.OnSurfaceVariant,
                         VerticalAlignment = VerticalAlignment.Center,
                     });
@@ -263,16 +264,17 @@ internal static class DiscoveryFeed
                 }
                 else
                 {
-                    var emptyRow = new StackPanel
+                    var emptyRow = new FlowWrapPanel
                     {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 10,
+                        VerticalSpacing = 8,
+                        HorizontalSpacing = 10,
                         VerticalAlignment = VerticalAlignment.Center,
-                        Padding = new Thickness(4, 10, 4, 10),
+                        Margin = new Thickness(4, 10, 4, 10),
                     };
                     emptyRow.Children.Add(new TextBlock
                     {
                         Text = L.Tr("没有结果"),
+                        TextWrapping = TextWrapping.Wrap,
                         Foreground = ParkTheme.Current.OnSurfaceVariant,
                         VerticalAlignment = VerticalAlignment.Center,
                     });

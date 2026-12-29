@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AdaptiveSheet, EmptyState, StatusMessage, showToast } from '@hentai-park/design-system';
-import { ApiError, allPages, api, type ApiWork, type RankingItem, type Source } from './api.js';
+import { ApiError, expiredCursor, allPages, api, type ApiWork, type RankingItem, type Source } from './api.js';
 import { DiscoveryTitle } from './discovery-translation.js';
 import { useChoiceLabel } from './language-tools.js';
 import { categoryLabels } from './browse-ui.js';
@@ -337,6 +337,12 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
   );
 
   useEffect(() => {
+    if (cursorParam && expiredCursor(results.error)) {
+      navigate(buildUrl(activeSource, activeBoardKey, activeCategory || undefined, parsedOptions));
+    }
+  }, [cursorParam, results.error]);
+
+  useEffect(() => {
     setExtraPages([]);
     setNextCursor(results.data?.page.nextCursor ?? null);
     setLoadingMore(false);
@@ -390,7 +396,11 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
       setExtraPages((prev) => [...prev, ...page.items]);
       setNextCursor(page.page.nextCursor ?? null);
     } catch (error) {
-      setLoadMoreError(message(error));
+      if (expiredCursor(error)) {
+        setNextCursor(null);
+        if (cursorParam) navigate(buildUrl(activeSource, activeBoardKey, activeCategory || undefined, parsedOptions));
+        else setRevision(n => n + 1);
+      } else setLoadMoreError(message(error));
     } finally {
       setLoadingMore(false);
     }
@@ -411,7 +421,7 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
         <div>
           <h1>{t('排行榜')}</h1>
         </div>
-        <div className="page-header-actions">
+        {allBoards.length > 0 && <div className="page-header-actions">
           <button
             type="button"
             className={`chip icon-chip ${showBlocked ? 'active' : ''}`}
@@ -448,7 +458,7 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
           >
             <SettingsIcon />
           </button>
-        </div>
+        </div>}
       </section>
 
       {sources.error ? (
@@ -466,7 +476,7 @@ export function RankingsPage({ search, navigate }: { search: string; navigate: (
           detail={t('在站点管理中启用或安装站点')}
           action={
             <a className="chip" href="/sources" onClick={(event) => jump(event, '/sources', navigate)}>
-              {t('查看全部')}
+              {t('站点管理')}
             </a>
           }
         />

@@ -22,3 +22,5 @@ jobs:
       - run: pnpm verify:structure
       - run: pnpm typecheck
       - run: pnpm build
+      - run: pnpm --dir apps/browser-worker exec playwright install --with-deps chromium
+      - run: node scripts/test-ranking-voice-navigation.mjs

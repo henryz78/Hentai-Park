@@ -52,7 +52,7 @@
       "ru": {"3D漫画": "3D-комиксы", "AI图集": "Галереи ИИ", "CG画集": "Сборники CG-иллюстраций", "今年": "В этом году", "单行本": "Тома манги", "单行本（日文）": "Тома манги (японский)", "单行本（汉化）": "Тома манги (перевод на китайский)", "单行本（英文）": "Тома манги (английский)", "可搜索作品名、作者；支持 tag:标签 和 WNACG 编号直达。输入 tag:全彩 tag:原創 可同时匹配两个标签。": "Ищите по названию или автору; используйте tag:тег для поиска по тегу или ID WNACG для прямого открытия произведения. Введите tag:全彩 tag:原創 для поиска по обоим тегам.", "同人志（日文）": "Додзинси (японский)", "同人志（汉化）": "Додзинси (перевод на китайский)", "同人志（英文）": "Додзинси (английский)", "汉化漫画与图集，支持多话合集和自动切换线路": "Комиксы в переводе на китайский и галереи, сборники из нескольких глав и автоматическое переключение серверов", "短篇（日文）": "Короткие истории (японский)", "短篇（汉化）": "Короткие истории (перевод на китайский)", "短篇（英文）": "Короткие истории (английский)", "绅士漫画": "WNACG", "韩漫合集": "Сборники манхвы"},
       "ar": {"3D漫画": "قصص مصورة ثلاثية الأبعاد", "AI图集": "معارض صور بالذكاء الاصطناعي", "CG画集": "مجموعات رسومات CG", "今年": "هذا العام", "单行本": "مجلدات مانغا", "单行本（日文）": "مجلدات مانغا (اليابانية)", "单行本（汉化）": "مجلدات مانغا (مترجمة إلى الصينية)", "单行本（英文）": "مجلدات مانغا (الإنجليزية)", "可搜索作品名、作者；支持 tag:标签 和 WNACG 编号直达。输入 tag:全彩 tag:原創 可同时匹配两个标签。": "ابحث بالعنوان أو المؤلف؛ استخدم tag:وسم للبحث بالوسوم أو معرّف WNACG لفتح العمل مباشرة. اكتب ‎tag:全彩 tag:原創‎ لمطابقة الوسمين.", "同人志（日文）": "دوجينشي (اليابانية)", "同人志（汉化）": "دوجينشي (مترجم إلى الصينية)", "同人志（英文）": "دوجينشي (الإنجليزية)", "汉化漫画与图集，支持多话合集和自动切换线路": "قصص مصورة مترجمة إلى الصينية ومعارض صور، مع مجموعات متعددة الفصول وتبديل تلقائي للخوادم", "短篇（日文）": "قصص قصيرة (اليابانية)", "短篇（汉化）": "قصص قصيرة (مترجمة إلى الصينية)", "短篇（英文）": "قصص قصيرة (الإنجليزية)", "绅士漫画": "WNACG", "韩漫合集": "مجموعات مانهوا"},
     },
-    key: 'wnacg', name: '绅士漫画', version: '0.0.11', minAppVersion: '0.9.2', type: 'comic', category: 'doujin', color: '#E86F9C',
+    key: 'wnacg', name: '绅士漫画', version: '0.0.12', minAppVersion: '0.9.2', type: 'comic', category: 'doujin', color: '#E86F9C',
     description: '汉化漫画与图集，支持多话合集和自动切换线路',
     homepage: 'https://www.wnacg.com', language: 'multi',
     domains: ['wnacg.com', 'wnacg.ru', 'wn001.cfd', 'wn002.cfd', 'wn10.cfd', 'wnacg01.link', 'wnacg02.link'],
@@ -318,11 +318,57 @@
     async photo(id, pid) {
       return this.request(`/photos-view-id-${pid}.html`, (html, origin) => {
         const doc = Park.html.parse(html);
-        if (!doc.querySelector(`a[href="/photos-index-aid-${id}.html"]`) ||
-            !doc.querySelector(`input[name="pid"][value="${pid}"]`)) throw missing();
+        const hasAlbum = Boolean(doc.querySelector(`a[href="/photos-index-aid-${id}.html"]`));
+        const hasPid = Boolean(
+          doc.querySelector(`input[name="pid"][value="${pid}"]`) ||
+          doc.querySelector(`select.pageselect option[value="${pid}"][selected]`) ||
+          doc.querySelector(`select.pageselect option[value="${pid}"]`)
+        );
+        if (!hasAlbum || !hasPid) throw missing();
         const url = imageUrl(doc.querySelector('#picarea')?.getAttribute('src'), origin);
         if (!url) throw error();
         return { url, headers: { Referer: origin + '/' } };
+      });
+    },
+
+    decodeEncryptedPages(data, origin, baseLen) {
+      if (!data || !data.h_sig || !Array.isArray(data.p_enc) || !data.p_enc.length) return [];
+      const fnv32 = (s) => {
+        let h = 2166136261 >>> 0;
+        for (let i = 0; i < s.length; i++) {
+          h ^= s.charCodeAt(i);
+          h = Math.imul(h, 16777619) >>> 0;
+        }
+        return h >>> 0;
+      };
+      const host = new URL(origin).hostname.toLowerCase().replace(/^www\./, '').replace(/\.+$/, '');
+      const saltA = String.fromCharCode(114, 77, 57, 35, 107, 76, 50, 36, 118, 80, 55, 33, 113, 88, 52);
+      const saltB = String.fromCharCode(119, 78, 53, 64, 99, 71, 56, 94, 116, 66, 51, 38, 122, 72, 54);
+      const curSig = (fnv32(`${host}|${saltB}`) >>> 0).toString(16).padStart(8, '0');
+      if (curSig !== String(data.h_sig)) return [];
+      const k1 = fnv32(`${host}|${saltA}`);
+      const hMap = Array.isArray(data.h_map) ? data.h_map : [];
+      const decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
+      return data.p_enc.map((pair, j) => {
+        const hIdx = Array.isArray(pair) ? (pair[0] | 0) : 0;
+        const b64 = Array.isArray(pair) ? String(pair[1] || '') : '';
+        if (!b64) return '';
+        try {
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          let x = (k1 ^ (Math.imul((baseLen + j) | 0, 2654435761) >>> 0)) >>> 0;
+          if (x === 0) x = 0x9E3779B9;
+          for (let i = 0; i < bin.length; i++) {
+            x = (x ^ ((x << 13) >>> 0)) >>> 0;
+            x = (x ^ (x >>> 17)) >>> 0;
+            x = (x ^ ((x << 5) >>> 0)) >>> 0;
+            bytes[i] = (bin.charCodeAt(i) ^ (x & 255)) & 255;
+          }
+          const path = decoder ? decoder.decode(bytes) : String.fromCharCode(...bytes);
+          return imageUrl(String(hMap[hIdx] || '') + path, origin);
+        } catch (_) {
+          return '';
+        }
       });
     },
 
@@ -354,15 +400,17 @@
           data = JSON.parse(raw.replace(/"(?:[^"\\]|\\.)*"|,\s*(?=[}\]])/g, (token) => token.startsWith('"') ? token : ''));
         } catch (_) { throw error(); }
         if (!Array.isArray(data.page_url) || !data.page_url.length) throw missing();
-        // Slide mode may supply only the first three links but dimensions for every page.
-        const count = Math.max(data.page_url.length, Array.isArray(data.page_size) ? data.page_size.length : 0);
+        const decodedExtra = this.decodeEncryptedPages(data, origin, data.page_url.length);
+        const allUrls = [...data.page_url, ...decodedExtra];
+        // Slide mode may supply only the first three links plus encrypted entries or dimensions for every page.
+        const count = Math.max(allUrls.length, Array.isArray(data.page_size) ? data.page_size.length : 0);
         let ids;
         const resolve = async (index) => {
           ids ??= this.photoIds(id, count).catch((e) => { ids = null; throw e; });
           return this.photo(id, (await ids)[index]);
         };
         return Array.from({ length: count }, (_, index) => {
-          const url = imageUrl(data.page_url[index], origin);
+          const url = imageUrl(allUrls[index], origin);
           const size = data.page_size?.[index];
           const link = url ? { url, headers: { Referer: origin + '/' } } : { resolve };
           return { ...link, width: Number(size?.[0]) || undefined, height: Number(size?.[1]) || undefined, cacheKey: `wnacg:${id}:${index}` };
@@ -379,7 +427,7 @@
     },
 
     async chapter(id, chapterId) {
-      const aid = idOf(chapterId || id);
+      const aid = idOf(chapterId && chapterId !== '_' ? chapterId : id);
       const pages = await this.imagePages(aid);
       return { pages: pages.map((page, index) => ({ token: String(index), width: page.width, height: page.height, cacheKey: page.cacheKey })) };
     },
@@ -387,7 +435,8 @@
     async resolveImage({ id, chapterId, index, token, retry = 0 }) {
       const page = Number(token ?? index);
       if (!Number.isInteger(page) || page < 0) throw missing();
-      const pages = await this.imagePages(chapterId || id, retry > 0);
+      const aid = idOf(chapterId && chapterId !== '_' ? chapterId : id);
+      const pages = await this.imagePages(aid, retry > 0);
       if (!pages[page]) throw missing();
       const { resolve, ...info } = pages[page];
       return resolve ? { ...info, ...await resolve(page) } : info;

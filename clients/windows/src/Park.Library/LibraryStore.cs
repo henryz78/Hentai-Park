@@ -26,7 +26,6 @@ public sealed record FavoriteWorkEntry(
     IReadOnlyList<string> Categories,
     long LastRead = 0);
 
-public sealed record MigrationResult(bool Completed, bool KeptOriginalFavorite, int MatchedChapters, int UnmatchedWithProgress);
 
 /// <summary>
 /// Serialized transactional library store aligned with DEVELOPMENT.md:
@@ -55,6 +54,16 @@ public sealed class LibraryStore
     // 旧版快照可能没有类型。仅在缺失时查站点清单，保留作品自己声明的媒体类型。
     private WorkItem ReadWork(string source, JsonObject item) =>
         WorkItem.FromJson(source, item, item["mediaKind"] is null ? _sourceType?.Invoke(source) : null);
+
+    // Some history and favorite snapshots omit the title but retain it in works.title.
+    private WorkItem ReadShelfWork(string source, string id, string snapshot, string? title)
+    {
+        var item = JsonNode.Parse(snapshot) as JsonObject ?? [];
+        item["id"] = id;
+        if (string.IsNullOrWhiteSpace(item["title"]?.GetValue<string>()) && !string.IsNullOrWhiteSpace(title))
+            item["title"] = title;
+        return ReadWork(source, item);
+    }
 
     public async Task FlushAsync(CancellationToken ct = default)
     {
@@ -270,7 +279,7 @@ public sealed class LibraryStore
                        (SELECT json_group_array(c.name)
                         FROM work_categories m JOIN categories c ON c.id = m.category_id
                         WHERE m.source = w.source AND m.work_id = w.id) AS cats,
-                       COALESCE(h.time, 0)
+                       COALESCE(h.time, 0), w.title
                 FROM works w
                 LEFT JOIN history h ON h.source = w.source AND h.work_id = w.id
                 WHERE w.favorite = 1
@@ -284,9 +293,8 @@ public sealed class LibraryStore
                 if (!string.IsNullOrEmpty(sourceFilter) && !string.Equals(src, sourceFilter, StringComparison.Ordinal))
                     continue;
 
-                var jsonStr = reader.GetString(2);
-                var obj = JsonNode.Parse(jsonStr) as JsonObject ?? [];
-                var work = ReadWork(src, obj);
+                var work = ReadShelfWork(src, reader.GetString(1), reader.GetString(2),
+                    reader.IsDBNull(6) ? null : reader.GetString(6));
                 long? favAt = reader.IsDBNull(3) ? null : reader.GetInt64(3);
 
                 var cats = new List<string>();
@@ -578,7 +586,7 @@ public sealed class LibraryStore
         {
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = $"""
-                SELECT h.source, h.work_id, h.time, h.chapter_id, h.chapter_title, h.page, h.page_count, h.position, w.json
+                SELECT h.source, h.work_id, h.time, h.chapter_id, h.chapter_title, h.page, h.page_count, h.position, w.json, w.title
                 FROM history h
                 JOIN works w ON w.source = h.source AND w.id = h.work_id
                 WHERE ($source IS NULL OR h.source = $source)
@@ -604,10 +612,8 @@ public sealed class LibraryStore
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
                 var src = r.GetString(0);
-                var obj = JsonNode.Parse(r.GetString(8)) as JsonObject ?? [];
-                obj["id"] = r.GetString(1);
                 list.Add(new HistoryEntry(
-                    ReadWork(src, obj),
+                    ReadShelfWork(src, r.GetString(1), r.GetString(8), r.IsDBNull(9) ? null : r.GetString(9)),
                     r.GetInt64(2),
                     r.IsDBNull(3) ? null : r.GetString(3),
                     r.IsDBNull(4) ? null : r.GetString(4),
@@ -617,152 +623,6 @@ public sealed class LibraryStore
             }
             return (IReadOnlyList<HistoryEntry>)list;
         }, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Unambiguous 1:1 chapter migration per DEVELOPMENT.md:
-    /// Retains original favorite whenever any progressed chapter cannot be uniquely matched on target.
-    /// </summary>
-    public async Task<MigrationResult> MigrateWorkAsync(
-        WorkDetail fromDetail,
-        WorkDetail toDetail,
-        CancellationToken ct = default)
-    {
-        await FlushAsync(ct).ConfigureAwait(false);
-        var fromProgress = await GetChapterProgressAsync(fromDetail.Item.Source, fromDetail.Item.Id, ct).ConfigureAwait(false);
-        var toProgress = await GetChapterProgressAsync(toDetail.Item.Source, toDetail.Item.Id, ct).ConfigureAwait(false);
-
-        var toTitleGroups = toDetail.EffectiveChapters
-            .GroupBy(c => c.Title.Trim(), StringComparer.OrdinalIgnoreCase)
-            .Where(g => !string.IsNullOrEmpty(g.Key) && g.Count() == 1)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-
-        var fromTitleCounts = fromDetail.EffectiveChapters
-            .GroupBy(c => c.Title.Trim(), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
-
-        var matched = new List<(ChapterProgressSnapshot Src, ChapterInfo Dst)>();
-        var unmatchedWithProgress = 0;
-
-        foreach (var srcCh in fromDetail.EffectiveChapters)
-        {
-            if (!fromProgress.TryGetValue(srcCh.Id, out var snap)) continue;
-            var hasProgress = snap.Read || snap.ProgressUpdatedAt is not null || snap.PositionUpdatedAt is not null;
-            if (!hasProgress) continue;
-
-            var titleKey = srcCh.Title.Trim();
-            if (!string.IsNullOrEmpty(titleKey) &&
-                fromTitleCounts.TryGetValue(titleKey, out var count) && count == 1 &&
-                toTitleGroups.TryGetValue(titleKey, out var dstCh))
-            {
-                matched.Add((snap, dstCh));
-            }
-            else if (fromDetail.EffectiveChapters.Count == 1 && toDetail.EffectiveChapters.Count == 1)
-            {
-                matched.Add((snap, toDetail.EffectiveChapters[0]));
-            }
-            else
-            {
-                unmatchedWithProgress++;
-            }
-        }
-
-        var keepOriginal = unmatchedWithProgress > 0;
-        await EnqueueWriteAsync(async token =>
-        {
-            await _db.WriteTransactionAsync(async (conn, tx) =>
-            {
-                await UpsertWorkSnapshotAsync(conn, tx, toDetail.Item, token).ConfigureAwait(false);
-
-                // Copy favorite & categories
-                await using (var copyFav = conn.CreateCommand())
-                {
-                    copyFav.Transaction = tx;
-                    copyFav.CommandText = """
-                        UPDATE works SET favorite = 1, favorited_at = COALESCE(favorited_at, $now)
-                        WHERE source = $toSrc AND id = $toId;
-                        """;
-                    copyFav.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                    copyFav.Parameters.AddWithValue("$toSrc", toDetail.Item.Source);
-                    copyFav.Parameters.AddWithValue("$toId", toDetail.Item.Id);
-                    await copyFav.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-                }
-
-                await using (var copyCats = conn.CreateCommand())
-                {
-                    copyCats.Transaction = tx;
-                    copyCats.CommandText = """
-                        INSERT OR IGNORE INTO work_categories (source, work_id, category_id)
-                        SELECT $toSrc, $toId, category_id FROM work_categories
-                        WHERE source = $fromSrc AND work_id = $fromId;
-                        """;
-                    copyCats.Parameters.AddWithValue("$toSrc", toDetail.Item.Source);
-                    copyCats.Parameters.AddWithValue("$toId", toDetail.Item.Id);
-                    copyCats.Parameters.AddWithValue("$fromSrc", fromDetail.Item.Source);
-                    copyCats.Parameters.AddWithValue("$fromId", fromDetail.Item.Id);
-                    await copyCats.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-                }
-
-                foreach (var (srcSnap, dstInfo) in matched)
-                {
-                    toProgress.TryGetValue(dstInfo.Id, out var curDst);
-                    var sel = ProgressMerge.Select(
-                        srcSnap.ProgressUpdatedAt,
-                        srcSnap.PositionUpdatedAt,
-                        curDst?.ProgressUpdatedAt,
-                        curDst?.PositionUpdatedAt);
-
-                    var read = curDst is null ? srcSnap.Read : (sel.Read ? srcSnap.Read : curDst.Read);
-                    var lastPage = curDst is null || sel.Comic ? srcSnap.LastPage : curDst.LastPage;
-                    var pageCount = curDst is null || sel.Comic ? srcSnap.PageCount : curDst.PageCount;
-                    var progAt = curDst is null || sel.Comic ? srcSnap.ProgressUpdatedAt : curDst.ProgressUpdatedAt;
-                    var pos = curDst is null || sel.Video ? srcSnap.Position : curDst.Position;
-                    var dur = curDst is null || (sel.Video && srcSnap.Duration > 0) ? srcSnap.Duration : curDst.Duration;
-                    var posAt = curDst is null || sel.Video ? srcSnap.PositionUpdatedAt : curDst.PositionUpdatedAt;
-
-                    await using var chUpsert = conn.CreateCommand();
-                    chUpsert.Transaction = tx;
-                    chUpsert.CommandText = """
-                        INSERT INTO chapters (source, work_id, chapter_id, title, "read", last_page, page_count, progress_updated_at, position, duration, position_updated_at)
-                        VALUES ($src, $wid, $cid, $title, $read, $lp, $pc, $pat, $pos, $dur, $posat)
-                        ON CONFLICT(source, work_id, chapter_id) DO UPDATE SET
-                            "read" = excluded."read",
-                            last_page = excluded.last_page,
-                            page_count = excluded.page_count,
-                            progress_updated_at = excluded.progress_updated_at,
-                            position = excluded.position,
-                            duration = excluded.duration,
-                            position_updated_at = excluded.position_updated_at;
-                        """;
-                    chUpsert.Parameters.AddWithValue("$src", toDetail.Item.Source);
-                    chUpsert.Parameters.AddWithValue("$wid", toDetail.Item.Id);
-                    chUpsert.Parameters.AddWithValue("$cid", dstInfo.Id);
-                    chUpsert.Parameters.AddWithValue("$title", dstInfo.Title);
-                    chUpsert.Parameters.AddWithValue("$read", read ? 1 : 0);
-                    chUpsert.Parameters.AddWithValue("$lp", lastPage);
-                    chUpsert.Parameters.AddWithValue("$pc", pageCount);
-                    chUpsert.Parameters.AddWithValue("$pat", progAt is { } pa ? pa : DBNull.Value);
-                    chUpsert.Parameters.AddWithValue("$pos", pos);
-                    chUpsert.Parameters.AddWithValue("$dur", dur);
-                    chUpsert.Parameters.AddWithValue("$posat", posAt is { } psa ? psa : DBNull.Value);
-                    await chUpsert.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-                }
-
-                if (!keepOriginal)
-                {
-                    await using var unfavorite = conn.CreateCommand();
-                    unfavorite.Transaction = tx;
-                    unfavorite.CommandText = "UPDATE works SET favorite = 0, favorited_at = NULL WHERE source = $s AND id = $i;";
-                    unfavorite.Parameters.AddWithValue("$s", fromDetail.Item.Source);
-                    unfavorite.Parameters.AddWithValue("$i", fromDetail.Item.Id);
-                    await unfavorite.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-                }
-            }, token).ConfigureAwait(false);
-        }, ct).ConfigureAwait(false);
-
-        CollectionChanged?.Invoke(LibraryCollection.Favorites);
-        CollectionChanged?.Invoke(LibraryCollection.Chapters);
-        return new MigrationResult(!keepOriginal, keepOriginal, matched.Count, unmatchedWithProgress);
     }
 
     internal static async Task UpsertWorkSnapshotAsync(SqliteConnection conn, SqliteTransaction tx, WorkItem item, CancellationToken ct)

@@ -17,12 +17,32 @@ internal static class SiteInteractionDialog
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(new TextBlock { Text = L.Tr("使用当前登录账号，保存到原站用于表达喜好"), TextWrapping = TextWrapping.Wrap });
-        body.Children.Add(new TextBlock { Text = (sources.GetSource(work.Source)?.Manifest.Name ?? work.Source) + " · " + work.Title, TextWrapping = TextWrapping.Wrap });
+        var target = (sources.GetSource(work.Source)?.Manifest.Name ?? work.Source) + " · " + work.Title;
+        body.Children.Add(new TextBlock { Text = target, TextWrapping = TextWrapping.Wrap });
         body.Children.Add(controls);
         body.Children.Add(status);
         var dialog = new ContentDialog { XamlRoot = root, Title = L.Tr("原站互动"), Content = body, CloseButtonText = L.Tr("关闭") };
         bool writing = false;
         dialog.Closing += (_, e) => e.Cancel = writing;
+
+        void Confirm(FrameworkElement anchor, string action, JsonObject request)
+        {
+            var panel = new StackPanel { Spacing = 8, Padding = new Thickness(8) };
+            panel.Children.Add(new TextBlock { Text = action + " · " + target, TextWrapping = TextWrapping.Wrap });
+            var submit = new Button { Content = L.Tr("确定") };
+            var cancel = new Button { Content = L.Tr("取消") };
+            panel.Children.Add(cancel);
+            panel.Children.Add(submit);
+            var flyout = new Flyout { Content = panel };
+            cancel.Click += (_, _) => flyout.Hide();
+            submit.Click += async (_, _) =>
+            {
+                submit.IsEnabled = false;
+                flyout.Hide();
+                if (!writing && !scope.IsCancellationRequested) await LoadAsync(request);
+            };
+            flyout.ShowAt(anchor);
+        }
 
         async Task LoadAsync(JsonObject action)
         {
@@ -40,37 +60,25 @@ internal static class SiteInteractionDialog
                     {
                         var ratings = Enumerable.Range(1, 10).Select(n => n / 2.0).ToList();
                         var picker = new ComboBox { Header = label, ItemsSource = ratings, SelectedItem = row.Rating, PlaceholderText = L.Tr("原站未提供个人评分") };
-                        picker.SelectionChanged += async (_, _) =>
+                        picker.SelectionChanged += (_, _) =>
                         {
-                            if (!writing && picker.SelectedItem is double value && value != row.Rating)
-                                await LoadAsync(new JsonObject { ["type"] = row.Type, ["value"] = value });
+                            if (writing || picker.SelectedItem is not double value || value == row.Rating) return;
+                            picker.SelectedItem = row.Rating;
+                            Confirm(picker, label + " · " + value, new JsonObject { ["type"] = row.Type, ["value"] = value });
                         };
                         controls.Children.Add(picker);
                     }
                     else
                     {
                         var toggle = new CheckBox { Content = label, IsChecked = row.Enabled, IsEnabled = row.CanUnset || row.Enabled != true };
-                        toggle.Click += async (_, _) =>
+                        toggle.Click += (_, _) =>
                         {
                             if (writing) return;
                             var enabled = toggle.IsChecked == true;
                             toggle.IsChecked = row.Enabled;
                             if (!enabled && !row.CanUnset) return;
-                            var confirm = new StackPanel { Spacing = 8, Padding = new Thickness(8) };
-                            confirm.Children.Add(new TextBlock { Text = (row.Type == "favorite" && !enabled ? L.Tr("取消原站收藏") : label) + " · " + work.Title, TextWrapping = TextWrapping.Wrap });
-                            var submit = new Button { Content = L.Tr("确定") };
-                            var cancel = new Button { Content = L.Tr("取消") };
-                            confirm.Children.Add(submit);
-                            confirm.Children.Add(cancel);
-                            var flyout = new Flyout { Content = confirm };
-                            cancel.Click += (_, _) => flyout.Hide();
-                            submit.Click += async (_, _) =>
-                            {
-                                flyout.Hide();
-                                if (!writing && !scope.IsCancellationRequested)
-                                    await LoadAsync(new JsonObject { ["type"] = row.Type, ["value"] = enabled });
-                            };
-                            flyout.ShowAt(toggle);
+                            var actionLabel = enabled ? label : L.Tr(row.Type == "favorite" ? "取消原站收藏" : "取消点赞");
+                            Confirm(toggle, actionLabel, new JsonObject { ["type"] = row.Type, ["value"] = enabled });
                         };
                         controls.Children.Add(toggle);
                     }

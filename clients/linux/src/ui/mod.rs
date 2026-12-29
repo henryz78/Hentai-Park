@@ -146,6 +146,31 @@ fn section_heading(text: &str) -> gtk::Label {
     l
 }
 
+fn more_menu(bar: &gtk::Box, title: &str) -> gtk::MenuButton {
+    let popover = gtk::Popover::new();
+    let mut child = bar.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Ok(action) = widget.downcast::<gtk::Button>() {
+            action.add_css_class("flat");
+            let weak = popover.downgrade();
+            action.connect_clicked(move |_| {
+                if let Some(menu) = weak.upgrade() {
+                    menu.popdown();
+                }
+            });
+        }
+    }
+    popover.set_child(Some(bar));
+    let menu = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text(title)
+        .popover(&popover)
+        .build();
+    menu.update_property(&[gtk::accessible::Property::Label(title)]);
+    menu
+}
+
 fn button(text: &str, action: impl Fn() + 'static) -> gtk::Button {
     let btn = gtk::Button::with_label(text);
     btn.connect_clicked(move |_| action());
@@ -523,15 +548,27 @@ fn inline_loading(target: &gtk::Box, app: &App) {
     target.append(&line);
 }
 
+fn page_message(icon: &str, text: &str) -> gtk::Box {
+    let group = column(12);
+    group.set_halign(gtk::Align::Center);
+    group.set_margin_top(40);
+    group.set_margin_bottom(8);
+    let mark = gtk::Image::from_icon_name(icon);
+    mark.set_pixel_size(40);
+    mark.add_css_class("park-message-icon");
+    group.append(&mark);
+    let title = section_heading(text);
+    title.set_max_width_chars(42);
+    title.set_justify(gtk::Justification::Center);
+    title.set_halign(gtk::Align::Center);
+    group.append(&title);
+    group
+}
+
 fn failure(target: &gtk::Box, app: &App, key: &str, retry: impl Fn() + 'static) {
     clear(target);
-    let box_ = column(8);
-    box_.set_halign(gtk::Align::Center);
-    box_.set_margin_top(24);
+    let box_ = page_message("dialog-warning-symbolic", &app.tr(key));
     box_.set_margin_bottom(24);
-    let msg = label(&app.tr(key));
-    msg.set_halign(gtk::Align::Center);
-    box_.append(&msg);
     let retry = button(&app.tr("重试"), retry);
     retry.add_css_class("park-pill");
     retry.set_halign(gtk::Align::Center);
@@ -643,9 +680,9 @@ fn attach_work_menu(
                 .is_favorite(source.clone(), work_id.clone())
                 .unwrap_or(false);
             let fav_label = shell.tr(if is_fav {
-                "取消收藏"
+                "取消本地收藏"
             } else {
-                "加入收藏"
+                "加入本地收藏"
             });
             let (s, src, mut summary) = (shell.clone(), source.clone(), item.clone());
             summary["source"] = json!(src);
@@ -669,9 +706,9 @@ fn attach_work_menu(
                             Ok(Ok(undo)) => {
                             s.favorite_changed(&undo.source,&undo.work,desired);
                                 let msg = s.tr(if desired {
-                                    "加入收藏"
+                                    "加入本地收藏"
                                 } else {
-                                    "取消收藏"
+                                    "取消本地收藏"
                                 });
                                 let store_undo = s.app.store.clone();
                                 let s_undo = s.clone();

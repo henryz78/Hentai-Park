@@ -63,29 +63,31 @@ export const TavernComposer = forwardRef<ComposerHandle, Props>(function TavernC
       </label>
       {input.failed && <p role="alert">{t('操作失败，请重试')} <button className="chip" onClick={() => input.flush()}>{t('重试保存')}</button></p>}
       <div className="action-row">
-        <button
+        {!busy && <button
           className="primary-link"
           disabled={busy || !draft.trim() || !connected}
           onClick={send}
         >
           {t('发送')}
-        </button>
-        <button
-          className="chip"
-          disabled={busy || !assistant || !connected}
-          onClick={() => onStart('', true)}
-        >
-          {t('续写')}
-        </button>
-        <button
-          className="chip"
-          disabled={busy || !assistant || !hasHistory || variantsFull || !connected}
-          onClick={() => onStart('', false, true)}
-        >
-          {t('重新生成')}{variantsFull?' (8/8)':''}
-        </button>
+        </button>}
+        {assistant && !busy && connected && <>
+          <button
+            className="chip"
+            disabled={busy || !assistant || !connected}
+            onClick={() => onStart('', true)}
+          >
+            {t('续写')}
+          </button>
+          <button
+            className="chip"
+            disabled={busy || !assistant || !hasHistory || variantsFull || !connected}
+            onClick={() => onStart('', false, true)}
+          >
+            {t('重新生成')}{variantsFull?' (8/8)':''}
+          </button>
+        </>}
         {busy ? (
-          <button className="chip" onClick={onCancel}>
+          <button className="primary-link" onClick={onCancel}>
             {t('取消生成')}
           </button>
         ) : null}

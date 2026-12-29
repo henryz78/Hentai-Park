@@ -854,9 +854,6 @@ export function DownloadExtras({ task, configurePdf }: { task: DownloadTask; con
   if (task.status !== 'completed') return null;
   return (
     <div className="action-row" style={{ marginTop: 8 }}>
-      <a className="chip navigation-link" href={'/offline/' + encodeURIComponent(task.taskId)}>
-        {t('离线打开')}
-      </a>
       {task.mediaKind === 'comic' ? (
         <>
           <a className="chip" download href={api.downloadExportUrl(task.taskId, 'cbz')}>

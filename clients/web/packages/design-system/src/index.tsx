@@ -261,10 +261,10 @@ export function CoverCardSkeleton({ aspectRatio = '7 / 10' }: { aspectRatio?: st
   );
 }
 
-export function EmptyState({ title, detail, action }: { title: string; detail: string; action?: ReactNode }) {
+export function EmptyState({ title, detail, action, icon }: { title: string; detail: string; action?: ReactNode; icon?: ReactNode }) {
   return (
     <div className="empty-state">
-      <svg
+      {icon ? <span className="empty-mark" aria-hidden="true">{icon}</span> : <svg
         aria-hidden="true"
         className="empty-mark"
         width="40"
@@ -275,7 +275,7 @@ export function EmptyState({ title, detail, action }: { title: string; detail: s
         strokeWidth="1.5"
       >
         <path d="M3 7h6l2 2h10v11H3zM3 7V4h7l2 3h9v2" />
-      </svg>
+      </svg>}
       <h3>{title}</h3>
       <p>{detail}</p>
       {action ? <div className="empty-action">{action}</div> : null}
@@ -337,8 +337,13 @@ export function AdaptiveSheet({
   const resolvedCloseLabel = closeLabel ?? tr('关闭');
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const dragStartY = useRef<number | null>(null);
+  const drag = useRef<{ id: number; startY: number } | null>(null);
   const [dragOffset, setDragOffset] = useState(0);
+
+  function resetDrag() {
+    drag.current = null;
+    setDragOffset(0);
+  }
 
   useModalDialog(dialogRef, open);
 
@@ -349,16 +354,16 @@ export function AdaptiveSheet({
       ref={dialogRef}
       className={`adaptive-sheet adaptive-sheet-${side}`}
       aria-labelledby={titleId}
-      style={dragOffset > 0 ? { transform: `translateY(${dragOffset}px)` } : undefined}
+      style={dragOffset > 0 ? { transform: `translateY(${dragOffset}px)`, transition: 'none' } : undefined}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
-        setDragOffset(0);
+        resetDrag();
         onClose();
       }}
       onClose={(event) => {
         if (event.target !== event.currentTarget) return;
-        setDragOffset(0);
+        resetDrag();
         onClose();
       }}
       onClick={(event) => {
@@ -368,18 +373,26 @@ export function AdaptiveSheet({
       <div
         className="adaptive-sheet-handle"
         aria-hidden="true"
-        onTouchStart={(e) => {
-          dragStartY.current = e.touches[0]?.clientY ?? null;
+        onPointerDown={(event) => {
+          if (!event.isPrimary || event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { id: event.pointerId, startY: event.clientY };
         }}
-        onTouchMove={(e) => {
-          if (dragStartY.current === null) return;
-          const dy = (e.touches[0]?.clientY ?? dragStartY.current) - dragStartY.current;
-          if (dy > 0) setDragOffset(dy);
+        onPointerMove={(event) => {
+          if (drag.current?.id !== event.pointerId) return;
+          setDragOffset(Math.max(0, event.clientY - drag.current.startY));
         }}
-        onTouchEnd={() => {
-          if (dragOffset > 90) onClose();
-          setDragOffset(0);
-          dragStartY.current = null;
+        onPointerUp={(event) => {
+          if (drag.current?.id !== event.pointerId) return;
+          const dismiss = event.clientY - drag.current.startY > 90;
+          resetDrag();
+          if (dismiss) onClose();
+        }}
+        onLostPointerCapture={(event) => {
+          if (drag.current?.id === event.pointerId) resetDrag();
+        }}
+        onPointerCancel={(event) => {
+          if (drag.current?.id === event.pointerId) resetDrag();
         }}
       >
         <span />

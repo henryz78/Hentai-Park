@@ -1,12 +1,12 @@
 import { DiscoveryTitle } from './discovery-translation.js';
-import {PageLoading} from './page-ui.js';
+import {PageLoading, RecoveryPage} from './page-ui.js';
 import {restoreAlbum} from './voice-timeline.js';
 import {PreviewGrid,ThumbnailPanel} from './thumbnail-panel.js';
-import {confirmAction} from '@hentai-park/design-system';
 import {MediaLightboxModal} from './shared/media-lightbox.js';
 import {t} from './i18n.js';
 import {useCallback,useContext,useEffect,useRef,useState,useId,type ReactNode} from 'react';
 import {api,request,type MediaTokenRequest} from './api.js';
+import {useSiteAccount} from './shared/source-account-sheet.js';
 import {SourceCatalog} from './app/app-context.js';
 import {RelatedShelf, RelatedPanel} from './related-works.js';
 import {CoverImage} from './cover-image.js';
@@ -28,7 +28,38 @@ export function WorkSummary({work}:{work:Row}) {
  const parts = [work.subtitle&&work.subtitle!==work.title&&work.subtitle!==work.summary&&work.category!=='doujin'?work.subtitle:undefined,voice[String(work.voiceMediaForm)],voice[String(work.voiceLanguageStatus)],Array.isArray(work.authors)?work.authors.map(author=>typeof author==='string'?author:String((author as Row).name??(author as Row).label??'')).filter(Boolean).join(' · '):'',work.workCode,work.language,Array.isArray(work.editions)?work.editions.join(' · '):'',work.badge,work.duration!==undefined?durationText(work.duration):'',typeof work.pages==='number'&&work.pages>0?work.pages+' '+t('页'):'',work.rating!==undefined?t('评分')+' '+work.rating:'',work.likes!==undefined?t('点赞数')+' '+work.likes:'',work.views!==undefined?t('观看次数')+' '+work.views:'',work.uploaded?dateText(work.uploaded):''].filter(value=>value!==undefined&&value!==null&&String(value).trim()!=='');
  return parts.length?<p className="work-summary">{[...new Set(parts.map(String))].join(' · ')}</p>:null;
 }
-export function WorkFacts({work}:{work:Row}){const facts:[string,string][]=[['releaseDate',t("发行日期")],['duration',t("时长")],['director',t("导演")],['studio',t("制作商")],['publisher',t("发行商")],['rating',t("评分")],['language',t("语言")],['pages',t('页数')],['likes',t('点赞数')],['views',t('观看次数')],['uploaded',t('上传时间')],['uploader',t('上传者')],['size',t('大小')],['comments',t('评论数')]];const rows=facts.filter(([key])=>work[key]!==undefined&&work[key]!==null&&work[key]!=='');return rows.length?<dl className="work-facts">{rows.map(([key,label])=><div key={key}><dt>{label}</dt><dd>{key==='duration'?durationText(work[key]):['releaseDate','uploaded'].includes(key)?dateText(work[key]):String(work[key])}</dd></div>)}</dl>:null;}
+export function WorkFacts({work, expanded = false}: {work: Row; expanded?: boolean}) {
+  const fields: [string, string][] = [
+    ['releaseDate',t("发行日期")],
+    ['duration',t("时长")],
+    ['director',t("导演")],
+    ['studio',t("制作商")],
+    ['publisher',t("发行商")],
+    ['rating',t("评分")],
+    ['language',t("语言")],
+    ['pages',t('页数')],
+    ['likes',t('点赞数')],
+    ['views',t('观看次数')],
+    ['uploaded',t('上传时间')],
+    ['uploader',t('上传者')],
+    ['size',t('大小')],
+    ['comments',t('评论数')],
+  ];
+  const rows = fields.filter(([key]) => work[key] !== undefined && work[key] !== null && work[key] !== '');
+  // A short byline belongs with the title. Larger sets need the full width of the details section.
+  if (!rows.length || expanded !== (rows.length > 3)) return null;
+  return (
+    <dl className="work-facts">
+      {rows.map(([key, label]) => (
+        <div key={key}>
+          <dt>{label}</dt>
+          <dd>{key === 'duration' ? durationText(work[key])
+            : ['releaseDate', 'uploaded'].includes(key) ? dateText(work[key]) : String(work[key])}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 async function resolveContentAddress(source:string,address:string,signal:AbortSignal) {
   const {items}=await api.resolveSearch(address,source,signal);
   const target=items[0];
@@ -91,7 +122,7 @@ export function WorkDetails({work,source,workId,navigate,readHref}:WorkDetailsPr
  {Array.isArray(work.relatedSections) && work.relatedSections.map((section,index) =>
    <RelatedShelf key={base+"/section/"+index} title={typeof section?.title === "string" && section.title.trim() ? section.title : t("相关作品")} source={source} items={section?.items} navigate={navigate}/>)}
  <RelatedPanel key={base+"/related/"+!!caps.related} source={source} workId={workId} initial={work.related} remote={!!caps.related} navigate={navigate}/>
- {caps.interaction?<details className="detail-secondary"><summary>{t("原站互动")}</summary><InteractionPanel source={source} workId={workId}/></details>:null}
+ {caps.interaction && <WorkInteraction key={base} source={source} workId={workId} title={String(work.title ?? workId)}/>}
  </section>;
 }
 function PublicFacts({value}:{value:unknown}):ReactNode {if(value===null||value===undefined)return null;if(typeof value==='string')return /^https:\/\//.test(value)?<a href={value} target="_blank" rel="noreferrer">{value}</a>:<span>{value}</span>;if(typeof value!=='object')return <span>{String(value)}</span>;if(Array.isArray(value))return <ul>{value.map((v,i)=><li key={i}><PublicFacts value={v}/></li>)}</ul>;return <dl>{Object.entries(value).map(([key,v])=><div key={key}><dt>{key}</dt><dd><PublicFacts value={v}/></dd></div>)}</dl>;}
@@ -114,6 +145,7 @@ const commentTargetKey = 'park.comment-link-target';
 export function CommentLinkDestination() {
   const [error,setError]=useState('');
   const [attempt,setAttempt]=useState(0);
+  const [retryable,setRetryable]=useState(false);
   useEffect(()=>{
     const controller=new AbortController();
     async function navigate(){
@@ -121,6 +153,7 @@ export function CommentLinkDestination() {
         setError('');
         const target=JSON.parse(sessionStorage.getItem(commentTargetKey) ?? 'null');
         if(typeof target?.source!=='string'||typeof target?.address!=='string')throw Error(t('无法打开原站'));
+        setRetryable(true);
         const href=await resolveContentAddress(target.source,target.address,controller.signal);
         if(controller.signal.aborted)return;
         const policy=document.createElement('meta');
@@ -134,7 +167,11 @@ export function CommentLinkDestination() {
     void navigate();
     return ()=>controller.abort();
   },[attempt]);
-  if(error)return <div role="alert"><p>{error}</p><button type="button" onClick={()=>setAttempt(n=>n+1)}>{t('重试')}</button></div>;
+  if (error) return <RecoveryPage title={t('无法打开原站')}
+    detail={error === t('无法打开原站') ? t('请检查链接，或返回发现继续浏览。') : error}>
+    {retryable && <button className="primary-link" type="button" onClick={() => setAttempt(n => n + 1)}>{t('重试')}</button>}
+    <a className={retryable ? 'chip' : 'primary-link'} href="/discover">{t('返回发现')}</a>
+  </RecoveryPage>;
   return <PageLoading />;
 }
 
@@ -277,9 +314,64 @@ function CommentItem({item,source,workId,context}:{item:Row;source:string;workId
  </li>;
 }
 
-function InteractionPanel({source,workId}:{source:string;workId:string}){const path='/api/v1/works/'+[source,workId].map(enc).join('/')+'/interaction';const state=useContent<{result:unknown}>(path);const [error,setError]=useState(''),[busy,setBusy]=useState(false);const states=Array.isArray(state.data?.result)?state.data.result:[];const act=async(type:string,value:unknown)=>{if(!await confirmAction(t("将向原站提交")+(type==='favorite'?t("收藏变更"):t("评分变更"))+t("，继续？")))return;setBusy(true);try{await request(path,{method:'POST',body:JSON.stringify({confirmed:true,request:{type,value}})});state.retry();setError('');}catch(error){setError(errorText(error));}finally{setBusy(false);}};return <section><h2>{t("原站互动")}</h2><p>{t("此操作提交到原站，与应用书架独立。")}</p>{state.loading?<p role="status">{t("正在读取原站状态")}</p>:state.error?<p role="status">{state.error}<button className="chip" onClick={state.retry}>{t("重试原站状态")}</button></p>:states.map((raw,index)=>{const item=raw as Row;if(item.value===true && item.canUnset===false && (item.type==='favorite'||item.type==='like'))return <span key={index}>{item.type==='favorite'?t('已收藏'):t('原站点赞')}</span>;return item.type==='favorite'?<button className="chip" key={index} disabled={busy} onClick={()=>void act('favorite',!item.value)}>{item.value?t("取消原站收藏"):t("在原站收藏")}</button>:item.type==='like'?<button className="chip" key={index} disabled={busy} onClick={()=>void act('like',!item.value)}>{item.value?t("取消点赞"):t("点赞")}</button>:item.type==='rating'?<label key={index}>{t("原站评分 ")}<select disabled={busy} value={item.value===null?'':String(item.value??'')} onChange={e=>{if(e.target.value)void act('rating',Number(e.target.value));}}><option value="">{t("尚未评分")}</option>{[.5,1,1.5,2,2.5,3,3.5,4,4.5,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label>:<PublicFacts key={index} value={item}/>;})}{error?<p role="alert">{error}</p>:null}</section>;}
-export function ReaderNavigation({source,workId,chapterId,children,voice,video,onAdjacent}:{
- voice?:boolean;video?:boolean;onAdjacent?:(links:{previous?:string;next?:string})=>void;source:string;workId:string;chapterId:string;children?:ReactNode}){
+type InteractionProps = {source:string; workId:string; title:string};
+
+function WorkInteraction(props:InteractionProps) {
+  const [open,setOpen] = useState(false);
+  return <details className="detail-secondary" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>{t('原站互动')}</summary>
+    {open && <InteractionPanel {...props}/>}
+  </details>;
+}
+
+function InteractionPanel({source,workId,title}:InteractionProps) {
+  const manifest = useContext(SourceCatalog).data?.find(site => site.source === source)?.manifest;
+  const account = useSiteAccount(source, Boolean(manifest?.account), 0);
+  const path='/api/v1/works/'+[source,workId].map(enc).join('/')+'/interaction';
+  const state=useContent<{result:unknown}>(path);
+  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [pending,setPending]=useState<{type:string;value:unknown;label:string}|null>(null);
+  const states=Array.isArray(state.data?.result)?state.data.result:[];
+  const commit=async()=>{
+    if(!pending||busy)return;
+    setBusy(true);
+    try{
+      await request(path,{method:'POST',body:JSON.stringify({confirmed:true,request:{type:pending.type,value:pending.value}})});
+      setPending(null);
+      state.retry();
+      setError('');
+    }catch(error){setError(errorText(error));}
+    finally{setBusy(false);}
+  };
+  const ask=(type:'favorite'|'like'|'rating',value:boolean|number)=>{
+    const action = type === 'favorite' ? t(value ? '在原站收藏' : '取消原站收藏')
+      : type === 'like' ? t(value ? '原站点赞' : '取消点赞') : t('原站评分') + ' · ' + String(value);
+    const target = [String(manifest?.name ?? source), title, manifest?.account ? account.label : ''].filter(Boolean).join(' · ');
+    setPending({type,value,label:[action, target, t('使用当前登录账号，保存到原站用于表达喜好')].filter(Boolean).join(' · ')});
+  };
+  return <section>
+    <h2>{t('原站互动')}</h2>
+    <p>{t('此操作提交到原站，与应用书架独立。')}</p>
+    {state.loading?<p role="status">{t('正在读取原站状态')}</p>:state.error?<p role="status">{state.error}<button className="chip" onClick={state.retry}>{t('重试原站状态')}</button></p>:states.map((raw,index)=>{
+      const item=raw as Row;
+      if(item.value===true && item.canUnset===false && (item.type==='favorite'||item.type==='like'))return <span key={index}>{item.type==='favorite'?t('已收藏'):t('原站点赞')}</span>;
+      return item.type==='favorite'?<button type="button" className="chip" key={index} disabled={busy||!!pending} onClick={()=>ask('favorite',!item.value)}>{item.value?t('取消原站收藏'):t('在原站收藏')}</button>
+        :item.type==='like'?<button type="button" className="chip" key={index} disabled={busy||!!pending} onClick={()=>ask('like',!item.value)}>{item.value?t('取消点赞'):t('点赞')}</button>
+        :item.type==='rating'?<label key={index}>{t('原站评分 ')}<select disabled={busy||!!pending} value={item.value===null?'':String(item.value??'')} onChange={e=>{if(e.target.value)ask('rating',Number(e.target.value));}}><option value="">{t('尚未评分')}</option>{[.5,1,1.5,2,2.5,3,3.5,4,4.5,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+        :<PublicFacts key={index} value={item}/>;
+    })}
+    {pending?<div className="interaction-inline-confirm" role="alertdialog" aria-label={t('原站互动')}>
+      <p>{pending.label}</p>
+      <div className="action-row">
+        <button type="button" className="secondary-link" disabled={busy} onClick={()=>void commit()}>{t('继续')}</button>
+        <button type="button" className="chip" disabled={busy} onClick={()=>setPending(null)}>{t('取消')}</button>
+      </div>
+    </div>:null}
+    {error?<p role="alert">{error}</p>:null}
+  </section>;
+}
+export function ReaderNavigation({source,workId,chapterId,children,voice,video,onAdjacent,directoryOnly}:{
+ directoryOnly?:boolean;voice?:boolean;video?:boolean;onAdjacent?:(links:{previous?:string;next?:string})=>void;source:string;workId:string;chapterId:string;children?:ReactNode}){
  const directory=useRef<HTMLDialogElement>(null),directoryTrigger=useRef<HTMLButtonElement>(null),directoryTitle=useId();
  type Chapter={chapterId:string;title:string;duration?:number|null;nodeType?:string|null};type Navigation={previous:Chapter|null;next:Chapter|null;items:Chapter[];page:{nextCursor:string|null}};
  const base='/api/v1/works/'+[source,workId].map(enc).join('/')+'/navigation/'+enc(chapterId),chapters=useContent<Navigation>(base),[extra,setExtra]=useState<Chapter[]>([]),[cursor,setCursor]=useState<string|null>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),active=useRef<AbortController|undefined>(undefined);
@@ -296,5 +388,27 @@ export function ReaderNavigation({source,workId,chapterId,children,voice,video,o
  const directoryLabel=t(voice?'音声目录':video?'选集':'章节目录');
  const before=t(voice?'上一条':video?'上一集':'上一章');
  const after=t(voice?'下一条':video?'下一集':'下一章');
- return <nav aria-label={voice||video?directoryLabel:t("阅读目录与章节")} className="reader-controls" style={{color:'inherit'}}>{chapters.data?.previous?<a className="chip navigation-link" href={href(chapters.data.previous.chapterId)}>{before}</a>:<button className="chip" disabled>{before}</button>}<button ref={directoryTrigger} type="button" className="chip" onClick={()=>directory.current?.showModal()}>{directoryLabel}</button><dialog ref={directory} className="reader-directory-dialog" aria-labelledby={directoryTitle} onClose={()=>directoryTrigger.current?.focus()}><header><h2 id={directoryTitle}>{directoryLabel}</h2><button className="chip" type="button" onClick={()=>directory.current?.close()}>{t("关闭")}</button></header>{chapters.error?<p role="status">{chapters.error}<button className="chip" onClick={chapters.retry}>{t("重试目录")}</button></p>:<ol>{rows.map(c=><li key={c.chapterId}><a href={href(c.chapterId)} aria-current={c.chapterId===chapterId?'page':undefined}>{c.title}</a></li>)}</ol>}{nextCursor?<button className="chip" disabled={busy} onClick={()=>void more()}>{t("继续读取目录")}</button>:null}{error?<p role="status">{error}</p>:null}</dialog>{chapters.data?.next?<a className="chip navigation-link" href={href(chapters.data.next.chapterId)}>{after}</a>:<button className="chip" disabled>{after}</button>}{children}</nav>;
+ const panel = <>
+   <button ref={directoryTrigger} type="button" className={directoryOnly ? 'audio-directory' : 'chip'}
+     onClick={()=>directory.current?.showModal()} aria-haspopup="dialog">
+     {directoryOnly && <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+       <path d="M4 6h16M4 12h10M4 18h8" /><path fill="currentColor" stroke="none" d="M16 10.5v10l7-5z" />
+     </svg>}
+     {directoryLabel}
+   </button>
+   <dialog ref={directory} className="reader-directory-dialog" aria-labelledby={directoryTitle} onClose={()=>directoryTrigger.current?.focus()}>
+     <header><h2 id={directoryTitle}>{directoryLabel}</h2><button className="chip" type="button" onClick={()=>directory.current?.close()}>{t("关闭")}</button></header>
+     {chapters.error ? <p role="status">{chapters.error}<button className="chip" onClick={chapters.retry}>{t("重试目录")}</button></p>
+       : <ol>{rows.map(c=><li key={c.chapterId}><a href={href(c.chapterId)} aria-current={c.chapterId===chapterId?'page':undefined}>{c.title}</a></li>)}</ol>}
+     {nextCursor && <button className="chip" disabled={busy} onClick={()=>void more()}>{t("继续读取目录")}</button>}
+     {error && <p role="status">{error}</p>}
+   </dialog>
+ </>;
+ if(directoryOnly) return panel;
+ return <nav aria-label={voice||video?directoryLabel:t("阅读目录与章节")} className="reader-controls" style={{color:'inherit'}}>
+   {previous ? <a className="chip navigation-link" href={href(previous)}>{before}</a> : <button className="chip" disabled>{before}</button>}
+   {panel}
+   {next ? <a className="chip navigation-link" href={href(next)}>{after}</a> : <button className="chip" disabled>{after}</button>}
+   {children}
+ </nav>;
 }
