@@ -196,6 +196,8 @@ return { browser: {
 
 支持匿名访问、但推荐需要登录的源声明 `anonymousDefaultFeed: 'ranking'`，值必须指向 `feeds` 中真实可匿名访问的入口，优先排行榜。主页和站点页在未登录时使用该入口；已登录时使用 `defaultFeed`，用户显式选择的标签保持原选择。不要把空列表或网络失败一概当作匿名状态。
 
+首次加载 `feed(key, req)` 时，支持分批显示的宿主可提供 `req.onFirstBatch`。插件可调用一次 `req.onFirstBatch?.(items)`，提前显示通过筛选、顺序与最终列表开头一致的作品。仍须返回包含这些作品的完整页面。只有最终结果决定分页和缓存，后续批次失败时照常抛出错误。
+
 ### 选项定义
 
 站点设置中的 `siteUserAgent`、`siteRequestHeaders` 和 `siteCookieImport` 由客户端保留。插件无需声明这些字段，也不能通过 `this.config` 读取它们。
@@ -312,6 +314,7 @@ media: { mode: 'native', origin: 'https://example.com', domains: ['media.example
 ```
 
 - `media.mode` 为 `'native'` 或 `'browser'`。`media.origin` 必须属于插件声明的站点，使用 HTTPS 默认端口 443，不含用户凭据、查询或片段。
+- 浏览器模式下，`videos()` 返回的 `headers.Origin` 可指定本次 HLS 播放的启动来源。它必须是 `domains` 内的纯 HTTPS 来源，省略时使用 `media.origin`。
 - 所有实现 `videos()` 的插件都必须声明 `media`。播放媒体使用 `scope: session`，不声明固定 CDN `domains`；框架按本次接口返回的确切 URL、清单及逐跳重定向授权公网 HTTPS 资源。播放格式通过 `format` 声明，不要求地址包含文件扩展名。浏览器媒体同样支持会话授权，文档导航仍与媒体资源分离；不支持逐跳拦截的平台不会隐式跟随浏览器重定向。
 - MP4 必须声明 `media.mode: 'native'`。播放器通过独立的本地流式会话访问远端文件，原生端优先使用应用内手动代理，留空时按目标地址跟随系统代理及绕过规则，Web 端使用服务端部署配置，支持 `GET`、`HEAD` 和单段 `Range`；已下载的区间保存在本次播放会话的临时文件中（单会话上限 1 GiB），往回拖动直接读取，关闭播放即删除。每次重定向须经过当前会话授权，关闭播放会话会终止上游请求。HLS 点播分段同样在会话内落盘缓存。`media.mode: 'browser'` 用于 HLS。
 - `'native'`：使用独立、无凭据的客户端，不读写站点 Cookie、Authorization 或代理认证，每次重定向前先校验目标。只允许 `Referer`、`Origin`、`Accept`、`Accept-Language`；前两者须属于声明的站点域（含语言子域），`Origin` 只能包含来源 origin。
@@ -520,6 +523,8 @@ return {
 - 播放页可能需要单独完成年龄或站点确认；不导入源凭据。聚合站解析跳转时可用原生 HTTP 的 `followRedirects: false` 读取 `Location`，不携带源凭据访问上游。
 
 ### 小说：`textChapter`
+
+Web、macOS、Linux 和 Windows 混合站点可在同一插件中保留原有类型，通过作品的 `mediaKind: 'novel'` 和 `textChapter` 提供小说。不同媒体的作品 ID 必须互不冲突。`characterCount` 是可选的非负整数字符数。作品可用 `interactionAvailable: false` 和 `relatedAvailable: false` 分别关闭原站互动和远程推荐，保留静态关联分组。栏目或搜索筛选值可用 `albumAvailable: false` 关闭相册。省略这些开关时沿用站点能力。 Pixiv 仅在宿主声明 `Park.__native.mixedNovel === true` 时开放小说栏目、搜索筛选、链接和正文。
 
 小说插件声明 `type: 'novel', category: 'novel'`，实现 `textChapter` 后运行时导出 `capabilities.textChapter: true`。列表和详情填写 `mediaKind: 'novel'` 和 `language: 'zh'` 或 `'en'`。没有真实封面时返回 `cover: ''`，应用显示文字封面，不请求虚构图片。
 
@@ -824,6 +829,10 @@ comments(workId, {page = 1, cursor = null, parentId = null, sort = 'default', co
 resolveContentLink(url) // null | {type: 'work', id} | {type: 'search', url} | {type: 'external', url}
 searchLink(url, request) // WorkPage
 ```
+
+仅当宿主（Web、macOS、Linux、Windows）提供 `Park.__native.authorSearch === true` 时，Pixiv 才注册 `searchAuthors` 和 `searchLink` 并扩展作者链接。用 `{keyword, page}` 查询候选，或用 `{url}` 读取单个作者及分类。作者独立于作品，按站内 ID 区分，头像使用会话授权。
+
+`searchAuthors({keyword, page} | {url}) → {items: [{id, name, url, avatar?}], hasNext, total?, tabs?: [{label, url}], selected?}`
 
 - `WorkItem`、`WorkDetail` 和 `SubscriptionPost` 的顶层字段 `commentsAvailable?: boolean` 表示该作品是否开放评论。严格布尔值 `false` 隐藏评论入口；`true` 仍要求源支持 `capabilities.comments`；缺省或非布尔值表示未知，按源能力显示。评论数为 0 不代表关闭评论。读取时若发现原帖已关闭评论，抛出 `UNSUPPORTED`，不能用空列表掩盖。
 - `workId` 使用该源的作品身份；`context` 携带原页面、分集或榜单上下文。分集评论必须按作品与分集隔离，不能把其他集的评论拼入当前列表。

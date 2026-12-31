@@ -2,16 +2,17 @@ mod desktop;
 pub use desktop::{automatic_desktop_if_due, import_desktop, save_desktop};
 mod archive;
 pub use archive::{
-    add_blocked_tag, automatic_if_due, block_library_item, ignore_dictionary_reminder,
+    add_blocked_tag, automatic_if_due, block_library_item, block_library_item_with_undo,
+    ignore_dictionary_reminder, LibraryBlockChange,
     remember_game_reply, remove_legacy_proxy, save, search_history, set_home_membership,
-    set_preferences, update_work_block, HistoryEdit,
+    set_preferences, update_block_rule, update_work_block, HistoryEdit,
 };
 mod cancel_read;
 mod encode;
 mod envelope;
 mod import;
 pub(crate) use import::subscriptions as import_subscriptions;
-pub use import::{DecodedBackup, Import};
+pub use import::{BackupContents, DecodedBackup, Import};
 mod library;
 mod sources;
 pub(crate) use sources::cookies_on_disk;

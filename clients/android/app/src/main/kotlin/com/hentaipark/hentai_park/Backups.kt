@@ -23,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -59,7 +61,45 @@ private suspend fun stageBackup(context: Context, uri: Uri, file: File) {
     }
 }
 
-private data class BackupRow(val file: File, val modified: Long, val bytes: Long)
+private data class PendingRestore(val name: String, val preview: BackupPreview)
+
+@Composable
+private fun RestoreSummary(prefs: ReaderPreferences, pending: PendingRestore) {
+    val sections = remember(pending) { pending.preview.sections() }
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SelectionContainer { Text(pending.name) }
+        if (sections.credentials) {
+            Text(prefs.tr("可能替换对应站点的登录与确认状态。"), color = MaterialTheme.colorScheme.error)
+        }
+        if (sections.settings || sections.sources) {
+            Text(prefs.tr("可能覆盖本机设置"), style = MaterialTheme.typography.titleSmall)
+            if (sections.settings) Text("• " + prefs.tr("应用设置"))
+            if (sections.sources) Text("• " + prefs.tr("站点列表与站点设置"))
+        }
+        val merge = listOfNotNull(
+            "书库".takeIf { sections.library },
+            "书签与标注".takeIf { sections.notes },
+            "订阅".takeIf { sections.subscriptions },
+            "酒馆".takeIf { sections.tavern }
+        )
+        if (merge.isNotEmpty()) {
+            Text(prefs.tr("将与本机数据合并"), style = MaterialTheme.typography.titleSmall)
+            merge.forEach { Text("• " + prefs.tr(it)) }
+        }
+    }
+}
+
+private data class BackupRow(val file: File, val modified: Long, val bytes: Long, val protection: Int?)
+
+// Only recognize known envelope modes. Unrecognized and legacy backups remain restorable.
+private fun File.backupProtection(): Int? = runCatching {
+    java.io.DataInputStream(inputStream()).use { input ->
+        val header = ByteArray(10)
+        input.readFully(header)
+        if (String(header, 0, 8, Charsets.US_ASCII) == "HPENC001" && header[9].toInt() == 1)
+            header[8].toInt() else null
+    }
+}.getOrNull()
 
 internal fun backupDirectory(context: Context) = File(context.getExternalFilesDir(null) ?: context.filesDir, "backups")
 internal fun backupTimestamp() = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
@@ -109,19 +149,23 @@ private fun BackupPassword(label: String, value: String, change: (String) -> Uni
 
 @Composable
 private fun BackupScopeDialog(title: String, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit,
-                              buttons: @Composable RowScope.() -> Unit) {
+                              buttons: @Composable FlowRowScope.() -> Unit) {
     Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)) {
         val insetScale = (1f - (LocalDensity.current.fontScale - 1f).coerceIn(0f, 0.8f) / 1.6f)
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=40.dp,vertical=24.dp),contentAlignment=Alignment.Center) {
+        BoxWithConstraints(Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center) {
+            val shortWindow = maxHeight < 300.dp || (maxHeight < 420.dp && LocalDensity.current.fontScale > 1.3f)
             Surface(Modifier.width(maxWidth.coerceAtMost(560.dp)),shape=MaterialTheme.shapes.extraLarge,
                 color=MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column(Modifier.padding(top=24.dp * insetScale,bottom=24.dp)) {
+                val frame = if (shortWindow) Modifier.verticalScroll(rememberScrollState()) else Modifier
+                Column(frame.padding(vertical = 24.dp * insetScale)) {
                     Text(title, Modifier.padding(horizontal = 24.dp * insetScale), style = MaterialTheme.typography.titleLarge,
                         fontFamily = androidx.compose.ui.text.font.FontFamily.Serif)
                     Spacer(Modifier.height(16.dp))
-                    Column(Modifier.weight(1f,fill=false).padding(horizontal=8.dp * insetScale).verticalScroll(rememberScrollState()),content=content)
-                    Row(Modifier.fillMaxWidth().padding(horizontal=24.dp),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End),
-                        verticalAlignment=Alignment.CenterVertically,content=buttons)
+                    val body = if (shortWindow) Modifier else Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                    Column(body.padding(horizontal = 8.dp * insetScale), content = content)
+                    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp * insetScale, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), content = buttons)
                 }
             }
         }
@@ -163,6 +207,7 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
             } catch (_: Exception) { null }
         }
     }
+    var pending by remember { mutableStateOf<PendingRestore?>(null) }
     var complete by remember { mutableStateOf(false) }
     var missing by remember { mutableStateOf(emptyList<RestoredSource>()) }
     var reviewing by remember { mutableStateOf(false) }
@@ -172,12 +217,12 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
     LaunchedEffect(revision,dir,prefs.backupRevision) {
         files = withContext(Dispatchers.IO) {
             if (!dir.exists()) emptyList() else dir.listFiles { f -> f.isFile && f.extension == "parkbak" }
-                ?.map { BackupRow(it, it.lastModified(), it.length()) }
+                ?.map { BackupRow(it, it.lastModified(), it.length(), it.backupProtection()) }
                 ?.sortedByDescending { it.modified } ?: emptyList<BackupRow>().also { error = "加载失败" }
         }
     }
     val embedded = LocalEmbeddedSettingsPane.current
-    DisposableEffect(Unit) { onDispose { active?.cancel() } }
+    DisposableEffect(Unit) { onDispose { active?.cancel(); pending?.preview?.close() } }
     BackHandler(enabled = !embedded) { back() }
     val messages = remember { SnackbarHostState() }
     LaunchedEffect(error) {
@@ -200,6 +245,8 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
                     pick.launch(arrayOf("*/*"))
                 }
             }
+            Text(prefs.tr("换机时，请创建备份并在新设备上用备份密码恢复。"),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (active!=null) LinearProgressIndicator(Modifier.fillMaxWidth())
             val intervals=mapOf(0 to "关",12 to "每 12 小时",24 to "每天",72 to "每 3 天",168 to "每周")
             SettingsGroup(footer = prefs.tr("新自动备份使用本机密钥加密，仅可在本机恢复。")) {
@@ -215,13 +262,20 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
                 color = MaterialTheme.colorScheme.error)
             SettingsGroup { StoragePathRow(prefs,"备份目录",dir.absolutePath) }
             } }
-            items(files, key = { it.file.name }) { (file, modified, bytes) ->
+            items(files, key = { it.file.name }) { (file, modified, bytes, protection) ->
                 var menu by remember { mutableStateOf(false) }
                 ListItem(modifier=Modifier.clickable(enabled=active==null && !deleting){restoreFile=file.name},headlineContent={
                     Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
                         .format(Date(modified)) + " · " + android.text.format.Formatter.formatShortFileSize(context, bytes))
                 }, supportingContent = {
-                    Text(file.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.MiddleEllipsis)
+                    Column {
+                        Text(prefs.tr(when (protection) {
+                            2 -> "仅限本机恢复"
+                            1 -> "可换机恢复，需备份密码"
+                            else -> "未识别备份类型"
+                        }))
+                        Text(file.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.MiddleEllipsis)
+                    }
                 }, trailingContent={
                     Box {
                         IconButton(enabled=active==null && !deleting,onClick={menu=true}) {
@@ -263,7 +317,7 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
         }
     }
     if (choose) BackupScopeDialog(prefs.tr("备份内容"),::closeExport,content={
-            BackupOption(prefs.tr("书库"),library,subtitle=prefs.tr("收藏、分类、阅读进度、历史")) { library=it }
+            BackupOption(prefs.tr("书库"),library,subtitle=prefs.tr("收藏、分类、阅读进度、历史、书签与标注、订阅和酒馆")) { library=it }
             BackupOption(prefs.tr("应用设置"),settings) { settings=it }
             BackupOption(prefs.tr("站点列表与站点设置"),sources) { sources=it; if (!it) credentials=false }
             BackupOption(prefs.tr("站点登录与确认状态"),sources && credentials,sources) {
@@ -282,7 +336,7 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
     },buttons={
         TextButton(onClick=::closeExport,contentPadding=PaddingValues(horizontal=11.5.dp,vertical=4.dp)) {Text(prefs.tr("取消"))}
         val createLabel=prefs.tr("创建备份")
-        Button(modifier=Modifier.semantics { contentDescription=createLabel },contentPadding=PaddingValues(horizontal=24.dp,vertical=4.dp),enabled=(library || settings || sources) &&
+        ParkButton(modifier=Modifier.semantics { contentDescription=createLabel },contentPadding=PaddingValues(horizontal=16.dp,vertical=4.dp),enabled=(library || settings || sources) &&
             (!encrypted || (password.isNotEmpty() && password==confirmation)),onClick={
         val secret = password.takeIf { encrypted }
         closeExport()
@@ -330,55 +384,101 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
         )
     }
     if (restoreFile!=null || external!=null) {
-        fun dismiss() {restoreFile=null;external=null;password=""}
-        AlertDialog(onDismissRequest=::dismiss,title={Text(prefs.tr("恢复备份？"))},text={
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                val label = restoreFile ?: externalInfo?.first ?: external?.let { Uri.parse(it).lastPathSegment?.substringAfterLast('/') }
+        val local = files.firstOrNull { it.file.name == restoreFile }
+        val mode = local?.protection
+        val size = local?.bytes ?: externalInfo?.second
+        val label = restoreFile ?: externalInfo?.first ?: external?.let { Uri.parse(it).lastPathSegment?.substringAfterLast('/') }
+        var previewError by remember(restoreFile, external) { mutableStateOf<String?>(null) }
+        val busy = active != null
+        fun dismiss() { restoreFile = null; external = null; password = "" }
+        fun cancelPreview() { active?.cancel(); dismiss() }
+        AlertDialog(onDismissRequest = ::cancelPreview, title = { Text(prefs.tr("备份文件")) }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 label?.let { SelectionContainer { Text(it) } }
-                externalInfo?.second?.takeIf { it >= 0 }?.let {
+                size?.takeIf { it >= 0 }?.let {
                     Text(android.text.format.Formatter.formatFileSize(context,it) + " / 128 MiB",
                         color=if(it>MAX_BACKUP_BYTES) MaterialTheme.colorScheme.error else LocalContentColor.current)
                 }
-                Text(prefs.tr("备份会与当前数据合并：收藏与进度保留合并规则，设置会被覆盖；如果包含登录与确认状态，也会替换对应站点的当前会话。"))
-                BackupPassword(prefs.tr("备份密码（本机或未加密备份留空）"),password) { password=it }
+                Text(prefs.tr("预览不会更改本机数据。"))
+                when {
+                    busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    (size ?: 0) > MAX_BACKUP_BYTES -> Text(prefs.tr("不是有效的备份文件"), color = MaterialTheme.colorScheme.error)
+                    mode == 2 -> Text(prefs.tr("仅限本机恢复"))
+                    else -> BackupPassword(prefs.tr(if (mode == 1) "需要备份密码" else "备份密码（本机或未加密备份留空）"), password) {
+                        password = it
+                        previewError = null
+                    }
+                }
+                previewError?.let {
+                    Text(prefs.tr(it), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+                }
             }
-        },confirmButton={TextButton(onClick={
-            val secret=password.takeIf { it.isNotEmpty() }
-            if ((externalInfo?.second ?: 0) > MAX_BACKUP_BYTES) {
-                dismiss()
-                error="不是有效的备份文件"
-                return@TextButton
-            }
-            val name=restoreFile
-            val uri=external?.let(Uri::parse)
-            dismiss()
-            error=null
-            val call=Request()
-            active=call
+        }, confirmButton = { TextButton(enabled = !busy && (size ?: 0) <= MAX_BACKUP_BYTES && (mode != 1 || password.isNotEmpty()), onClick = {
+            if (active != null) return@TextButton
+            val secret = password.takeIf { mode != 2 && it.isNotEmpty() }
+            val name = restoreFile
+            val uri = external?.let(Uri::parse)
+            val call = Request()
+            active = call
+            previewError = null
+            password = ""
             scope.launch {
+                var decoded: BackupPreview? = null
                 try {
-                    val suggestions = withContext(Dispatchers.IO) {
-                        var temporary:File?=null
+                    withContext(Dispatchers.IO) {
+                        var temporary: File? = null
                         try {
-                            val input=if (uri!=null) {
-                                File.createTempFile("restore-",".parkbak",context.cacheDir).also { f ->
-                                    temporary=f
-                                    stageBackup(context,uri,f)
+                            val input = if (uri != null) {
+                                File.createTempFile("restore-", ".parkbak", context.cacheDir).also { f ->
+                                    temporary = f
+                                    stageBackup(context, uri, f)
                                 }
-                            } else File(dir,requireNotNull(name)).canonicalFile.also { require(it.parentFile==dir.canonicalFile) }
-                            val script=context.assets.open("park_polyfills.js").bufferedReader().use {it.readText()}
-                            scheduleRecovery(context,30_000)
-                            store.restoreBackup(input.path,script,AndroidRecoveryBrowser,secret,call)
+                            } else File(dir, requireNotNull(name)).canonicalFile.also { require(it.parentFile == dir.canonicalFile) }
+                            decoded = store.previewBackup(input.path, secret, call)
                         } finally { temporary?.delete() }
                     }
-                    missing=suggestions
-                    complete=true
-                } catch (cancel:CancellationException) {throw cancel}
-                catch (_:StorageException.InvalidBackup) {error="密码或本机密钥不匹配，或备份文件无效。"}
-                catch (_:Exception) {error="恢复失败，请重试"}
-                finally {call.close();active=null}
+                    if (restoreFile != null || external != null) {
+                        pending = PendingRestore(label ?: prefs.tr("备份文件"), checkNotNull(decoded))
+                        decoded = null
+                        dismiss()
+                    }
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: StorageException.InvalidBackup) { previewError = "密码或本机密钥不匹配，或备份文件无效。" }
+                catch (_: Exception) { previewError = "无法预览备份，请重试" }
+                finally { decoded?.close(); call.close(); active = null }
             }
-        }) {Text(prefs.tr("恢复"))}},dismissButton={TextButton(onClick=::dismiss){Text(prefs.tr("取消"))}})
+        }) { Text(prefs.tr("预览")) } }, dismissButton = { TextButton(onClick = ::cancelPreview) { Text(prefs.tr("取消")) } })
+    }
+    pending?.let { selected ->
+        fun decline() {
+            if (pending === selected) {
+                pending = null
+                selected.preview.close()
+            }
+        }
+        AlertDialog(onDismissRequest = ::decline, title = { Text(prefs.tr("恢复备份？")) },
+            text = { RestoreSummary(prefs, selected) },
+            dismissButton = { TextButton(onClick = ::decline) { Text(prefs.tr("取消")) } },
+            confirmButton = { TextButton(onClick = {
+                if (pending !== selected || active != null) return@TextButton
+                pending = null
+                error = null
+                val call = Request()
+                active = call
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        missing = withContext(Dispatchers.IO) {
+                            val script = context.assets.open("park_polyfills.js").bufferedReader().use { it.readText() }
+                            scheduleRecovery(context, 30_000)
+                            store.restorePreview(selected.preview, script, AndroidRecoveryBrowser, call)
+                        }
+                        complete = true
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (_: StorageException.InvalidBackup) { error = "不是有效的备份文件" }
+                    catch (_: Exception) { error = "恢复失败，请重试" }
+                    finally { selected.preview.close(); call.close(); active = null }
+                }
+            }) { Text(prefs.tr("恢复")) } })
     }
     fun finishRestore() {
         complete=false
@@ -433,7 +533,7 @@ private fun RestoredSourceReview(site: RestoredSource, prefs: ReaderPreferences,
                 error?.let { Text(prefs.tr(it)) }
             }},
             dismissButton={TextButton(onClick=next,enabled=!busy){Text(prefs.tr("跳过"))}},
-            confirmButton={Button(enabled=!busy,onClick={
+            confirmButton={ParkButton(enabled=!busy,onClick={
                 request {
                     val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
                     val candidate=sourceCall(context){s,r->s.previewPluginUrl(site.url,null,version,r)}

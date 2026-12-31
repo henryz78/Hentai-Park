@@ -12,6 +12,16 @@ import ParkCore
   let tr: (String) -> String
   let select: (Int) -> Void
 
+  private var playBadge: some View {
+    Image(systemName: "play.fill")
+      .font(.title2.weight(.semibold))
+      .foregroundStyle(.primary)
+      .frame(width: 56, height: 56)
+      .parkFloatingGlass(in: Circle(), fallback: .ultraThinMaterial)
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+  }
+
   var body: some View {
     ForEach(blocks.indices, id: \.self) { index in
       switch blocks[index] {
@@ -25,29 +35,14 @@ import ParkCore
             title: title, maximum: 1200, tr: tr, open: { select(index) })
           .accessibilityLabel(Text(tr("播放")))
           .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-          .overlay {
-            Image(systemName: "play.fill")
-              .font(.title2.weight(.semibold))
-              .foregroundColor(.white)
-              .frame(width: 56, height: 56)
-              .background(Circle().fill(.ultraThinMaterial))
-              .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
-              .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-              .allowsHitTesting(false)
-              .accessibilityHidden(true)
-          }
+          .overlay { playBadge }
         } else {
           Button { select(index) } label: {
             ZStack {
               RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.black.opacity(0.25))
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
-              Image(systemName: "play.fill")
-                .font(.title2.weight(.semibold))
-                .foregroundColor(.white)
-                .frame(width: 56, height: 56)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+              playBadge
             }
           }
           .buttonStyle(.plain)
@@ -108,6 +103,7 @@ import ParkCore
           }
         }
       }
+      .parkGlassGroup(spacing: 10)
       .padding(.horizontal, 16)
       .padding(.vertical, 8)
       #if os(iOS)
@@ -178,6 +174,17 @@ import ParkCore
   }
 }
 
+enum PictureZoom {
+  static func bounded(_ value: CGFloat) -> CGFloat {
+    value.isFinite ? min(6, max(1, value)) : 1
+  }
+  static func fit(width: Int, height: Int, viewport: CGSize) -> CGFloat {
+    guard width > 0, height > 0, viewport.width.isFinite, viewport.height.isFinite,
+          viewport.width > 0, viewport.height > 0 else { return 0 }
+    return min(viewport.width / CGFloat(width), viewport.height / CGFloat(height))
+  }
+}
+
 // Use the same fit, zoom limits and accessibility controls for full-size pictures.
 // At fit size the parent pager owns horizontal swipes.
 struct ParkImageViewer: View {
@@ -187,48 +194,51 @@ struct ParkImageViewer: View {
   @State private var zoom: CGFloat = 1
   @GestureState private var pinch: CGFloat = 1
 
-  private func bounded(_ scale: CGFloat) -> CGFloat { min(6, max(1, scale)) }
+  private func bounded(_ scale: CGFloat) -> CGFloat { PictureZoom.bounded(scale) }
 
   var body: some View {
-    GeometryReader { geometry in
-      let size = geometry.size
-      let fit = min(size.width / CGFloat(max(1, image.width)), size.height / CGFloat(max(1, image.height)))
-      let scale = bounded(zoom * pinch)
-      let photo = Image(image, scale: 1, label: Text(title)).resizable()
-        .frame(width: CGFloat(image.width) * fit * scale, height: CGFloat(image.height) * fit * scale)
-        .frame(minWidth: size.width, minHeight: size.height)
-        .accessibilityValue(Text("\(Int((scale * 100).rounded()))%"))
-        .accessibilityAdjustableAction { direction in
-          switch direction {
-          case .increment: zoom = bounded(zoom + 1)
-          case .decrement: zoom = bounded(zoom - 1)
-          @unknown default: break
+    VStack(spacing: 4) {
+      GeometryReader { geometry in
+        let size = geometry.size
+        let fit = PictureZoom.fit(width: image.width, height: image.height, viewport: size)
+        let scale = bounded(zoom * pinch)
+        let photo = Image(image, scale: 1, label: Text(title)).resizable()
+          .frame(width: CGFloat(image.width) * fit * scale, height: CGFloat(image.height) * fit * scale)
+          .frame(minWidth: size.width, minHeight: size.height)
+          .accessibilityValue(Text("\(Int((scale * 100).rounded()))%"))
+          .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: zoom = bounded(zoom + 1)
+            case .decrement: zoom = bounded(zoom - 1)
+            @unknown default: break
+            }
           }
+        ScrollView(zoom > 1 ? [.horizontal, .vertical] : [], showsIndicators: false) {
+          photo
         }
-      ScrollView(zoom > 1 ? [.horizontal, .vertical] : [], showsIndicators: false) {
-        photo
+        .frame(width: size.width, height: size.height)
+        .contentShape(Rectangle())
+        .simultaneousGesture(MagnificationGesture()
+          .updating($pinch) { value, state, _ in state = value }
+          .onEnded { zoom = bounded(zoom * $0) })
+        .onTapGesture(count: 2) { zoom = zoom > 1 ? 1 : 2 }
       }
-      .frame(width: size.width, height: size.height)
-      .contentShape(Rectangle())
-      .simultaneousGesture(MagnificationGesture()
-        .updating($pinch) { value, state, _ in state = value }
-        .onEnded { zoom = bounded(zoom * $0) })
-      .onTapGesture(count: 2) { zoom = zoom > 1 ? 1 : 2 }
-      #if os(macOS)
-      .overlay(alignment: .bottomTrailing) {
-        HStack {
-          Button { zoom = bounded(zoom - 1) } label: { Image(systemName: "minus.magnifyingglass") }
-            .disabled(zoom <= 1).accessibilityLabel(tr("缩小"))
-          Button { zoom = 1 } label: { Text("\(Int((zoom * 100).rounded()))%").monospacedDigit() }
-            .accessibilityLabel(tr("重置"))
-          Button { zoom = bounded(zoom + 1) } label: { Image(systemName: "plus.magnifyingglass") }
-            .disabled(zoom >= 6).accessibilityLabel(tr("放大"))
-        }
-        .padding(8)
-        .background(.regularMaterial, in: Capsule())
-        .padding(12)
+      HStack(spacing: 4) {
+        Button { zoom = bounded(zoom - 1) } label: {
+          Image(systemName: "minus.magnifyingglass").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.disabled(zoom <= 1).accessibilityLabel(tr("缩小"))
+        Button { zoom = 1 } label: {
+          Text("\(Int((zoom * 100).rounded()))%").monospacedDigit()
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.accessibilityLabel(tr("重置")).accessibilityValue(Text("\(Int((zoom * 100).rounded()))%"))
+        Button { zoom = bounded(zoom + 1) } label: {
+          Image(systemName: "plus.magnifyingglass").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.disabled(zoom >= 6).accessibilityLabel(tr("放大"))
       }
-      #endif
+      .buttonStyle(.plain)
+      .padding(.horizontal, 6)
+      .parkFloatingGlass(in: Capsule())
+      .padding(.bottom, 4)
     }
   }
 }

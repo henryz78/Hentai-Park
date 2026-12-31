@@ -126,7 +126,7 @@ internal fun TavernBooks(store:ProgressStore,prefs:ReaderPreferences,linked:JSON
                                 Checkbox(row.id in selected,{on->selected=ArrayList(if(on) (selected+row.id).distinct() else selected-row.id)},enabled=!working)
                             },trailingContent={TextButton(enabled=!working,onClick={preview=row.id}){Text(prefs.tr("查看世界书"))}})}
                         }
-                        Button(enabled=!working && rows!=null,onClick={
+                        ParkButton(enabled=!working && rows!=null,onClick={
                             working=true
                             scope.launch {
                                 try {val available=rows.orEmpty().mapTo(hashSetOf()){it.id};save(JSONArray(expected),JSONArray(selected.filter {it in available}))}

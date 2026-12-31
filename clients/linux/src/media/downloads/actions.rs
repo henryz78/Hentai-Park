@@ -8,28 +8,105 @@ fn control(label: &str, action: impl Fn() + 'static) -> gtk::Button {
     button
 }
 
+#[derive(Default, Clone)]
+struct Targets {
+    works: HashSet<Work>,
+    games: HashSet<Game>,
+}
+
+struct QueueCommand {
+    button: gtk::Button,
+    targets: Rc<RefCell<Targets>>,
+    label: String,
+    resume: bool,
+}
+
+pub(super) struct Batch {
+    bar: gtk::Box,
+    commands: [QueueCommand; 2],
+}
+
+impl Batch {
+    pub(super) fn update(
+        &self,
+        items: &[park_ffi::DownloadSummary],
+        games: &[Value],
+        visible: bool,
+    ) {
+        self.bar.set_visible(visible);
+        for command in &self.commands {
+            let mut targets = Targets::default();
+            for item in items {
+                if !item.deleting && eligible(item.status, command.resume) {
+                    targets
+                        .works
+                        .insert((item.source.clone(), item.work_id.clone()));
+                }
+            }
+            for game in games {
+                if eligible_game(game, command.resume) {
+                    if let Some(key) = game_key(game) {
+                        targets.games.insert(key);
+                    }
+                }
+            }
+            let count = targets.works.len() + targets.games.len();
+            *command.targets.borrow_mut() = targets;
+            command.button.set_visible(count > 0);
+            if count > 0 {
+                command
+                    .button
+                    .set_label(&format!("{} · {count}", command.label));
+            }
+        }
+    }
+}
+
+fn eligible(status: Option<i32>, resume: bool) -> bool {
+    if resume {
+        matches!(status, Some(2 | 4))
+    } else {
+        matches!(status, Some(0 | 1))
+    }
+}
+
+fn eligible_game(row: &Value, resume: bool) -> bool {
+    if resume {
+        matches!(row["status"].as_str(), Some("failed" | "paused"))
+    } else {
+        matches!(row["status"].as_str(), Some("queued" | "running"))
+    }
+}
+
 pub(super) fn toolbar(
     body: &gtk::Box,
     tools: &gtk::Box,
     window: &gtk::ApplicationWindow,
     app: &Rc<App>,
-) -> gtk::Box {
+) -> Batch {
     let batch = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    for resume in [false, true] {
+    let commands = [false, true].map(|resume| {
         let (weak, a) = (window.downgrade(), app.clone());
-        batch.append(&control(
-            &app.tr(if resume {
-                "全部继续"
-            } else {
-                "全部暂停"
-            }),
-            move || {
-                if let Some(window) = weak.upgrade() {
-                    bulk(&window, a.clone(), resume);
-                }
-            },
-        ));
-    }
+        let targets = Rc::new(RefCell::new(Targets::default()));
+        let current = targets.clone();
+        let label = app.tr(if resume {
+            "全部继续"
+        } else {
+            "全部暂停"
+        });
+        let button = control(&label, move || {
+            if let Some(window) = weak.upgrade() {
+                bulk(&window, a.clone(), resume, current.borrow().clone());
+            }
+        });
+        batch.append(&button);
+        QueueCommand {
+            button,
+            targets,
+            label,
+            resume,
+        }
+    });
     let (weak, a) = (window.downgrade(), app.clone());
     body.append(&batch);
     let settings = gtk::Button::from_icon_name("preferences-system-symbolic");
@@ -78,10 +155,13 @@ pub(super) fn toolbar(
     cleanup.set_halign(gtk::Align::Start);
     batch.append(&cleanup);
     batch.set_visible(false);
-    batch
+    Batch {
+        bar: batch,
+        commands,
+    }
 }
 
-fn bulk(window: &gtk::ApplicationWindow, app: Rc<App>, resume: bool) {
+fn bulk(window: &gtk::ApplicationWindow, app: Rc<App>, resume: bool, shown: Targets) {
     let (store, weak) = (app.store.clone(), window.downgrade());
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(move || {
@@ -90,11 +170,8 @@ fn bulk(window: &gtk::ApplicationWindow, app: Rc<App>, resume: bool) {
                 .into_iter()
                 .filter(|r| {
                     !r.deleting
-                        && if resume {
-                            matches!(r.status, Some(2 | 4))
-                        } else {
-                            matches!(r.status, Some(0 | 1))
-                        }
+                        && eligible(r.status, resume)
+                        && shown.works.contains(&(r.source.clone(), r.work_id.clone()))
                 })
                 .map(|r| DownloadTarget {
                     source: r.source,
@@ -114,9 +191,7 @@ fn bulk(window: &gtk::ApplicationWindow, app: Rc<App>, resume: bool) {
                         let Some(key) = game_key(&row) else {
                             continue;
                         };
-                        let ready = matches!(row["status"].as_str(), Some("failed" | "paused"));
-                        let active = matches!(row["status"].as_str(), Some("queued" | "running"));
-                        if (resume && ready) || (!resume && active) {
+                        if shown.games.contains(&key) && eligible_game(&row, resume) {
                             if store
                                 .change_game_download(
                                     key.to_vec(),
@@ -390,8 +465,8 @@ pub(super) fn export_button(
             job.present();
             let hold = gio::Application::default().map(|a| a.hold());
             let result = gio::spawn_blocking(move || match kind {
-                Export::Game(ids) => save_game(&store, ids, &path, &stopped),
-                Export::Video(key) => store.export_video_episode(key, dir, request).is_ok(),
+                Export::Game(ids) => save_game(&store, ids, &path, &stopped).then_some(()).ok_or("导出失败，请重试"),
+                Export::Video(key) => store.export_video_episode(key, dir, request).map(|_| ()).map_err(|_| "导出失败，请重试"),
                 Export::Comic(site, work, pdf) => store
                     .export_comic(
                         site,
@@ -407,7 +482,8 @@ pub(super) fn export_button(
                         locale,
                         request,
                     )
-                    .is_ok(),
+                    .map(|_| ())
+                    .map_err(crate::media::comic_export_error),
             })
             .await;
             drop(hold);
@@ -416,10 +492,10 @@ pub(super) fn export_button(
                 notice(
                     &window,
                     &app,
-                    if matches!(result, Ok(true)) {
-                        "已导出"
-                    } else {
-                        "导出失败，请重试"
+                    match result {
+                        Ok(Ok(())) => "已导出",
+                        Ok(Err(message)) => message,
+                        Err(_) => "导出失败，请重试",
                     },
                 );
             }

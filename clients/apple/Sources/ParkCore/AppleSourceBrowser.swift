@@ -629,7 +629,11 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         jar.getAllCookies { done.resume(returning: $0) }
       }
       guard !closed, current?.id == id else { return }
-      let agent = try? await view.evaluateJavaScript("navigator.userAgent", in: nil, in: .defaultClient)
+      let agent: String? = await withCheckedContinuation { done in
+        view.evaluateJavaScript("navigator.userAgent", in: nil, in: .defaultClient) { result in
+          done.resume(returning: (try? result.get()) as? String)
+        }
+      }
       guard !closed, current?.id == id else { return }
       let headers = SiteWindowCookies.headers(cookies, host: host, url: url)
       if value.removeValue(forKey: "_hiddenGate") as? Bool == true || recovering,
@@ -651,7 +655,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         }
       }
       value["cookies"] = headers
-      value["userAgent"] = agent as? String
+      value["userAgent"] = agent
       reusable = !recovering
       let encoded = try? JSONSerialization.data(withJSONObject: value)
       complete(id, encoded.map { String(decoding: $0, as: UTF8.self) } ?? raw)

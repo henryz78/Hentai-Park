@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -18,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -26,6 +29,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -157,27 +162,44 @@ internal fun ParkFilterChip(
     onClick: () -> Unit,
     label: @Composable () -> Unit,
     enabled: Boolean = true,
-    shape: androidx.compose.ui.graphics.Shape = FilterChipDefaults.shape,
+    multi: Boolean = true,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = {
-            // 为勾号预留等宽空间，未选中时文字仍居中。
-            Box(Modifier.padding(horizontal = if (selected) 0.dp else 8.dp)) { label() }
-        },
-        enabled = enabled,
-        shape = shape,
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = colors.secondaryContainer,
-            selectedLabelColor = colors.onSecondaryContainer,
-            selectedLeadingIconColor = colors.onSecondaryContainer,
-        ),
-        leadingIcon = if (selected) {
-            { Icon(painterResource(R.drawable.check_action), null, Modifier.size(16.dp)) }
-        } else null,
-    )
+    val shape = MaterialTheme.shapes.extraSmall
+    val interaction = when {
+        !multi -> Modifier.selectable(selected, enabled, Role.RadioButton, onClick = onClick)
+        onLongClick == null -> Modifier.toggleable(selected, enabled, Role.Checkbox) { onClick() }
+        else -> Modifier.combinedClickable(enabled = enabled, role = Role.Checkbox,
+            onClick = onClick, onLongClick = onLongClick).semantics { toggleableState = ToggleableState(selected) }
+    }
+    Box(
+        modifier.heightIn(min = 48.dp).clip(shape).then(interaction)
+            .padding(vertical = ParkGap.xs).alpha(if (enabled) 1f else 0.38f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = shape,
+            color = if (selected) colors.secondaryContainer else colors.controlFill,
+            contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
+            border = if (selected && !multi) BorderStroke(1.dp, colors.primary) else null,
+        ) {
+            // 多选勾号和间距共 20 dp，未选中时均分给两侧，切换时不挤动相邻项。
+            val inset = if (!multi) ParkGap.m else if (selected) 10.dp else 20.dp
+            Row(
+                Modifier.sizeIn(minWidth = 48.dp, minHeight = 36.dp).padding(horizontal = inset, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                if (multi && selected) {
+                    Icon(painterResource(R.drawable.check_action), null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(ParkGap.xs))
+                }
+                ProvideTextStyle(MaterialTheme.typography.labelLarge, label)
+            }
+        }
+    }
 }
 
 @Composable
@@ -191,21 +213,21 @@ internal fun ParkMenuChip(
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(CircleShape)
+            .clip(MaterialTheme.shapes.extraSmall)
             .combinedClickable(onClick = onClick)
             .semantics { role = Role.Button; selected = active },
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = CircleShape,
-            color = if (active) colors.secondaryContainer else colors.surface,
+            shape = MaterialTheme.shapes.extraSmall,
+            color = if (active) colors.secondaryContainer else Color.Transparent,
             contentColor = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant,
         ) {
             Row(
                 // Bound weighted text even when the menu sits inside a horizontal scroll row.
                 modifier = Modifier
                     .widthIn(max = 320.dp)
-                    .heightIn(min = 32.dp)
+                    .heightIn(min = 36.dp)
                     .padding(start = 6.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -217,7 +239,7 @@ internal fun ParkMenuChip(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                Icon(painterResource(if (active) R.drawable.check_action else R.drawable.dropdown_arrow), null, Modifier.size(20.dp))
+                Icon(painterResource(R.drawable.dropdown_arrow), null, Modifier.size(20.dp))
             }
         }
     }

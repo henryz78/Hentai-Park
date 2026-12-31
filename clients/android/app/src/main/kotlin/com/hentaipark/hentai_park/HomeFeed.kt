@@ -78,8 +78,13 @@ internal class HomeFeed(
     var automaticPaused by mutableStateOf(false)
         private set
 
+    fun pauseAutomaticLoading() {
+        automaticPaused = true
+    }
+
     suspend fun load(
         context: Context, source: String, retry: Boolean, reader: ManualSiteReader,
+        interactive: Boolean = retry,
         replacingPreview: () -> Unit,
     ) {
         if (loading || (!retry && (error != null || automaticPaused || !more))) return
@@ -97,7 +102,7 @@ internal class HomeFeed(
         error = null
         automaticPaused = false
         try {
-            val arguments = resolved ?: resolveArguments(context, source, reader, retry)?.also { resolved = it } ?: return
+            val arguments = resolved ?: resolveArguments(context, source, reader, interactive)?.also { resolved = it } ?: return
             if (page == 1 && store != null) {
                 val ticket = HomeSnapshots.ticket(context, store, source, arguments)
                 if (previewing && snapshot?.identity != ticket?.identity) discardPreview()
@@ -133,7 +138,7 @@ internal class HomeFeed(
             repeat(3) {
                 val args = JSONArray(arguments)
                 args.getJSONObject(1).put("page", page).put("offset", offset).put("cursor", cursor)
-                val body = reader.homePage(context, source, args.toString(), interactive = retry)
+                val body = reader.homePage(context, source, args.toString(), interactive = interactive)
                 // 页面不可见时允许取消解析结果，去重和游标只在回到主线程后一起推进。
                 val (result, raw) = withContext(Dispatchers.Default) {
                     val doc = JSONObject(body)

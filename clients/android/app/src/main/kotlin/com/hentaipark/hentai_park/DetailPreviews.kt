@@ -211,7 +211,7 @@ internal fun DetailPreviews(
                 if (loading) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else if (!automatic || failure != null) {
-                    OutlinedButton(onClick = { automatic = true; loading = true; requested++ }) {
+                    ParkSecondaryButton(onClick = { automatic = true; loading = true; requested++ }) {
                         Icon(painterResource(R.drawable.expand_more), null, Modifier.size(18.dp))
                         Spacer(Modifier.width(ParkGap.xs))
                         Text(prefs.tr("加载更多预览"))

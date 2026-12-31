@@ -34,18 +34,20 @@ private struct TavernExport: FileDocument {
     VStack(alignment: .leading, spacing: 8) {
       if let resource {
         Text(tr(resource.kind() == "lorebook" ? "世界书" : "角色卡"))
-        Button(tr(saved ? "已保存" : "保存到本地")) {
-          perform(failure: "保存失败，请重试") {
-            try await session.saveTavernResource(resource)
-            saved = true
-          }
-        }.disabled(saved || action != nil)
-        Button(tr("导出原文件")) {
-          perform(failure: "导出失败，请重试") {
-            document = TavernExport(try await session.originalTavernBytes(resource))
-            exporting = true
-          }
-        }.disabled(action != nil)
+        ParkAdaptiveToolbar { _ in
+          Button(tr(saved ? "已保存" : "保存到本地")) {
+            perform(failure: "保存失败，请重试") {
+              try await session.saveTavernResource(resource)
+              saved = true
+            }
+          }.parkSecondaryAction().disabled(saved || action != nil)
+          Button(tr("导出原文件")) {
+            perform(failure: "导出失败，请重试") {
+              document = TavernExport(try await session.originalTavernBytes(resource))
+              exporting = true
+            }
+          }.parkSecondaryAction().disabled(action != nil)
+        }
         if let status { Text(tr(status)) }
       } else if loadFailed {
         Text(tr("站点加载失败，请重试"))

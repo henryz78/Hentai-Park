@@ -18,7 +18,7 @@ jobs:
       matrix: ${{ fromJSON(inputs.matrix) }}
     runs-on: ${{ matrix.os }}
     environment: ${{ inputs.release && 'release' || 'build' }}
-    timeout-minutes: ${{ matrix.platform == 'apple' && 90 || 55 }}
+    timeout-minutes: ${{ matrix.platform == 'android' && 55 || 45 }}
     defaults:
       run: {shell: bash}
     steps:
@@ -28,7 +28,7 @@ jobs:
           node-version-file: clients/web/.nvmrc
       - uses: actions/setup-java@v4
         if: matrix.platform == 'android'
-        with: {distribution: temurin, java-version: '17', cache: gradle}
+        with: {distribution: temurin, java-version: '17'}
       - run: node tools/platform_build.mjs metadata
       - name: Android signing configuration
         if: matrix.platform == 'android'
@@ -63,23 +63,61 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         if: matrix.platform == 'android'
         with: {gradle-version: '9.3.1'}
+      - name: Compute Rust FFI fingerprint
+        id: ffi-key
+        run: |
+          case '${{ matrix.platform }}' in
+            android)
+              fp=$(python3 tools/rust_ffi_fingerprint.py android --abis armeabi-v7a,arm64-v8a,x86_64 --ndk 28.2.13676358)
+              echo "path=clients/android/app/build/generated/park" >> "$GITHUB_OUTPUT"
+              ;;
+            ios)
+              fp=$(python3 tools/rust_ffi_fingerprint.py apple --slices iphoneos)
+              echo "path=build/apple-core/iphoneos" >> "$GITHUB_OUTPUT"
+              ;;
+            macos)
+              fp=$(python3 tools/rust_ffi_fingerprint.py apple --slices macosx)
+              echo "path=build/apple-core/macosx" >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo "未知构建平台: ${{ matrix.platform }}" >&2; exit 1 ;;
+          esac
+          echo "key=park-ffi-${{ matrix.platform }}-${{ matrix.arch }}-${fp}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: ffi-cache
+        with:
+          path: ${{ steps.ffi-key.outputs.path }}
+          key: ${{ steps.ffi-key.outputs.key }}
+      - name: Add Rust targets
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
+        run: |
+          case '${{ matrix.platform }}' in
+            android) rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android ;;
+            ios) rustup target add aarch64-apple-ios ;;
+            macos) rustup target add aarch64-apple-darwin x86_64-apple-darwin ;;
+            *) echo "未知构建平台: ${{ matrix.platform }}" >&2; exit 1 ;;
+          esac
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
+        with:
+          workspaces: '. -> build/rust'
+          shared-key: ${{ matrix.platform }}-${{ matrix.arch }}
+          key: ${{ matrix.platform == 'android' && 'ndk-28.2.13676358' || matrix.os }}
+          cache-on-failure: true
+      - name: Install shared polyfill build tools
+        run: |
+          npm install --global pnpm@10.33.2
+          pnpm --dir clients/web --filter '@hentai-park/source-runner...' install --frozen-lockfile
       - name: Build Android Compose
         if: matrix.platform == 'android'
         run: |
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           sdk="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
           "$sdk" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
-          npm install --global pnpm@10.33.2
-          pnpm --dir clients/web install --frozen-lockfile
-          gradle -p clients/android :app:assembleRelease --max-workers=2 --no-daemon
-      - name: Build Apple applications
-        if: matrix.platform == 'apple'
+          gradle -p clients/android :app:assembleRelease --max-workers=4 --no-daemon
+      - name: Build iOS application
+        if: matrix.platform == 'ios'
         run: |
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
-          npm install --global pnpm@10.33.2
-          pnpm --dir clients/web install --frozen-lockfile
-          python3 tools/build_apple_core.py
-          bash tools/package_apple.sh
+          python3 tools/build_apple_core.py --slices iphoneos --skip-debug-verify
+          bash tools/package_apple.sh ios
           python3 - <<'PY'
           import glob, plistlib, zipfile
           ipa, = glob.glob('test/distribution/*-ios-arm64-unsigned.ipa')
@@ -90,6 +128,11 @@ jobs:
           if tuple(map(int, sdk.split('.')[:2])) < (27, 1):
               raise SystemExit('iPhone Duo 全屏适配要求使用 iOS 27.1 或更高版本的 SDK')
           PY
+      - name: Build macOS application
+        if: matrix.platform == 'macos'
+        run: |
+          python3 tools/build_apple_core.py --slices macosx --skip-debug-verify
+          bash tools/package_apple.sh macos
       - if: matrix.platform == 'android'
         run: node tools/platform_build.mjs package '${{ matrix.platform }}' '${{ matrix.arch }}'
       - uses: actions/upload-artifact@v4

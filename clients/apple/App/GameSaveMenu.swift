@@ -105,8 +105,10 @@ private struct SaveDocument: FileDocument {
           }
         }
         Button(tr("导入游戏存档（仅 localStorage）")) { importing = true }
-      }.disabled(task != nil)
-      if let status { Text(tr(status)) }
+      }
+      .parkSecondaryAction()
+      .disabled(task != nil)
+      if let status { Text(tr(status)).font(.caption).multilineTextAlignment(.center) }
     }
     .fileExporter(
       isPresented: $exporting, document: output, contentType: .json,

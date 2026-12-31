@@ -38,9 +38,24 @@ const text = (value: unknown, max = 512) => {
   return value;
 };
 
-function sanitizeFilename(input: string, fallback = 'comic'): string {
-  const cleaned = input.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_').trim().slice(0, 120);
-  return cleaned || fallback;
+// Bound each filesystem component in UTF-8, leaving room for ZIP entries, volume numbers and extensions.
+function sanitizeFilename(input: string, fallback = 'comic', limit = 224): string {
+  const cleaned = Buffer.from(input).toString('utf8')
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]+/g, '_').trim().replace(/^[. ]+/, '');
+  let result = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i.test(cleaned) ? '_' : '';
+  let bytes = result.length;
+  for (const char of cleaned) {
+    bytes += Buffer.byteLength(char);
+    if (bytes > limit) break;
+    result += char;
+  }
+  return result.replace(/[. ]+$/, '') || fallback;
+}
+
+function chapterFilename(series: string, chapter: string) {
+  const label = sanitizeFilename(chapter, 'ch', 110);
+  const title = sanitizeFilename(series, 'comic', 221 - Buffer.byteLength(label));
+  return title + ' - ' + sanitizeFilename(chapter, 'ch', 221 - Buffer.byteLength(title));
 }
 
 export function markContentRead(db: DatabaseSync, ids: string[]) {
@@ -247,7 +262,8 @@ export function registerDataRoutes(router: FastifyInstance, options: {
       const recovery = new URLSearchParams({ exportSource: source, exportWork: workId, exportFormat: format });
       if (taskId) recovery.set('exportTask', taskId);
       const reason = (error as { code?: string }).code;
-      if (reason === 'PDF_VOLUME_LIMIT' || reason === 'PDF_REQUIRES_CLIENT_TRANSCODE')
+      if (reason && ['PDF_VOLUME_LIMIT', 'PDF_REQUIRES_CLIENT_TRANSCODE', 'EXPORT_STORAGE', 'NOT_FOUND',
+        'OFFLINE_FILE_CHANGED', 'RESOURCE_LIMIT'].includes(reason))
         recovery.set('exportError', reason);
       const split = (request.query as Row).pagesPerFile;
       if (format === 'pdf' && typeof split === 'string' && /^\d{1,4}$/.test(split) && Number(split) <= 5000)
@@ -275,11 +291,9 @@ export function registerDataRoutes(router: FastifyInstance, options: {
     if (!files.length) throw fail('NOT_FOUND', 404);
 
     const comicMeta = workComicMetadata(db, String(task.source), String(task.work_id), String(task.chapter_id));
-    const baseName = sanitizeFilename(
-      comicMeta.series && comicMeta.title && comicMeta.series !== comicMeta.title
-        ? `${comicMeta.series} - ${comicMeta.title}`
-        : (comicMeta.title ?? String(task.work_id)),
-    );
+    const baseName = comicMeta.series && comicMeta.title && comicMeta.series !== comicMeta.title
+      ? chapterFilename(comicMeta.series, comicMeta.title)
+      : sanitizeFilename(comicMeta.title ?? String(task.work_id));
     if (format === 'pdf' || format === 'cbz') {
       const pages = exportPages(files);
       if (format === 'cbz' && (pages.length > 20000 || pages.reduce((n, file) => n + file.size, 0) > 256 * 1024 * 1024))

@@ -129,7 +129,7 @@ impl VideoSource {
         if mode == "browser" && !hls {
             return Err(Error::Unavailable);
         }
-        let browser_origin = (mode == "browser").then(|| origin.clone());
+        let mut browser_origin = (mode == "browser").then(|| origin.clone());
         if browser_origin.is_some() && !grant["referrerDomains"].is_null() {
             return Err(Error::Unavailable);
         }
@@ -175,6 +175,10 @@ impl VideoSource {
                             || (name == "origin" && val != uri.origin().ascii_serialization())
                         {
                             return Err(Error::Unavailable);
+                        }
+                        // Browsers derive Origin from the bootstrap document.
+                        if name == "origin" && browser_origin.is_some() {
+                            browser_origin = Some(uri);
                         }
                     }
                     "accept" | "accept-language" => (),

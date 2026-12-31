@@ -12,6 +12,7 @@ pub struct HistoryWrite {
     chapter_title: Option<String>,
     page: Option<i64>,
     page_count: Option<i64>,
+    comic_finished: Option<bool>,
     position: Option<f64>,
     duration: Option<f64>,
     text_offset: Option<i64>,
@@ -105,15 +106,22 @@ impl HistoryWrite {
                 return Err(Error::Invalid);
             }
             let comic = kind == "comic" || image;
-            let complete = self
-                .page
-                .zip(self.page_count)
-                .is_some_and(|(p, n)| p >= n - 1)
-                || self
-                    .position
-                    .zip(self.duration)
-                    .is_some_and(|(p, d)| d > 0.0 && p >= 0.99 * d)
-                || self.text_offset.zip(length).is_some_and(|(p, n)| p >= n);
+            let last = self.page.zip(self.page_count);
+            if self.comic_finished.is_some()
+                && (!comic
+                    || last.is_none()
+                    || self.comic_finished == Some(true) && last.is_some_and(|(p, n)| p < n - 2))
+            {
+                return Err(Error::Invalid);
+            }
+            let complete = self.comic_finished.unwrap_or_else(|| {
+                last.is_some_and(|(p, n)| p >= n - 1)
+                    || self
+                        .position
+                        .zip(self.duration)
+                        .is_some_and(|(p, d)| d > 0.0 && p >= 0.99 * d)
+                    || self.text_offset.zip(length).is_some_and(|(p, n)| p >= n)
+            });
             let state = if complete || (comic && state == "read") {
                 "read"
             } else if self.page.is_none() && self.position.is_none() && self.text_offset.is_none() {

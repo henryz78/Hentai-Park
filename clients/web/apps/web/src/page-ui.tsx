@@ -14,7 +14,7 @@ import { t } from './i18n.js';
 export function RecoveryPage({ title, detail, children }: { title: string; detail: string; children: ReactNode }) {
   return (
     <section className="recovery-page" aria-label={title}>
-      <EmptyState title={title} detail={detail} action={children} icon={
+      <EmptyState pageTitle title={title} detail={detail} action={children} icon={
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
           <circle cx="12" cy="12" r="9" /><path d="M12 7.5v5M12 16v.1" />
         </svg>
@@ -103,7 +103,7 @@ export function StateView({ loading, error, empty, emptyDetail, emptyAction, ske
   return <>{children}</>;
 }
 
-export function useServerVersion(events?: readonly string[], includeProgress = events?.includes('chapter.progressed')) {
+export function useServerVersion(events?: readonly string[], includeProgress = events?.includes('chapter.progressed'), settleMs = 100) {
   const [version, setVersion] = useState(0);
   const active = useContext(ActiveRoot);
   const dirty = useRef(false);
@@ -116,7 +116,7 @@ export function useServerVersion(events?: readonly string[], includeProgress = e
       timer = setTimeout(() => {
         dirty.current = false;
         setVersion(value => value + 1);
-      }, 100);
+      }, settleMs);
     };
     // A hidden shelf can become visible while its reader commits a final position.
     // Reuse the normal debounce window and keep the previous rows in the meantime.
@@ -141,6 +141,6 @@ export function useServerVersion(events?: readonly string[], includeProgress = e
       if (timer) clearTimeout(timer);
       for (const name of names) window.removeEventListener(name, invalidate);
     };
-  }, [JSON.stringify(events), includeProgress, active]);
+  }, [JSON.stringify(events), includeProgress, active, settleMs]);
   return version;
 }

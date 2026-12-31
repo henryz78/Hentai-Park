@@ -199,6 +199,19 @@ internal fun SearchField(
         submit(keyword, site)
     }
     val colors = MaterialTheme.colorScheme
+    fun pasteKeyword() {
+        try {
+            val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
+            val word = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+            if (word.isEmpty()) clipboardError = "剪贴板没有可粘贴的文字"
+            else {
+                change(TextFieldValue(word, androidx.compose.ui.text.TextRange(word.length)))
+                search(word, null)
+            }
+        } catch (_: SecurityException) {
+            clipboardError = "无法读取剪贴板，请重试或使用系统粘贴菜单"
+        }
+    }
     val hintText = translatedHint ?: prefs.tr(label)
     ParkSearchSurface(focused, Modifier.widthIn(max = 720.dp).fillMaxWidth().pageSearchPadding()) {
         BasicTextField(
@@ -229,34 +242,20 @@ internal fun SearchField(
                 }
             },
         )
-        if (showSource && value.text.isEmpty()) {
-            IconButton(
-                onClick = {
-                    try {
-                        val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
-                        val word = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                        if (word.isEmpty()) clipboardError = "剪贴板没有可粘贴的文字"
-                        else {
-                            change(TextFieldValue(word, androidx.compose.ui.text.TextRange(word.length)))
-                            search(word, null)
-                        }
-                    } catch (_: SecurityException) {
-                        clipboardError = "无法读取剪贴板，请重试或使用系统粘贴菜单"
-                    }
-                },
-            ) {
-                Icon(painterResource(R.drawable.paste_action), prefs.tr("粘贴"),
-                    Modifier.size(20.dp), tint = colors.onSurfaceVariant)
-            }
-        } else if (value.text.isNotEmpty()) {
+        if (value.text.isNotEmpty()) {
             IconButton(onClick = { change(TextFieldValue()); clipboardError = null }) {
                 Icon(painterResource(R.drawable.close_action), prefs.tr("清空"), Modifier.size(18.dp))
             }
         }
         if (multilingualSearch != null) {
-            KeywordTranslationButton(value.text.trim(), prefs) {
+            KeywordTranslationButton(value.text.trim(), prefs, if (showSource) ::pasteKeyword else null) {
                 focus.clearFocus()
                 multilingualSearch(it)
+            }
+        } else if (showSource && value.text.isEmpty()) {
+            IconButton(onClick = ::pasteKeyword) {
+                Icon(painterResource(R.drawable.paste_action), prefs.tr("粘贴"),
+                    Modifier.size(20.dp), tint = colors.onSurfaceVariant)
             }
         }
         if (multilingualSearch != null || showSource || value.text.isNotEmpty()) {

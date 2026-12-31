@@ -177,7 +177,7 @@ internal fun TavernSourceDetail(store: ProgressStore, source: String, id: String
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
                     Text(title, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
                         fontWeight = FontWeight.SemiBold)
-                    if (character) Button(enabled = !busy, onClick = { action("创建会话失败") {
+                    if (character) ParkButton(enabled = !busy, onClick = { action("创建会话失败") {
                         val previous = if (prefs.incognito) emptyList() else withContext(Dispatchers.IO) { asset.sessions(store) }
                         if (previous.isEmpty()) newChat() else sessions = previous
                     } }) { Text(prefs.tr("开始对话")) }

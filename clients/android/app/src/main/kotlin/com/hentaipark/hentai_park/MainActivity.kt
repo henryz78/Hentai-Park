@@ -49,6 +49,8 @@ private fun systemLanguage(locales: android.os.LocaleList): String =
     (0 until locales.size()).asSequence().map { locales[it] }
         .firstOrNull { it.language in supportedLanguages }?.toLanguageTag() ?: "en"
 
+internal class BlockRulesChanged : Exception()
+
 internal class ReaderPreferences(activity: Activity, internal val store: ProgressStore) {
     val displayOrder = SiteDisplayOrder()
     private val file = File(activity.filesDir, "park/settings.json")
@@ -353,13 +355,42 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
             listOf("blockedAuthors","blockedWorks").any { (rules.optJSONObject(it)?.length() ?: 0)>0 } ||
             rules.optJSONObject("blockPresets")?.let { p -> p.keys().asSequence().any { p.optJSONObject(it)?.optBoolean("on")==true } }==true
     }
-    suspend fun changeBlockRules(patch: JSONObject) {
-        withContext(Dispatchers.IO) {store.saveBlockRules(patch.toString())}
-        filterJson=JSONObject(filterJson).apply { for(key in patch.keys()) put(key,patch.get(key)) }.toString()
+    private val blockEdits = kotlinx.coroutines.sync.Mutex()
+
+    // Compare and edit the latest snapshot while holding the same lock as the write.
+    // Once the store has accepted a change, cancellation must not leave a stale filter.
+    suspend fun editBlockRules(edit: (JSONObject) -> JSONObject?): Boolean {
+        blockEdits.lock()
+        try {
+            val rules = JSONObject(filterJson)
+            val patch = edit(rules) ?: return false
+            withContext(kotlinx.coroutines.NonCancellable) {
+                withContext(Dispatchers.IO) { store.saveBlockRules(patch.toString()) }
+                for (key in patch.keys()) rules.put(key, patch.get(key))
+                filterJson = rules.toString()
+            }
+            return true
+        } finally { blockEdits.unlock() }
     }
+
+    suspend fun changeBlockRules(patch: JSONObject, expected: String = filterJson) {
+        val snapshot = JSONObject(expected)
+        editBlockRules { rules ->
+            if (patch.keys().asSequence().any { rules.opt(it)?.toString() != snapshot.opt(it)?.toString() }) {
+                throw BlockRulesChanged()
+            }
+            patch
+        }
+    }
+
     suspend fun addBlockedTag(tag: String) {
-        val tags = withContext(Dispatchers.IO) { store.addBlockedTag(tag) }
-        filterJson = JSONObject(filterJson).put("blockedTags", org.json.JSONArray(tags)).toString()
+        blockEdits.lock()
+        try {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                val tags = withContext(Dispatchers.IO) { store.addBlockedTag(tag) }
+                filterJson = JSONObject(filterJson).put("blockedTags", org.json.JSONArray(tags)).toString()
+            }
+        } finally { blockEdits.unlock() }
     }
     var aggregateExcluded by mutableStateOf(data.optJSONArray("aggregateExcluded").strings().toSet())
         private set
@@ -968,7 +999,7 @@ class MainActivity : ComponentActivity() {
                                         TranslationPage(store) {
                                             key(notificationEntry) {
                                                 CoverMotionHost(resumed && !locked && !prefs.blurCovers) {
-                                                    WorkUndoHost(store, prefs) {
+                                                    WorkUndoHost(store, prefs, locked) {
                                                         OfflineLibrary(store, prefs) { library=null;attempt++ }
                                                     }
                                                 }
@@ -994,7 +1025,7 @@ class MainActivity : ComponentActivity() {
                                                 verticalArrangement = Arrangement.spacedBy(20.dp)) {
                                                 Text(prefs.tr("HentaiPark 已锁定"), style = MaterialTheme.typography.headlineSmall,
                                                     fontFamily = androidx.compose.ui.text.font.FontFamily.Serif)
-                                                Button(onClick = { promptUnlock(prefs) }) { Text(prefs.tr("解锁")) }
+                                                ParkButton(onClick = { promptUnlock(prefs) }) { Text(prefs.tr("解锁")) }
                                             }
                                         }
                                     }

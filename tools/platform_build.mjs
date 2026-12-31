@@ -15,7 +15,8 @@ function output(key, value) {
 }
 const platforms = [
   { platform: 'android', os: 'ubuntu-24.04', arch: 'arm64-armv7-x64' },
-  { platform: 'apple', os: 'xcode-27', arch: 'universal' },
+  { platform: 'ios', os: 'xcode-27', arch: 'arm64' },
+  { platform: 'macos', os: 'xcode-27', arch: 'universal' },
 ];
 const command = process.argv[2];
 if (command === 'metadata') {
@@ -32,8 +33,8 @@ if (command === 'metadata') {
     if (diff.status !== 0) throw Error('无法确定变动范围');
     const paths = diff.stdout.trim().split(/\r?\n/);
     const shared = paths.some(p => /^(native\/|Cargo\.|assets\/(?!sources\/)|LICENSE$|docs\/licenses\/|pubspec\.|tools\/(?:platform_build|ios_)|\.github\/workflows\/)/.test(p));
-    if (!shared) selected = platforms.filter(p => paths.some(f => f.startsWith(`clients/${p.platform}/`) ||
-      (p.platform === 'android' && /^(clients\/android\/|native\/|Cargo\.|tools\/(?:build_android_core\.py|park-bindgen\/)|assets\/sources\/|clients\/web\/(?:pnpm-|scripts\/build-polyfills|packages\/domain-model\/))/.test(f))));
+    if (!shared) selected = platforms.filter(p => paths.some(f => f.startsWith(`clients/${p.platform === 'android' ? 'android' : 'apple'}/`) ||
+      (p.platform === 'android' && /^(clients\/android\/|native\/|Cargo\.|tools\/(?:build_android_core\.py|rust_ffi_fingerprint\.py|park-bindgen\/)|assets\/sources\/|clients\/web\/(?:pnpm-|scripts\/build-polyfills|packages\/domain-model\/))/.test(f))));
   }
   output('build', selected.length > 0 ? 'true' : 'false');
   output('matrix', JSON.stringify({ include: selected }));

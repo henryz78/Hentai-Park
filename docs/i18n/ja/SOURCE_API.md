@@ -161,6 +161,8 @@ return { browser: {
 
 匿名アクセスは可能でもおすすめにログインが必要なソースは `anonymousDefaultFeed: 'ranking'` を宣言します。`feeds` 内で匿名アクセスを実際に確認した項目を指定し、ランキングを優先します。ホームとサイト画面では未ログイン時にこの項目、ログイン時に `defaultFeed` を使用し、ユーザーが明示的に選んだタブは保持します。空の一覧やネットワークエラーをすべて未ログインと判断しないでください。
 
+`feed(key, req)` の最初のページで、ホストが `req.onFirstBatch` を提供することがあります。プラグインは `req.onFirstBatch?.(items)` を一度だけ呼び出し、絞り込み後の先頭の作品を最終結果と同じ順序で先に表示できます。これらを含むページ全体を返してください。ページ送りとキャッシュには最終結果だけを使います。後続の取得に失敗した場合も通常どおりエラーを返してください。
+
 ### オプション定義
 
 `siteUserAgent`、`siteRequestHeaders`、`siteCookieImport` はクライアントの予約キーです。プラグインがこれらのサイト設定を宣言する必要はなく、`this.config` から読み取ることもできません。
@@ -267,6 +269,7 @@ media: { mode: 'native', scope: 'session', origin: 'https://example.com' },
 ```
 
 - `media.mode` は `'native'` か `'browser'`。`media.origin` はプラグインの所属サイトに含まれ、HTTPS の既定ポート 443 を使い、認証情報・クエリ・フラグメントを含めません。
+- ブラウザーモードでは、`videos()` が返す `headers.Origin` で HLS 再生の開始元を指定できます。値は `domains` 内の HTTPS オリジンのみとし、省略時は `media.origin` を使います。
 - `'native'`：サイト Cookie、Authorization、プロキシ認証を使わない独立クライアントで、接続前に各リダイレクトを検査します。許可ヘッダーは `Referer`、`Origin`、`Accept`、`Accept-Language`。最初の二つは言語サブドメインを含む宣言済みサイトに属し、`Origin` は origin のみです。
 - 任意の `media.referrerDomains` はネイティブ動画メディア専用で、有効な公開ドメインを最大 16 個指定できます（サブドメインを含む）。上記のサイトドメイン制限の例外として `Referer` の許可先だけを追加します。`Origin`、メディア URL、文書の遷移、Cookie の権限は拡張しません。`imageNetwork` とブラウザメディアでは使用できません。
 - 応答はストリーミング中にサイズを制限し、最終アドレスを再確認します。プレイリスト最大 2 MiB、セグメント最大 32 MiB、AES-128 の鍵はちょうど 16 バイト。超過、空の応答、許可されないアドレスはすべて拒否します。
@@ -437,6 +440,8 @@ WorkItem の全フィールドに加えて：
 - 再生時は `127.0.0.1` だけにバインドしたランダムなポートとランダムなトークンを使い、限定された URL 登録から検証済みのセグメントを必要に応じて読み出します。セッションを閉じるとリクエストは取り消されます。ネイティブのオフラインダウンロードはセグメントごとに検証して SHA-256 を保存し、再開と取り消しができ、単一トラック MPEG-TS をシーク用の `sidx` 索引付き fMP4 にまとめます。`#EXT-X-DISCONTINUITY` の前後で初期化パラメータが非互換な場合は復号済みローカル `.m3u8` と TS セグメントとして保存します。fMP4 は初期化とメディアを順に保存し、完全なファイルだけがオフラインライブラリに入ります。
 
 ### 小説：`textChapter`
+
+Web、macOS、Linux、Windows の混合ソースでは既存の種類を維持し、作品の `mediaKind: 'novel'` と `textChapter` で小説を提供できます。異なるメディアで作品 ID が重複しないようにします。任意の `characterCount` は文字数を表す非負整数です。作品の `interactionAvailable: false` はサイト上の操作を、`relatedAvailable: false` はリモートのおすすめを無効にします。静的な関連項目は残ります。フィードや検索フィルターの選択肢で `albumAvailable: false` を指定するとアルバムが無効になります。省略時はソースの機能に従います。 Pixiv の小説一覧、検索フィルター、リンク、本文はホストが `Park.__native.mixedNovel === true` を宣言した場合のみ利用できます。
 
 小説プラグインは `type: 'novel', category: 'novel'` を宣言し、`textChapter` を実装すると `capabilities.textChapter: true` が出力されます。一覧と詳細では `mediaKind: 'novel'` と `language: 'zh'` または `'en'` を指定します。本物の表紙がなければ `cover: ''` を返し、アプリは架空の画像を要求せずに文字の表紙を表示します。
 
@@ -730,6 +735,10 @@ comments(workId, {page = 1, cursor = null, parentId = null, sort = 'default', co
 resolveContentLink(url) // null | {type: 'work', id} | {type: 'search', url} | {type: 'external', url}
 searchLink(url, request) // WorkPage
 ```
+
+Pixiv はホスト（Web、macOS、Linux、Windows）が `Park.__native.authorSearch === true` を提供する場合に限り、`searchAuthors` と `searchLink` を登録し作者リンクを有効にします。候補には `{keyword, page}`、作者とタブの取得には `{url}` を渡します。作者は作品と別にサイト内 ID で識別し、アバターにはセッション認可を使います。
+
+`searchAuthors({keyword, page} | {url}) → {items: [{id, name, url, avatar?}], hasNext, total?, tabs?: [{label, url}], selected?}`
 
 - `WorkItem`、`WorkDetail`、`SubscriptionPost` の任意のトップレベルフィールド `commentsAvailable?: boolean` は、その作品でコメントが有効かを示します。厳密な真偽値 `false` はコメント入口を非表示にし、`true` でもソースの `capabilities.comments` が必要です。省略または真偽値以外は不明として、ソースの能力に従って表示します。件数 0 はコメントの無効化を意味しません。読み取り時に元投稿のコメントが無効だと判明した場合は、空の一覧で隠さず `UNSUPPORTED` を送出します。
 - `workId` はソース内の作品識別子です。`context` は元のページ、エピソード、ランキングの情報を保持します。コメントを作品とエピソードごとに分離してください。

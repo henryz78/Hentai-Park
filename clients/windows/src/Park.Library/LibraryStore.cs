@@ -102,13 +102,42 @@ public sealed class LibraryStore
         }
     }
 
-    public async Task SetFavoriteAsync(WorkItem item, bool favorite, IReadOnlyList<string>? categoryNames = null, CancellationToken ct = default)
+    public Task SetFavoriteAsync(WorkItem item, bool favorite, IReadOnlyList<string>? categoryNames = null, CancellationToken ct = default) =>
+        SetFavoriteCoreAsync(item, favorite, categoryNames, false, ct);
+
+    public Task<FavoriteUndo?> ChangeFavoriteWithUndoAsync(WorkItem item, bool favorite, IReadOnlyList<string>? categoryNames = null, CancellationToken ct = default) =>
+        SetFavoriteCoreAsync(item, favorite, categoryNames, true, ct);
+
+    private static async Task<(bool Favorite, long? Time, long[] Categories)> FavoriteStateAsync(
+        SqliteConnection conn, SqliteTransaction tx, WorkItem item, CancellationToken ct)
     {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT favorite, favorited_at, (SELECT json_group_array(category_id) FROM
+                (SELECT category_id FROM work_categories WHERE source=$src AND work_id=$id ORDER BY category_id))
+            FROM works WHERE source=$src AND id=$id;
+            """;
+        cmd.Parameters.AddWithValue("$src", item.Source);
+        cmd.Parameters.AddWithValue("$id", item.Id);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false)) return (false, null, []);
+        return (reader.GetBoolean(0), reader.IsDBNull(1) ? null : reader.GetInt64(1),
+            JsonSerializer.Deserialize<long[]>(reader.GetString(2)) ?? []);
+    }
+
+    private async Task<FavoriteUndo?> SetFavoriteCoreAsync(
+        WorkItem item, bool favorite, IReadOnlyList<string>? categoryNames, bool captureUndo, CancellationToken ct)
+    {
+        FavoriteUndo? change = null;
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         await EnqueueWriteAsync(async token =>
         {
             await _db.WriteTransactionAsync(async (conn, tx) =>
             {
+                // Both snapshots must belong to the actual write, not the earlier menu state.
+                var before = captureUndo ? await FavoriteStateAsync(conn, tx, item, token).ConfigureAwait(false) : default;
+                if (captureUndo && before.Favorite == favorite) return;
                 await UpsertWorkSnapshotAsync(conn, tx, item, token).ConfigureAwait(false);
                 await using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
@@ -128,11 +157,28 @@ public sealed class LibraryStore
                 {
                     await SetWorkCategoriesInternalAsync(conn, tx, item.Source, item.Id, categoryNames, token).ConfigureAwait(false);
                 }
+                if (captureUndo)
+                {
+                    var after = await FavoriteStateAsync(conn, tx, item, token).ConfigureAwait(false);
+                    change = new FavoriteUndo(item.Source, item.Id, before.Favorite, before.Time, before.Categories,
+                        after.Favorite, after.Time, after.Categories);
+                }
             }, token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
         WorkChanged?.Invoke(item.Uid);
         CollectionChanged?.Invoke(LibraryCollection.Favorites);
+        return change;
+    }
+
+    public async Task<bool> UndoFavoriteAsync(FavoriteUndo change, CancellationToken ct = default)
+    {
+        await FlushAsync(ct).ConfigureAwait(false);
+        if (!await _db.Progress.UndoFavoriteAsync(change, ct).ConfigureAwait(false)) return false;
+        WorkChanged?.Invoke($"{change.Source}:{change.Work}");
+        CollectionChanged?.Invoke(LibraryCollection.Favorites);
+        if (!change.PreviousCategories.SequenceEqual(change.Categories)) CollectionChanged?.Invoke(LibraryCollection.Categories);
+        return true;
     }
 
     public event Action<string>? ReaderModeChanged;
@@ -204,6 +250,27 @@ public sealed class LibraryStore
         return JsonNode.Parse(raw)!["items"]!.AsArray();
     }
 
+    // Match library::updates::view, without its 300-row display limit or the work snapshots.
+    public Task<int> UnreadFavoriteUpdatesAsync(CancellationToken ct) =>
+        _db.ReadAsync(async conn =>
+        {
+            const string sql = """
+                SELECT COUNT(*) FROM chapters c
+                JOIN works w ON w.source=c.source AND w.id=c.work_id
+                WHERE w.favorite=1 AND c.read=0 AND c.date_fetch>COALESCE(w.favorited_at,0)
+                """;
+            return Convert.ToInt32(await ParkDatabase.ExecuteScalarAsync(conn, sql, ct).ConfigureAwait(false));
+        }, ct);
+
+    public async Task MarkChaptersReadAsync(WorkItem item, IEnumerable<ChapterInfo> chapters, bool read, CancellationToken ct = default)
+    {
+        await FlushAsync(ct).ConfigureAwait(false);
+        if (AppSettings.Instance.Incognito) throw new InvalidOperationException("incognito_read_state");
+        await _db.MarkChaptersReadAsync(item.Source, item.Id, chapters, read, ct).ConfigureAwait(false);
+        WorkChanged?.Invoke(item.Uid);
+        CollectionChanged?.Invoke(LibraryCollection.Chapters);
+    }
+
     public async Task<WorkItem> StoredWorkAsync(string source, string id, CancellationToken ct)
     {
         var raw = await _db.Progress.StoredWorkAsync(source, id, ct).ConfigureAwait(false)
@@ -225,6 +292,8 @@ public sealed class LibraryStore
     {
         var result = await _db.Progress.ApplyFavoriteDetailAsync(batch, index, detail.Item.RawJson.ToJsonString(), ct).ConfigureAwait(false);
         WorkChanged?.Invoke(detail.Item.Uid);
+        // A complete directory can remove an unread chapter even when no new chapter was added.
+        CollectionChanged?.Invoke(LibraryCollection.Chapters);
         return JsonNode.Parse(result)!.AsObject();
     }
 
@@ -429,8 +498,8 @@ public sealed class LibraryStore
             await _db.WriteTransactionAsync((conn, tx) => UpsertWorkSnapshotAsync(conn,tx,item,token),token).ConfigureAwait(false);
             var key = new ChapterKey(item.Source, item.Id, chapterId);
             await SaveProgressAsync(key, now, p => p.PageUpdatedMs,
-                time => _db.Progress.TurnPageAsync(
-                    new PageTurn(key, chapterId, chapterTitle, lastPage, pageCount, time), token), token).ConfigureAwait(false);
+                time => _db.Progress.SaveReadingProgressAsync(
+                    new PageTurn(key, chapterId, chapterTitle, lastPage, pageCount, time), completed, token), token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
         WorkChanged?.Invoke(item.Uid);
@@ -446,7 +515,8 @@ public sealed class LibraryStore
         int durationSeconds,
         bool completed,
         CancellationToken ct = default,
-        AppSettings.PlaybackHistoryScope? historyScope = null)
+        AppSettings.PlaybackHistoryScope? historyScope = null,
+        ChapterKey? bundle = null)
     {
         var settings = AppSettings.Instance;
         var scope = historyScope ?? settings.BeginPlaybackHistory();
@@ -462,7 +532,9 @@ public sealed class LibraryStore
                 durationSeconds > 0 ? durationSeconds : null, now);
             await SaveProgressAsync(key, now, p => p.PositionUpdatedMs,
                 time => settings.MaySavePlayback(scope)
-                    ? _db.Progress.SavePositionAsync(position with { UpdatedMs = time }, token)
+                    ? bundle == null
+                        ? _db.Progress.SavePositionAsync(position with { UpdatedMs = time }, token)
+                        : _db.Progress.SaveBundlePositionAsync(bundle, position with { UpdatedMs = time }, token)
                     : Task.CompletedTask, token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 

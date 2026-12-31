@@ -755,7 +755,7 @@ internal fun GameBrowser(
             title = { Text(tr("导入游戏存档")) },
             text = { Text(tr("将替换此游戏的 localStorage；IndexedDB 存档不包含在内。导入前会保留当前数据。")) },
             confirmButton = {
-                Button(onClick = {
+                ParkButton(onClick = {
                     selected = null
                     saveAction { view ->
                         importGameSave(context, view, source, game, data)

@@ -4,8 +4,8 @@
   @media (max-width: 839px) {
     /* Fold the drawer trigger into the page toolbar only when the title is available. */
     .app-shell[data-browse] .content { width: calc(100% - 32px); padding-top: 0; }
-    .app-shell[data-browse="home"] { --toolbar-start: 10px; }
-    .app-shell[data-browse] .main-column:has(.discovery-filters, .source-toolbar, .work-overview, .article-actions, #page-content > .feed-item > h1):not(:has(.skip-link + :not(#page-content), [data-short-video])) .topbar {
+
+    .app-shell[data-browse] .main-column:has(.discovery-filters, .source-toolbar, .work-overview, .article-actions, #page-content > .feed-item > h1):not(:has(.content > :first-child:not(#page-content), [data-short-video])) .topbar {
       display: flex;
       position: relative;
       inset: auto;
@@ -21,7 +21,7 @@
       backdrop-filter: none;
       z-index: 2;
     }
-    .app-shell[data-browse] .main-column:has(.discovery-filters, .source-toolbar, .work-overview, .article-actions, #page-content > .feed-item > h1):not(:has(.skip-link + :not(#page-content), [data-short-video]))
+    .app-shell[data-browse] .main-column:has(.discovery-filters, .source-toolbar, .work-overview, .article-actions, #page-content > .feed-item > h1):not(:has(.content > :first-child:not(#page-content), [data-short-video]))
       .topbar :is(.breadcrumbs, .top-actions) { display: none; }
     .app-shell :is(.page-header, .source-quick-actions, .work-overview-content, .source-heading) .mobile-browse-only,
     .app-shell .domain-nav a.mobile-browse-only {
@@ -29,7 +29,7 @@
       align-items: center;
       justify-content: center;
     }
-    .app-shell[data-browse="home"] .page-header:has(+ .discovery-filters) { padding-inline-start: 46px; }
+    .app-shell[data-browse="home"] .page-header:has(+ .discovery-filters) { padding-inline-end: 46px; }
     .app-shell[data-browse="domain"] .page-header:has(+ .discovery-filters) > div:first-child {
       max-width: max(5em, 45%);
     }
@@ -65,7 +65,7 @@
       border: none;
       box-shadow: none;
       backdrop-filter: none;
-      margin: 6px 12px 0;
+      margin: 8px 10px 0;
       padding: 0;
       min-height: 44px;
     }
@@ -87,6 +87,21 @@
     }
     .app-shell .page-header:has(+ .discovery-filters) h1, .app-shell .source-toolbar h1 { font-size: 18px; letter-spacing: 0; }
     .app-shell .page-header:has(+ .discovery-filters) .page-header-actions { gap: 0; }
+    .app-shell[data-browse="domain"] .page-header:has(+ .discovery-filters) {
+      flex-wrap: wrap;
+      column-gap: 4px;
+      row-gap: 0;
+    }
+    .app-shell[data-browse="domain"] .page-header:has(+ .discovery-filters) > :first-child {
+      display: flex;
+      align-items: center;
+      min-height: 48px;
+      max-width: 100%;
+    }
+    .app-shell[data-browse="domain"] .page-header:has(+ .discovery-filters) .page-header-actions {
+      flex: 0 0 auto;
+      max-width: 100%;
+    }
     .app-shell .page-header:has(+ .discovery-filters) .page-header-actions > :is(.mobile-browse-only, .feature-entry),
     .app-shell .source-toolbar :is(a, button):has(.mobile-browse-only) {
       display: inline-flex;
@@ -130,6 +145,8 @@
       border: 0;
     }
     .app-shell .domain-nav a, .app-shell .source-toolbar ~ .feed-tabs a {
+      min-width: 44px;
+      justify-content: center;
       min-height: 48px;
       padding-inline: 12px;
       font-size: 14px;

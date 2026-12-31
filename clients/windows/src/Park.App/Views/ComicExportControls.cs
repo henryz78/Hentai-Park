@@ -40,7 +40,7 @@ internal static class ComicExportControls
                     message.Text = L.Tr("已在后台导出，可在“导出文件”中查看");
                     await manager.ExportComicAsync(task, pages);
                 }
-                catch { message.Text = L.Tr("导出失败，请重试"); }
+                catch (Exception error) { message.Text = L.Tr(DownloadCoordinator.ComicExportError(error)); }
             };
             menu.Items.Add(item);
         }
@@ -60,10 +60,10 @@ internal static class ComicExportControls
                 foreach (var job in manager.ExportJobs())
                 {
                     var state = job.FileCount switch {
-                        null => L.Tr("正在导出…"), < 0 => L.Tr("导出失败，请重试"),
+                        null => L.Tr("正在导出…"), < 0 => L.Tr(job.ErrorKey ?? "导出失败，请重试"),
                         _ => L.Tr("已导出 {value0} 个文件").Replace("{value0}", job.FileCount.ToString())
                     };
-                    rows.Children.Add(new TextBlock { Text = job.Title + (job.Pdf ? " · PDF · " : " · CBZ · ") + state });
+                    rows.Children.Add(new TextBlock { Text = job.Title + (job.Pdf ? " · PDF · " : " · CBZ · ") + state, TextWrapping = TextWrapping.Wrap });
                     if (job.FileCount.HasValue)
                         rows.Children.Add(ParkKit.TonalButton(L.Tr("移除记录"), onClick: () => manager.RemoveExport(job.Id)));
                 }

@@ -177,6 +177,7 @@ pub fn upsert_summary<'a>(
         "authors",
         "subtitle",
         "mediaKind",
+        "interactionAvailable",
         "contentDomain",
         "singleChapterId",
         "voiceNodeType",

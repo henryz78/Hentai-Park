@@ -205,7 +205,7 @@ pub(super) fn show(application: gtk::Application, window: gtk::ApplicationWindow
             stack.set_visible_child_name(name);
             scroll.vadjustment().set_value(0.0);
             exit.set_visible(stage == 1);
-            back.set_visible(stage == 3);
+            back.set_visible(stage > 1);
             skip.set_visible(stage == 3);
             next.set_label(&app.tr(action));
             if stage == 3 {
@@ -223,7 +223,12 @@ pub(super) fn show(application: gtk::Application, window: gtk::ApplicationWindow
         }
     });
     let previous = navigate.clone();
-    back.connect_clicked(move |_| previous(2));
+    let steps = stack.downgrade();
+    back.connect_clicked(move |_| {
+        if let Some(stack) = steps.upgrade() {
+            previous(if stack.visible_child_name().as_deref() == Some("privacy") { 1 } else { 2 });
+        }
+    });
     let save = {
         let blur = blur.clone();
         let (win, app, error, lock, pin) = (

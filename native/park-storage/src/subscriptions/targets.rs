@@ -63,12 +63,16 @@ pub fn save_target(
     } else {
         (now, true, true)
     };
-    tx.execute(
+    // Adding a duplicate must not rename or resume a paused subscription,
+    // change notification preferences, or invalidate an in-flight check.
+    let inserted = tx.execute(
         "INSERT INTO subscriptions(identity,source,dimension,target,label,enabled,notify,created_at)
-         VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(identity) DO UPDATE SET
-         label=excluded.label,enabled=excluded.enabled,notify=excluded.notify",
+         VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(identity) DO NOTHING",
         params![id, source, dimension, target, label, enabled, notify, created],
     )?;
+    if inserted == 0 {
+        return Ok(false);
+    }
     tx.execute(
         "INSERT INTO subscription_checks(identity) VALUES(?) ON CONFLICT(identity) DO UPDATE SET
          lease_owner='',lease_until=0",

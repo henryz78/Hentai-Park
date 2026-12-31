@@ -90,7 +90,7 @@ Park.register({
   },
   key: 'ehentai',
   name: 'E-Hentai',
-  version: '0.0.29', minAppVersion: '0.13.6',
+  version: '0.0.30', minAppVersion: '0.13.6',
   type: 'comic',
   category: 'doujin',
   color: '#9C2A2A',
@@ -432,8 +432,10 @@ Park.register({
     };
   },
 
-  async gdata(pairs, base) {
+  async gdata(pairs, base, firstBatch) {
     const out = [];
+    const order = new Map(pairs.map(([gid], i) => [gid, i]));
+    const byListing = (a, b) => order.get(a.gid) - order.get(b.gid);
     for (let i = 0; i < pairs.length; i += 25) {
       await this.wait();
       const res = await this.http.post(this.apiUrl(base), {
@@ -444,9 +446,9 @@ Park.register({
       this.checkResponse(res);
       const data = res.json();
       for (const meta of data.gmetadata || []) if (!meta.error) out.push(meta);
+      if (i === 0 && pairs.length > 25 && firstBatch) firstBatch(out.slice().sort(byListing));
     }
-    const order = new Map(pairs.map(([gid], i) => [gid, i]));
-    return out.sort((a, b) => order.get(a.gid) - order.get(b.gid));
+    return out.sort(byListing);
   },
 
   thumb(url) {
@@ -490,13 +492,14 @@ Park.register({
     };
   },
 
-  async listPage(base, path, params, page, filters, common) {
+  async listPage(base, path, params, page, filters, common, onFirstBatch) {
     const url = path === "/toplist.php" ? "https://e-hentai.org/toplist.php" : base + path;
     await this.ensureNoWarning(base);
     const listing = this.parseListing(await this.page(url, params));
-    const metas = await this.gdata(listing.pairs, base);
+    const cards = rows => rows.filter(m => !filters || matchesColumn(m, filters, common)).map(m => this.toItem(m, base));
+    const metas = await this.gdata(listing.pairs, base, onFirstBatch && (rows => onFirstBatch(cards(rows))));
     return {
-      items: metas.filter(m => !filters || matchesColumn(m, filters, common)).map((m) => this.toItem(m, base)),
+      items: cards(metas),
       page,
       totalPages: !filters && listing.total ? Math.ceil(listing.total / 25) : null,
       total: filters ? null : listing.total,
@@ -506,20 +509,19 @@ Park.register({
   },
 
   async feed(key, req) {
-    if (key === 'category') return this.search({keyword: '', page: req.page, cursor: req.cursor, filters: req.options || {}, common: req.common});
     const page = Math.max(1, req.page || 1);
     if (key === 'popular') {
-      const res = await this.listPage(await this.siteBase(), '/popular', null, 1, req.options || {}, req.common);
+      const res = await this.listPage(await this.siteBase(), '/popular', null, 1, req.options || {}, req.common, req.onFirstBatch);
       return Object.assign(res, { hasNext: false, cursor: null, totalPages: 1 });
     }
     if (key === 'toplist') {
       const tl = (req.options && req.options.period) || '15';
       const params = { tl };
       if (page > 1) params.p = String(page - 1);
-      const res = await this.listPage(await this.siteBase(), '/toplist.php', params, page, req.options || {}, req.common);
+      const res = await this.listPage(await this.siteBase(), '/toplist.php', params, page, req.options || {}, req.common, req.onFirstBatch);
       return Object.assign(res, { hasNext: res.hasNext && page < 200, cursor: null, totalPages: 200 });
     }
-    return this.search({ keyword: '', page, cursor: req.cursor, filters: req.options || {}, common: req.common });
+    return this.search({ keyword: '', page, cursor: req.cursor, filters: req.options || {}, common: req.common, onFirstBatch: req.onFirstBatch });
   },
 
   searchParams(req) {
@@ -587,7 +589,7 @@ Park.register({
     if (req.cursor) params.next = String(req.cursor);
     const minimum = minimumRating(req.filters);
     const localRating = minimum > 0 && (minimum < 2 || !Number.isInteger(minimum));
-    return this.listPage(await this.siteBase(), '/', params, page, localRating ? {minRating: minimum} : null);
+    return this.listPage(await this.siteBase(), '/', params, page, localRating ? {minRating: minimum} : null, undefined, req.onFirstBatch);
   },
 
   contentUrl(value) {

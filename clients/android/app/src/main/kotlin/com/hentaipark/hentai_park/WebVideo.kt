@@ -140,7 +140,7 @@ internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferen
                 manifest = { manifest() }, onPosition = onPosition, done = { play = false }, failed = onFailure)
         } else {
             androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                androidx.compose.material3.Button(onClick = { play = true }) { androidx.compose.material3.Text(prefs.tr("播放")) }
+                ParkButton(onClick = { play = true }) { androidx.compose.material3.Text(prefs.tr("播放")) }
             }
         }
         return

@@ -87,15 +87,27 @@ pub fn reconcile(
             rows.collect::<rusqlite::Result<_>>()?
         };
         let mut next_sort = existing.values().copied().max().unwrap_or(-1) + 1;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(chapters.len());
+        let mut update = tx.prepare_cached(
+            "UPDATE chapters SET title=?4,sort=?5 WHERE source=?1 AND work_id=?2 AND chapter_id=?3
+             AND (title!=?4 OR sort!=?5)",
+        )?;
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO chapters(source,work_id,chapter_id,title,sort,date_fetch) VALUES(?,?,?,?,?,?)",
+        )?;
         for (index, (chapter, title)) in chapters.iter().enumerate() {
             if !seen.insert(chapter.as_str()) {
                 continue;
             }
             let sort = index as i64;
             if let Some(old_sort) = existing.get(chapter) {
-                tx.execute("UPDATE chapters SET title=?4,sort=?5 WHERE source=?1 AND work_id=?2 AND chapter_id=?3
-                    AND (title!=?4 OR sort!=?5)",params![source,id,chapter,title,if complete{sort}else{*old_sort}])?;
+                update.execute(params![
+                    source,
+                    id,
+                    chapter,
+                    title,
+                    if complete { sort } else { *old_sort }
+                ])?;
             } else {
                 let fetched = if !complete {
                     0
@@ -104,8 +116,14 @@ pub fn reconcile(
                 } else {
                     now + sort
                 };
-                tx.execute("INSERT INTO chapters(source,work_id,chapter_id,title,sort,date_fetch) VALUES(?,?,?,?,?,?)",
-                    params![source,id,chapter,title,if complete{sort}else{next_sort},fetched])?;
+                insert.execute(params![
+                    source,
+                    id,
+                    chapter,
+                    title,
+                    if complete { sort } else { next_sort },
+                    fetched
+                ])?;
                 next_sort += 1;
                 if complete && !existing.is_empty() {
                     fresh.push(json!({"id":chapter,"title":title}));
@@ -114,8 +132,11 @@ pub fn reconcile(
         }
         if complete {
             for chapter in existing.keys().filter(|k| !seen.contains(k.as_str())) {
-                tx.execute("DELETE FROM chapters WHERE source=? AND work_id=? AND chapter_id=? AND read=0 AND last_page=0
-                    AND progress_updated_at IS NULL AND position_updated_at IS NULL",params![source,id,chapter])?;
+                tx.prepare_cached(
+                    "DELETE FROM chapters WHERE source=? AND work_id=? AND chapter_id=?
+                     AND read=0 AND last_page=0 AND progress_updated_at IS NULL AND position_updated_at IS NULL",
+                )?
+                .execute(params![source, id, chapter])?;
             }
             tx.execute(
                 "UPDATE works SET one_shot=? WHERE source=? AND id=?",
@@ -127,6 +148,10 @@ pub fn reconcile(
                 if !root.is_absolute() || !crate::recovery::valid_key(source) {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
+                let mut enqueue = tx.prepare_cached(
+                    "INSERT INTO download_tasks(uid,source,json,dir,created_at) VALUES(?,?,?,?,?)
+                     ON CONFLICT(uid) DO NOTHING",
+                )?;
                 for chapter in &fresh {
                     let chapter_id = chapter["id"]
                         .as_str()
@@ -136,8 +161,13 @@ pub fn reconcile(
                     let path = root.join(source).join(&folder[..24]);
                     let payload = json!({"status":"Queued","work":item,"chapterId":chapter_id,
                     "chapterTitle":chapter["title"],"completed":0,"total":0});
-                    tx.execute("INSERT INTO download_tasks(uid,source,json,dir,created_at) VALUES(?,?,?,?,?)
-                    ON CONFLICT(uid) DO NOTHING",params![uid,source,payload.to_string(),path.to_str().ok_or(rusqlite::Error::InvalidQuery)?,now])?;
+                    enqueue.execute(params![
+                        uid,
+                        source,
+                        payload.to_string(),
+                        path.to_str().ok_or(rusqlite::Error::InvalidQuery)?,
+                        now
+                    ])?;
                 }
             }
             Some(ChapterQueue::Library(root, media)) => {

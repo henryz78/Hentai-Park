@@ -393,7 +393,7 @@ private fun BundleResource(
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
                 Text(entry.name, style = MaterialTheme.typography.titleSmall)
                 Text(prefs.tr("本地文件已被删除"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = { retry++ }) { Text(prefs.tr("重试")) }
+                ParkSecondaryButton(onClick = { retry++ }) { Text(prefs.tr("重试")) }
             }
         }
         return
@@ -474,7 +474,7 @@ private fun BundleResource(
         }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Row(horizontalArrangement = Arrangement.spacedBy(ParkGap.m)) {
-                FilledTonalButton(onClick = {
+                ParkSecondaryButton(onClick = {
                     scope.launch {
                         try {
                             val uri = withContext(Dispatchers.IO) { ExportFileProvider.grantBundle(context, store, key, entry) }
@@ -494,7 +494,7 @@ private fun BundleResource(
                     Spacer(Modifier.width(ParkGap.xs))
                     Text(prefs.tr("分享"))
                 }
-                OutlinedButton(onClick = { picker.launch(entry.name) }) {
+                ParkSecondaryButton(onClick = { picker.launch(entry.name) }) {
                     Icon(painterResource(R.drawable.save_action), null, Modifier.size(18.dp))
                     Spacer(Modifier.width(ParkGap.xs))
                     Text(prefs.tr("导出"))

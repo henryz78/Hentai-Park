@@ -49,7 +49,7 @@ export function RankingSearchPicker({ category, sites }: { category: string; sit
   const prefs = usePreferences(), key = preferenceKey(category), choice = prefs.settings[key];
   return <label className="ranking-inline-picker">{t('当前分区的搜索站点')}
     <select value={choice === '$first' || sites.some(s => s.source === choice) ? String(choice) : ''}
-      disabled={!prefs.ready || prefs.busy} onChange={event => void prefs.save({ [key]: event.target.value })}>
+      disabled={!prefs.ready} onChange={event => void prefs.save({ [key]: event.target.value })}>
       <option value="">{t('全部')}</option><option value="$first">{t('分区首选站点')}</option>
       {sites.map(site => <option value={site.source} key={site.source}>{pluginText(site.manifest ?? {}, String(site.manifest?.name ?? site.source))}</option>)}
     </select>{prefs.error && <span role="alert">{prefs.error}</span>}

@@ -10,6 +10,7 @@ internal sealed class SeekSlider : Slider
 {
     private uint? _pointer;
     private bool _syncing;
+    private bool _releasing;
     internal bool Previewing => _pointer.HasValue;
     internal Action<double>? Commit { get; set; }
 
@@ -36,7 +37,13 @@ internal sealed class SeekSlider : Slider
         finally { _syncing = false; }
     }
 
-    internal void CancelPreview() => _pointer = null;
+    internal Action? PreviewCanceled { get; set; }
+    internal void CancelPreview()
+    {
+        if (!Previewing || _releasing) return;
+        _pointer = null;
+        PreviewCanceled?.Invoke();
+    }
 
     protected override void OnPointerPressed(PointerRoutedEventArgs e)
     {
@@ -47,7 +54,10 @@ internal sealed class SeekSlider : Slider
     protected override void OnPointerReleased(PointerRoutedEventArgs e)
     {
         bool commit = _pointer == e.Pointer.PointerId;
-        base.OnPointerReleased(e);
+        // Release may synchronously raise CaptureLost inside Slider.
+        _releasing = commit;
+        try { base.OnPointerReleased(e); }
+        finally { _releasing = false; }
         if (!commit) return;
         _pointer = null;
         Commit?.Invoke(Value);

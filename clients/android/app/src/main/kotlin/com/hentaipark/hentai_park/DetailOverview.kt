@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -141,26 +142,57 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
     }
 }
 
+internal class DetailPrimaryAction(
+    val label: String,
+    val icon: Int? = null,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DetailActions(
-    primary: (@Composable (Modifier) -> Unit)?,
-    actions: @Composable RowScope.() -> Unit,
+    siteAction: String?,
+    primary: DetailPrimaryAction?,
+    actions: @Composable (showSiteAction: Boolean) -> Unit,
 ) {
     BoxWithConstraints(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
-        // Keep the primary label readable alongside up to three 48 dp icon buttons.
-        val stack = primary != null && maxWidth < 168.dp + 150.dp * LocalDensity.current.fontScale
-        if (stack) {
-            Column(verticalArrangement = Arrangement.spacedBy(ParkGap.xs)) {
-                primary?.invoke(Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
-                    verticalAlignment = Alignment.CenterVertically, content = actions)
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val style = MaterialTheme.typography.labelLarge
+        fun labelWidth(label: String) = with(density) { measurer.measure(label, style).size.width.toDp() }
+        val buttonPadding = 24.dp
+        val iconWidth = 18.dp
+        val iconGap = 6.dp
+        val showSiteAction = siteAction != null &&
+            48.dp * 3 + ParkGap.s * 3 + buttonPadding * 2 + labelWidth(siteAction) <= maxWidth
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
+            verticalArrangement = Arrangement.spacedBy(ParkGap.s),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            // The tools wrap together instead of taking the space needed by the primary label.
+            if (primary != null) {
+                val iconSpace = if (primary.icon == null) 0.dp else iconWidth + iconGap
+                val needed = labelWidth(primary.label) + buttonPadding * 2 + iconSpace
+                ParkButton(
+                    onClick = primary.onClick,
+                    enabled = primary.enabled,
+                    modifier = Modifier.weight(1f).widthIn(min = maxOf(150.dp, needed)).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = buttonPadding, vertical = 8.dp),
+                ) {
+                    if (primary.icon != null) {
+                        Icon(painterResource(primary.icon), null, Modifier.size(iconWidth))
+                        Spacer(Modifier.width(iconGap))
+                    }
+                    Text(primary.label, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
             }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
-                verticalAlignment = Alignment.CenterVertically) {
-                primary?.invoke(Modifier.weight(1f))
-                actions()
-            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) { actions(showSiteAction) }
         }
     }
 }

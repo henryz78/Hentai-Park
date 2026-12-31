@@ -94,7 +94,7 @@ actor AuthorPlaylistFiles {
         try store.savePreference(name:"deleteAfterRead",json:String(enabled))
     }
     func commitReaderTurn(_ turn:PageTurn, store:ProgressStore, root:URL, permission:AuthorPlaylistPermission,
-                          request:Request, markRead: Bool = true) throws -> ReaderPageResult {
+                          request:Request, markRead: Bool = true, finished: Bool? = nil) throws -> ReaderPageResult {
         try Task.checkCancellation()
         guard try allows(root,permission) else { throw CancellationError() }
         guard turn.key.chapterId == turn.historyChapterId else { throw StorageError.InvalidProgress }
@@ -104,6 +104,9 @@ actor AuthorPlaylistFiles {
     }
         struct Rule:Decodable{let deleteAfterRead:Bool?}
         let enabled=try JSONDecoder().decode(Rule.self,from:Data(settings(root).utf8)).deleteAfterRead == true
+        if let finished {
+            return try store.commitReaderPage(turn: turn, finished: finished, deleteAfterRead: enabled, request: request)
+        }
         return try store.turnReaderPage(turn:turn,deleteAfterRead:enabled,request:request)
     }
     private func read(_ root: URL) throws -> [AuthorVideoList] {

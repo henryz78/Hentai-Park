@@ -32,8 +32,15 @@ pub struct ReaderPageResult {
     pub cleanup_pending: bool,
 }
 
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct SiteBatchProgress {
+    pub completed: u32,
+    pub total: u32,
+}
+
 #[derive(uniffi::Object, Default)]
 pub struct Request {
+    site_batch: std::sync::Mutex<Option<SiteBatchProgress>>,
     worker: bool,
     pub(crate) cancelled: CancellationToken,
     pub(crate) playback_page: std::sync::Mutex<Option<crate::source_service::PlaybackConfirmation>>,
@@ -48,6 +55,10 @@ impl Request {
     pub fn cancel(&self) {
         self.cancelled.cancel();
     }
+    /// Only counts are shared with the UI. Skipped and failed entries also count as processed.
+    pub fn site_batch_progress(&self) -> Option<SiteBatchProgress> {
+        *self.site_batch.lock().ok()?
+    }
     pub fn take_playback_confirmation(
         &self,
     ) -> Option<crate::source_service::PlaybackConfirmation> {
@@ -56,6 +67,23 @@ impl Request {
 }
 
 impl Request {
+    pub(crate) fn begin_site_batch(&self, total: usize) {
+        if let Ok(mut slot) = self.site_batch.lock() {
+            *slot = Some(SiteBatchProgress {
+                completed: 0,
+                total: total as u32,
+            });
+        }
+    }
+
+    pub(crate) fn finish_site_item(&self) {
+        if let Ok(mut slot) = self.site_batch.lock() {
+            if let Some(progress) = slot.as_mut() {
+                progress.completed += 1;
+            }
+        }
+    }
+
     pub(crate) fn worker_child(&self) -> Arc<Self> {
         Arc::new(Self {
             worker: true,
@@ -87,6 +115,7 @@ impl Request {
 #[derive(uniffi::Object)]
 pub struct ProgressStore {
     ledger: Ledger,
+    pub(crate) block_undos: std::sync::Mutex<Vec<std::sync::Weak<crate::LibraryBlockUndo>>>,
     pub(crate) chats:
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<crate::TavernChat>>>,
     pub(crate) images: Arc<park_media::ImagePool>,
@@ -260,6 +289,7 @@ impl ProgressStore {
             .clamp(2, 12);
         Ok(Arc::new(Self {
             ledger: Ledger::new(db)?,
+            block_undos: Default::default(),
             chats: Default::default(),
             images: park_media::ImagePool::new(16, image_concurrency as usize),
             image_cache_limit: settings["cacheLimitMb"]
@@ -288,15 +318,36 @@ impl ProgressStore {
             .ledger
             .turn_page(turn, &|| request.cancelled.is_cancelled())?)
     }
+    pub fn save_reading_progress(
+        &self,
+        turn: PageTurn,
+        finished: bool,
+        request: Arc<Request>,
+    ) -> Result<ChapterProgress> {
+        let (progress, _) = self
+            .ledger
+            .save_reading_progress(turn, finished, &|| request.cancelled.is_cancelled())?;
+        Ok(progress)
+    }
     pub fn turn_reader_page(
         &self,
         turn: PageTurn,
         delete_after_read: bool,
         request: Arc<Request>,
     ) -> Result<ReaderPageResult> {
+        let finished = turn.page_index == turn.page_count.saturating_sub(1);
+        self.commit_reader_page(turn, finished, delete_after_read, request)
+    }
+    pub fn commit_reader_page(
+        &self,
+        turn: PageTurn,
+        finished: bool,
+        delete_after_read: bool,
+        request: Arc<Request>,
+    ) -> Result<ReaderPageResult> {
         let (progress, became_read) = self
             .ledger
-            .turn_page_with_read_event(turn, &|| request.cancelled.is_cancelled())?;
+            .save_reading_progress(turn, finished, &|| request.cancelled.is_cancelled())?;
         let key = &progress.key;
         let cleanup_pending = delete_after_read
             && became_read

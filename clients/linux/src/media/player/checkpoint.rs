@@ -8,7 +8,7 @@ fn can_write(current: &Arc<Request>, opened: &Arc<Request>, private: bool, stopp
 
 impl Player {
     pub(super) fn save(&self) {
-        if self.live.get() || matches!(self.origin, Origin::Recording(..)) {
+        if self.live.get() {
             return;
         }
         let writes = self.writes.borrow().clone();
@@ -26,6 +26,16 @@ impl Player {
             return;
         };
         let seconds = position.seconds();
+        if let Origin::Recording(_, _, resume) = &self.origin {
+            let end = self.pipeline.query_duration::<gst::ClockTime>();
+            let completed =
+                end.is_some_and(|time| time.seconds() > 0 && seconds + 1 >= time.seconds());
+            resume.store(
+                if completed { 0 } else { seconds },
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            return;
+        }
         if self
             .pending_save
             .get()

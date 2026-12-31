@@ -1,0 +1,26 @@
+.settings-panel.instance-settings {
+  display: block;
+  min-width: 0;
+}
+.instance-settings fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.settings-panel.instance-settings label:not(:has(input[type=checkbox])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 6px;
+  margin-block-start: 12px;
+  padding-block: 4px;
+}
+.instance-settings :is(input:not([type=checkbox]), textarea) {
+  width: min(100%, 36rem);
+  min-width: 0;
+}
+.instance-settings small { display: block; line-height: 1.5; }
+.instance-settings label:has(input[type=checkbox]) { padding-block: 6px; max-width: 36rem; }
+.instance-settings h3 { margin-block: 24px 8px; }
+.instance-settings [role=alert] { color: var(--danger, currentColor); }

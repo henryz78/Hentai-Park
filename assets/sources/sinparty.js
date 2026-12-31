@@ -71,7 +71,7 @@ Park.register({
     "未知直播列表": "قائمة بث غير معروفة"
   }
 },
-  key: 'sinparty', name: 'SinParty', version: '0.0.7', minAppVersion: '0.13.6', type: 'video', category: 'live', language: 'en',
+  key: 'sinparty', name: 'SinParty', version: '0.0.8', minAppVersion: '0.13.6', type: 'video', category: 'live', language: 'en',
   color: '#e83e8c', description: '自营公开直播间', homepage: 'https://sinparty.com/', domains: ['sinparty.com'],
   network: {mode: 'native', origin: 'https://sinparty.com', vpnHint: true},
   media: {mode: 'native', scope: 'session', origin: 'https://sinparty.com'},
@@ -93,7 +93,9 @@ Park.register({
             !this.publicUrl(room.playback_url, 'https://sinparty.com')) return null;
         return item;
       }));
-      items.push(...batch.filter(Boolean));
+      const verified = batch.filter(Boolean);
+      if (!items.length && verified.length && offset + 4 < candidates.length) req.onFirstBatch?.(verified);
+      items.push(...verified);
     }
     return {items, page, hasNext: false};
   },

@@ -52,6 +52,7 @@ export function SearchBox({
   }, [incognito]);
   const appliedId = useId();
   const toolsId = useId();
+  const suggestionsId = useId();
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsButton = useRef<HTMLButtonElement>(null);
   const editingResults = initial.trim() !== '' && value.trim() !== initial.trim();
@@ -67,8 +68,11 @@ export function SearchBox({
   const [historyError, setHistoryError] = useState(false);
   const inSearch = location.pathname === '/search';
   useEffect(() => {
-    if (!inSearch || !source || initial || !active) return;
+    if (!inSearch || initial || !active || !history.state?.focusSearch) return;
     const frame = requestAnimationFrame(() => {
+      const { focusSearch, ...state } = history.state ?? {};
+      if (!focusSearch || location.pathname !== '/search') return;
+      history.replaceState(state, '');
       if (document.activeElement === document.body || document.activeElement?.id === 'page-content') {
         wrapRef.current?.querySelector('input')?.focus({ preventScroll: true });
       }
@@ -169,8 +173,21 @@ export function SearchBox({
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
       }}
       onKeyDown={event => {
-        if (!composing && event.key === 'Escape' && showDropdown) {
+        if (composing || event.nativeEvent.isComposing) return;
+        const input = wrapRef.current?.querySelector('input');
+        if (showDropdown && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+          const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+            '.search-combobox-dropdown :is(a[href],button:not(:disabled))',
+          ));
+          if (!options.length) return;
           event.preventDefault();
+          const index = options.indexOf(event.target as HTMLElement);
+          const next = index < 0 && event.key === 'ArrowUp' ? options.length - 1 : index + (event.key === 'ArrowDown' ? 1 : -1);
+          (options[next] ?? input)?.focus();
+        } else if (event.key === 'Escape' && showDropdown) {
+          event.preventDefault();
+          event.stopPropagation();
+          input?.focus();
           setFocused(false);
         } else if (!composing && event.key === 'Escape' && toolsOpen) {
           event.preventDefault();
@@ -189,6 +206,10 @@ export function SearchBox({
       >
         <NavigationIcon name="/search" />
         <input
+          aria-controls={showDropdown ? suggestionsId : undefined}
+          aria-expanded={showDropdown}
+          aria-haspopup="dialog"
+          role="combobox"
           value={value}
           onFocus={() => { setFocused(true); setToolsOpen(false); }}
           onCompositionStart={() => setComposing(true)}
@@ -217,7 +238,6 @@ export function SearchBox({
           <button type="button" className="chip ghost-button search-tools-toggle" ref={toolsButton}
             aria-label={t('建议、链接解析与多语言搜索')} title={t('建议、链接解析与多语言搜索')}
             aria-controls={toolsId} aria-expanded={toolsOpen}
-            onFocus={() => setFocused(false)}
             onClick={() => { setFocused(false); setToolsOpen(open => !open); }}>
             <NavigationIcon name="translate" />
           </button>
@@ -237,7 +257,7 @@ export function SearchBox({
       {historyError ? <p role="alert">{t('请求失败，请稍后重试。')}</p> : null}
 
       {showDropdown ? (
-        <div className="search-combobox-dropdown" role="group" aria-label={t('搜索建议')}>
+        <div id={suggestionsId} className="search-combobox-dropdown" role="dialog" aria-label={t('搜索建议')}>
           {resolved.map((item, idx) =>
             item.href ? (
               <a
@@ -258,7 +278,12 @@ export function SearchBox({
           )}
 
           {!value.trim() && historyItems.length > 0 ? (
-            <section>
+            <section onMouseDown={event => {
+              // WebKit can blur the input and close the dropdown before the history button receives its click.
+              if (event.button === 0 && event.target instanceof Element && event.target.closest('button')) {
+                event.preventDefault();
+              }
+            }}>
               <div className="section-header" style={{ marginBottom: 8 }}>
                 <small className="muted">{t('最近搜索')}</small>
                 <button
@@ -271,7 +296,7 @@ export function SearchBox({
               </div>
               <div className="tag-row" style={{ margin: 0 }}>
                 {historyItems.map((term) => (
-                  <span key={term}>
+                  <span key={term} className="removable-chip">
                     <button type="button" className="chip" onClick={() => commitSearch(term)}>{term}</button>
                     <button type="button" className="chip" aria-label={t('删除')+' '+term} onClick={() => void editHistory('remove', term)}>×</button>
                   </span>

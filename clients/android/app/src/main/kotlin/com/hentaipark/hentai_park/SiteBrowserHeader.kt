@@ -78,12 +78,12 @@ internal fun JSONObject.mirrorsFeed(feed: JSONObject): Boolean =
 @Composable
 internal fun SiteNavigation(
     tabs: List<Pair<Boolean, JSONObject>>, activeFeed: String?, ranking: Boolean,
-    label: (String) -> String, select: (Boolean, String) -> Unit,
+    label: (String) -> String, activeFilter: Boolean, select: (Boolean, String) -> Unit,
     tools: @Composable () -> Unit,
 ) {
     val scale = LocalConfiguration.current.fontScale
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = ParkGap.page)) {
-        val separate = maxWidth < 320.dp * scale
+        val separate = maxWidth < (if (activeFilter) 400.dp else 320.dp) * scale
         val toolWidth = maxWidth * 0.54f
         @Composable
         fun Tabs(modifier: Modifier) {

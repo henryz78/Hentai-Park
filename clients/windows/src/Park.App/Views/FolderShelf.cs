@@ -1,6 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media.Imaging;
+using Park.App.Controls;
 using Park.App.Interop;
 using Park.App.Shell;
 using Park.App.Theme;
@@ -124,34 +124,83 @@ internal static class FolderShelf
                         var name = book;
                         var index = Math.Max(0, Array.FindIndex(files, f => Path.GetFileName(f) == root.Positions.GetValueOrDefault(name)));
                         var image = new Image { Height = Math.Max(120, entry.XamlRoot.Size.Height * .42), Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
+                        var prefs = AppSettings.Instance;
+                        var rtl = prefs.ReaderMode == ReaderPageMode.RightToLeft;
+                        var dual = new CheckBox { Content = L.Tr("双页显示"), IsChecked = prefs.ReaderDual == "always" ||
+                            prefs.ReaderDual == "landscape" && entry.XamlRoot.Size.Width > entry.XamlRoot.Size.Height };
+                        var split = new CheckBox { Content = L.Tr("拆分宽页"), IsChecked = prefs.ReaderSplitWide };
+                        var gray = new CheckBox { Content = L.Tr("灰度"), IsChecked = prefs.ReaderGrayscale };
+                        var invert = new CheckBox { Content = L.Tr("反色"), IsChecked = prefs.ReaderInvert };
+                        var wide = new HashSet<int>();
+                        var half = false;
+                        var second = new Image { Height = image.Height, Stretch = image.Stretch };
+                        var spread = new Grid();
+                        spread.ColumnDefinitions.Add(new ColumnDefinition());
+                        spread.ColumnDefinitions.Add(new ColumnDefinition());
+                        spread.Children.Add(image);
+                        spread.Children.Add(second);
+                        int Stride(int i) => dual.IsChecked == true ? ComicSpreads.Width(i, files.Length, prefs.ReaderCoverSingle, wide.Contains) : 1;
+                        bool Split() => dual.IsChecked != true && split.IsChecked == true && wide.Contains(index);
                         var page = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
                         var prev = ParkKit.TonalButton(L.Tr("上一页"));
                         var next = ParkKit.TonalButton(L.Tr("下一页"));
-                        async Task Read(int n)
+                        async Task Decode(int n, Image target)
                         {
+                            if ((File.GetAttributes(files[n]) & FileAttributes.ReparsePoint) != 0) throw new IOException();
+                            using var stream = File.OpenRead(files[n]);
+                            using var random = stream.AsRandomAccessStream();
+                            target.Source = await ComicPageColors.DecodeAsync(random, gray.IsChecked == true, invert.IsChecked == true,
+                                prefs.ReaderCrop, CancellationToken.None, dual.IsChecked != true && split.IsChecked == true ? rtl != half : null,
+                                isWide => { if (isWide) wide.Add(n); });
+                        }
+                        async Task Read(int n, bool lastHalf = false)
+                        {
+                            if (reading || n < 0 || n >= files.Length) return;
                             reading = true;
+                            half = lastHalf;
                             prev.IsEnabled = next.IsEnabled = false;
-                            image.Source = null;
+                            dual.IsEnabled = split.IsEnabled = gray.IsEnabled = invert.IsEnabled = false;
+                            image.Source = second.Source = null;
+                            index = n;
                             try
                             {
-                                if ((File.GetAttributes(files[n]) & FileAttributes.ReparsePoint) != 0) throw new IOException();
-                                using var stream = File.OpenRead(files[n]);
-                                using var random = stream.AsRandomAccessStream();
-                                var bitmap = new BitmapImage { DecodePixelWidth = 1600 };
-                                await bitmap.SetSourceAsync(random);
-                                image.Source = bitmap;
-                                index = n;
+                                await Decode(n, image);
+                                if (Stride(n) == 2) await Decode(n + 1, second);
+                                var pair = Stride(n) == 2;
+                                second.Visibility = pair ? Visibility.Visible : Visibility.Collapsed;
+                                Grid.SetColumnSpan(image, pair ? 1 : 2);
+                                Grid.SetColumn(image, rtl && pair ? 1 : 0);
+                                Grid.SetColumn(second, rtl ? 0 : 1);
+                                if (!Split()) half = false;
                                 page.Text = $"{index + 1} / {files.Length}";
                                 root.Positions[name] = Path.GetFileName(files[index]);
                                 await Save();
                             }
-                            catch { index = n; page.Text = L.Tr("加载失败"); }
-                            finally { reading = false; prev.IsEnabled = index > 0; next.IsEnabled = index + 1 < files.Length; }
+                            catch { page.Text = L.Tr("加载失败"); }
+                            finally
+                            {
+                                reading = false;
+                                dual.IsEnabled = gray.IsEnabled = invert.IsEnabled = true;
+                                split.IsEnabled = dual.IsChecked != true;
+                                prev.IsEnabled = index > 0 || half;
+                                next.IsEnabled = index + Stride(index) < files.Length || Split() && !half;
+                            }
                         }
-                        prev.Click += async (_, _) => await Read(index - 1);
-                        next.Click += async (_, _) => await Read(index + 1);
+                        prev.Click += async (_, _) =>
+                        {
+                            if (Split() && half) await Read(index);
+                            else await Read(ComicSpreads.Start(index - 1, Stride), true);
+                        };
+                        next.Click += async (_, _) =>
+                        {
+                            if (Split() && !half) await Read(index, true);
+                            else await Read(index + Stride(index));
+                        };
+                        foreach (var option in new[] {dual, split, gray, invert})
+                            option.Click += async (_, _) => await Read(ComicSpreads.Start(index, Stride));
                         panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { prev, page, next } });
-                        panel.Children.Add(image);
+                        panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = {dual,split,gray,invert} });
+                        panel.Children.Add(spread);
                         await Read(index);
                     }
                 }

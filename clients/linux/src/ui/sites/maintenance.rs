@@ -547,7 +547,7 @@ fn repository_list(
                                 .map_err(source_error)
                         },
                         move |result| match result {
-                            Ok(()) => updates(s, p),
+                            Ok(()) => updates(s),
                             Err(e) => p.body.prepend(&label(&s.tr(e))),
                         },
                     );
@@ -634,7 +634,7 @@ fn repository_list(
     bar.append(&count);
     bar.append(&install);
     let action = only.clone();
-    site_filters(&shell, out, rows(entries), move |found, active| {
+    site_filters(&page, &shell, out, rows(entries), move |found, active| {
         action.set_visible(active);
         action.set_sensitive(found.iter().any(|&i| choices[i].new.get()));
         let indices: HashSet<_> = found.into_iter().collect();

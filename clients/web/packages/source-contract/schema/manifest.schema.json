@@ -242,6 +242,7 @@
           "voiceResource",
           "liveChat",
           "tavernAsset",
+          "searchAuthors",
           "searchLink",
           "random",
           "resolveContentLink",

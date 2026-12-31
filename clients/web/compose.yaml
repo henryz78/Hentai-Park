@@ -6,24 +6,14 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
-      WEB_SESSION_MODE: server
-      HOST: 0.0.0.0
-      PORT: '8787'
+      WEB_UPDATE_AGENT: ${WEB_UPDATE_AGENT:-0}
       WEB_DATA_KEY_DIR: /var/lib/park-keys
-      DATA_DIR: /data
-      DOWNLOAD_DIR: /data/downloads
-      # Replace the entire expression with a quoted random secret (openssl rand -hex 32).
-      AUTH_TOKEN: ${AUTH_TOKEN:?Set AUTH_TOKEN in compose.yaml or the environment}
-      # Empty: direct HTTP via private IPs and localhost. Optional: pin a single origin.
-      # HTTPS proxy: set the external https:// origin and keep the loopback binding.
+      # Required on first start (openssl rand -hex 32). Remove after setting a Web UI account.
+      AUTH_TOKEN: ${AUTH_TOKEN:-}
+      # Empty: direct HTTP via private IPs and localhost. Otherwise list exact origins separated by commas.
+      # For multiple origins use distinct hostnames and preserve Host and Origin at the proxy.
+      # For HTTPS only, keep the loopback binding.
       WEB_ALLOWED_ORIGIN: ${WEB_ALLOWED_ORIGIN:-}
-      WEB_DOH_URL: ${WEB_DOH_URL:-}
-      WEB_HTTP_PROXY: ${WEB_HTTP_PROXY:-}
-      WEB_HTTP_PROXY_ALLOW_LOCAL: ${WEB_HTTP_PROXY_ALLOW_LOCAL:-false}
-      # 仅在服务端显式配置时传入解析器参数，保留系统默认行为。
-      RES_OPTIONS: ${WEB_RES_OPTIONS:-}
-      WEB_ALLOW_FAKE_IP: ${WEB_ALLOW_FAKE_IP:-false}
-      WEB_ALLOW_LOCAL_AI: ${WEB_ALLOW_LOCAL_AI:-false}
     ports:
       # Trusted LAN only: replace 127.0.0.1 with the NAS IP or 0.0.0.0 (all IPv4 interfaces).
       # HTTP is plaintext. Restrict access at the firewall.

@@ -10,6 +10,14 @@ use std::{
 
 pub(super) type Cache = Arc<Mutex<BTreeMap<i64, String>>>;
 
+pub(super) fn target(locale: &str) -> &str {
+    match locale {
+        "zh-Hans" => "zh-CN",
+        "zh-Hant" => "zh-TW",
+        v => v,
+    }
+}
+
 pub(super) struct Translation {
     pub text: Arc<String>,
     pub cache: Cache,
@@ -62,14 +70,9 @@ impl Translation {
                     .get_or_init(|| self.text.encode_utf16().collect());
                 let original = String::from_utf16(&units[start as usize..end as usize])
                     .map_err(|_| "加载失败")?;
-                let target = match self.locale.as_str() {
-                    "zh-Hans" => "zh-CN",
-                    "zh-Hant" => "zh-TW",
-                    v => v,
-                };
                 let v = self
                     .service
-                    .translate_text(original, target.into(), r.clone())
+                    .translate_novel_passage(original, target(&self.locale).into(), r.clone())
                     .map_err(source_error)?;
                 self.store
                     .save_novel_translation(
@@ -118,6 +121,7 @@ pub(super) fn attach(
         reset.set(None);
         panel.set_visible(b.is_active());
     });
+    toggle.set_active(app.pref_bool("autoTranslateContent"));
     let stop = scope.clone();
     view.connect_unmap(move |_| stop.cancel());
     let (view, toggle) = (view.downgrade(), toggle.downgrade());
@@ -156,12 +160,20 @@ pub(super) fn attach(
                     let segments = t.ranges();
                     let first = segments.partition_point(|p| i64::from(p.end) <= range.0);
                     let mut result = Vec::new();
+                    let mut failure = None;
                     for p in segments[first..]
                         .iter()
                         .take_while(|p| i64::from(p.start) < range.1)
                     {
-                        if let Some(p) = t.passage(p, true, &r)? {
-                            result.push(p.translation);
+                        match t.passage(p, failure.is_none(), &r) {
+                            Ok(Some(p)) => result.push(p.translation),
+                            Ok(None) => {}
+                            Err(e) => failure = Some(e),
+                        }
+                    }
+                    if result.is_empty() {
+                        if let Some(e) = failure {
+                            return Err(e);
                         }
                     }
                     Ok(result.join("\n\n"))

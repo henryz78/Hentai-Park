@@ -5,7 +5,7 @@ import {t} from './i18n.js';
 import { useContext, useEffect, useRef, useState, useId, type ReactNode } from 'react';
 import { StatusMessage, confirmAction } from '@hentai-park/design-system';
 import { workIdentityKey } from '@hentai-park/domain-model';
-import { api,request, allPages, type ApiChapter, type DownloadTask } from './api.js';
+import { api,request, allPages, type ApiChapter, type ApiWork, type DownloadTask } from './api.js';
 import { PreferenceSettingsContext } from './preferences.js';
 import { CategoryCatalog } from './app/app-context.js';
 import { dedupeDownload, useSharedState } from './native.js';
@@ -50,6 +50,17 @@ export function CategoryEditor({ source, workId, title, label = t('编辑收藏�
 
 type Submission = { task?: DownloadTask; error?: string };
 type ReadUpdate = Pick<ApiChapter, 'chapterId' | 'readState' | 'version'>;
+export function supportsChapterDownloads(work: ApiWork) {
+  const { capabilities: caps, mediaKind, category } = work;
+  if (caps.metadataOnly || category === 'live' || ['game', 'tavern'].includes(mediaKind)) return false;
+  if (mediaKind === 'video') return !!caps.videos;
+  return !!(caps.chapter || caps.textChapter || caps.videos || caps.voiceResource || mediaKind === 'article');
+}
+
+export function selectableChapter(chapter: Pick<ApiChapter, 'nodeType'>) {
+  return !chapter.nodeType || ['audio', 'video', 'image', 'script', 'subtitle'].includes(chapter.nodeType);
+}
+
 export function ChapterDownloads({ source, workId, chapters, renderChapter, isVideo = false, allowDownload = true, hasMore = false }: { source: string; workId: string; chapters: ApiChapter[]; renderChapter: (chapter: ApiChapter) => ReactNode; isVideo?: boolean; allowDownload?: boolean; hasMore?: boolean }) {
   const incognito = useContext(PreferenceSettingsContext).incognito === true;
   const [pendingLines, setPendingLines] = useState<{ items: ApiChapter[]; retry: boolean }>();
@@ -60,11 +71,12 @@ export function ChapterDownloads({ source, workId, chapters, renderChapter, isVi
   const [selecting, setSelecting] = useState(false), [reversed, setReversed] = useState(false);
   const [readUpdates, setReadUpdates] = useState<Record<string, ReadUpdate>>({});
   const [readMessage, setReadMessage] = useState(''), [readError, setReadError] = useState('');
+  const hasChoices = chapters.some(selectableChapter);
   const alive = useRef(true), selectButton = useRef<HTMLButtonElement>(null), selectionTools = useRef<HTMLDivElement>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
     const syncSelection = () => {
-      const active = window.location.hash === '#chapter-downloads';
+      const active = hasChoices && window.location.hash === '#chapter-downloads';
       setSelecting(active);
       if (!active) {
         setSelected(new Set());
@@ -74,10 +86,10 @@ export function ChapterDownloads({ source, workId, chapters, renderChapter, isVi
     syncSelection();
     window.addEventListener('hashchange', syncSelection);
     return () => window.removeEventListener('hashchange', syncSelection);
-  }, []);
+  }, [hasChoices]);
   useEffect(() => { if (selecting) selectionTools.current?.querySelector<HTMLButtonElement>('button')?.focus({preventScroll:true}); }, [selecting]);
   const rows = chapters.map(chapter => { const update = readUpdates[chapter.chapterId]; return update && update.version >= chapter.version ? {...chapter, ...update} : chapter; });
-  const eligible = rows.filter(chapter => !chapter.nodeType || ['audio','video','image','script','subtitle'].includes(chapter.nodeType));
+  const eligible = rows.filter(selectableChapter);
   const readActions = useRef<HTMLDialogElement>(null);
   const eligibleIds = new Set(eligible.map(chapter => chapter.chapterId));
   const chosen = eligible.filter(chapter => selected.has(chapter.chapterId));
@@ -149,9 +161,24 @@ export function ChapterDownloads({ source, workId, chapters, renderChapter, isVi
         if (alive.current) { setReadUpdates(values => ({...values,...Object.fromEntries(result.items.map(item=>[item.chapterId,item]))})); setSelected(values=>new Set([...values].filter(id=>!result.items.some(item=>item.chapterId===id)))); setReadMessage(t('已更新已读状态') + ' · ' + Math.min(offset + 200, items.length) + ' / ' + items.length); }
       }
       if (alive.current) finishSelection();
-    } catch (reason) { if (alive.current) { setReadError(message(reason)); } }
+    } catch (reason) { if (alive.current) { setReadMessage(''); setReadError(message(reason)); } }
     finally { if (alive.current) setBusy(false); }
   };
+  const feedback = <>
+    {readMessage && <p role="status">{readMessage}</p>}
+    {readError && <StatusMessage tone="danger" title={t('已读状态保存失败')}>
+      {readError}
+      <button className="chip" disabled={busy} onClick={() => window.dispatchEvent(new Event('hp:retry-read'))}>
+        {t('重新读取章节')}
+      </button>
+    </StatusMessage>}
+    {downloadChanged && <StatusMessage tone="danger" title={t('选择已变化，请重新确认。')} />}
+    {total > 0 ? <p role="status">{busy && total > submitted ? t('正在提交 ') + submitted + ' / ' + total : t('提交结束')} · {accepted}{t(' 项已接收，')}{failed.length}{t(' 项未提交')} <a href="/downloads">{t('查看下载任务')}</a></p> : null}
+    {failed.length > 0 &&
+      <button className="chip" disabled={busy} onClick={() => void submit(failed, true)}>
+        {t('重试失败章节')}
+      </button>}
+  </>;
   return <section id="chapter-downloads" tabIndex={-1} className="chapter-downloads" aria-label={t(isVideo ? '选集' : '章节')}
     onKeyDown={event => {
       if (event.key === 'Escape' && selecting && !pendingLines && !busy && !readActions.current?.open) {
@@ -162,7 +189,7 @@ export function ChapterDownloads({ source, workId, chapters, renderChapter, isVi
     }}>
     {pendingLines && <DownloadLines source={source} workId={workId} chapters={pendingLines.items}
       cancel={() => setPendingLines(undefined)} confirm={lines => void submit(pendingLines.items, pendingLines.retry, lines)} />}
-    {!selecting ? <div className="section-header"><h2>{t(isVideo ? '选集' : '章节')} · {hasMore ? t('已加载') + ' ' : ''}{rows.length}{!isVideo && unread ? '（' + t('未读') + ' ' + unread + '）' : ''}</h2><div className="action-row"><button className="chip" disabled={busy} onClick={()=>setReversed(value=>!value)} aria-label={t(reversed ? '倒序' : '正序') + ' · ' + t('切换章节排序')}>{t(reversed ? '倒序' : '正序')}</button><button ref={selectButton} className="chip" disabled={!eligible.length || busy} onClick={beginSelection}>{t('选择章节')}</button></div></div> :
+    {!selecting ? <div className="section-header"><h2>{t(isVideo ? '选集' : '章节')} · {hasMore ? t('已加载') + ' ' : ''}{rows.length}{!isVideo && unread ? '（' + t('未读') + ' ' + unread + '）' : ''}</h2><div className="action-row"><button className="chip" disabled={busy} onClick={()=>setReversed(value=>!value)} aria-label={t(reversed ? '倒序' : '正序') + ' · ' + t('切换章节排序')}>{t(reversed ? '倒序' : '正序')}</button>{hasChoices && <button ref={selectButton} className="chip" disabled={!eligible.length || busy} onClick={beginSelection}>{t('选择章节')}</button>}</div></div> :
       <div ref={selectionTools} className="chapter-download-tools selection-toolbar" role="group" aria-label={t('章节选择操作')}>
         <div className="action-row">
           <SelectionExit busy={busy} cancel={finishSelection} />
@@ -180,10 +207,10 @@ export function ChapterDownloads({ source, workId, chapters, renderChapter, isVi
           {!isVideo && <button className="chip" aria-haspopup="dialog" disabled={busy || incognito || (!chosen.length && !previous.length)}
             onClick={() => readActions.current?.showModal()}>{t('更多')}</button>}
         </div>
+        {!isVideo && incognito && <p>{t('无痕模式下无法更改已读状态')}</p>}
         {!isVideo && (
           <dialog ref={readActions} aria-label={t('章节选择操作')} className="chapter-selection-dialog">
             <h3>{t('章节选择操作')}</h3>
-            {incognito && <p>{t('无痕模式下无法更改已读状态')}</p>}
             <form method="dialog">
               <button className="chip" disabled={busy || incognito || !chosen.length} onClick={() => void mark(chosen, 'read')}>{t('标为已读')}</button>
               <button className="chip" disabled={busy || incognito || !chosen.length} onClick={() => void mark(chosen, 'unread')}>{t('标为未读')}</button>
@@ -196,23 +223,17 @@ export function ChapterDownloads({ source, workId, chapters, renderChapter, isVi
           </dialog>
         )}
         {allowDownload && busy && total > submitted && <p>{t('已接收任务会在后台继续。请等待提交结束后再关闭页面。')}</p>}
+        {feedback}
       </div>}
-
-    <ul className="chapter-list">{ordered.map(chapter=><li key={chapter.chapterId}>{selecting && eligibleIds.has(chapter.chapterId) ? <label className="chapter-select"><input type="checkbox" aria-label={t('选择章节') + ' ' + chapter.title} checked={selected.has(chapter.chapterId)} disabled={busy} onChange={event=>setSelected(values=>{const next=new Set(values);if(event.target.checked)next.add(chapter.chapterId);else next.delete(chapter.chapterId);return next;})}/></label> : null}{renderChapter(chapter)}</li>)}</ul>
-    {readMessage ? <p role="status">{readMessage}</p> : null}{readError ? <StatusMessage tone="danger" title={t('已读状态保存失败')}>{readError}<button className="chip" disabled={busy} onClick={()=>window.dispatchEvent(new Event('hp:retry-read'))}>{t('重新读取章节')}</button></StatusMessage> : null}
-    {downloadChanged && <StatusMessage tone="danger" title={t('选择已变化，请重新确认。')} />}
-    {total > 0 ? <p role="status">{busy && total > submitted ? t('正在提交 ') + submitted + ' / ' + total : t('提交结束')} · {accepted}{t(' 项已接收，')}{failed.length}{t(' 项未提交')} <a href="/downloads">{t('查看下载任务')}</a></p> : null}
-    {failed.length > 0 && <>
-      <button className="chip" disabled={busy} onClick={() => void submit(failed, true)}>
-        {t('重试失败章节')}
-      </button>
+    {!selecting && feedback}
+    {failed.length > 0 &&
       <ul className="download-failures">
         {failed.map(chapter => <li key={chapter.chapterId}>
           {chapter.title} · {results[chapter.chapterId]?.error}{' '}
           <button className="chip" disabled={busy} aria-label={t('重试此章') + ' · ' + chapter.title}
             onClick={() => void submit([chapter], true)}>{t('重试此章')}</button>
         </li>)}
-      </ul>
-    </>}
+      </ul>}
+    <ul className="chapter-list">{ordered.map(chapter=><li key={chapter.chapterId}>{selecting && eligibleIds.has(chapter.chapterId) ? <label className="chapter-select"><input type="checkbox" aria-label={t('选择章节') + ' ' + chapter.title} checked={selected.has(chapter.chapterId)} disabled={busy} onChange={event=>setSelected(values=>{const next=new Set(values);if(event.target.checked)next.add(chapter.chapterId);else next.delete(chapter.chapterId);return next;})}/></label> : null}{renderChapter(chapter)}</li>)}</ul>
   </section>;
 }

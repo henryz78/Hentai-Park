@@ -1,5 +1,5 @@
 import { PlayIcon, timelineStyle, VolumeIcon } from './media-surface.js';
-import { useSeekPreview } from './seek-preview.js';
+import { playbackTime as clock, useSeekPreview } from './seek-preview.js';
 import {t} from './i18n.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { StatusMessage } from '@hentai-park/design-system';
@@ -7,7 +7,6 @@ import { api, ApiError, webPlayerUrl, type WebPlayer, type WebPlayerControl, typ
 
 const keys = new Set(['Enter', ' ', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape']);
 const message = (error: unknown) => error instanceof ApiError ? error.message : error instanceof Error ? error.message : t("网页播放会话不可用。");
-const clock = (seconds: number) => Math.floor(Math.max(0, seconds) / 60) + ':' + String(Math.floor(Math.max(0, seconds)) % 60).padStart(2, '0');
 
 export function ControlledWebPlayer({ player, onRetry, live=false }: { player: WebPlayer; live?: boolean; onRetry: () => void }) {
   try { const resources = { frames: webPlayerUrl(player.frameUrl, 'frames'), audio: webPlayerUrl(player.audioUrl, 'audio') }; return <WebPlayerView live={live} player={player} onRetry={onRetry} resources={resources} />; }
@@ -62,7 +61,7 @@ function WebPlayerView({ player, onRetry, resources, live }: { player: WebPlayer
         {duration > 0 && (
           <input type="range" aria-label={t('网页播放位置')} min={0} max={duration} step={0.1}
             value={seek ?? Math.min(status.position, duration)}
-            aria-valuetext={clock(seek ?? status.position)}
+            aria-valuetext={clock(seek ?? status.position) + ' / ' + clock(duration)}
             style={timelineStyle(seek ?? status.position, duration)}
             disabled={busy || !playable} {...handlers} />
         )}
@@ -82,6 +81,7 @@ function WebPlayerView({ player, onRetry, resources, live }: { player: WebPlayer
           <VolumeIcon silent={!volume} />
         </button>
         <input type="range" aria-label={t('网页声音音量')} dir="ltr" min={0} max={1} step={0.05} value={volume}
+          style={timelineStyle(volume, 1)} aria-valuetext={Math.round(volume * 100) + '%'}
           onChange={(event) => changeVolume(event.currentTarget.valueAsNumber)} />
       </div>
       <span role="status" aria-live="polite">

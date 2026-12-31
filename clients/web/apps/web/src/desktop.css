@@ -98,7 +98,7 @@
   html .app-shell :is(.source-heading > a,.domain-heading > a,.shelf-entry-link,.navigation-link) { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 8px; border: 1px solid transparent; border-radius: 8px; color: var(--browse-muted); background: transparent; font-size: 13px; font-weight: 600; text-decoration: none; box-shadow: none; }
   html .app-shell :is(.source-heading > a,.domain-heading > a,.shelf-entry-link,.navigation-link):hover { color: var(--browse-text); background: var(--desktop-selected); }
   .content-shelf h3 { font-size: 15px; }
-  .work-meta h3 { font-size: 14px; }
+  .work-meta :is(h2, h3) { font-size: 14px; }
   .work-meta p { font-size: 12px; color: var(--browse-muted); }
   .domain-nav, .feed-tabs { margin-block: 8px 20px; padding-block: 4px 12px; gap: 4px; }
   .domain-nav a, .feed-tabs a { min-height: 38px; padding: 8px 12px; border: 1px solid transparent; }

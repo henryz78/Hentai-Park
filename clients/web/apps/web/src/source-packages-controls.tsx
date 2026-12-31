@@ -155,6 +155,7 @@ export function SourcePackageControls({
       }>('check', {});
       filters.reset();
       setUpdates(true);
+      setCompleted([]);
       setQueue([]);
       setSelection([]);
       setEntries(
@@ -179,6 +180,13 @@ export function SourcePackageControls({
             : ''),
       );
     });
+  const openedUpdates = useRef(false);
+  useEffect(() => {
+    if (!installed || openedUpdates.current || new URLSearchParams(location.search).get('updates') !== '1') return;
+    openedUpdates.current = true;
+    document.getElementById('source-package-heading')?.scrollIntoView();
+    void check();
+  }, [installed]);
   const fetchEntry = (entry: Entry) =>
     post<Preview>('repository-preview', {
       url: entry.repositoryUrl,
@@ -317,6 +325,12 @@ export function SourcePackageControls({
               </button>
             </div>
             {filters.controls}
+            {updates && (
+              <button type="button" className="chip" disabled={locked || !installed || !filters.visible.some(entry => !done.has(entry.key))}
+                onClick={() => start(filters.visible.filter(entry => !done.has(entry.key)))}>
+                {t('更新前审阅')} · {filters.visible.filter(entry => !done.has(entry.key)).length}
+              </button>
+            )}
             {!updates && (
               <div className="action-row">
                 <label className="remember-filters">

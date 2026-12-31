@@ -16,6 +16,7 @@ using Park.Core.Localization;
 using Park.Core.Models;
 using Park.Library;
 using NoteEntry = Park.Native.Bindings.NovelNote;
+using CoreBindings = Park.Native.Bindings;
 using Windows.Media.Core;
 using Windows.Media.SpeechSynthesis;
 using Windows.Storage.Streams;
@@ -146,6 +147,8 @@ internal static class NovelReaderView
         var c = ParkTheme.Current;
         var twoCol = AppSettings.Instance.NovelTwoColumn;
         SpeechSynthesizer? synth = null;
+        Windows.Media.SpeechSynthesis.SpeechSynthesisStream? speechStream = null;
+        int sourceOffset = 0;
         var ttsAudioHost = new MediaPlayerElement { Width = 0, Height = 0 };
         var speechAudio = new DesktopAudio(ttsAudioHost, hostWindow);
 
@@ -155,21 +158,23 @@ internal static class NovelReaderView
 
         var toolbar = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
         var colToggle = ParkKit.TonalButton(twoCol ? L.Tr("翻页阅读") : L.Tr("滚动阅读"), "\uE8FD");
-        var typeButton = ParkKit.TonalButton(L.Tr("阅读设置"), "\uE8D2");
-        var aids = ParkKit.TonalButton(L.Tr("阅读辅助"), "\uE712");
+        var typeButton = ParkKit.CompactIconButton("\uE8D2", L.Tr("阅读设置"));
+        var aids = ParkKit.CompactIconButton("\uE712", L.Tr("阅读辅助"));
         var ttsBtn = ParkKit.TonalButton(L.Tr("朗读本章"), "\uE767");
+        var fullButton = ParkKit.TonalButton(L.Tr("全屏"), "\uE740", onClick: () => NativeWindowHelper.ToggleFullScreen(hostWindow));
+        var labelFullScreen = ReaderSurface.BindFullScreenButton(hostWindow, fullButton);
         outer.RefreshLabels = () =>
         {
+            labelFullScreen();
             ParkKit.SetTonalButtonLabel(colToggle, L.Tr(twoCol ? "翻页阅读" : "滚动阅读"));
-            ParkKit.SetTonalButtonLabel(typeButton, L.Tr("阅读设置"));
+            ToolTipService.SetToolTip(typeButton, L.Tr("阅读设置"));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(typeButton, L.Tr("阅读设置"));
             ParkKit.SetTonalButtonLabel(ttsBtn, L.Tr("朗读本章"));
         };
         toolbar.Children.Add(colToggle);
-        toolbar.Children.Add(typeButton);
-        toolbar.Children.Add(aids);
-        toolbar.Children.Add(ttsBtn);
-        toolbar.Children.Add(ttsAudioHost);
-        toolbar.Children.Add(ParkKit.TonalButton(L.Tr("全屏"), "\uE740", onClick: () => NativeWindowHelper.ToggleFullScreen(hostWindow)));
+        toolbar.Children.Add(ParkKit.ToolGroup(8, typeButton, aids));
+        toolbar.Children.Add(ParkKit.ToolGroup(8, ttsBtn, fullButton));
+        outer.Children.Add(ttsAudioHost);
         var chapterHeading = ParkKit.SerifHeader(chapterTitle, 20);
         chapterHeading.MaxLines = 1;
         chapterHeading.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -192,7 +197,21 @@ internal static class NovelReaderView
         outer.Children.Add(bodyHost);
 
         TextChapterData? loadedText = null;
+        var lifetime = new CancellationTokenSource();
+        var token = lifetime.Token;
+        var originalItem = new ToggleMenuFlyoutItem { Text = L.Tr("显示原文"), Visibility = Visibility.Collapsed };
         string[]? bilingual = null;
+        string? translatedTitle = null;
+        CoreBindings.NovelPresentation? presentation = null;
+        TextChapterData? visibleText = null;
+        var passages = new SortedDictionary<int, CoreBindings.TranslatedPassage>();
+        CoreBindings.NovelTranslationRange[]? ranges = null;
+        CancellationTokenSource? translating = null;
+        bool restoredTranslations = false;
+        int lastAnchor = -1;
+        bool ShowTranslation() => AppSettings.Instance.AutoTranslateContent && !originalItem.IsChecked && bilingual == null;
+        int Source(int at) => presentation?.Source(at) ?? at;
+        int Displayed(int at) => presentation?.Displayed(at) ?? at;
         var scrolling = false;
         long lastFrame = 0;
         double remainder = 0;
@@ -245,6 +264,18 @@ internal static class NovelReaderView
         void NovelPreference(SettingsDomain domain, string key)
         {
             if (key == "novelKeepScreenOn") outer.DispatcherQueue.TryEnqueue(SyncNovelDisplayRequest);
+            if (key is "autoTranslateContent" or "language") outer.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!outer.IsLoaded) return;
+                StopSpeech();
+                originalItem.IsChecked = false;
+                translating?.Cancel();
+                lastAnchor = -1;
+                passages.Clear();
+                restoredTranslations = false;
+                translatedTitle = null;
+                RenderNovel();
+            });
         }
         outer.Loaded += (_, _) =>
         {
@@ -253,25 +284,108 @@ internal static class NovelReaderView
             SyncNovelDisplayRequest();
         };
 
-        int sourceOffset = 0;
+        void ScheduleTranslation()
+        {
+            if (loadedText is null || token.IsCancellationRequested) return;
+            int anchor = ShowTranslation() ? sourceOffset / 400 : -1;
+            if (anchor == lastAnchor) return;
+            lastAnchor = anchor;
+            translating?.Cancel();
+            if (anchor < 0) return;
+            translating = CancellationTokenSource.CreateLinkedTokenSource(token);
+            _ = TranslateNearby(loadedText, sourceOffset, translating);
+        }
+
+        async Task TranslateNearby(TextChapterData data, int anchor, CancellationTokenSource job)
+        {
+            var ct = job.Token;
+            bool changed = false;
+            Task heading = Task.CompletedTask;
+            try
+            {
+                await Task.Delay(150, ct);
+                var text = data.FullText;
+                ranges ??= await Task.Run(() => CoreBindings.ParkFfiMethods.NovelTranslationRanges(text), ct);
+                ct.ThrowIfCancellationRequested();
+                if (translatedTitle == null && !string.IsNullOrWhiteSpace(chapterTitle))
+                    heading = TranslateTitle(ct);
+                if (!restoredTranslations && AppHost.Instance.TextService is { } service)
+                {
+                    var language = Park.Core.PublicContract.Languages.First(l => l.Id == L.CurrentLocale).TranslationId;
+                    var saved = await Task.Run(() => service.CachedNovelPassages(text, language), ct);
+                    ct.ThrowIfCancellationRequested();
+                    restoredTranslations = true;
+                    foreach (var passage in saved) passages[(int)passage.Start] = passage;
+                    if (saved.Length > 0) RenderNovel();
+                }
+                var nearby = ranges.Where(r => r.End > anchor - 800 && r.Start < (long)anchor + 2400)
+                    .OrderBy(r => r.Start <= anchor && anchor < r.End ? 0 : Math.Abs(r.Start - anchor))
+                    .ToArray();
+                foreach (var range in nearby)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (passages.ContainsKey(range.Start)) continue;
+                    var result = await ContentTranslation.TranslateAsync(text[range.Start..range.End], ct);
+                    ct.ThrowIfCancellationRequested();
+                    passages[range.Start] = new(range.Start, range.End, result);
+                    changed = true;
+                    if (passages.Count == 1) { RenderNovel(); changed = false; }
+                }
+            }
+            catch (Exception) { /* Retain the original and any completed passages. */ }
+            finally
+            {
+                if (changed && !ct.IsCancellationRequested) RenderNovel();
+                await heading;
+                if (translating == job) translating = null;
+                job.Dispose();
+            }
+        }
+
+        async Task TranslateTitle(CancellationToken ct)
+        {
+            try
+            {
+                var title = await ContentTranslation.TranslateAsync(chapterTitle, ct);
+                if (!ct.IsCancellationRequested && ShowTranslation()) chapterHeading.Text = translatedTitle = title;
+            }
+            catch (Exception) { /* The original heading remains visible. */ }
+        }
+
         void RenderNovel()
         {
             if (loadedText is null) return;
+            ScheduleTranslation();
+            presentation?.Dispose();
+            presentation = null;
+            visibleText = loadedText;
+            if (ShowTranslation() && passages.Count > 0)
+            {
+                presentation = new CoreBindings.NovelPresentation(loadedText.FullText, passages.Values.ToArray(), CoreBindings.NovelTextMode.Translated);
+                visibleText = loadedText with { Paragraphs = presentation.Text().Split("\n\n") };
+            }
+            chapterHeading.Text = ShowTranslation() ? translatedTitle ?? chapterTitle : chapterTitle;
+            originalItem.Visibility = bilingual == null && AppSettings.Instance.AutoTranslateContent
+                ? Visibility.Visible : Visibility.Collapsed;
             var margin = AppSettings.Instance.NovelMargin;
             var paper = ParkTheme.NovelPaper();
             bodyHost.Background = paper.Background;
             bodyHost.Padding = new Thickness(margin, 26, margin, 26);
             var length = loadedText.FullText.Length;
-            bodyHost.Child = new NovelTextView(loadedText, twoCol, sourceOffset, updated =>
+            var active = presentation;
+            NovelTextView? view = null;
+            view = new NovelTextView(visibleText, twoCol, Displayed(sourceOffset), at =>
             {
+                if (token.IsCancellationRequested || bodyHost.Child != view || active != presentation) return;
+                var updated = Source(at);
                 sourceOffset = updated;
+                ScheduleTranslation();
                 pendingScroll=updated;
                 if (!scrolling || updated==length || Environment.TickCount64-lastScrollWrite>=1500) FlushScroll();
             }, paper.Ink, bilingual);
+            bodyHost.Child = view;
         }
 
-        var lifetime = new CancellationTokenSource();
-        var token = lifetime.Token;
         var chapterMenu = new MenuFlyout();
         aids.Flyout = chapterMenu;
         var chapters = detail.Chapters ?? ChapterInfo.ReadDirectory(detail.Item.RawJson) ?? [];
@@ -310,13 +424,13 @@ internal static class NovelReaderView
         }
         outer.PreviewKeyDown += (_, e) =>
         {
-            if (!ReaderSurface.AcceptsShortcut(hostWindow, e, allowShiftSpace: true) || bodyHost.Child is not NovelTextView view) return;
-            if (e.Key == VirtualKey.F11)
+            if (!ReaderSurface.AcceptsShortcut(hostWindow, e, allowShiftSpace: true)) return;
+            if (ReaderSurface.HandleFullScreen(hostWindow, e.Key, e.KeyStatus.WasKeyDown))
             {
-                if (!e.KeyStatus.WasKeyDown) NativeWindowHelper.ToggleFullScreen(hostWindow);
                 e.Handled = true;
                 return;
             }
+            if (bodyHost.Child is not NovelTextView view) return;
             var reverse = e.Key == VirtualKey.Space && Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
                 .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
             var direction = e.Key switch
@@ -343,10 +457,10 @@ internal static class NovelReaderView
         AddNovelAction("下一章", () => { OpenNovel(chapterIndex + 1); return Task.CompletedTask; }, chapterIndex >= 0 && chapterIndex + 1 < chapters.Count);
         AddNovelAction("本章搜索", async () =>
         {
-            if (loadedText is null) return;
-            var text = loadedText.FullText;
+            if (visibleText is not { } visible) return;
+            var text = visible.FullText;
             IEnumerable<NovelChoice> Matches(string term, bool reverse) =>
-                NovelSearch.Find(text, term).Select(hit => new NovelChoice(hit.Preview, hit.Offset));
+                NovelSearch.Find(text, term).Select(hit => new NovelChoice(hit.Preview, Source(hit.Offset)));
             var match = await ChooseNovelLocationAsync(outer, "本章搜索", "搜索正文", false, Matches);
             if (match is int at && outer.IsLoaded) await SeekNovel(at);
         });
@@ -378,8 +492,10 @@ internal static class NovelReaderView
                     Content = L.Tr("请先选择正文中的文字。"), CloseButtonText = L.Tr("关闭") }.ShowAsync();
                 return;
             }
+            int start = bookmark ? sourceOffset : Source(selected.Item1);
+            var quote = bookmark ? "" : loadedText.FullText[start..Source(selected.Item1 + selected.Item2.Length)];
             await EditNote(new NoteEntry(Guid.NewGuid().ToString(), detail.Item.Source + ":" + detail.Item.Id,
-                chapterId, selected.Item1, selected.Item2, "", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), null);
+                chapterId, start, quote, "", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), null);
         }
         AddNovelAction("添加书签", () => CreateNote(true));
         AddNovelAction("添加标注", () => CreateNote(false));
@@ -472,6 +588,8 @@ internal static class NovelReaderView
             AppSettings.Instance.NovelSpeechRate = v / 2;
             if (synth != null) speechAudio.Player.PlaybackSession.PlaybackRate = v;
         });
+        originalItem.Click += (_, _) => { StopSpeech(); RenderNovel(); };
+        chapterMenu.Items.Add(originalItem);
         var bilingualItem = new ToggleMenuFlyoutItem { Text = L.Tr("双语对照") };
         chapterMenu.Items.Add(bilingualItem);
         bilingualItem.Click += async (_, _) =>
@@ -479,6 +597,7 @@ internal static class NovelReaderView
             if (loadedText == null) { bilingualItem.IsChecked = false; return; }
             if (!bilingualItem.IsChecked) { bilingual = null; RenderNovel(); return; }
             StopScroll();
+            StopSpeech();
             bilingualItem.IsEnabled = false;
             try
             {
@@ -507,7 +626,6 @@ internal static class NovelReaderView
         };
 
         int speechCursor = 0;
-        Windows.Media.SpeechSynthesis.SpeechSynthesisStream? speechStream = null;
         void StopSpeech()
         {
             speechAudio.Player.Pause();
@@ -523,7 +641,7 @@ internal static class NovelReaderView
             if (synth is not { } current || loadedText == null || token.IsCancellationRequested) return;
             try
             {
-                var text = loadedText.FullText;
+                var text = visibleText!.FullText;
                 while (speechCursor < text.Length && char.IsWhiteSpace(text[speechCursor])) speechCursor++;
                 if (speechCursor >= text.Length || hostWindow.IsGated) { StopSpeech(); return; }
                 var end = Math.Min(text.Length, speechCursor + 3600);
@@ -557,8 +675,8 @@ internal static class NovelReaderView
             if (loadedText == null) return;
             if (synth != null) { StopSpeech(); return; }
             StopScroll();
-            speechCursor = sourceOffset >= loadedText.FullText.Length ? 0 : sourceOffset;
-            if (speechCursor > 0 && char.IsLowSurrogate(loadedText.FullText[speechCursor])) speechCursor--;
+            speechCursor = sourceOffset >= loadedText.FullText.Length ? 0 : Displayed(sourceOffset);
+            if (speechCursor > 0 && char.IsLowSurrogate(visibleText!.FullText[speechCursor])) speechCursor--;
             synth = new SpeechSynthesizer();
             ParkKit.SetTonalButtonLabel(ttsBtn, L.Tr("停止朗读"));
             await SpeakNext();
@@ -570,6 +688,7 @@ internal static class NovelReaderView
             outer.DisplayRequest?.Dispose();
             outer.DisplayRequest = null;
             lifetime.Cancel();
+            presentation?.Dispose();
             StopScroll();
             StopSpeech();
             speechAudio.Dispose();

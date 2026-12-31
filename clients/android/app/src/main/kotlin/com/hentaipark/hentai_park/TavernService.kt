@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
-import java.net.URI
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -23,9 +22,7 @@ internal object TavernService {
     } catch (_:FileNotFoundException) { JSONObject() }
     suspend fun config(context:Context)=withContext(Dispatchers.IO) { configLock.withLock { read(context) } }
     private fun validateBase(base:String) {
-        val uri=URI(base)
-        require(base.length<=2048 && !uri.host.isNullOrBlank() && uri.userInfo==null && uri.query==null && uri.fragment==null)
-        require(uri.scheme=="https" || uri.scheme=="http" && uri.host in listOf("localhost","127.0.0.1","[::1]"))
+        require(uniffi.park_ffi.validModelEndpoint(base))
     }
     private fun validate(base:String,model:String) {
         validateBase(base)

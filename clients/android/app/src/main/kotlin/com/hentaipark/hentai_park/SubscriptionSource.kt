@@ -85,7 +85,7 @@ internal fun SubscriptionSource(store:ProgressStore,prefs:ReaderPreferences,sour
                 }
             }) { Text(prefs.tr(if(resolving) "加载中" else "打开")) }
             if(error.isNotEmpty()) Text(prefs.tr(error))
-            if(spec?.optBoolean("joinedTargets")==true) OutlinedButton(onClick={selecting=true}) {
+            if(spec?.optBoolean("joinedTargets")==true) ParkSecondaryButton(onClick={selecting=true}) {
                 Text(prefs.tr(if(communities) "已加入频道" else "已加入或已关注"))
             }
             if(loadError) Failure("加载失败",prefs::tr) {revision++}

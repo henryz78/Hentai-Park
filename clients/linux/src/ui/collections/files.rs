@@ -267,7 +267,7 @@ fn export(shell: Rc<Shell>, _: Page) {
                                             locale,
                                             r,
                                         )
-                                        .map_err(|_| "操作失败，请重试")
+                                        .map_err(crate::media::comic_export_error)
                                 },
                                 move |res| {
                                     p.body.append(&label(&s.tr(res.err().unwrap_or("完成"))))

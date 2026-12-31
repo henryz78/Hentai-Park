@@ -58,10 +58,12 @@ internal fun JSONObject.hasMetadataFor(domain: String): Boolean {
     return (0 until categories.length()).any { categories.optString(it) == domain }
 }
 
+internal const val ADDRESS_REJECTED_MESSAGE = "解析地址被安全策略拒绝，请检查 DNS 或代理"
+
 internal fun sourceMessage(e: Exception) = when (e) {
     is SourceFailure.ConfirmationRequired -> "站点需要在浏览器中确认后访问"
     is SourceFailure.FirewallBlocked -> "站点拒绝了当前网络的访问，请更换网络或代理后重试"
-    is SourceFailure.AddressRejected -> "解析地址被安全策略拒绝，请检查 DNS 或代理"
+    is SourceFailure.AddressRejected -> ADDRESS_REJECTED_MESSAGE
     is SourceFailure.Proxy -> "代理连接失败，请检查代理设置"
     is SourceFailure.AccessDenied -> "访问受限，请在原站检查权限"
     is SourceFailure.NotFound -> "内容不存在或已被删除"
@@ -194,7 +196,10 @@ internal fun Discovery(store: ProgressStore, prefs: ReaderPreferences, initialSo
             ParkBackButton(prefs) { if (dispatcher != null) dispatcher.onBackPressed() else up() }
             val toolbar = toolbarActions.value
             if (toolbar?.title != null) ParkBarTitle(toolbar.title)
-            else if (source == null) ParkBarTitle(prefs.tr(if(reverse)"图片反搜" else if(aggregate)"搜索" else special.ifEmpty{"全部站点"}))
+            else if (source == null) ParkBarTitle(
+                prefs.tr(if (reverse) "图片反搜" else if (aggregate) "搜索" else special.ifEmpty { "全部站点" }),
+                maxLines = if (reverse || special == "排行榜") 2 else 1,
+            )
             if(toolbar?.title==null && source==null && !reverse && !aggregate && special.isEmpty())
                 ParkTool(prefs.tr("站点管理"), onClick = manageSites)
             if (toolbar != null) {
@@ -1040,6 +1045,7 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
     val editing = (inDirectory || canSearch) && compactSearchIme()
     if (!editing && (tabs.isNotEmpty() || hasFilters || hasJoined || hasAlbum || hasShortVideos)) {
         SiteNavigation(tabs, feed.takeUnless { searching }, ranking, { copy.text(it, emptyMap()) },
+            activeFilter = filterCount > 0 && !inDirectory && restoreIssue == null,
             select = { rank, key ->
                 if (feed != key || ranking != rank) {
                     parentFeed = feed
@@ -1070,9 +1076,9 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
             }
             if (hasFilters && !inDirectory && restoreIssue == null) {
                 val label = prefs.tr("筛选") + if (filterCount > 0) " · $filterCount" else ""
-                ParkTool(label, R.drawable.tune, optionsReady) { filtering = true }
-                if (filterCount > 0) {
-                    IconButton(enabled = optionsReady, onClick = {
+                ParkClearableTool(
+                    label, R.drawable.tune, filterCount > 0, prefs.tr("清除筛选"), optionsReady,
+                    onClear = {
                         // 只清除当前查询，保留用户显式保存的筛选预设。
                         resetVoice()
                         if (siteCount > 0) {
@@ -1080,8 +1086,8 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
                             localFilter = if (retained.length() == 0) "{}" else JSONObject().put("options", retained).toString()
                             submittedFilter = !searchOnly || query.isNotBlank()
                         }
-                    }) { Icon(painterResource(R.drawable.close_action), prefs.tr("清除筛选")) }
-                }
+                    },
+                ) { filtering = true }
             }
             if (hasAlbum && !inDirectory && optionsReady) ParkTool(prefs.tr("相册"), R.drawable.album_action) {
                 val values = selection.optJSONObject("options") ?: JSONObject()
@@ -1128,7 +1134,7 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
         Column(Modifier.fillMaxWidth().padding(ParkGap.page), verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
             Text(prefs.tr(if (issue.failed) "站点加载失败，请重试" else "已失效的选项"), color = MaterialTheme.colorScheme.error)
             if (issue.failed) TextButton(onClick = { checkAttempt++ }) { Text(prefs.tr("重试")) }
-            Button(onClick = { filtering = true }) { Text(prefs.tr("筛选")) }
+            ParkButton(onClick = { filtering = true }) { Text(prefs.tr("筛选")) }
         }
         return
     }

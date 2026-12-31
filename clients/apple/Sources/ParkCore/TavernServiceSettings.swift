@@ -68,9 +68,7 @@ actor LocalTavernServices {
     private func base(_ input:String)throws->String {
         var v=input.trimmingCharacters(in:.whitespacesAndNewlines)
         while v.last=="/" {v.removeLast()}
-        guard v.utf8.count<=2048,!v.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)}),
-              let c=URLComponents(string:v),let host=c.host,!host.isEmpty,c.user==nil,c.password==nil,c.query==nil,c.fragment==nil,
-              c.scheme=="https" || c.scheme=="http" && ["localhost","127.0.0.1","[::1]","::1"].contains(host) else {throw StorageError.Conflict}
+        guard validModelEndpoint(endpoint: v) else { throw StorageError.Conflict }
         return v
     }
     private func validKey(_ input:String,base:String)throws->String {

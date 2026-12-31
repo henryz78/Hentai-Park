@@ -1,3 +1,5 @@
+import { PlaybackSession, useSessionSound } from '../playback-session.js';
+import { useVerticalPlayback } from '../vertical-playback.js';
 import { MediaSurface } from '../media-surface.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { mediaUrl, type MediaTokenRequest } from '../api.js';
@@ -11,10 +13,13 @@ export type LightboxMediaItem = {
   id: string;
   format?: string;
   caption?: string;
-} & ({ type: 'image' | 'video'; authorization: MediaTokenRequest } | { type: 'image'; url: string });
+} & ({ type: 'image' | 'video'; authorization: MediaTokenRequest } | { type: 'image'; url: string } | {type:'video';render:()=>React.ReactNode});
 
 function LightboxVideo({ authorization, format }: { authorization: MediaTokenRequest; format?: string }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const [media,setMedia] = useState<HTMLVideoElement|null>(null);
+  const attach = useCallback((video:HTMLVideoElement|null)=>{videoRef.current=video;setMedia(video);},[]);
+  useSessionSound(media,true);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const grant = useMediaGrant(authorization, attempt);
@@ -56,7 +61,7 @@ function LightboxVideo({ authorization, format }: { authorization: MediaTokenReq
           </button>
         </div>
       ) : null}
-      <MediaSurface><video ref={videoRef} controls autoPlay playsInline preload="metadata" aria-label={t('视频播放器')} /></MediaSurface>
+      <MediaSurface><video ref={attach} controls autoPlay playsInline preload="metadata" aria-label={t('视频播放器')} /></MediaSurface>
     </div>
   );
 }
@@ -87,7 +92,14 @@ export function MediaLightboxModal({
   const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
   const swipeRef = useRef<{ x: number; y: number } | null>(null);
   const lastTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
-  const stage = useRef<HTMLDivElement>(null);
+  const [auto, setAuto] = useState(false);
+  const video = open && items[index]?.type === 'video' && items.filter(item=>item.type==='video').length > 1;
+  const stage = useVerticalPlayback(video, direction => {
+    // Vertical gestures stay within videos. The gallery arrows retain document order.
+    for (let next=index+direction; next>=0 && next<items.length; next+=direction) {
+      if (items[next]?.type === 'video') { onIndexChange(next); return; }
+    }
+  }, !auto);
   const limitPan = useCallback((point: { x: number; y: number }, scale: number) => {
     const viewport = stage.current;
     const image = viewport?.querySelector('img');
@@ -157,7 +169,7 @@ export function MediaLightboxModal({
   const current = items[Math.max(0, Math.min(items.length - 1, index))]!;
 
   return (
-    <dialog
+    <PlaybackSession><dialog
       ref={dialogRef}
       className="media-lightbox"
       aria-label={title || t('图片预览')}
@@ -178,6 +190,8 @@ export function MediaLightboxModal({
         <strong title={title}>{title}</strong>
         <span className="lightbox-count" aria-live="polite"><bdi dir="ltr">{index + 1} / {items.length}</bdi></span>
         <div className="action-row" style={{ margin: 0 }}>
+          {video && items.filter(item=>item.type==='video').length > 1 &&
+            <label><input type="checkbox" checked={auto} onChange={event=>setAuto(event.target.checked)} />{t('自动连播')}</label>}
           {current.type === 'image' ? (
             <>
               <button
@@ -206,7 +220,7 @@ export function MediaLightboxModal({
       </header>
 
       <div
-        className="media-lightbox-stage" ref={stage}
+        className="media-lightbox-stage" data-vertical-playback={video || undefined} ref={stage as React.RefObject<HTMLDivElement | null>}
         onWheel={(e) => {
           if (current.type !== 'image') return;
           if (e.ctrlKey || zoom > 1) {
@@ -292,7 +306,7 @@ export function MediaLightboxModal({
               : undefined
           }
         >
-          {'url' in current ? (
+          {'render' in current ? current.render() : 'url' in current ? (
             <img key={current.id} src={current.url} alt={current.caption ?? title ?? t('图片预览')} />
           ) : current.type === 'image' ? (
             <CoverImage
@@ -328,6 +342,6 @@ export function MediaLightboxModal({
           </button>
         )}
       </footer>
-    </dialog>
+    </dialog></PlaybackSession>
   );
 }

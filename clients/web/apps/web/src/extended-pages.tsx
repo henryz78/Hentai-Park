@@ -1,7 +1,8 @@
+import { SiteDate } from './site-date.js';
 import { uuid } from './uuid.js';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppLocked } from './app-lock.js';
-import { usePageLifecycle } from './native.js';
+import { useBackDismissable, usePageLifecycle } from './native.js';
 import { confirmAction, showToast } from '@hentai-park/design-system';
 import { api, ApiError, request, type MediaTokenRequest } from './api.js';
 import { ContentImage } from './content-controls.js';
@@ -228,12 +229,12 @@ function PostCard({ post, standalone = false }: { post: Row; standalone?: boolea
     );
   }
   const media = Array.isArray(post.media) ? (post.media as Row[]) : [];
-  const gallery: LightboxMediaItem[] = standalone ? media.flatMap((item) => {
+  const gallery: LightboxMediaItem[] = media.flatMap((item) => {
     if ((item.hiddenByPreferences && !reveal) || item.blurred || (post.locked && !item.previewOnly)
       || (item.type !== 'image' && item.type !== 'video') || !item.mediaAuthorization) return [];
     return [{ id: String(item.id), type: item.type, authorization: item.mediaAuthorization as MediaTokenRequest,
       format: typeof item.format === 'string' ? item.format : undefined, caption: item.previewOnly ? t('仅原站公开预览') : undefined }];
-  }) : [];
+  });
   const galleryIndex = selected && selected.source === post.source && selected.postId === post.id
     ? gallery.findIndex(item => item.id === selected.mediaId) : -1;
   const openGallery = (mediaId: string, button: HTMLButtonElement) => {
@@ -262,7 +263,7 @@ function PostCard({ post, standalone = false }: { post: Row; standalone?: boolea
           {post.blocked ? t('恢复屏蔽') : t('恢复隐藏预览')}
         </button>
       ) : null}
-      {post.date ? <time>{String(post.date)}</time> : null}
+      {post.date ? <SiteDate value={String(post.date)} /> : null}
       {post.locked ? <p>{t('原站锁定，仅显示明确公开的内容。')}</p> : null}
       <p style={{ whiteSpace: 'pre-wrap' }}>{String(post.text ?? '')}</p>
       {media.map((item) =>
@@ -276,7 +277,7 @@ function PostCard({ post, standalone = false }: { post: Row; standalone?: boolea
         ) : (
           <figure className="post-media" key={String(item.id)}>
             {item.type === 'image' ? (
-              <div className={standalone ? 'post-gallery-target' : undefined} style={item.blurred ? { filter: 'blur(12px)' } : undefined}>
+              <div className="post-gallery-target" style={item.blurred ? { filter: 'blur(12px)' } : undefined}>
                 {trigger(item, true)}
                 <ContentImage authorization={item.mediaAuthorization as MediaTokenRequest} alt={t('帖子图片')} />
               </div>
@@ -300,7 +301,7 @@ function PostCard({ post, standalone = false }: { post: Row; standalone?: boolea
                     <ContentImage authorization={item.previewAuthorization as MediaTokenRequest} alt={t('视频预览图')} />
                   </div>
                 ) : null}
-                <button className="chip" onClick={() => setActive(String(item.id))}>
+                <button className="chip" onClick={event => gallery.some(entry=>entry.id===String(item.id)) ? openGallery(String(item.id),event.currentTarget) : setActive(String(item.id))}>
                   {item.previewOnly ? t('播放公开预览') : t('播放此视频')}
                 </button>
               </>
@@ -485,7 +486,7 @@ export function ChannelPage({
         ) : (
           <div className="tag-row">
             {saved.data?.items.map((row) => (
-              <span key={String(row.id)} className="action-row" style={{ margin: 0 }}>
+              <span key={String(row.id)} className="removable-chip">
                 <button className="chip" onClick={() => open(String(row.id))}>
                   {String(row.label)}
                 </button>
@@ -1357,6 +1358,15 @@ function normalizeLoreEntries(entries: unknown): Array<{ id: string; keys: strin
 
 function TavernAsset({ asset, onDeleted, onSaved }: { asset: Row; onDeleted?: () => void; onSaved?:(asset:Row)=>void }) {
   const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!editing) return;
+    const close = (event: Event) => {
+      event.preventDefault();
+      setEditing(false);
+    };
+    window.addEventListener('hp:close-asset-editor', close);
+    return () => window.removeEventListener('hp:close-asset-editor', close);
+  }, [editing]);
 
   const data = (asset.data ?? {}) as Row;
   const card = (data.data ?? data) as Row;
@@ -1409,9 +1419,9 @@ function TavernAsset({ asset, onDeleted, onSaved }: { asset: Row; onDeleted?: ()
           <button className="chip" onClick={exportAsset}>
             {t('导出原格式文件')}
           </button>
-          {asset.assetId ? <button className="chip" onClick={() => setEditing((value) => !value)}>{editing ? t('关闭编辑') : t('编辑')}</button> : null}
+          {asset.assetId ? <button className="chip" onClick={() => { if (!editing || canLeaveEditor()) setEditing(!editing); }}>{editing ? t('关闭编辑') : t('编辑')}</button> : null}
           {asset.assetId ? (
-            <button type="button" className="chip danger-action" onClick={() => void removeAsset()}>
+            <button type="button" className="chip danger-action" onClick={() => { if (canLeaveEditor()) void removeAsset(); }}>
               {t('删除资源')}
             </button>
           ) : null}
@@ -1453,11 +1463,21 @@ function TavernAsset({ asset, onDeleted, onSaved }: { asset: Row; onDeleted?: ()
   );
 }
 
+function canLeaveEditor() {
+  return window.dispatchEvent(new Event('hp:leave-asset-editor', { cancelable: true }));
+}
+
 export function TavernLibraryPage() {
   const result = usePage<{ items: Row[] }>('/api/v1/tavern/assets');
   const [selected, setSelected] = useState<Row>();
   const [error, setError] = useState('');
   const [creating,setCreating]=useState<Row>();
+  useBackDismissable(!!creating || !!selected, () => {
+    if (!canLeaveEditor()) return;
+    if (!window.dispatchEvent(new Event('hp:close-asset-editor', { cancelable: true }))) return;
+    setCreating(undefined);
+    setSelected(undefined);
+  }, true);
   const [query,setQuery]=useState('');
   const [pins,setPins]=useState<string[]>(()=>{try{const value=JSON.parse(localStorage.getItem('hp:tavern-pins')??'[]');return Array.isArray(value)?value.filter(id=>typeof id==='string'):[];}catch{return [];}});
   function togglePin(id:string){
@@ -1535,7 +1555,7 @@ export function TavernLibraryPage() {
         </div>
         <div className="action-row" style={{ margin: 0 }}>
           {selected ? (
-            <button type="button" className="chip" onClick={() => setSelected(undefined)}>
+            <button type="button" className="chip" onClick={() => { if (canLeaveEditor()) setSelected(undefined); }}>
               {t('返回资源列表')}
             </button>
           ) : null}
@@ -1570,12 +1590,12 @@ export function TavernLibraryPage() {
         {query && !assets.length && <p role="status">{t('没有匹配结果，可修改关键词或筛选条件后重试。')}</p>}
         <ul className="chapter-list tavern-asset-list">
           {assets.map((item) => (
-            <li key={String(item.assetId)} style={{display:'flex',alignItems:'center'}}>
-              <button className="chapter-row-button" onClick={() => open(String(item.assetId))}>
+            <li key={String(item.assetId)}>
+              <button className="chapter-row-button" onClick={() => { if (canLeaveEditor()) open(String(item.assetId)); }}>
                 <strong>{String(item.name)}</strong>
                 <span className="chapter-state">{item.kind === 'lorebook' ? t('世界书') : t('角色卡')}</span>
               </button>
-              <button className="chip" aria-pressed={pins.includes(String(item.assetId))} onClick={()=>togglePin(String(item.assetId))}>{pins.includes(String(item.assetId))?t('取消置顶'):t('置顶')}</button>
+              <button className="chip" aria-label={(pins.includes(String(item.assetId)) ? t('取消置顶') : t('置顶')) + ' · ' + item.name} aria-pressed={pins.includes(String(item.assetId))} onClick={()=>togglePin(String(item.assetId))}>{pins.includes(String(item.assetId))?t('取消置顶'):t('置顶')}</button>
             </li>
           ))}
         </ul>

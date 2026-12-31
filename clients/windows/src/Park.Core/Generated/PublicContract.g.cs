@@ -8,8 +8,8 @@ public sealed record LanguageSpec(string Id, string Name, string TranslationId);
 
 public static class PublicContract
 {
-    public const string AppVersion = "0.19.1";
-    public const int BuildNumber = 106;
+    public const string AppVersion = "0.20.0";
+    public const int BuildNumber = 109;
     public const int ApiVersion = 2;
 
     public static IReadOnlyList<string> SourceTypes { get; } = ["comic", "video", "voice", "novel", "tavern", "game", "article"];
@@ -37,6 +37,7 @@ public static class PublicContract
     ];
 
     public const string OfficialRepositoryBase = "https://raw.githubusercontent.com/twobirdsfly/Hentai-Park";
+    public const string LegacyOfficialRepositoryBase = "https://raw.githubusercontent.com/drdon1234/Hentai-Park";
     public static IReadOnlyList<string> OfficialChannels { get; } = ["sources", "reverse-search", "metadata"];
     public const string OfficialTagTranslationsChannel = "tag-translations";
 }

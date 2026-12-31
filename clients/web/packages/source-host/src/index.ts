@@ -41,7 +41,9 @@ import { configureSourceUserAgent, getSourceUserAgent, withDefaultUserAgent } fr
 
 export { backgroundRead } from './background-read.js';
 export { configureFakeIpAllowed, isFakeIpAllowed, isPrivateAddress } from './network-primitives.js';
-export { lookupSite } from './doh.js';
+export { isLanAddress } from './stream.js';
+export { parseHttpProxy } from './proxy.js';
+export { configureDoh, validateDoh, lookupSite } from './doh.js';
 export { HostError, validateNetworkUrl, type NetworkRequest, type NetworkResponse };
 export { BrowserDocumentQueue };
 export { nativeCookieJar } from './native-cookie-backup.js';
@@ -1453,7 +1455,7 @@ export class SourceHost {
 
   constructor(
     private readonly runnerPath: string,
-    private readonly appVersion = '0.19.1',
+    private readonly appVersion = '0.20.0',
     private readonly options: SourceHostOptions = {},
   ) {
     this.browserExecutor = options.browserExecutor;
@@ -1874,6 +1876,8 @@ export class SourceHost {
             url,
             method: options.method ?? 'GET',
             headers,
+            // Browser video requests must start on the validated playback origin.
+            ...(!options.image && headers.origin ? { origin: headers.origin } : {}),
             responseType: 'base64',
             signal: options.signal,
             mode: 'browser',
@@ -2568,6 +2572,13 @@ export class SourceHost {
     });
   }
 
+  /** 出口网络变了，之前“必须用浏览器”的判断不再可靠，重新尝试直接读取。 */
+  forgetRoutes() {
+    this.browserImageRoutes.clear();
+    this.http2ImageRoutes.clear();
+    this.http2Blocked.clear();
+  }
+
   async dispose(source?: string) {
     for (const [key, queue] of this.sourceExecutions) {
       if (source === undefined || key === source) {
@@ -2581,9 +2592,7 @@ export class SourceHost {
         }
       }
     } else {
-      this.browserImageRoutes.clear();
-      this.http2ImageRoutes.clear();
-      this.http2Blocked.clear();
+      this.forgetRoutes();
     }
     await this.browserExecutor?.dispose?.(source);
     return this.withPool(async () => {

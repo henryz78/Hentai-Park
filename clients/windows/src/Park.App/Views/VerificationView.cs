@@ -278,6 +278,7 @@ internal static class VerificationView
                     token.ThrowIfCancellationRequested();
                     if (!Current() || current != navigation || address != web.Source) return;
                     await app.Cookies.CompleteVerificationAsync(source.Key, page, manifest.Domains, initial, after, token);
+                    DiscoveryFeed.InvalidateSource(source.Key);
                     completed.TrySetResult(true);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }

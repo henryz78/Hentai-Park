@@ -16,21 +16,27 @@ export function hasHttpProxy(): boolean {
   return configuration !== undefined;
 }
 
-/** Instance deployment configuration only; never populated from plugin or API input. */
+/** Only the instance network settings may configure the proxy. */
 export function configureHttpProxy(value?: string, options: { allowLocal?: boolean } = {}) {
   if (!value) {
     configuration = undefined;
     return;
   }
+  configuration = { url: parseHttpProxy(value), allowLocal: options.allowLocal === true };
+}
+
+export function parseHttpProxy(value: string) {
   let url: URL;
   try {
     url = new URL(value);
+    decodeURIComponent(url.username);
+    decodeURIComponent(url.password);
   } catch {
     throw new HostError('CONFIG', 'invalid instance HTTP proxy');
   }
   if (
     !['http:', 'https:'].includes(url.protocol) ||
-    url.pathname !== '/' ||
+    !url.hostname || url.port === '0' || url.pathname !== '/' ||
     url.search ||
     url.hash ||
     url.hostname.length > 253 ||
@@ -39,7 +45,7 @@ export function configureHttpProxy(value?: string, options: { allowLocal?: boole
   ) {
     throw new HostError('CONFIG', 'invalid instance HTTP proxy');
   }
-  configuration = { url, allowLocal: options.allowLocal === true };
+  return url;
 }
 
 /**
@@ -75,7 +81,7 @@ export async function connectPinnedTunnel(
     throw new HostError('BLOCKED', 'private proxy destination');
   }
 
-  const endpoints = await dns.lookup(config.url.hostname, { all: true });
+  const endpoints = await dns.lookup(config.url.hostname.replace(/^\[|\]$/g,''), { all: true });
   if (!endpoints.length || (!config.allowLocal && endpoints.some((endpoint) => isPrivateAddress(endpoint.address, false)))) {
     throw new HostError('BLOCKED', 'local instance proxy requires explicit deployment permission');
   }
@@ -92,7 +98,7 @@ export async function connectPinnedTunnel(
   return new Promise((resolve, reject) => {
     const transport = config.url.protocol === 'https:' ? https : http;
     const request = transport.request({
-      hostname: config.url.hostname,
+      hostname: config.url.hostname.replace(/^\[|\]$/g,''),
       port: Number(config.url.port || (config.url.protocol === 'https:' ? 443 : 80)),
       servername: config.url.hostname,
       method: 'CONNECT',

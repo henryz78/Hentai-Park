@@ -8,7 +8,6 @@ import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -33,11 +32,11 @@ private fun titleQuery(title: String): String {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DetailMoreActions(source: String, id: String, item: JSONObject, prefs: ReaderPreferences,
-    favorite: Boolean, hasInteractions: Boolean, search: (String) -> Unit, migrate: () -> Unit) {
+    interactionLabel: String?, search: (String) -> Unit, migrate: (() -> Unit)? = null, article: Boolean = false) {
     val context = LocalContext.current
-    val title = item.getString("title")
+    val title = item.optString("title").ifBlank { id }
     val url = item.optString("url")
-    val uri = webAddress(url)
+    val uri = webAddress(url)?.takeIf { !article || it.scheme == "https" }
     var menu by rememberSaveable(source,id) { mutableStateOf(false) }
     var interactions by rememberSaveable(source,id) { mutableStateOf(false) }
     fun notice(key: String) { Toast.makeText(context,prefs.tr(key),Toast.LENGTH_SHORT).show() }
@@ -50,19 +49,19 @@ internal fun DetailMoreActions(source: String, id: String, item: JSONObject, pre
         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("",text))
         notice("已复制")
     }
-    DetailIconButton(onClick={menu=true}) {
-        Icon(painterResource(R.drawable.more_action),prefs.tr("更多"))
-    }
+    val icon: @Composable () -> Unit = { Icon(painterResource(R.drawable.more_action), prefs.tr("更多")) }
+    if (article) IconButton(onClick = { menu = true }) { icon() }
+    else DetailIconButton(onClick = { menu = true }, content = icon)
     if (interactions) SiteInteractionDialog(source,id,prefs,title) { interactions=false }
-    if (menu) ModalBottomSheet(onDismissRequest={menu=false}) {
+    if (menu) ModalBottomSheet(onDismissRequest={menu=false}, sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             @Composable fun action(label: String, description: String?=null, run: () -> Unit) {
                 ListItem(headlineContent={ Text(label) },supportingContent=description?.let { { Text(it) } },
                     modifier=Modifier.clickable { menu=false;run() })
             }
-            if (hasInteractions) action(prefs.tr("原站互动")) { interactions=true }
-            if (uri!=null) action(prefs.tr("在浏览器中打开")) { launch(Intent(Intent.ACTION_VIEW,uri)) }
-            if (url.isNotBlank()) action(prefs.tr("分享链接")) {
+            if (interactionLabel != null) action(interactionLabel) { interactions=true }
+            if (uri!=null) action(prefs.tr(if (article) "打开原站" else "在浏览器中打开")) { launch(Intent(Intent.ACTION_VIEW,uri)) }
+            if (uri != null) action(prefs.tr("分享链接")) {
                 val send=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,"$title\n$url")
                 launch(Intent.createChooser(send,null))
             }
@@ -72,13 +71,20 @@ internal fun DetailMoreActions(source: String, id: String, item: JSONObject, pre
             action(prefs.tr("复制标题")) { copy(title) }
             action(prefs.tr("复制编号  {id}",mapOf("id" to id))) { copy(id) }
             action(prefs.tr("在所有站点搜索标题")) { search(titleQuery(title)) }
-            if (favorite) action(prefs.tr("迁移到其他站点"),prefs.tr("保留分类与已读进度"),migrate)
+            if (migrate != null) action(prefs.tr("迁移到其他站点"),prefs.tr("保留分类与已读进度"),migrate)
+            DetailBlockActions(prefs, source, id, item) { menu = false }
         }
     }
 }
 
 @Composable
 internal fun DetailIconButton(enabled: Boolean = true, onClick: () -> Unit, content: @Composable () -> Unit) {
-    val modifier = if (LocalConfiguration.current.smallestScreenWidthDp < 600) Modifier.size(48.dp) else Modifier
-    FilledTonalIconButton(onClick=onClick, modifier=modifier, enabled=enabled, content=content)
+    FilledTonalIconButton(
+        onClick = onClick, modifier = Modifier.size(48.dp), enabled = enabled, shape = MaterialTheme.shapes.small,
+        colors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = MaterialTheme.colorScheme.controlFill,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        content = content,
+    )
 }

@@ -161,6 +161,8 @@ return { browser: {
 
 익명 접근은 가능하지만 추천에 로그인이 필요한 소스는 `anonymousDefaultFeed: 'ranking'`을 선언합니다. `feeds`에서 실제 익명 접근이 확인된 항목을 지정하고 순위를 우선합니다. 홈과 사이트 화면은 로그아웃 상태에서 이 항목을, 로그인 상태에서 `defaultFeed`를 사용하며 사용자가 직접 선택한 탭은 유지합니다. 빈 목록이나 네트워크 오류를 무조건 익명 상태로 판단하지 마세요.
 
+`feed(key, req)`의 첫 페이지에서 호스트가 `req.onFirstBatch`를 제공할 수 있습니다. 플러그인은 필터링된 목록의 앞부분을 최종 순서대로 `req.onFirstBatch?.(items)`에 한 번 전달할 수 있습니다. 해당 작품을 포함한 전체 페이지를 반환하세요. 페이지 이동과 캐시에는 최종 결과만 사용합니다. 이후 요청이 실패하면 평소처럼 오류를 전달하세요.
+
 ### 옵션 정의
 
 `siteUserAgent`, `siteRequestHeaders`, `siteCookieImport`는 클라이언트의 예약 키입니다. 플러그인은 이 사이트 설정을 선언하지 않으며 `this.config`로 값을 읽을 수 없습니다.
@@ -256,6 +258,7 @@ media: { mode: 'native', scope: 'session', origin: 'https://example.com' },
 ```
 
 - `media.mode`는 `'native'` 또는 `'browser'`입니다. `media.origin`은 플러그인의 소속 사이트에 속해야 하고, HTTPS 기본 포트 443을 쓰며, 인증 정보·쿼리·프래그먼트를 포함하지 않습니다.
+- 브라우저 모드에서는 `videos()`가 반환하는 `headers.Origin`으로 HLS 재생을 시작할 출처를 지정할 수 있습니다. `domains`에 속한 HTTPS 출처만 입력하며, 생략하면 `media.origin`을 사용합니다.
 - `'native'`: 사이트 Cookie, Authorization, 프록시 인증을 쓰지 않는 별도 클라이언트로 연결 전에 각 리디렉션을 검사합니다. `Referer`, `Origin`, `Accept`, `Accept-Language`만 허용합니다. 앞의 둘은 언어 하위 도메인을 포함한 선언된 사이트에 속하며 `Origin`에는 origin만 포함합니다.
 - 선택 항목인 `media.referrerDomains`는 네이티브 동영상 미디어에서만 사용하며 유효한 공개 도메인을 최대 16개 지정합니다(하위 도메인 포함). 위 사이트 도메인 제한의 예외로 `Referer` 허용 출처만 추가합니다. `Origin`, 미디어 URL, 문서 탐색 또는 Cookie 권한은 확장하지 않으며 `imageNetwork`나 브라우저 미디어에는 사용할 수 없습니다.
 - 응답은 스트리밍 중에 크기를 제한하고 최종 주소를 다시 확인합니다. 재생목록 최대 2 MiB, 세그먼트 최대 32 MiB, AES-128 키는 정확히 16바이트입니다. 초과, 빈 응답, 허용되지 않은 주소는 모두 거부합니다.
@@ -426,6 +429,8 @@ WorkItem의 모든 필드에 더해:
 - 재생할 때는 `127.0.0.1`에만 바인딩된 무작위 포트와 무작위 토큰을 쓰며, 제한된 URL 등록부에서 검증된 세그먼트를 필요할 때 읽습니다. 세션을 닫으면 요청이 취소됩니다. 네이티브 오프라인 다운로드는 세그먼트마다 검증하고 SHA-256을 저장하며 이어받기와 취소가 가능하고, 단일 트랙 MPEG-TS는 탐색용 `sidx` 인덱스가 있는 fMP4로 저장합니다. `#EXT-X-DISCONTINUITY` 전후 초기화 매개변수가 호환되지 않으면 복호화된 로컬 `.m3u8`과 TS 세그먼트로 저장합니다. fMP4는 초기화와 미디어를 순서대로 저장하며 완전한 파일만 오프라인 라이브러리에 들어갑니다.
 
 ### 소설: `textChapter`
+
+Web, macOS, Linux, Windows에서는 혼합 소스가 기존 유형을 유지하면서 작품의 `mediaKind: 'novel'` 및 `textChapter`로 소설을 제공할 수 있습니다. 매체 간 작품 ID는 중복되지 않아야 합니다. 선택 항목 `characterCount`는 0 이상의 정수인 글자 수입니다. 작품에서 `interactionAvailable: false`로 원본 사이트 상호작용을, `relatedAvailable: false`로 원격 추천을 끌 수 있습니다. 정적 관련 그룹은 유지됩니다. 피드 또는 검색 필터 선택지에서 `albumAvailable: false`로 앨범을 끌 수 있습니다. 생략하면 소스 기능을 따릅니다. Pixiv는 호스트가 `Park.__native.mixedNovel === true`를 선언한 경우에만 소설 목록, 검색 필터, 링크 및 본문을 제공합니다.
 
 소설 플러그인은 `type: 'novel', category: 'novel'`을 선언하고, `textChapter`를 구현하면 `capabilities.textChapter: true`가 나옵니다. 목록과 상세에는 `mediaKind: 'novel'`과 `language: 'zh'` 또는 `'en'`을 지정합니다. 실제 표지가 없으면 `cover: ''`를 반환하며, 앱은 가짜 이미지를 요청하지 않고 글자 표지를 보여 줍니다.
 
@@ -719,6 +724,10 @@ comments(workId, {page = 1, cursor = null, parentId = null, sort = 'default', co
 resolveContentLink(url) // null | {type: 'work', id} | {type: 'search', url} | {type: 'external', url}
 searchLink(url, request) // WorkPage
 ```
+
+호스트(Web, macOS, Linux, Windows)가 `Park.__native.authorSearch === true`를 제공할 때만 Pixiv가 `searchAuthors`와 `searchLink`를 등록하고 작가 링크를 활성화합니다. 후보는 `{keyword, page}`, 작가 한 명과 탭은 `{url}`로 조회합니다. 작가는 작품과 구분하고 사이트 ID로 식별합니다. 아바타는 세션 권한을 사용합니다.
+
+`searchAuthors({keyword, page} | {url}) → {items: [{id, name, url, avatar?}], hasNext, total?, tabs?: [{label, url}], selected?}`
 
 - `WorkItem`, `WorkDetail`, `SubscriptionPost`의 선택적 최상위 필드 `commentsAvailable?: boolean`은 해당 작품의 댓글 활성화 여부를 나타냅니다. 엄격한 불리언 값 `false`이면 댓글 진입 버튼을 숨기며, `true`여도 소스의 `capabilities.comments`가 필요합니다. 생략하거나 불리언이 아니면 알 수 없는 상태로 보고 소스 기능에 따라 표시합니다. 댓글 수 0은 댓글이 비활성화되었다는 뜻이 아닙니다. 읽는 중 원본 게시물의 댓글이 비활성화된 것으로 확인되면 빈 목록으로 감추지 말고 `UNSUPPORTED`를 발생시킵니다.
 - `workId`는 소스의 작품 식별자이며 `context`는 원본 페이지, 회차 또는 순위 정보를 담습니다. 작품과 회차별 댓글을 분리하세요.

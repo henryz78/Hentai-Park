@@ -3,8 +3,9 @@ use super::*;
 pub(super) fn actions(c: &Rc<Catalog>, bar: &gtk::Box) {
     let m = &c.manifest;
     if m["capabilities"]["album"] == true && !rows(&m["feeds"]).is_empty() {
-        let c = c.clone();
-        bar.append(&button(&c.shell.tr("相册"), move || {
+        let target = c.clone();
+        let album = button(&c.shell.tr("相册"), move || {
+            let c = &target;
             let scope = if c.query.borrow().is_empty() {
                 json!({"feed":*c.feed.borrow(),"options":*c.options.borrow(),"common":*c.common.borrow()})
             } else {
@@ -18,7 +19,9 @@ pub(super) fn actions(c: &Rc<Catalog>, bar: &gtk::Box) {
                 1,
                 Value::Null,
             );
-        }));
+        });
+        c.album_button.set(Some(&album));
+        bar.append(&album);
     }
     if m["capabilities"]["subscription"] != true {
         return;
@@ -395,6 +398,7 @@ impl Entries {
             } else {
                 None
             },
+            None,
         );
         for v in items {
             let (sh, m) = (self.s.clone(), self.m.clone());

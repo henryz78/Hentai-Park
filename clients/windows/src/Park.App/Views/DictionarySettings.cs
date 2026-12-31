@@ -47,33 +47,62 @@ internal sealed class DictionarySettings : ContentControl
     internal static bool Offered(string site,string locale) =>
         BundledFiles.Value.ContainsKey((site,locale)) || lastIndex.ContainsKey((site,locale));
 
+    internal static event Action<string, string>? PackChanged;
+
+    private static async Task Install((string Site, string Lang) key, byte[] bytes, CancellationToken ct)
+    {
+        await AppHost.Instance.Database.InstallDictionaryAsync(key.Site, key.Lang, bytes, ct);
+        PackChanged?.Invoke(key.Site, key.Lang);
+    }
+
     internal static async Task InstallOffered(string site,string locale,CancellationToken ct)
     {
         var key = (site,locale);
         if (BundledFiles.Value.TryGetValue(key, out var path))
         {
-            await AppHost.Instance.Database.InstallDictionaryAsync(site,locale,await File.ReadAllBytesAsync(path,ct),ct);
+            await Install(key, await File.ReadAllBytesAsync(path,ct), ct);
             return;
         }
         using var index = await FetchIndex(ct);
         await InstallRemote(index,key,ct);
     }
 
-    public DictionarySettings(string? initialSite = null,string? initialLocale = null)
+    internal static ToggleSwitch ReminderToggle()
+    {
+        var settings = AppSettings.Instance;
+        var toggle = new ToggleSwitch { Header = L.Tr("提醒下载标签词库"), IsOn = settings.TagDownloadReminders };
+        void Changed(SettingsDomain domain, string key)
+        {
+            if (key == "tagDownloadReminders")
+                toggle.DispatcherQueue.TryEnqueue(() => toggle.IsOn = settings.TagDownloadReminders);
+        }
+        toggle.Loaded += (_, _) =>
+        {
+            settings.Changed += Changed;
+            toggle.IsOn = settings.TagDownloadReminders;
+        };
+        toggle.Unloaded += (_, _) => settings.Changed -= Changed;
+        toggle.Toggled += (_, _) =>
+        {
+            // A write of true also clears the ignored sites. Only write on a user change.
+            if (toggle.IsOn != settings.TagDownloadReminders) settings.TagDownloadReminders = toggle.IsOn;
+        };
+        return toggle;
+    }
+
+    public DictionarySettings(string? initialSite = null,string? initialLocale = null, bool showReminder = true)
     {
         preferredLocale = initialLocale;
         preferredSite = initialSite;
         remote = new(lastIndex);
         Content = panel;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        var reminders = new ToggleSwitch { Header = L.Tr("提醒下载标签词库"), IsOn = AppSettings.Instance.TagDownloadReminders };
-        reminders.Toggled += (_, _) => AppSettings.Instance.TagDownloadReminders = reminders.IsOn;
-        panel.Children.Add(reminders);
+        if (showReminder) panel.Children.Add(ReminderToggle());
         panel.Children.Add(sites); panel.Children.Add(languages);
         Add(install,"安装内置词包",async ct => {
             var key = Selection;
             var bytes = await File.ReadAllBytesAsync(bundled[key],ct);
-            await AppHost.Instance.Database.InstallDictionaryAsync(key.Site,key.Lang,bytes,ct);
+            await Install(key, bytes, ct);
             return L.Tr("翻译包已安装");
         });
         Add(update,"从官方仓库下载更新",async ct => {
@@ -90,6 +119,7 @@ internal sealed class DictionarySettings : ContentControl
                 DefaultButton = ContentDialogButton.Close };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return "";
             await AppHost.Instance.Database.RemoveDictionaryAsync(key.Site,key.Lang,ct);
+            PackChanged?.Invoke(key.Site, key.Lang);
             return L.Tr("词库已移除");
         });
         Add(all,"下载全部站点的 {language} 词包",InstallAll);
@@ -111,7 +141,7 @@ internal sealed class DictionarySettings : ContentControl
         Unloaded += (_,_) => { lifetime?.Cancel(); lifetime?.Dispose(); lifetime = null; };
     }
 
-    private static string LanguageName(string id) => PublicContract.Languages.FirstOrDefault(l => l.Id == id)?.Name ?? id;
+    internal static string LanguageName(string id) => PublicContract.Languages.FirstOrDefault(l => l.Id == id)?.Name ?? id;
     private IEnumerable<(string Site,string Lang)> Choices => bundled.Keys.Union(remote.Keys).Union(installed);
 
     private void Add(Button button,string title,Func<CancellationToken,Task<string>> action)
@@ -211,7 +241,7 @@ internal sealed class DictionarySettings : ContentControl
         var url = new Uri(index.AssetUrl(key.Site,key.Lang));
         var bytes = await AppHost.Instance.Http.DownloadBytesValidatedAsync(url,null,8*1024*1024,ct,followRedirects:false);
         index.Verify(key.Site,key.Lang,bytes);
-        await AppHost.Instance.Database.InstallDictionaryAsync(key.Site,key.Lang,bytes,ct);
+        await Install(key, bytes, ct);
     }
     private async Task<string> InstallAll(CancellationToken ct)
     {
@@ -229,7 +259,7 @@ internal sealed class DictionarySettings : ContentControl
                 status.Text = $"{++processed} / {targets.Count}";
                 try {
                     if (index != null && remote.ContainsKey(key)) await InstallRemote(index,key,ct);
-                    else await AppHost.Instance.Database.InstallDictionaryAsync(key.Site,lang,await File.ReadAllBytesAsync(bundled[key],ct),ct);
+                    else await Install(key, await File.ReadAllBytesAsync(bundled[key],ct), ct);
                     completed++;
                     results.Add(names.GetValueOrDefault(key.Site,key.Site) + " · " + L.Tr("翻译包已安装"));
                 } catch when (!ct.IsCancellationRequested) { failures.Add(names.GetValueOrDefault(key.Site,key.Site)); }

@@ -27,7 +27,7 @@ internal fun WorkFavoriteAction(store: ProgressStore, prefs: ReaderPreferences, 
         val change = withContext(Dispatchers.IO) {
             store.changeFavoriteWithUndo(source, snapshot, !favorite, categories)
         }
-        undo.favorite(change)
+        undo.favorite(change, summary.optString("title"))
         changed(change.favorite)
     }
     if (choosingCategory) FavoriteCategories(store,prefs,source,id,{choosingCategory=false;cancelled()},"收藏到") { categories ->
@@ -67,7 +67,7 @@ internal fun WorkFavoriteAction(store: ProgressStore, prefs: ReaderPreferences, 
                 verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { similarWork = null; cancelled() }) { Text(prefs.tr("取消")) }
                 TextButton(onClick = { similarWork = null; navigate(JSONObject(value).put("type","work")) }) { Text(prefs.tr("打开已有")) }
-                Button(onClick = { similarWork = null; changeFavorite(false) }) { Text(prefs.tr("仍然收藏")) }
+                ParkButton(onClick = { similarWork = null; changeFavorite(false) }) { Text(prefs.tr("仍然收藏")) }
             } })
     }
     trigger(!saving) { changeFavorite(true) }

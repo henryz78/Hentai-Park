@@ -64,6 +64,18 @@ pub fn is_official(row: &Value) -> bool {
     row.get("origin").is_none() || matches!(row["origin"].as_str(), Some("official" | "builtin"))
 }
 
+/// 仅本机检测结果可在审阅、下载和安装之间变化。新增字段也必须默认参与校验。
+pub fn same_installation(current: Option<&Value>, expected: Option<&Value>) -> bool {
+    match (current, expected) {
+        (None, None) => true,
+        (Some(Value::Object(a)), Some(Value::Object(b))) => a
+            .keys()
+            .chain(b.keys())
+            .all(|key| key == "availability" || a.get(key) == b.get(key)),
+        _ => false,
+    }
+}
+
 fn directory(root: &Path) -> Result<PathBuf> {
     let dir = root.join("sources");
     match fs::symlink_metadata(&dir) {
@@ -203,6 +215,34 @@ pub fn set_enabled(root: &Path, key: &str, enabled: bool) -> Result<()> {
     Ok(())
 }
 
+/// 调用方持有登记表写锁。检测只更新状态，启用开关始终由用户控制。
+pub fn save_checks(
+    root: &Path,
+    checks: &std::collections::HashMap<String, (Value, &'static str)>,
+) -> Result<Vec<String>> {
+    let mut list = registry(root)?;
+    let mut applied = Vec::new();
+    let mut changed = false;
+    for row in list["sources"].as_array_mut().unwrap() {
+        let key = row["key"].as_str().ok_or(Error::InvalidJournal)?;
+        let Some((snapshot, status)) = checks.get(key) else {
+            continue;
+        };
+        if row != snapshot || row["enabled"] == false {
+            continue;
+        }
+        applied.push(key.to_owned());
+        if row["availability"] != *status {
+            row["availability"] = json!(status);
+            changed = true;
+        }
+    }
+    if changed {
+        put_json(root, "sources.json", &list)?;
+    }
+    Ok(applied)
+}
+
 /// 调用方持有登记表写锁。只更新顺序，保留并发安装或配置留下的全部字段。
 pub fn order_sources(
     root: &Path,
@@ -316,9 +356,17 @@ impl InstallJournal {
         domains: Vec<String>,
         browser: Option<&dyn RecoveryBrowser>,
     ) -> Result<()> {
-        if self != Self::capture(root, &self.key)? {
+        let current = Self::capture(root, &self.key)?;
+        // 初始化期间若只更新了检测结果，失败回滚也应保留最新结果。
+        if self.source != current.source
+            && same_installation(current.source.as_ref(), self.source.as_ref())
+        {
+            self.source = current.source.clone();
+        }
+        if self != current {
             return Err(Error::PendingRecovery);
         }
+        drop(current);
         if record.is_some_and(|r| r["key"] != self.key.as_str())
             || staged.is_some() != record.is_some()
             || code.is_some() != record.is_some()

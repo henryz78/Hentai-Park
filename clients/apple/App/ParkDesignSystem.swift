@@ -179,82 +179,370 @@ extension View {
 // MARK: - Toast System
 
 @MainActor final class ParkToastCenter: ObservableObject {
-    static let shared = ParkToastCenter()
-
-    struct ToastItem: Identifiable {
-        let id = UUID()
-        let message: String
-        let actionTitle: String?
-        let action: (() -> Void)?
+    // Expired banners must not retain a view or callback. Keep only the storage undo token.
+    enum ChangeKey: Hashable {
+        case favorite(LibraryWorkID)
+        case block(String, author: Bool)
     }
 
-    @Published private(set) var current: ToastItem?
-    private var dismissTask: Task<Void, Never>?
+    enum Kind: Equatable {
+        case addFavorite, removeFavorite, blockWork, blockAuthor
 
-    func show(_ message: String, actionTitle: String? = nil, action: (() -> Void)? = nil) {
-        dismissTask?.cancel()
-        let item = ToastItem(message: message, actionTitle: actionTitle, action: action)
-        current = item
-        let duration: UInt64 = actionTitle == nil ? 2_800_000_000 : 4_200_000_000
-        dismissTask = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: duration) } catch { return }
-            guard let self, self.current?.id == item.id else { return }
-            self.current = nil
+        var isBlock: Bool { self == .blockWork || self == .blockAuthor }
+
+        func caption(single: Bool) -> String {
+            switch self {
+            case .addFavorite: return single ? "已收藏" : "已收藏 {count} 项"
+            case .removeFavorite: return single ? "已取消收藏" : "已取消收藏 {count} 项"
+            case .blockWork: return single ? "已屏蔽作品" : "已屏蔽 {count} 部作品"
+            case .blockAuthor: return single ? "已屏蔽作者" : "已屏蔽 {count} 位作者"
+            }
         }
     }
 
-    func dismiss() {
+    enum Token {
+        case favorite(FavoriteUndo)
+        case block(LibraryBlockUndo)
+    }
+
+    struct RecentChange: Identifiable {
+        let id = UUID()
+        let work: LibraryWorkID
+        let title: String
+        let token: Token
+        let key: ChangeKey
+        let kind: Kind
+
+        init(work: LibraryWorkID, title: String, token: Token) {
+            self.work = work
+            self.title = title
+            self.token = token
+            switch token {
+            case .favorite(let change):
+                key = .favorite(work)
+                kind = change.favorite ? .addFavorite : .removeFavorite
+            case .block(let change):
+                let author = change.isAuthor()
+                key = .block(change.ruleId(), author: author)
+                kind = author ? .blockAuthor : .blockWork
+            }
+        }
+
+        var command: String {
+            switch token {
+            case .favorite(let undo):
+                return undo.favorite ? "撤销收藏「{title}」" : "将「{title}」恢复到收藏"
+            case .block(let undo):
+                if kind == .blockAuthor {
+                    return undo.hadRule() ? "恢复作者「{title}」之前的屏蔽规则" : "撤销屏蔽作者「{title}」"
+                }
+                return undo.hadRule() ? "恢复作品「{title}」之前的屏蔽规则" : "撤销屏蔽作品「{title}」"
+            }
+        }
+
+        @MainActor func restore(in session: ProgressSession) async throws -> Bool {
+            switch token {
+            case .favorite(let undo): return try await session.undoFavoriteChange(undo)
+            case .block(let undo): return try await session.undoLibraryBlock(undo)
+            }
+        }
+    }
+
+    struct Step {
+        let key: ChangeKey
+        let restore: @MainActor () async throws -> Bool
+    }
+
+    struct ToastItem: Identifiable {
+        let id = UUID()
+        var message: String
+        var actionTitle: String?
+        var feedback: String?
+        var kind: Kind?
+        var changes: [Step] = []
+        var updated = ProcessInfo.processInfo.systemUptime
+        var translate: ((String) -> String)?
+
+        mutating func updateCaption() {
+            guard let kind, let translate else { return }
+            let count = String(changes.count)
+            message = translate(kind.caption(single: changes.count == 1))
+                .replacingOccurrences(of: "{count}", with: count)
+            actionTitle = translate(changes.count == 1 ? "撤销" : "撤销这 {count} 项")
+                .replacingOccurrences(of: "{count}", with: count)
+        }
+    }
+
+    @Published private(set) var current: ToastItem?
+    @Published private(set) var recent: [RecentChange] = []
+    var recentTitle: String {
+        recent.contains { $0.kind.isBlock } ? "近期收藏与屏蔽操作" : "最近的收藏操作"
+    }
+    private var keepRecent = false
+    private(set) var epoch = UUID()
+    private var dismissTask: Task<Void, Never>?
+    private var queued: [ToastItem] = []
+    private var paused = false
+    private var pending: [ChangeKey: UUID] = [:]
+
+    private func reportUndo(_ message: String, success: Bool) {
+        // Never queue a success behind another actionable banner. A failure
+        // belongs next to the visible action, without replacing its focus.
+        if current?.actionTitle != nil {
+            if !success { current?.feedback = message }
+        } else if !success || current == nil {
+            show(message)
+        }
+    }
+
+    func show(_ message: String) {
+        let item = ToastItem(message: message)
+        if current?.actionTitle != nil { queued.append(item) }
+        else { present(item) }
+    }
+
+    private func removing(_ key: ChangeKey) -> [ToastItem] {
+        var items = current.map { [$0] } ?? []
+        items.append(contentsOf: queued)
+        for i in items.indices where items[i].kind != nil {
+            items[i].changes.removeAll { $0.key == key }
+            items[i].updateCaption()
+        }
+        items.removeAll { $0.kind != nil && $0.changes.isEmpty }
+        return items
+    }
+
+    func forgetRule(id: String, author: Bool) {
+        let key = ChangeKey.block(id, author: author)
+        recent.removeAll { $0.key == key }
+        let items = removing(key)
+        queued = Array(items.dropFirst())
+        present(items.first)
+    }
+
+    func offerBlock(_ undo: LibraryBlockUndo?, work: LibraryWorkID, title: String,
+                    session: ProgressSession, tr: @escaping (String) -> String) {
+        guard let undo else { show(tr("内容已屏蔽")); return }
+        let change = RecentChange(work: work, title: title, token: .block(undo))
+        offer(change, tr: tr) { try await change.restore(in: session) }
+    }
+
+    func offer(_ change: RecentChange, tr: @escaping (String) -> String,
+               restore: @escaping @MainActor () async throws -> Bool) {
+        pending[change.key] = nil
+        recent.removeAll { $0.key == change.key }
+        if keepRecent {
+            recent.insert(change, at: 0)
+            let matches = recent.indices.filter { recent[$0].kind.isBlock == change.kind.isBlock }
+            if matches.count > 8, let index = matches.last { recent.remove(at: index) }
+        }
+        var items = removing(change.key)
+        let now = ProcessInfo.processInfo.systemUptime
+        let step = Step(key: change.key, restore: restore)
+        if let last = items.indices.last, items[last].kind == change.kind,
+           !(paused && items[last].id == current?.id),
+           now - items[last].updated <= 3.5, items[last].changes.count < 8 {
+            items[last].changes.append(step)
+            items[last].updated = now
+            items[last].updateCaption()
+        } else {
+            if items.count == 1 && items[0].actionTitle == nil { items.removeAll() }
+            var item = ToastItem(message: "", kind: change.kind, changes: [step], translate: tr)
+            item.updateCaption()
+            items.append(item)
+        }
+        queued = Array(items.dropFirst())
+        present(items[0])
+    }
+
+    func undoRecent(_ id: UUID, session: ProgressSession, tr: @escaping (String) -> String) {
+        guard let index = recent.firstIndex(where: { $0.id == id }) else { return }
+        let change = recent.remove(at: index)
+        let items = removing(change.key)
+        queued = Array(items.dropFirst())
+        present(items.first)
+        let stamp = epoch
+        pending[change.key] = id
+        Task {
+            guard stamp == epoch, pending[change.key] == id else { return }
+            do {
+                let restored = try await change.restore(in: session)
+                guard stamp == epoch, pending[change.key] == id else { return }
+                pending[change.key] = nil
+                if restored { ParkHaptics.selection() }
+                reportUndo(tr(restored ? "已恢复" : "内容已更改，无法撤销"), success: restored)
+            } catch {
+                guard stamp == epoch, pending[change.key] == id else { return }
+                pending[change.key] = nil
+                retry(change, at: index)
+                reportUndo(tr("保存失败，请重试"), success: false)
+            }
+        }
+    }
+
+    private func retry(_ change: RecentChange, at index: Int) {
+        guard keepRecent, recent.filter({ $0.kind.isBlock == change.kind.isBlock }).count < 8,
+              !recent.contains(where: { $0.key == change.key }) else { return }
+        recent.insert(change, at: min(index, recent.count))
+    }
+
+    func reset(keepRecent: Bool = false) {
+        self.keepRecent = keepRecent
+        recent.removeAll()
+        pending.removeAll()
+        epoch = UUID()
         dismissTask?.cancel()
         dismissTask = nil
+        queued.removeAll()
         current = nil
+        paused = false
+    }
+
+    func pause(_ value: Bool, id: UUID) {
+        guard current?.id == id, paused != value else { return }
+        paused = value
+        schedule()
+    }
+
+    private func present(_ item: ToastItem?) {
+        if current?.id != item?.id { paused = false }
+        current = item
+        schedule()
+    }
+
+    private func schedule() {
+        dismissTask?.cancel()
+        guard !paused, let item = current else { return }
+        let duration: UInt64 = item.actionTitle == nil ? 2_800_000_000 : 8_000_000_000
+        dismissTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: duration) } catch { return }
+            guard let self, self.current?.id == item.id, !self.paused else { return }
+            self.advance()
+        }
+    }
+
+    private func advance() {
+        let next = queued.isEmpty ? nil : queued.removeFirst()
+        present(next)
+    }
+
+    func undo(_ id: UUID) {
+        guard let item = current, item.id == id, let tr = item.translate else { return }
+        let stamp = epoch
+        let batch = Set(item.changes.map(\.key))
+        let saved = recent.enumerated().filter { batch.contains($0.element.key) }
+        recent.removeAll { batch.contains($0.key) }
+        for key in batch { pending[key] = id }
+        advance()
+        Task {
+            var restored = 0
+            var conflicts = 0
+            var failed = Set<ChangeKey>()
+            for step in item.changes {
+                guard stamp == epoch else { return }
+                guard pending[step.key] == id else { continue }
+                do {
+                    let applied = try await step.restore()
+                    guard stamp == epoch, pending[step.key] == id else { continue }
+                    if applied { restored += 1 } else { conflicts += 1 }
+                } catch {
+                    guard stamp == epoch, pending[step.key] == id else { continue }
+                    failed.insert(step.key)
+                }
+            }
+            guard stamp == epoch else { return }
+            for (index, change) in saved where failed.contains(change.key) && pending[change.key] == id {
+                retry(change, at: index)
+            }
+            for key in batch where pending[key] == id { pending[key] = nil }
+            if !failed.isEmpty || conflicts > 0 {
+                let message = tr(item.kind?.isBlock == true ? "有 {count} 项未能撤销，请核对屏蔽规则。" : "有 {count} 项未能撤销，请核对收藏。")
+                    .replacingOccurrences(of: "{count}", with: String(failed.count + conflicts))
+                reportUndo(message, success: false)
+            } else if restored > 0 {
+                ParkHaptics.selection()
+                reportUndo(tr("已恢复"), success: true)
+            }
+        }
+    }
+}
+
+private struct WindowToastKey: EnvironmentKey {
+    static let defaultValue: ParkToastCenter? = nil
+}
+
+extension EnvironmentValues {
+    var windowToasts: ParkToastCenter? {
+        get { self[WindowToastKey.self] }
+        set { self[WindowToastKey.self] = newValue }
     }
 }
 
 @MainActor struct ParkToastHost: ViewModifier {
-    @ObservedObject private var center = ParkToastCenter.shared
+    @StateObject private var center = ParkToastCenter()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let incognito: Bool
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .bottom) {
+        content.environment(\.windowToasts, center).overlay(alignment: .bottom) {
             if let item = center.current {
-                ParkToastBanner(item: item, scheme: scheme) {
-                    center.dismiss()
-                }
-                .padding(.horizontal, ParkGap.page)
-                .padding(.bottom, ParkGap.l)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                ParkToastBanner(item: item, scheme: scheme, center: center)
+                    .id(item.id)
+                    .padding(.horizontal, ParkGap.page)
+                    .padding(.bottom, ParkGap.l)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: center.current?.id)
+        .onReceive(NotificationCenter.default.publisher(for: .parkBlockRulesChanged)) { event in
+            if let id = event.object as? String, let author = event.userInfo?["author"] as? Bool {
+                center.forgetRule(id: id, author: author)
+            }
+        }
+        .onAppear { center.reset(keepRecent: !incognito) }
+        .onChange(of: incognito) { value in center.reset(keepRecent: !value) }
+        .onDisappear { center.reset() }
     }
 }
 
 @MainActor private struct ParkToastBanner: View {
     let item: ParkToastCenter.ToastItem
     let scheme: ColorScheme
-    let dismiss: () -> Void
+    let center: ParkToastCenter
+    @FocusState private var focused: Bool
+    @AccessibilityFocusState private var reading: Bool
+    @State private var hovered = false
 
     private var message: some View {
-        Text(item.message)
-            .font(.subheadline)
-            .foregroundColor(ParkPalette.onSurface(scheme))
-            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: ParkGap.s) {
+            Text(item.message)
+            if let feedback = item.feedback {
+                Text(feedback).font(.footnote)
+            }
+        }
+        .font(.subheadline)
+        .foregroundColor(ParkPalette.onSurface(scheme))
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     var body: some View {
         Group {
-            if let title = item.actionTitle, let action = item.action {
+            if let title = item.actionTitle {
                 let button = Button {
-                    dismiss()
-                    action()
+                    center.undo(item.id)
                 } label: {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(ParkPalette.defaultAccent(scheme))
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Text(title + " · " + item.message))
+                .focused($focused)
+                .accessibilityFocused($reading)
                 if #available(iOS 16.0, macOS 13.0, *) {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: ParkGap.l) { message; button }
@@ -280,12 +568,8 @@ extension View {
                 .stroke(ParkPalette.outlineVariant(scheme), lineWidth: 0.5)
         )
         .frame(maxWidth: 460)
-    }
-}
-
-extension View {
-    func parkToastHost() -> some View {
-        modifier(ParkToastHost())
+        .onHover { hovered = $0 }
+        .onChange(of: hovered || focused || reading) { center.pause($0, id: item.id) }
     }
 }
 
@@ -711,6 +995,7 @@ struct ParkCoverSelection: View {
     let label: String
     let selected: Bool
     var icon: String? = nil
+    var multiple = false
     let action: () -> Void
     @Environment(\.colorScheme) private var scheme
 
@@ -720,6 +1005,13 @@ struct ParkCoverSelection: View {
             action()
         } label: {
             HStack(spacing: 5) {
+                if multiple {
+                    Image(systemName: selected ? "checkmark.square.fill" : "square")
+                        .accessibilityHidden(true)
+                } else if selected {
+                    Image(systemName: "smallcircle.filled.circle")
+                        .accessibilityHidden(true)
+                }
                 if let icon {
                     Image(systemName: icon)
                         .font(.caption.weight(.medium))
@@ -736,7 +1028,10 @@ struct ParkCoverSelection: View {
                 Capsule()
                     .fill(selected ? ParkPalette.defaultAccent(scheme).opacity(scheme == .dark ? 0.15 : 0.10) : ParkPalette.surfaceHigh(scheme))
             )
-            .contentShape(Capsule())
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #endif
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
@@ -801,6 +1096,11 @@ struct ParkCoverSelection: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, ParkGap.m)
+        .task(id: "\(hasNext)-\(loading)-\(paused)-\(totalLoaded)") {
+            // Keep loading when a short page leaves this footer mounted.
+            guard hasNext, !loading, !paused else { return }
+            loadMore()
+        }
     }
 }
 
@@ -1078,7 +1378,103 @@ func bookTitleLines(_ title: String) -> String {
   }
 }
 
+@MainActor struct ParkFullTitleSheet: View {
+    let title: String
+    let subtitle: String?
+    let tr: (String) -> String
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: ParkGap.m) {
+            HStack {
+                Text(tr("完整标题")).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(tr("关闭")) { dismiss() }.frame(minHeight: 44)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: ParkGap.s) {
+                    Text(verbatim: title)
+                    if let subtitle, !subtitle.isEmpty, subtitle != title {
+                        Text(verbatim: subtitle).foregroundStyle(.secondary)
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button {
+                #if os(macOS)
+                NSPasteboard.general.clearContents()
+                copied = NSPasteboard.general.setString(title, forType: .string)
+                #else
+                UIPasteboard.general.string = title
+                copied = true
+                #endif
+            } label: {
+                Label(tr(copied ? "已复制" : "复制标题"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .frame(minHeight: 44)
+            }
+        }
+        .padding()
+        #if os(macOS)
+        .frame(minWidth: 360, minHeight: 240)
+        #endif
+    }
+}
+
+@MainActor struct ParkWorkBlockCommands: View {
+    @Environment(\.windowToasts) private var toasts
+    let session: ProgressSession
+    let site: InstalledSite
+    let work: SiteWork
+    let tr: (String) -> String
+    var onBlocked: (() -> Void)? = nil
+
+    private var authors: [String] {
+        var seen = Set<String>()
+        return (work.authors ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    var body: some View {
+        Button(role: .destructive) { blockWork(author: nil) } label: {
+            Label(tr("屏蔽作品"), systemImage: "eye.slash")
+        }
+        if authors.count == 1, let author = authors.first {
+            Button(role: .destructive) { blockWork(author: author) } label: {
+                Label(tr("屏蔽作者"), systemImage: "person.slash")
+            }
+        } else if !authors.isEmpty {
+            Menu {
+                ForEach(authors, id: \.self) { author in
+                    Button(author, role: .destructive) { blockWork(author: author) }
+                }
+            } label: {
+                Label(tr("屏蔽作者"), systemImage: "person.slash")
+            }
+        }
+    }
+
+    private func blockWork(author: String?) {
+        let epoch = toasts?.epoch
+        Task {
+            do {
+                let undo = try await session.blockSiteWork(source: site.key, workId: work.id, title: work.title, author: author)
+                guard epoch == toasts?.epoch else { return }
+                ParkHaptics.light()
+                onBlocked?()
+                toasts?.offerBlock(undo, work: LibraryWorkID(source: site.key, work: work.id),
+                                   title: author ?? work.title, session: session, tr: tr)
+            } catch {
+                if epoch == toasts?.epoch { toasts?.show(tr("保存失败，请重试")) }
+            }
+        }
+    }
+}
+
 @MainActor struct ParkWorkContextMenu: ViewModifier {
+    @Environment(\.windowToasts) private var toasts
     let session: ProgressSession
     let library: SourceLibrary
     let site: InstalledSite
@@ -1090,15 +1486,8 @@ func bookTitleLines(_ title: String) -> String {
     var onBlocked: (() -> Void)? = nil
     var extraShortVideo: (() -> Void)? = nil
 
-    @State private var choosingAuthor = false
     @State private var choosingCategory = false
-
-    private var authors: [String] {
-        var seen = Set<String>()
-        return (work.authors ?? [])
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && seen.insert($0).inserted }
-    }
+    @State private var showingTitle = false
 
     func body(content: Content) -> some View {
         content
@@ -1109,6 +1498,9 @@ func bookTitleLines(_ title: String) -> String {
                     } label: {
                         Label(tr("详情"), systemImage: "info.circle")
                     }
+                }
+                Button { showingTitle = true } label: {
+                    Label(tr("完整标题"), systemImage: "text.magnifyingglass")
                 }
                 if let extraShortVideo {
                     Button {
@@ -1133,24 +1525,13 @@ func bookTitleLines(_ title: String) -> String {
                     }
                 }
                 Divider()
-                Button(role: .destructive) {
-                    blockWork(author: nil)
-                } label: {
-                    Label(tr("屏蔽作品"), systemImage: "eye.slash")
-                }
-                if !authors.isEmpty {
-                    Button(role: .destructive) {
-                        if authors.count == 1, let single = authors.first {
-                            blockWork(author: single)
-                        } else {
-                            choosingAuthor = true
-                        }
-                    } label: {
-                        Label(tr("屏蔽作者"), systemImage: "person.slash")
-                    }
-                }
+                ParkWorkBlockCommands(session: session, site: site, work: work, tr: tr, onBlocked: onBlocked)
             }
-            .sheet(isPresented: $choosingCategory) {
+            .accessibilityAction(named: Text(tr("完整标题"))) { showingTitle = true }
+            .parkSheet(isPresented: $showingTitle) {
+                ParkFullTitleSheet(title: work.title, subtitle: work.subtitle, tr: tr)
+            }
+            .parkSheet(isPresented: $choosingCategory) {
                 let placeholder = LibraryWork(
                     downloaded: false, invalidDownload: false, pendingDeletion: nil,
                     downloadStatus: nil, readerMode: nil, media: work.mediaKind ?? site.mediaType ?? "comic",
@@ -1160,50 +1541,31 @@ func bookTitleLines(_ title: String) -> String {
                 )
                 DownloadCategorySheet(work: placeholder, session: session, tr: tr, favoriteOnly: true)
             }
-            .confirmationDialog(tr("屏蔽作者"), isPresented: $choosingAuthor, titleVisibility: .visible) {
-                ForEach(authors, id: \.self) { author in
-                    Button(author, role: .destructive) { blockWork(author: author) }
-                }
-                Button(tr("取消"), role: .cancel) {}
-            }
     }
 
     private func toggleFavorite() {
         let next = !isFavorite
+        let epoch = toasts?.epoch
         Task {
             do {
                 let undo = try await session.changeSiteWorkFavorite(library, site: site, item: work, favorite: next)
+                guard epoch == toasts?.epoch else { return }
                 ParkHaptics.light()
                 onFavoriteChanged?(next)
-                ParkToastCenter.shared.show(
-                    tr(next ? "已收藏" : "已取消收藏"),
-                    actionTitle: tr("撤销")
-                ) {
-                    Task {
-                        if (try? await session.undoFavoriteChange(undo)) == true {
-                            ParkHaptics.selection()
-                            onFavoriteChanged?(!next)
-                        }
-                    }
+                guard undo.wasFavorite != undo.favorite else { return }
+                let key = LibraryWorkID(source: site.key, work: work.id)
+                let change = ParkToastCenter.RecentChange(work: key, title: work.title, token: .favorite(undo))
+                toasts?.offer(change, tr: tr) {
+                    let restored = try await session.undoFavoriteChange(undo)
+                    if restored && epoch == toasts?.epoch { onFavoriteChanged?(!next) }
+                    return restored
                 }
             } catch {
-                ParkToastCenter.shared.show(tr("保存失败，请重试"))
+                if epoch == toasts?.epoch { toasts?.show(tr("保存失败，请重试")) }
             }
         }
     }
 
-    private func blockWork(author: String?) {
-        Task {
-            do {
-                try await session.blockSiteWork(source: site.key, workId: work.id, title: work.title, author: author)
-                ParkHaptics.light()
-                onBlocked?()
-                ParkToastCenter.shared.show(tr("内容已屏蔽"))
-            } catch {
-                ParkToastCenter.shared.show(tr("保存失败，请重试"))
-            }
-        }
-    }
 }
 
 @MainActor struct ParkWorkCard: View {
@@ -1394,6 +1756,69 @@ func bookTitleLines(_ title: String) -> String {
 
 // MARK: - Apple Native Materials & Surfaces
 
+// A native toolbar or a floating panel already supplies the glass for its buttons.
+private struct ParkGlassSurfaceKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var parkInsideGlass: Bool {
+        get { self[ParkGlassSurfaceKey.self] }
+        set { self[ParkGlassSurfaceKey.self] = newValue }
+    }
+}
+
+extension View {
+    @ViewBuilder func parkSecondaryAction() -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            self.buttonStyle(ParkGlassPillButtonStyle())
+        } else { self }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func parkGlassGroup(spacing: CGFloat = 8) -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            GlassEffectContainer(spacing: spacing) { self }
+        } else { self }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func parkFloatingGlass(in shape: some Shape, interactive: Bool = false,
+                                        fallback: Material = .regularMaterial) -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            self.environment(\.parkInsideGlass, true)
+                .glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        } else { self.background(fallback, in: shape) }
+        #else
+        self.background(fallback, in: shape)
+        #endif
+    }
+
+    @ViewBuilder func parkProminentAction() -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            self.buttonStyle(.glassProminent)
+        } else { self.buttonStyle(.borderedProminent) }
+        #else
+        self.buttonStyle(.borderedProminent)
+        #endif
+    }
+
+    @ViewBuilder func parkFilterAction() -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            self.buttonStyle(.glass)
+        } else { self.buttonStyle(.borderless) }
+        #else
+        self.buttonStyle(.borderless)
+        #endif
+    }
+}
+
 struct ParkGlassBackground: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     var cornerRadius: CGFloat = ParkRadii.medium
@@ -1402,7 +1827,7 @@ struct ParkGlassBackground: ViewModifier {
         #if os(iOS) && compiler(>=6.2)
         if #available(iOS 26.0, *) {
             content
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .parkFloatingGlass(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         } else {
             fallback(content)
         }
@@ -1488,29 +1913,61 @@ extension View {
 }
 
 struct ParkPrimaryPillButtonStyle: ButtonStyle {
+    @Environment(\.parkInsideGlass) private var insideGlass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let base = configuration.label
             .font(.subheadline.weight(.semibold))
-            .foregroundColor(ParkPalette.onAccent(scheme))
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
             #if os(iOS)
             .frame(minHeight: 44)
             #endif
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            Group {
+                if insideGlass { base.foregroundStyle(.tint).contentShape(Capsule()) }
+                else if isEnabled { base.foregroundStyle(.white).glassEffect(.regular.tint(.accentColor).interactive(), in: Capsule()) }
+                else { base.foregroundStyle(.secondary).glassEffect(.regular, in: Capsule()) }
+            }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
+        } else { fallback(base, pressed: configuration.isPressed) }
+        #else
+        fallback(base, pressed: configuration.isPressed)
+        #endif
+    }
+
+    private func fallback<V: View>(_ base: V, pressed: Bool) -> some View {
+        base.foregroundColor(ParkPalette.onAccent(scheme))
             .background(
                 Capsule(style: .continuous)
                     .fill(ParkPalette.defaultAccent(scheme))
             )
-            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(isEnabled ? (pressed ? 0.82 : 1) : 0.45)
+            .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
+    }
+}
+
+struct ParkFilterLabel: View {
+    let title: String
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(title).lineLimit(1)
+            #if os(iOS)
+            Image(systemName: "chevron.down").font(.caption.weight(.medium)).accessibilityHidden(true)
+            #endif
+        }
+        #if os(iOS)
+        .padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
+        #endif
     }
 }
 
 struct ParkGlassPillButtonStyle: ButtonStyle {
+    @Environment(\.parkInsideGlass) private var insideGlass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
@@ -1518,7 +1975,7 @@ struct ParkGlassPillButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let base = configuration.label
             .font(.subheadline.weight(.medium))
-            .foregroundColor(ParkPalette.onSurface(scheme))
+            .foregroundColor(configuration.role == .destructive ? Color.red : ParkPalette.onSurface(scheme))
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             #if os(iOS)
@@ -1526,9 +1983,11 @@ struct ParkGlassPillButtonStyle: ButtonStyle {
             #endif
         #if os(iOS) && compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            base
-                .glassEffect(.regular.interactive(), in: Capsule())
-                .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+            Group {
+                if insideGlass { base.contentShape(Rectangle()) }
+                else { base.glassEffect(.regular.interactive(), in: Capsule()) }
+            }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
         } else {
             fallback(base, pressed: configuration.isPressed)
         }
@@ -1613,8 +2072,12 @@ struct ParkAdaptiveToolbar<Content: View>: View {
                 HStack(spacing: 8) { controls(false) }.fixedSize(horizontal: true, vertical: false)
                 ParkFlowLayout { controls(true) }
             }
+            .parkGlassGroup()
         } else {
-            ParkFlowLayout { controls(true) }
+            // The legacy adaptive grid can allocate less than one action group per cell.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) { controls(true) }.fixedSize(horizontal: true, vertical: false)
+            }
         }
     }
 }
@@ -1709,7 +2172,19 @@ struct ParkSearchCapsule: View {
         .frame(minHeight: controlHeight)
         .contentShape(Rectangle())
         .onTapGesture { fieldFocus.wrappedValue = true }
-        .parkSurfaceCard(cornerRadius: 22)
+        .modifier(SearchFieldSurface())
+    }
+
+    private struct SearchFieldSurface: ViewModifier {
+        func body(content: Content) -> some View {
+            #if os(iOS) && compiler(>=6.2)
+            if #available(iOS 26, *) {
+                content.glassEffect(.regular, in: Capsule())
+            } else { content.parkSurfaceCard(cornerRadius: 22) }
+            #else
+            content.parkSurfaceCard(cornerRadius: 22)
+            #endif
+        }
     }
 }
 
@@ -1721,6 +2196,7 @@ private struct OptionalAccessibilityID: ViewModifier {
 }
 
 struct ParkCircleGlassButtonStyle: ButtonStyle {
+    @Environment(\.parkInsideGlass) private var insideGlass
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
     var size: CGFloat = 38
@@ -1741,9 +2217,11 @@ struct ParkCircleGlassButtonStyle: ButtonStyle {
             .frame(width: size, height: size)
         #if os(iOS) && compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            base
-                .glassEffect(.regular.interactive(), in: Circle())
-                .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+            Group {
+                if insideGlass { base.contentShape(Rectangle()) }
+                else { base.glassEffect(.regular.interactive(), in: Circle()) }
+            }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
         } else {
             fallback(base, pressed: configuration.isPressed)
         }
@@ -1807,6 +2285,16 @@ extension EnvironmentValues {
 }
 #endif
 
+@MainActor struct ParkBackButton: View {
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label(label, systemImage: "chevron.backward").labelStyle(.iconOnly) }
+            .buttonStyle(ParkCircleGlassButtonStyle())
+    }
+}
+
 @MainActor struct ParkSubpageHeader<Trailing: View>: View {
     @Environment(\.parkUsesNativeNavBar) private var usesNativeNavBar
     let title: String
@@ -1827,9 +2315,7 @@ extension EnvironmentValues {
     }
 
     private var backButton: some View {
-        Button(action: back) { Image(systemName: "chevron.backward") }
-            .buttonStyle(ParkCircleGlassButtonStyle())
-            .accessibilityLabel(Text(backLabel))
+        ParkBackButton(label: backLabel, action: back)
     }
 
     private var heading: some View {
@@ -1854,7 +2340,7 @@ extension EnvironmentValues {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItemGroup(placement: .navigationBarTrailing) {
-                        trailing()
+                        trailing().environment(\.parkInsideGlass, true)
                     }
                 }
         } else {
@@ -1881,6 +2367,7 @@ extension EnvironmentValues {
                 stacked
             }
         }
+        .parkGlassGroup()
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }

@@ -1,6 +1,5 @@
 package com.hentaipark.hentai_park
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -16,7 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -222,14 +221,24 @@ internal fun ComicSettings(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(prefs.tr(label), style = MaterialTheme.typography.bodyLarge)
+                Text(prefs.tr(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                if (key == "readerGap") {
+                    TextButton(enabled = value != 0f, onClick = { change { settings.set(key, 0f) } }) {
+                        Text(prefs.tr("重置"))
+                    }
+                }
                 Text(
                     format(value),
                     style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Slider(
+            val title = prefs.tr(label)
+            ParkSlider(
+                modifier = Modifier.semantics {
+                    contentDescription = title
+                    stateDescription = format(value)
+                },
                 value = value,
                 onValueChange = { settings.preview(key, it) },
                 valueRange = 0f..max,
@@ -322,11 +331,11 @@ internal fun ComicSettings(
                                 verticalArrangement = Arrangement.spacedBy(ParkGap.s),
                             ) {
                                 if (prefs.readerMode != mode) {
-                                    OutlinedButton(onClick = { change { prefs.readingDirection(mode) } }) {
+                                    ParkSecondaryButton(onClick = { change { prefs.readingDirection(mode) } }) {
                                         Text(prefs.tr("设为默认"))
                                     }
                                 }
-                                OutlinedButton(onClick = { change { select(null) } }) {
+                                ParkSecondaryButton(onClick = { change { select(null) } }) {
                                     Text(prefs.tr("跟随默认"))
                                 }
                             }
@@ -351,7 +360,7 @@ internal fun ComicSettings(
                         FlagRow("readerSplitWide", "拆分宽页", description = "单页显示时把跨页大图拆成两屏")
                         FlagRow("readerAnimate", "翻页动画")
                     } else {
-                        SliderRow("readerGap", "页间距", 32f, 7) { "${it.roundToInt()}" }
+                        SliderRow("readerGap", "页间距", 32f, 7) { "${it.roundToInt()} dp" }
                     }
                     FlagRow("readerCrop", "裁剪白边", description = "去掉页面四周的纯色空白")
                 }
@@ -448,8 +457,7 @@ internal fun ComicSettings(
                     SliderRow("readerWarm", "护眼（暖色）", 0.5f, 9) { "${(it * 200).roundToInt()}%" }
                     FlagRow("readerGrayscale", "灰度")
                     FlagRow("readerInvert", "反色")
-                    val colors = MaterialTheme.colorScheme
-                    OutlinedButton(
+                    ParkSecondaryButton(
                         onClick = {
                             change {
                                 settings.set("readerDim", 0f)
@@ -461,11 +469,6 @@ internal fun ComicSettings(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = ParkGap.page, end = ParkGap.page, top = ParkGap.m),
-                        border = BorderStroke(0.dp, Color.Transparent),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = colors.surfaceContainerHighest,
-                            contentColor = colors.onSurface,
-                        ),
                     ) {
                         Text(prefs.tr("重置滤镜"))
                     }

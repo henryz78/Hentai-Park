@@ -2,7 +2,7 @@ import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {readTavernPng,writeTavernPng} from './tavern-png.js';
 import {buildTavernPrompt,buildWritingPrompt,tavernSettings,selectTavernLore} from './tavern-prompt.js';
 import {readTavernStream} from './tavern-stream.js';
-import {TavernConnections,normalizeConnectionEndpoint} from './tavern-connections.js';
+import {TavernConnections,normalizeConnectionEndpoint,providerEndpoint,providerPolicy,type ProviderPolicy} from './tavern-connections.js';
 import {WorldbookTerms} from './worldbook-terms.js';
 import type {WebDaemon} from './daemon.js';
 import type {DatabaseSync} from 'node:sqlite';
@@ -93,7 +93,7 @@ export function parseTavernAsset(input:unknown,png?:Uint8Array):{kind:string;for
  else{const book=data.entries?data:data.data&&typeof data.data==='object'?contentObject(data.data):data,entries=Array.isArray(book.entries)?book.entries:book.entries&&typeof book.entries==='object'?Object.values(book.entries):[];if(!entries.length||!entries.some(value=>value&&typeof value==='object'&&!Array.isArray(value)))throw contentError();}return {kind:String(asset.kind),format:String(asset.format),data};}
 function messages(input:unknown){if(!Array.isArray(input)||input.length>1000||Buffer.byteLength(JSON.stringify(input))>2_000_000)throw contentError('BAD_REQUEST',400);return input.map(value=>{const m=contentObject(value);if(!['system','user','assistant'].includes(String(m.role)))throw contentError('BAD_REQUEST',400);const result:Row={role:String(m.role),content:contentText(m.content,100000,true)};if(m.name!==undefined)result.name=contentText(m.name,256,true);if(m.status!==undefined){if(typeof m.status!=='string'||m.status.length>64)throw contentError('BAD_REQUEST',400);result.status=m.status;}if(m.alternatives!==undefined){if(!Array.isArray(m.alternatives)||m.alternatives.length>8)throw contentError('BAD_REQUEST',400);result.alternatives=m.alternatives.map(value=>{const alternative=contentObject(value);if(alternative.role!=='assistant')throw contentError('BAD_REQUEST',400);return {role:'assistant',content:contentText(alternative.content,100000,true),...(alternative.name!==undefined?{name:contentText(alternative.name,256,true)}:{}),...(alternative.status!==undefined?{status:contentText(alternative.status,64,true)}:{})};});}return result;});}
 export class TavernLibrary {
- constructor(private readonly db:DatabaseSync,private readonly catalog:SourceCatalog,private readonly allowLoopbackAi=false,private readonly terms?:WorldbookTerms,private readonly connections?:TavernConnections){}
+ constructor(private readonly db:DatabaseSync,private readonly catalog:SourceCatalog,private readonly policy: ProviderPolicy = false,private readonly terms?:WorldbookTerms,private readonly connections?:TavernConnections){}
  list(){return this.db.prepare('SELECT asset_id,source,work_id,kind,format,updated_at,version,data_json FROM tavern_assets ORDER BY updated_at DESC').all().map(row=>{const data=JSON.parse(String(row.data_json));return {assetId:row.asset_id,source:row.source,workId:row.work_id,kind:row.kind,format:row.format,updatedAt:row.updated_at,version:row.version,name:data.data?.name??data.name??row.work_id,tags:Array.isArray((data.data??data).tags)?(data.data??data).tags.filter((tag:unknown)=>typeof tag==='string'):[]};});}
  get(id:string){const row=this.db.prepare('SELECT * FROM tavern_assets WHERE asset_id=?').get(id);if(!row)throw contentError('NOT_FOUND',404);const stored=JSON.parse(String(row.data_json)),originalPng=stored.originalPng;delete stored.originalPng;return {assetId:row.asset_id,source:row.source,workId:row.work_id,kind:row.kind,format:row.format,data:stored,originalPng,updatedAt:row.updated_at,version:row.version};}
  async acquire(source:string,workId:string,signal?:AbortSignal){
@@ -141,13 +141,20 @@ export class TavernLibrary {
   this.db.exec('SAVEPOINT tavern_asset_del');try{this.db.prepare('DELETE FROM tavern_conversations WHERE asset_id=?').run(assetId);this.db.prepare('DELETE FROM tavern_assets WHERE asset_id=?').run(assetId);this.db.exec('RELEASE tavern_asset_del');}catch(error){this.db.exec('ROLLBACK TO tavern_asset_del;RELEASE tavern_asset_del');throw error;}return {deleted:true};}
  removeConversation(assetId:string,conversationId:string,version?:number){const prior=this.db.prepare('SELECT version,asset_id FROM tavern_conversations WHERE conversation_id=?').get(conversationId);if(!prior||prior.asset_id!==assetId)throw contentError('NOT_FOUND',404);if(version!==undefined&&Number(prior.version)!==version)throw contentError('CONFLICT',409);this.db.prepare('DELETE FROM tavern_conversations WHERE conversation_id=?').run(conversationId);return {deleted:true};}
  async listModels(input:Row,signal?:AbortSignal){
-  if(input.connectionId!==undefined){if(!this.connections)throw contentError('CONFIG',503);const stored=await this.connections.credentials(contentText(input.connectionId,128));input={...stored,...input,endpoint:input.endpoint??stored.endpoint,apiKey:input.apiKey||stored.apiKey};}
-  const url=new URL(normalizeConnectionEndpoint(input.endpoint)),local=url.protocol==='http:';if(local&&!this.allowLoopbackAi)throw contentError('LOCAL_AI_DISABLED',403);
+  if(input.connectionId!==undefined){
+    if(!this.connections)throw contentError('CONFIG',503);
+    const stored=await this.connections.credentials(contentText(input.connectionId,128));
+    // A saved key is bound to the complete normalized endpoint, including its base path.
+    const endpoint=normalizeConnectionEndpoint(input.endpoint??stored.endpoint);
+    if(endpoint!==stored.endpoint)throw contentError('CONFLICT',409);
+    input={...input,endpoint,apiKey:input.apiKey||stored.apiKey};
+  }
+  const policy=providerPolicy(this.policy),url=providerEndpoint(input.endpoint,policy),local=url.protocol==='http:';
   const key=contentText(input.apiKey??'',16384,true);if(local&&key)throw contentError('INSECURE_KEY',400);
   const isAnthropic=url.hostname==='api.anthropic.com'||/\/anthropic\b/i.test(url.pathname);
   const modelsPath=url.pathname.replace(/\/$/,'')+(isAnthropic&&!url.pathname.endsWith('/v1')?'/v1/models':'/models');
   const headers:Record<string,string>=isAnthropic?{'anthropic-version':'2023-06-01',...(key?{'x-api-key':key}:{})}:(key?{authorization:'Bearer '+key}:{});
-  const response=await requestPinnedStream(new URL(modelsPath,url.origin).href,{method:'GET',headers,followRedirects:false,allowLoopback:this.allowLoopbackAi,allowHttpsPort:true,signal});
+  const response=await requestPinnedStream(new URL(modelsPath,url.origin).href,{method:'GET',headers,followRedirects:false,...policy,allowHttpsPort:true,signal});
   if(!response.ok){await response.body?.cancel();throw contentError('HTTP',502);}
   const reader=response.body?.getReader(),chunks:Uint8Array[]=[];let size=0;try{if(reader)for(;;){const next=await reader.read();if(next.done)break;size+=next.value.length;if(size>2*1024*1024)throw contentError('PARSE');chunks.push(next.value);}}finally{await reader?.cancel().catch(()=>{});}
   let parsed:Row;try{parsed=contentObject(JSON.parse(Buffer.concat(chunks).toString('utf8')));}catch{throw contentError('PARSE');}
@@ -163,7 +170,7 @@ export class TavernLibrary {
   const cast=(actorSettings.castIds as string[]??[]).map(id=>this.get(id));
   if(cast.some(actor=>actor.kind!=='character'))throw contentError('BAD_REQUEST',400);
   const asset=cast.find(actor=>actor.assetId===actorSettings.speakerId)??baseAsset;
-  const url=new URL(normalizeConnectionEndpoint(input.endpoint)),local=url.protocol==='http:';if(local&&!this.allowLoopbackAi)throw contentError('LOCAL_AI_DISABLED',403);
+  const policy=providerPolicy(this.policy),url=providerEndpoint(input.endpoint,policy),local=url.protocol==='http:';
   const key=contentText(input.apiKey??'',16384,true),model=contentText(input.model,256),history=messages(input.messages) as Array<{role:string;content:string}>,settings=tavernSettings(input),books=(settings.worldbookIds as string[]??[]).map(id=>{const book=this.get(id);if(book.kind!=='lorebook')throw contentError('BAD_REQUEST',400);const data=contentObject(book.data);return data.entries?data:contentObject(data.data);}),data=contentObject(asset.data);
   if(cast.length){
     const others=[baseAsset,...cast].filter(actor=>actor!==asset).map(actor=>{const raw=contentObject(actor.data),card=contentObject(raw.data??raw);return String(card.name)+': '+String(card.description??'');});
@@ -177,16 +184,16 @@ export class TavernLibrary {
    const systemText=prompt.messages.filter(m=>m.role==='system').map(m=>m.content).join('\n\n');
    const chatMsgs=prompt.messages.filter(m=>m.role!=='system').map(m=>({role:m.role==='assistant'?'assistant':'user',content:m.content}));
    const msgPath=url.pathname.endsWith('/messages')?url.pathname:url.pathname.replace(/\/$/,'')+(url.pathname.endsWith('/v1')?'/messages':'/v1/messages');
-   response=await requestPinnedStream(new URL(msgPath,url.origin).href,{method:'POST',headers:{'content-type':'application/json',accept:'text/event-stream','anthropic-version':'2023-06-01',...(key?{'x-api-key':key}:{})},body:JSON.stringify({model,system:systemText,messages:chatMsgs,stream:true,temperature:Math.min(1,prompt.temperature),max_tokens:prompt.maxTokens}),followRedirects:false,allowLoopback:this.allowLoopbackAi,allowHttpsPort:true,signal});
+   response=await requestPinnedStream(new URL(msgPath,url.origin).href,{method:'POST',headers:{'content-type':'application/json',accept:'text/event-stream','anthropic-version':'2023-06-01',...(key?{'x-api-key':key}:{})},body:JSON.stringify({model,system:systemText,messages:chatMsgs,stream:true,temperature:Math.min(1,prompt.temperature),max_tokens:prompt.maxTokens}),followRedirects:false,...policy,allowHttpsPort:true,signal});
   }else{
-   response=await requestPinnedStream(new URL(url.pathname.replace(/\/$/,'')+'/chat/completions',url.origin).href,{method:'POST',headers:{'content-type':'application/json',accept:'text/event-stream',...(key?{authorization:'Bearer '+key}:{})},body:JSON.stringify({model,messages:prompt.messages,stream:true,temperature:prompt.temperature,max_tokens:prompt.maxTokens}),followRedirects:false,allowLoopback:this.allowLoopbackAi,allowHttpsPort:true,signal});
+   response=await requestPinnedStream(new URL(url.pathname.replace(/\/$/,'')+'/chat/completions',url.origin).href,{method:'POST',headers:{'content-type':'application/json',accept:'text/event-stream',...(key?{authorization:'Bearer '+key}:{})},body:JSON.stringify({model,messages:prompt.messages,stream:true,temperature:prompt.temperature,max_tokens:prompt.maxTokens}),followRedirects:false,...policy,allowHttpsPort:true,signal});
   }
   const result=await readTavernStream(response,onDelta,signal);
   return {...result,inspection:assetId===undefined?undefined:prompt.messages,matchedEntries:prompt.matchedEntries,unsupportedEntries:prompt.unsupportedEntries,trimmedHistory:prompt.trimmedHistory};
  }
 }
-export function registerSpecialRoutes(app:FastifyInstance,catalog:SourceCatalog,db:DatabaseSync,options:ContentRouteOptions&{dataDirectory?:string;daemon:WebDaemon}){
- const configured=options.dataDirectory??process.env.DATA_DIR??'test/special-content',memory=!db.prepare('PRAGMA database_list').all().some(row=>row.name==='main'&&row.file),directory=memory&&resolve(configured)===process.cwd()?join('test','tavern-memory-'+randomUUID()):configured,terms=new WorldbookTerms(db),connections=new TavernConnections(db,options.allowLoopbackAi===true),library=new TavernLibrary(db,catalog,options.allowLoopbackAi===true,terms,connections),games=new GameSessions(catalog,join(directory,'game-state')),files=new Map<string,GameFileTicket>();
+export function registerSpecialRoutes(app:FastifyInstance,catalog:SourceCatalog,db:DatabaseSync,options:ContentRouteOptions&{dataDirectory?:string;daemon:WebDaemon;aiPolicy?:ProviderPolicy}){
+ const configured=options.dataDirectory??process.env.DATA_DIR??'test/special-content',memory=!db.prepare('PRAGMA database_list').all().some(row=>row.name==='main'&&row.file),directory=memory&&resolve(configured)===process.cwd()?join('test','tavern-memory-'+randomUUID()):configured,terms=new WorldbookTerms(db),connections=new TavernConnections(db,options.aiPolicy ?? (options.allowLoopbackAi===true)),library=new TavernLibrary(db,catalog,options.aiPolicy ?? (options.allowLoopbackAi===true),terms,connections),games=new GameSessions(catalog,join(directory,'game-state')),files=new Map<string,GameFileTicket>();
  const transfers=new GameTransfers(db,catalog,join(directory,'game-downloads'));
  app.addHook('onReady',async()=>{await connections.ready();await transfers.recover();});
  app.addHook('preClose',()=>transfers.close());app.addHook('onClose',()=>games.closeAll());
@@ -194,7 +201,7 @@ export function registerSpecialRoutes(app:FastifyInstance,catalog:SourceCatalog,
  const generationConnections=new Map<AbortController,string>(),plans=new Map<string,{owner:string;assetId:string;locale:string;content:string;markers:Record<string,string>;revision:number;expires:number}>(),translations=new Map<string,{text:string;expires:number}>(),digest=(text:string)=>createHash('sha256').update(text).digest('hex'),translationKey=(owner:string,assetId:string,locale:string,revision:number,content:string)=>JSON.stringify([owner,assetId,locale,revision,digest(content)]),translationEnabled=()=>JSON.parse(String(db.prepare("SELECT value_json FROM app_settings WHERE key='contentTranslationEnabled'").get()?.value_json??'false'))===true;
  const p=(r:FastifyRequest)=>contentObject(r.params),body=(r:FastifyRequest)=>contentObject(r.body??{}),sig=(r:FastifyRequest)=>options.signal?.(r),source=(r:FastifyRequest)=>contentText(p(r).source,100),work=(r:FastifyRequest)=>contentText(p(r).workId,512);
  const stopConnection=(id:string)=>{for(const [controller,connection]of generationConnections)if(connection===id)controller.abort();};
- app.get('/api/v1/tavern/connections',async()=>({items:connections.list()}));
+ app.get('/api/v1/tavern/connections',async()=>({items:connections.list(),policy:providerPolicy(options.aiPolicy ?? (options.allowLoopbackAi===true))}));
  app.post('/api/v1/tavern/connections',async r=>{const input=body(r),result=await connections.save(input);stopConnection(String(result.connectionId));return result;});
  app.post('/api/v1/tavern/connections/models',async r=>library.listModels(body(r),sig(r)));
  app.delete('/api/v1/tavern/connections/:connectionId',async r=>{const id=contentText(p(r).connectionId,128),result=connections.remove(id,Number(body(r).version));stopConnection(id);return result;});

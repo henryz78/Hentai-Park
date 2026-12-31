@@ -72,7 +72,7 @@ internal fun StoragePage(store: ProgressStore, prefs: ReaderPreferences, changed
                         ListItem(headlineContent = { Text(prefs.tr(label)) }, supportingContent = {
                             Text(bytes(if (home) usage?.homeCache else usage?.mediaCache))
                         }, colors = ListItemDefaults.colors(containerColor = settingsGroupColor()), trailingContent = {
-                            TextButton(enabled = !busy && usage != null, onClick = { clear(home) }) { Text(prefs.tr("清除")) }
+                            TextButton(enabled = !busy && ((if (home) usage?.homeCache else usage?.mediaCache) ?: 0uL) > 0uL, onClick = { clear(home) }) { Text(prefs.tr("清除")) }
                         })
                     }
                 }
@@ -83,11 +83,11 @@ internal fun StoragePage(store: ProgressStore, prefs: ReaderPreferences, changed
                     SettingsDivider()
                     StorageAmount(prefs.tr("备份文件"), bytes(usage?.backups))
                     SettingsDivider()
-                    StorageAmount(prefs.tr("全部下载"), bytes(usage?.downloads?.values?.sum()))
+                    StorageAmount(prefs.tr("下载占用空间"), bytes(usage?.downloads?.values?.sum()))
                 }
             }
             if (usage?.downloads?.isNotEmpty() == true) item {
-                SettingsGroup(prefs.tr("全部下载")) {
+                SettingsGroup(prefs.tr("按站点")) {
                     usage?.downloads.orEmpty().toSortedMap().entries.forEachIndexed { index, (source, size) ->
                         if (index > 0) SettingsDivider()
                         StorageAmount(if (source == "local") prefs.tr("本地导入") else source, bytes(size))

@@ -1,5 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.Web.WebView2.Core;
 using Park.App.Controls;
 using Park.App.Interop;
@@ -24,8 +26,18 @@ internal static class GamePlayerView
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var frame = new Border { Child = ParkKit.PageLoading() };
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var scroller = new HorizontalShelfScroller(true) { ShelfContent = bar };
+        // The web player is a child HWND. Keep controls outside its bounds and
+        // reserve the same twelve slots in both modes so games do not resize.
+        var bar = new FlowWrapPanel { HorizontalSpacing = 4, VerticalSpacing = 4 };
+        var dock = new StackPanel { Spacing = 4 };
+        dock.Children.Add(bar);
+        var scroller = new ScrollViewer
+        {
+            Content = dock, MaxHeight = 188,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
         Grid.SetRow(scroller, 1);
         root.Children.Add(frame);
         root.Children.Add(scroller);
@@ -47,10 +59,37 @@ internal static class GamePlayerView
                 {
                     clearControls?.Invoke();
                     bar.Children.Clear();
-                    var status = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
-                    // WebView2 owns a child HWND. Keep the pad in the same-height command row
-                    // so native content cannot cover it and toggling never resizes the game.
-                    var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Visibility = Visibility.Collapsed };
+                    var status = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+                    AutomationProperties.SetLiveSetting(status, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+                    status.Visibility = Visibility.Collapsed;
+                    status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+                        status.Visibility = string.IsNullOrEmpty(status.Text) ? Visibility.Collapsed : Visibility.Visible);
+                    dock.Children.Add(status);
+                    var keys = new List<Button>();
+                    var arrows = new FlowWrapPanel
+                    {
+                        HorizontalSpacing = 4, VerticalSpacing = 4,
+                        FlowDirection = FlowDirection.LeftToRight, Visibility = Visibility.Collapsed,
+                    };
+                    var title = new TextBlock
+                    {
+                        Text = work.Title, TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center, MaxLines = 1, Margin = new Thickness(8, 0, 0, 0),
+                    };
+                    ToolTipService.SetToolTip(title, work.Title);
+                    void ArrangeDock()
+                    {
+                        if (bar.ActualWidth <= 0) return;
+                        var columns = Math.Max(1, (int)((bar.ActualWidth + 4) / 48));
+                        // The four directions wrap as one group.
+                        var rows = columns == 4 ? 4 : Math.Ceiling(12d / columns);
+                        bar.MinHeight = rows * 48 - 4;
+                        title.MaxWidth = Math.Max(0, bar.ActualWidth - 154);
+                    }
+                    void ResizeDock(object sender, SizeChangedEventArgs args) => ArrangeDock();
+                    bar.SizeChanged += ResizeDock;
+                    ArrangeDock();
+                    var saving = false;
                     var pressed = new HashSet<string>();
                     var releases = new List<Action>();
                     void ReleaseKeys() { foreach (var release in releases) release(); }
@@ -58,22 +97,66 @@ internal static class GamePlayerView
                     {
                         if (e.WindowActivationState == WindowActivationState.Deactivated) ReleaseKeys();
                     }
+                    static void Label(Control control, string label)
+                    {
+                        ToolTipService.SetToolTip(control, label);
+                        AutomationProperties.SetName(control, label);
+                    }
+                    var fullScreen = ParkKit.CompactIconButton("\uE740", L.Tr("全屏"), () => NativeWindowHelper.ToggleFullScreen(window));
+                    fullScreen.Width = fullScreen.Height = 44;
+                    void LabelFullScreen()
+                    {
+                        var full = window.AppWindow.Presenter.Kind == Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen;
+                        var label = L.Tr(full ? "退出全屏" : "全屏");
+                        ((FontIcon)fullScreen.Content).Glyph = full ? "\uE73F" : "\uE740";
+                        Label(fullScreen, label);
+                    }
+                    void WindowChanged(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowChangedEventArgs args)
+                    {
+                        if (args.DidPresenterChange) LabelFullScreen();
+                    }
+                    LabelFullScreen();
+                    window.AppWindow.Changed += WindowChanged;
                     window.Activated += Activation;
                     clearControls = () =>
                     {
+                        window.AppWindow.Changed -= WindowChanged;
                         window.Activated -= Activation;
+                        ReleaseKeys();
+                        bar.SizeChanged -= ResizeDock;
+                        dock.Children.Remove(status);
                     };
                     var document = web.Source;
                     bool Current() => active && !token.IsCancellationRequested && !window.IsGated && bar.IsLoaded &&
                         web.Source == document && game.AllowsDocument(web.Source);
-                    foreach (var (name, key) in new[] { ("←", "ArrowLeft"), ("↑", "ArrowUp"), ("↓", "ArrowDown"), ("→", "ArrowRight"), ("Z", "z"), ("X", "x"), ("Enter", "Enter"), ("Esc", "Escape"), ("Ctrl", "Control") })
+                    foreach (var (name, key) in new[]
                     {
-                        var button = ParkKit.TonalButton(name);
+                        ("Enter", "Enter"), ("Esc", "Escape"), ("Ctrl", "Control"),
+                        ("←", "ArrowLeft"), ("↑", "ArrowUp"), ("↓", "ArrowDown"), ("→", "ArrowRight"),
+                        ("Z", "z"), ("X", "x"),
+                    })
+                    {
+                        var button = new Button
+                        {
+                            Content = new TextBlock
+                            {
+                                Text = name, FontSize = name.Length > 1 ? 13 : 16,
+                                FlowDirection = FlowDirection.LeftToRight, TextTrimming = TextTrimming.CharacterEllipsis,
+                            },
+                            Width = 44, Height = 44, Padding = new Thickness(1),
+                            Visibility = Visibility.Collapsed,
+                        };
+                        var label = key switch
+                        {
+                            "ArrowLeft" => L.Tr("左"), "ArrowRight" => L.Tr("右"),
+                            "ArrowUp" => L.Tr("上"), "ArrowDown" => L.Tr("下"), _ => name,
+                        };
+                        Label(button, label);
                         async void Send(bool down)
                         {
                             try
                             {
-                                if (down ? !Current() || !pressed.Add(key) : !pressed.Remove(key)) return;
+                                if (down ? saving || !Current() || !pressed.Add(key) : !pressed.Remove(key)) return;
                                 if (!active || token.IsCancellationRequested || web.Source != document || !game.AllowsDocument(web.Source)) return;
                                 var ctrl = pressed.Contains("Control") ? "true" : "false";
                                 var code = key == "Control" ? "ControlLeft" : key.Length == 1 ? "Key" + key.ToUpperInvariant() : key;
@@ -82,25 +165,40 @@ internal static class GamePlayerView
                             catch { status.Text = L.Tr("操作失败，请重试"); }
                         }
                         button.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Primitives.ButtonBase.IsPressedProperty, (_, _) => Send(button.IsPressed));
+                        // Automation and Enter can invoke a button without a pressed-state transition.
+                        button.ClickMode = ClickMode.Press;
+                        button.Click += (_, _) =>
+                        {
+                            if (button.IsPressed || pressed.Contains(key)) return;
+                            Send(true);
+                            Send(false);
+                        };
                         releases.Add(() => Send(false));
-                        keys.Children.Add(button);
+                        if (key.StartsWith("Arrow", StringComparison.Ordinal)) arrows.Children.Add(button);
+                        keys.Add(button);
                     }
-                    var toggle = ParkKit.TonalButton(L.Tr("显示虚拟按键"));
-                    toggle.Click += (_, _) =>
+                    var toggle = new ToggleButton
                     {
-                        var show = keys.Visibility != Visibility.Visible;
-                        if (!show) ReleaseKeys();
-                        keys.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-                        ParkKit.SetTonalButtonLabel(toggle, L.Tr(show ? "隐藏虚拟按键" : "显示虚拟按键"));
+                        Width = 44, Height = 44, Padding = new Thickness(0),
+                        Content = new FontIcon { Glyph = "\uE765", FontSize = 18 },
                     };
-                    bar.Children.Add(toggle);
-                    bar.Children.Add(keys);
-                    bar.Children.Add(ParkKit.TonalButton(L.Tr("全屏"), onClick: () => NativeWindowHelper.ToggleFullScreen(window)));
+                    Label(toggle, L.Tr("显示虚拟按键"));
+                    void ShowKeys(bool show)
+                    {
+                        if (!show) ReleaseKeys();
+                        Label(toggle, L.Tr(show ? "隐藏虚拟按键" : "显示虚拟按键"));
+                        title.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+                        arrows.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                        foreach (var button in keys)
+                            button.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                    }
+                    toggle.Checked += (_, _) => ShowKeys(true);
+                    toggle.Unchecked += (_, _) => ShowKeys(false);
                     async Task Save(bool import)
                     {
-                        if (!Current()) return;
+                        if (saving || !Current()) return;
+                        saving = true;
                         ReleaseKeys();
-                        keys.IsHitTestVisible = false;
                         bar.IsHitTestVisible = false;
                         try
                         {
@@ -140,7 +238,8 @@ internal static class GamePlayerView
                                     Title = L.Tr("导入游戏存档"),
                                     Content = file.Name,
                                     PrimaryButtonText = L.Tr("导入"),
-                                    CloseButtonText = L.Tr("取消")
+                                    CloseButtonText = L.Tr("取消"),
+                                    DefaultButton = ContentDialogButton.Close
                                 };
                                 frame.Visibility = Visibility.Collapsed;
                                 var decision = await confirm.ShowAsync();
@@ -153,11 +252,30 @@ internal static class GamePlayerView
                             }
                         }
                         catch { status.Text = L.Tr("游戏存档操作失败"); }
-                        finally { keys.IsHitTestVisible = true; bar.IsHitTestVisible = true; frame.Visibility = Visibility.Visible; }
+                        finally
+                        {
+                            saving = false;
+                            bar.IsHitTestVisible = true;
+                            frame.Visibility = Visibility.Visible;
+                        }
                     }
-                    bar.Children.Add(ParkKit.TonalButton(L.Tr("导出游戏存档（仅 localStorage）"), onClick: async () => await Save(false)));
-                    bar.Children.Add(ParkKit.TonalButton(L.Tr("导入游戏存档（仅 localStorage）"), onClick: async () => await Save(true)));
-                    bar.Children.Add(status);
+                    var saves = new MenuFlyout();
+                    var exportSave = new MenuFlyoutItem { Text = L.Tr("导出游戏存档（仅 localStorage）") };
+                    var importSave = new MenuFlyoutItem { Text = L.Tr("导入游戏存档（仅 localStorage）") };
+                    exportSave.Click += async (_, _) => await Save(false);
+                    importSave.Click += async (_, _) => await Save(true);
+                    saves.Items.Add(exportSave);
+                    saves.Items.Add(importSave);
+                    var manage = ParkKit.CompactIconButton("\uE74E", L.Tr("游戏存档"));
+                    manage.Width = manage.Height = 44;
+                    manage.Flyout = saves;
+                    bar.Children.Add(ParkKit.ToolGroup(4, fullScreen, manage, toggle));
+                    bar.Children.Add(title);
+                    foreach (var button in keys)
+                    {
+                        if (button == arrows.Children[0]) bar.Children.Add(arrows);
+                        else if (!arrows.Children.Contains(button)) bar.Children.Add(button);
+                    }
                 });
                 active = false;
                 bar.Children.Clear();

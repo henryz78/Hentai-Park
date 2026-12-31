@@ -194,7 +194,7 @@ internal fun DictionaryManager(prefs: ReaderPreferences, initial: String? = null
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(prefs.tr("翻译包管理"), style = MaterialTheme.typography.titleLarge,
                 fontFamily = androidx.compose.ui.text.font.FontFamily.Serif)
-            Button(enabled = !busy && targets.isNotEmpty() && !allInstalled, onClick = { operate {
+            ParkButton(enabled = !busy && targets.isNotEmpty() && !allInstalled, onClick = { operate {
                 val failures = mutableListOf<String>()
                 var done = 0
                 val index = try { DictionaryRepository.index(context,prefs) }
@@ -230,14 +230,14 @@ internal fun DictionaryManager(prefs: ReaderPreferences, initial: String? = null
                     Text(listOf("name","license","scope").map { field -> it.optString(field) }
                         .filter(String::isNotBlank).joinToString(" · "),style = MaterialTheme.typography.bodySmall)
                 }
-                if (key in bundled) Button(enabled = !busy && !installed,onClick = { operate {
+                if (key in bundled) ParkButton(enabled = !busy && !installed,onClick = { operate {
                     DictionaryRepository.install(context,prefs,site,locale,null); prefs.tr("翻译包已安装")
                 } }) { Text(prefs.tr(if (installed) "翻译包已安装" else "安装内置词包")) }
-                if (key in versions) OutlinedButton(enabled = !busy && update,onClick = { operate {
+                if (key in versions) ParkSecondaryButton(enabled = !busy && update,onClick = { operate {
                     DictionaryRepository.index(context,prefs).use { DictionaryRepository.install(context,prefs,site,locale,it) }
                     prefs.tr("翻译包已安装")
                 } }) { Text(prefs.tr(if (update) "从官方仓库下载更新" else "翻译包已安装")) }
-                if (installed) OutlinedButton(enabled = !busy,onClick = { confirming = true }) { Text(prefs.tr("移除词库")) }
+                if (installed) ParkSecondaryButton(enabled = !busy,onClick = { confirming = true }) { Text(prefs.tr("移除词库")) }
             } else if (inventory != null) Text(prefs.tr("暂无可用词包，可使用内容翻译"))
             if (busy || inventory == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (progress.isNotEmpty()) Text(progress)

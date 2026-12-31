@@ -9,10 +9,13 @@ public struct TavernConversation: Decodable, Sendable {
     public let alternatives:[String:[Message]]?
     public let inputDraft, notes, memory, persona, tags, parentId: String?
     var original = ""
+    private struct PendingReply: Decodable, Sendable {}
+    private let pendingReply: PendingReply?
+    var needsRecovery: Bool { pendingReply != nil }
     public var summaryInput:String{
         ([memory ?? ""]+messages.map{ m in (m.name.flatMap{$0.isEmpty ? nil : $0} ?? m.role)+": "+m.content }).joined(separator:"\n")
     }
-    private enum CodingKeys: CodingKey { case id,title,messages,alternatives,inputDraft,notes,memory,persona,tags,parentId,resourceUid,speaker }
+    private enum CodingKeys: CodingKey { case id,title,messages,alternatives,inputDraft,notes,memory,persona,tags,parentId,resourceUid,speaker,pendingReply }
     static func snapshot(_ raw: String) throws -> Self {
         var model = try JSONDecoder().decode(Self.self, from:Data(raw.utf8))
         model.original = raw
@@ -51,6 +54,8 @@ public struct LocalTavernSession: Sendable {
         try TavernConversation.snapshot(chat.document())
     }
 }
+
+public struct TavernSessionBusy: Error {}
 
 extension AuthorPlaylistFiles {
     func tavernOperation<T: Sendable>(_ session: LocalTavernSession, operation: @Sendable () throws -> T) throws -> T {
@@ -194,7 +199,18 @@ extension AuthorPlaylistFiles {
                         directory: URL, permission: AuthorPlaylistPermission) throws -> LocalTavernSession {
         try Task.checkCancellation()
         if !privateMode, try !allows(directory, permission) { throw StorageError.Conflict }
+        // A second store recovers pending replies on open. Do not finalize a
+        // checkpoint while the original window can still save its full reply.
+        if !new && !privateMode && activeTavernTurns[TavernTurn.key(directory, id, privateMode)] != nil {
+            throw TavernSessionBusy()
+        }
         let chat = try new ? store.createTavernChat(uid: id, private: privateMode) : store.openTavernChat(id: id, private: privateMode)
-        return LocalTavernSession(chat: chat, directory: directory, permission: permission, isPrivate: privateMode)
+        let handle = LocalTavernSession(chat: chat, directory: directory, permission: permission, isPrivate: privateMode)
+        // A cached handle can outlive a failed discard. Unlike a fresh open it
+        // still has a pending checkpoint, which prevents any subsequent edit.
+        if !new, !privateMode, try handle.document().needsRecovery {
+            _ = try chat.change(operation: #"{"action":"recover"}"#)
+        }
+        return handle
     }
 }

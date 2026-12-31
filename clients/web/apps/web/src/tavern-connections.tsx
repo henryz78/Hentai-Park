@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useId, useEffect, useRef, useState } from 'react';
 import { confirmAction } from '@hentai-park/design-system';
 import { api, request } from './api.js';
 import { t } from './i18n.js';
@@ -16,6 +16,25 @@ export type TavernConnection = {
   version: number;
 };
 
+type Policy = { allowLoopback: boolean; lanOrigins: string[] };
+type ConnectionList = { items: TavernConnection[]; policy: Policy };
+
+function serviceAddress(text: string, policy: Policy) {
+  try {
+    const address = new URL(text.trim());
+    if (address.username || address.password || address.search || address.hash) return null;
+    if (address.port === '0' || address.pathname.startsWith('//')) return null;
+    if (address.protocol !== 'https:' && address.protocol !== 'http:') return null;
+    if (['localhost', '127.0.0.1', '[::1]'].includes(address.hostname)) return policy.allowLoopback ? address : null;
+    if (policy.lanOrigins.includes(address.origin)) return address;
+    if (/^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)\d+(?:\.\d+){1,2}$/.test(address.hostname) ||
+        /^\[f[cd]/i.test(address.hostname)) return null;
+    return address.protocol === 'https:' ? address : null;
+  } catch {
+    return null;
+  }
+}
+
 const field = { flexDirection: 'column' as const, alignItems: 'stretch', gap: 8, width: '100%', maxWidth: '36rem', minWidth: 0 };
 
 export function TavernConnectionEditor({
@@ -32,12 +51,20 @@ export function TavernConnectionEditor({
   const [endpoint, setEndpoint] = useState('');
   const [model, setModel] = useState('');
   const [systemPrompt, setSystemPrompt] = useState('');
+  const endpointHint = useId();
+  const keyHint = useId();
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [policy, setPolicy] = useState<Policy>({ allowLoopback: false, lanOrigins: [] });
+  const address = serviceAddress(endpoint, policy);
+  const local = address?.protocol === 'http:';
+  const invalidAddress = !!endpoint.trim() && !address;
+  const sameService = !!selected && !!address && address.href.replace(/\/+$/, '') === selected.endpoint;
+  const keepKey = selected?.hasKey && sameService && !clearKey && !local;
   const callback = useRef(onSelect);
   callback.current = onSelect;
 
@@ -54,16 +81,18 @@ export function TavernConnectionEditor({
   };
 
   const load = async () => {
-    const result = await request<{ items: TavernConnection[] }>('/api/v1/tavern/connections');
+    const result = await request<ConnectionList>('/api/v1/tavern/connections');
+    setPolicy(result.policy);
     setItems(result.items);
     return result.items;
   };
 
   useEffect(() => {
     const c = new AbortController();
-    void request<{ items: TavernConnection[] }>('/api/v1/tavern/connections', { signal: c.signal })
+    void request<ConnectionList>('/api/v1/tavern/connections', { signal: c.signal })
       .then((value) => {
         if (!c.signal.aborted) {
+          setPolicy(value.policy);
           setItems(value.items);
           choose(value.items[0], true);
         }
@@ -76,16 +105,17 @@ export function TavernConnectionEditor({
 
   const changed = () => {
     setDirty(true);
+    setMessage('');
     callback.current(undefined, false);
   };
 
   const fetchModels = async () => {
-    if (!endpoint.trim()) return;
+    if (!address) return;
     setBusy(true);
     setMessage('');
     try {
       const res = await api.tavernListModels({
-        connectionId: selected?.connectionId,
+        connectionId: keepKey && !apiKey ? selected?.connectionId : undefined,
         endpoint: endpoint.trim(),
         ...(apiKey ? { apiKey } : {}),
       });
@@ -124,7 +154,7 @@ export function TavernConnectionEditor({
           }),
         }),
       });
-      await load();
+      setItems(previous => [value, ...previous.filter(item => item.connectionId !== value.connectionId)]);
       choose(value);
       setMessage(t('模型连接已安全保存。'));
     } catch (error) {
@@ -155,34 +185,50 @@ export function TavernConnectionEditor({
         {t('服务地址 ')}
         <input
           type="url"
+          aria-label={t('服务地址')}
+          aria-invalid={invalidAddress || undefined}
           disabled={disabled || busy}
           value={endpoint}
           onChange={(e) => {
             if (e.target.value !== endpoint) {
               setApiKey('');
+              setAvailableModels([]);
               setClearKey(false);
             }
             setEndpoint(e.target.value);
             changed();
           }}
-          placeholder="https://api.openai.com/v1 / https://api.anthropic.com/v1"
+          placeholder="https://api.openai.com/v1"
+          aria-describedby={endpointHint}
         />
+        <small id={endpointHint}>
+          {t("支持 OpenAI 兼容接口与 Anthropic Messages。内网服务请先在网络设置中授权，HTTP 禁用密钥。")}
+          {invalidAddress && <span role="alert"> {t('请使用 HTTPS 或已授权地址，不含账号、查询参数或片段。')}</span>}
+        </small>
       </label>
       <label className="form-row" style={field}>
         {t('API密钥 ')}
         <input
           type="password"
           autoComplete="off"
-          disabled={disabled || busy}
+          aria-label={t('API密钥')}
+          disabled={disabled || busy || local || clearKey}
           value={apiKey}
-          placeholder={selected?.hasKey && !dirty ? t('已保存；留空保持现有密钥') : t('可选；HTTP本机服务必须留空')}
+          aria-describedby={keyHint}
           onChange={(e) => {
             setApiKey(e.target.value);
             changed();
           }}
         />
+        <small id={keyHint} aria-live="polite">
+          {selected?.hasKey && !sameService
+            ? t('更换服务地址后不会沿用原密钥。保存时会移除原密钥。') + ' '
+            : null}
+          {keepKey ? t('已保存；留空保持现有密钥') : clearKey
+            ? t('清除此连接的密钥') : t('HTTP 服务请留空')}
+        </small>
       </label>
-      {selected?.hasKey ? (
+      {selected?.hasKey && sameService ? (
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 44 }}>
           <input
             type="checkbox"
@@ -190,6 +236,7 @@ export function TavernConnectionEditor({
             checked={clearKey}
             onChange={(e) => {
               setClearKey(e.target.checked);
+              if (e.target.checked) setApiKey('');
               changed();
             }}
           />
@@ -203,7 +250,7 @@ export function TavernConnectionEditor({
           <button
             type="button"
             className="chip"
-            disabled={disabled || busy || !endpoint.trim()}
+            disabled={disabled || busy || !address}
             onClick={() => void fetchModels()}
           >
             {t('拉取模型列表')}
@@ -211,6 +258,7 @@ export function TavernConnectionEditor({
         </div>
         {availableModels.length > 0 ? (
           <select
+            aria-label={t('模型')}
             disabled={disabled || busy}
             value={model}
             onChange={(e) => {
@@ -226,6 +274,7 @@ export function TavernConnectionEditor({
           </select>
         ) : null}
         <input
+          aria-label={t('模型')}
           disabled={disabled || busy}
           value={model}
           onChange={(e) => {
@@ -251,8 +300,8 @@ export function TavernConnectionEditor({
         />
       </label>
 
-      <div className="action-row">
-        <button className="chip" disabled={disabled || busy || !endpoint || !model} onClick={() => void save()}>
+      <div className="action-row connection-actions">
+        <button className="chip" disabled={disabled || busy || !address || !model.trim()} onClick={() => void save()}>
           {t('保存模型连接')}
         </button>
         {selected ? (
@@ -279,7 +328,7 @@ export function TavernConnectionEditor({
         {dirty
           ? t('连接有未保存的更改，请保存后发送。')
           : selected?.usable === false
-            ? t('此实例未允许本机HTTP模型连接。')
+            ? t('请在网络设置中检查可信内网模型地址和回环权限。')
             : selected
               ? t('刷新后可继续使用此连接；密钥不会显示或进入普通备份。')
               : t('先保存一个模型连接，再开始会话。')}

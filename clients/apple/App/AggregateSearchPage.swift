@@ -1,6 +1,48 @@
 import ParkCore
 import SwiftUI
 
+// One per window route. A draft is never submitted or added to history on return.
+@MainActor final class LibrarySearchDraft {
+  var query = ""
+  var domain = ""
+  var hidePreviews = false
+
+  // Retain route identifiers only. Results, unfiltered previews and cursors stay in the view.
+  struct Visit {
+    let term: String
+    let domain: String?
+    let included: Set<String>
+    let site: String
+    let expanded: Bool
+    var work: String?
+  }
+  private(set) var visit: Visit?
+  let detail = LibraryDetailPath()
+
+  func remember(term: String, domain: String?, included: Set<String>, group: String?,
+                selection: (site: String, work: String)?, allowed: Bool) {
+    guard allowed, !term.isEmpty, let site = selection?.site ?? group, included.contains(site),
+          group == nil || group == site else { forgetVisit(); return }
+    visit = Visit(term: term, domain: domain, included: included, site: site,
+                  expanded: group != nil, work: selection?.work)
+  }
+
+  func resume(input: String, domain: String?, included: Set<String>) -> Visit? {
+    guard let visit, visit.term == input, visit.domain == domain, visit.included == included else { return nil }
+    return visit
+  }
+
+  func closeWork() {
+    detail.clear()
+    if visit?.expanded == true { visit?.work = nil } else { visit = nil }
+  }
+
+  func forgetVisit() {
+    detail.clear()
+    visit = nil
+  }
+}
+
 @MainActor struct AggregateSearchPage: View {
   let session: ProgressSession
   let locale: String
@@ -11,6 +53,11 @@ import SwiftUI
   var category: String? = nil
   var preferred: String? = nil
   var metadataOnly = false
+  var libraryDraft: LibrarySearchDraft? = nil
+  var focusOnOpen = false
+  @State private var didFocusOnOpen = false
+  @State private var didRestoreDraft = false
+  @State private var restoringDomain: String?
   @StateObject private var translationPage = TranslationPage()
   @State private var history: [String] = []
   @State private var historyError = false
@@ -81,11 +128,13 @@ import SwiftUI
   @State private var status: String?
   @StateObject private var suggestionPrompt = SitePrompt()
 
+  private func leaveResults() {
+    if group != nil { group = nil } else { back() }
+  }
+
   private var searchHeader: some View {
     HStack(spacing: 8) {
-      Button {
-        if group != nil { group = nil } else { back() }
-      } label: {
+      Button(action: leaveResults) {
         Label(tr("返回"), systemImage: "chevron.backward").labelStyle(.iconOnly)
       }.buttonStyle(ParkCircleGlassButtonStyle())
       if let group, let row = rows.first(where: { $0.id == group }) {
@@ -98,17 +147,42 @@ import SwiftUI
           }, onSubmit: { submit() })
           .modifier(SearchComposition(focused: queryFocused, marked: $composing))
           .submitLabel(.search)
+          #if os(macOS)
+          .task {
+            guard focusOnOpen, !didFocusOnOpen else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            didFocusOnOpen = true
+            queryFocused = true
+          }
+          #endif
         Button { submit() } label: {
           Label(tr("搜索"), systemImage: "arrow.up").labelStyle(.iconOnly)
         }.buttonStyle(ParkCircleGlassButtonStyle())
           .accessibilityIdentifier("aggregate-submit").disabled(scope == nil)
       }
-    }.padding(.horizontal, 16).padding(.top, 8)
+    }.parkGlassGroup().padding(.horizontal, 16).padding(.top, 8)
   }
 
   private var scopeCaption: String {
     let count = scope?.included.count ?? 0
     return tr("参与搜索的站点") + " · " + String(count) + "/" + String(scope?.sites.count ?? 0)
+  }
+
+  private var visibilityMenu: some View {
+    Menu {
+      Button(tr(revealBlocked ? "隐藏被过滤内容" : "显示被过滤内容")) {
+        if revealBlocked { setReveal(false) } else { confirmReveal = true }
+      }
+      if previewsAvailable {
+        Button(tr(hidePreviews ? "显示预览内容" : "隐藏预览内容")) { hidePreviews.toggle() }
+      }
+    } label: {
+      Label(tr("筛选"), systemImage: "slider.horizontal.3")
+    }
+    .disabled(scope == nil)
+    .accessibilityLabel(Text(tr("筛选")))
+    .accessibilityIdentifier("aggregate-result-visibility")
   }
 
   private var searchTools: some View {
@@ -123,40 +197,34 @@ import SwiftUI
               .pickerStyle(.inline)
             } label: {
               let label = appleCategoryOptions.first { $0.id == selectedDomain }?.label ?? selectedDomain
-              Label(tr(selectedDomain.isEmpty ? "全部分类" : label), systemImage: "square.grid.2x2")
-            }.buttonStyle(ParkGlassPillButtonStyle()).accessibilityIdentifier("aggregate-domain")
+              ParkFilterLabel(title: tr(selectedDomain.isEmpty ? "全部分类" : label))
+          }.parkFilterAction().accessibilityIdentifier("aggregate-domain")
           }
           if preferred == nil {
             Button { excluded = scope?.excluded ?? []; choosing = true } label: {
               let count = String(scope?.included.count ?? 0)
               Label(compact ? count : tr("站点") + " · " + count, systemImage: "globe")
-            }.buttonStyle(ParkGlassPillButtonStyle()).disabled(scope?.sites.isEmpty != false)
+            }.parkFilterAction().disabled(scope?.sites.isEmpty != false)
               .accessibilityLabel(Text(scopeCaption))
           }
         }
         if !metadataOnly {
-          Menu {
-            Button(tr(revealBlocked ? "隐藏被过滤内容" : "显示被过滤内容")) {
-              if revealBlocked { setReveal(false) } else { confirmReveal = true }
-            }
-            if previewsAvailable {
-              Button(tr(hidePreviews ? "显示预览内容" : "隐藏预览内容")) { hidePreviews.toggle() }
-            }
-          } label: {
-            if compact { Image(systemName: "slider.horizontal.3") } else { Label(tr("筛选"), systemImage: "slider.horizontal.3") }
-          }.buttonStyle(ParkGlassPillButtonStyle()).disabled(scope == nil)
-            .accessibilityLabel(Text(tr("筛选"))).accessibilityIdentifier("aggregate-result-visibility")
-          if group == nil {
-            Button { queryFocused = false; translatePrompt = true } label: {
-              Label(tr("多语言搜索"), systemImage: "character.bubble").labelStyle(.iconOnly)
-            }.buttonStyle(ParkCircleGlassButtonStyle())
-              .disabled(scope == nil || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            if #available(iOS 16.0, macOS 13.0, *) {
-              PasteButton(payloadType: String.self) { values in
-                guard let text = values.first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
-                query = text
-                submit()
-              }.labelStyle(.iconOnly).disabled(scope == nil)
+          if group != nil {
+            visibilityMenu.labelStyle(.titleAndIcon).buttonStyle(ParkGlassPillButtonStyle())
+          } else {
+            HStack(spacing: 8) {
+              visibilityMenu.labelStyle(.iconOnly).buttonStyle(ParkCircleGlassButtonStyle(size: 34))
+              Button { queryFocused = false; translatePrompt = true } label: {
+                Label(tr("多语言搜索"), systemImage: "character.bubble").labelStyle(.iconOnly)
+              }.buttonStyle(ParkCircleGlassButtonStyle())
+                .disabled(scope == nil || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+              if #available(iOS 16.0, macOS 13.0, *) {
+                PasteButton(payloadType: String.self) { values in
+                  guard let text = values.first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+                  query = text
+                  submit()
+                }.labelStyle(.iconOnly).disabled(scope == nil)
+              }
             }
           }
         }
@@ -239,7 +307,7 @@ import SwiftUI
     let shown = Set(sections.map(\.id))
     let failures = rows.filter { $0.error != nil && !shown.contains($0.id) }
     let more = rows.filter { !$0.busy && $0.error == nil && $0.hasNext && !shown.contains($0.id) }
-    if group == nil && (!receivedSnapshot || busy > 0) {
+    if !receivedSnapshot || (group == nil && busy > 0) {
       HStack(spacing: 10) {
         ProgressView()
         Text(!receivedSnapshot ? tr("加载中…") : tr("已完成 {done}/{total} 个站点")
@@ -297,6 +365,30 @@ import SwiftUI
     }
   }
 
+  @ViewBuilder private var resumeActions: some View {
+    if !incognito, !metadataOnly, !composing, term.isEmpty, !queryFocused,
+       let scope, let visit = libraryDraft?.resume(input: input, domain: domain, included: Set(scope.included.map(\.key))),
+       let site = scope.included.first(where: { $0.key == visit.site }) {
+      let name = site.name ?? site.key
+      if let work = visit.work, site.detail {
+        Button {
+          direct = WorkChoice(site: site, work: work)
+        } label: {
+          Label(tr("返回上次打开的作品 · {site}").replacingOccurrences(of: "{site}", with: name),
+                systemImage: "book")
+        }
+      }
+      if visit.expanded {
+        Button {
+          submit(resuming: visit.site)
+        } label: {
+          Label(tr("重新搜索并展开“{site}”的结果").replacingOccurrences(of: "{site}", with: name),
+                systemImage: "arrow.clockwise")
+        }
+      }
+    }
+  }
+
   private func requestMore(_ id: String) {
     guard let batch = active else { return }
     Task { await batch.more(site: id) }
@@ -305,7 +397,11 @@ import SwiftUI
   var body: some View {
     Group {
       if let direct,let library=InstalledSources.library {
-        SiteDetails(session:session,library:library,site:direct.site,workId:direct.work,preview:nil,locale:locale,incognito:incognito,tr:tr){self.direct=nil}
+        SiteDetails(session: session, library: library, site: direct.site, workId: direct.work, preview: nil,
+                    locale: locale, incognito: incognito, tr: tr, libraryPath: libraryDraft?.detail) {
+          libraryDraft?.closeWork()
+          self.direct = nil
+        }
       }else if let target=suggestedRoute,let library=InstalledSources.library {
         SourceResults(session:session,library:library,site:target.site,locale:locale,incognito:incognito,tr:tr,
                       startingTag:DetailSearchTag(name:target.word),close:{suggestedRoute=nil})
@@ -314,7 +410,9 @@ import SwiftUI
         if metadataOnly {
           ReferenceDetailPage(session: session, library: library, site: selected.site, id: selected.item.id, locale:locale,incognito:incognito,domain:domain,tr: tr) { self.selected = nil }
         } else { SiteDetails(session: session, library: library, site: selected.site, workId: selected.item.id,
-                    preview: selected.item, locale: locale, incognito: incognito, tr: tr) {
+                    preview: selected.item, locale: locale, incognito: incognito, tr: tr,
+                    libraryPath: libraryDraft?.detail) {
+          libraryDraft?.closeWork()
           self.selected = nil
         } }
       } else {
@@ -330,6 +428,7 @@ import SwiftUI
             else if referenceError{Button(tr("重试")){statusReset();revision+=1}}
           } else if scope == nil { ProgressView() }
           List {
+            resumeActions
             if group == nil, let scope, scope.included.isEmpty {
               if scope.sites.isEmpty {
                 Text(tr("暂无可用的搜索站点")).foregroundStyle(.secondary)
@@ -389,16 +488,44 @@ import SwiftUI
             }
           }.id(revision).parkPageSurface()
         }.parkPageSurface()
+        #if os(macOS)
+        .libraryPageCommands(search: group == nil ? { queryFocused = true } : nil, back: leaveResults)
+        #endif
       }
-    }.onChange(of: selectedDomain) { _ in
+    }.onAppear {
+      guard !incognito, !didRestoreDraft, let libraryDraft else { return }
+      didRestoreDraft = true
+      query = libraryDraft.query
+      hidePreviews = libraryDraft.hidePreviews
+      if category == nil && selectedDomain != libraryDraft.domain {
+        restoringDomain = libraryDraft.domain
+        selectedDomain = libraryDraft.domain
+      }
+    }.onDisappear {
+      guard !incognito, didRestoreDraft, let libraryDraft else { return }
+      if !composing { libraryDraft.query = query }
+      libraryDraft.domain = selectedDomain
+      libraryDraft.hidePreviews = hidePreviews
+      if !term.isEmpty, let scope {
+        libraryDraft.remember(term: term, domain: domain, included: Set(scope.included.map(\.key)), group: group,
+                              selection: selected.map { (site: $0.site.key, work: $0.item.id) },
+                              allowed: !composing && term == input && !revealBlocked && translatedWords.isEmpty)
+      }
+    }.onChange(of: selectedDomain) { value in
       scope = nil
       revealBlocked = false
-      hidePreviews = false
+      if restoringDomain != value {
+        libraryDraft?.forgetVisit()
+        hidePreviews = false
+        query = ""
+      }
+      restoringDomain = nil
       resetResults()
-      query = ""
       history = []
       reload += 1
     }.onChange(of: query) { _ in
+      if let visit = libraryDraft?.visit, visit.term != input { libraryDraft?.forgetVisit() }
+      if status == "账号或站点设置已改变，请重新检查" { statusReset() }
       if !term.isEmpty && term != input { resetResults() }
       if !links.isEmpty && linkInput != input { links = [] }
     }.task(id: referenceKey) {
@@ -436,7 +563,22 @@ import SwiftUI
         }
         if Task.isCancelled || key != suggestionKey{return}
       }
+    }.onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
+      guard let source = event.object as? String else { return }
+      if libraryDraft?.visit?.site == source { libraryDraft?.forgetVisit() }
+      guard scope?.included.contains(where: { $0.key == source }) == true else { return }
+      // Keep the local query. Old account results must not be saved as a
+      // return destination or submitted again by this notification.
+      if selected?.site.key == source || direct?.site.key == source { libraryDraft?.detail.clear() }
+      suggestions[source] = nil
+      revealBlocked = false
+      confirmReveal = false
+      if !term.isEmpty || !links.isEmpty {
+        resetResults()
+        status = "账号或站点设置已改变，请重新检查"
+      }
     }.onChange(of:incognito){_ in
+      libraryDraft?.forgetVisit()
       historyEpoch=UUID();history=[];historyError=false;initialConsumed=true
       queryFocused=false;suggestions=[:];suggestedRoute=nil;selected=nil
       links=[];matchedKey=[];identifiers=[:];direct=nil;statusReset()
@@ -481,7 +623,7 @@ import SwiftUI
           let matches=try await session.recognizedSearchWorks(library,keyword:word,category:domain,linksOnly:true)
           try Task.checkCancellation();guard term == word && input == word else { return }
           if !matches.isEmpty{
-            active=nil;rows=[];term=""
+            active=nil;rows=[];term="";group=nil
             let found=matches.map{WorkChoice(site:$0.0,work:$0.1)}
             if found.count == 1 { direct = found[0] } else { links = found; linkInput = word }
             return
@@ -505,7 +647,7 @@ import SwiftUI
     .alert(tr("内容已屏蔽"),isPresented:$confirmReveal){
       Button(tr("取消"),role:.cancel){};Button(tr("继续")){setReveal(true)}
     }
-    .sheet(isPresented: $choosing) {
+    .parkSheet(isPresented: $choosing) {
       VStack(alignment: .leading) {
         let sites = scope?.sites ?? []
         let count = sites.filter { !excluded.contains($0.key) }.count
@@ -537,7 +679,7 @@ import SwiftUI
         }
       }.padding().disabled(saving).interactiveDismissDisabled(saving)
     }
-    .sheet(isPresented:$translatePrompt){
+    .parkSheet(isPresented:$translatePrompt){
       SearchTranslationPanel(session:session,library:InstalledSources.library,original:query.trimmingCharacters(in:.whitespacesAndNewlines),tr:tr,
                              close:{translatePrompt=false},accepted:{words in translatePrompt=false;submit(translations:words)})
     }
@@ -561,12 +703,13 @@ import SwiftUI
     }
   }
 
-  private func submit(translations:[String]=[]) {
+  private func submit(translations: [String] = [], resuming site: String? = nil) {
     guard !composing, let scope else { return }
     guard !scope.included.isEmpty else {
       if !scope.sites.isEmpty { excluded = scope.excluded; choosing = true }
       return
     }
+    libraryDraft?.forgetVisit()
     statusReset()
     translatedWords=translations
     queryFocused=false;suggestions=[:]
@@ -574,6 +717,7 @@ import SwiftUI
     term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     if !metadataOnly && !incognito && !term.isEmpty { editHistory(.remember(term: term)) }
     restartSearch()
+    if let site, scope.included.contains(where: { $0.key == site }) { group = site }
   }
 
   private func resetResults() {
@@ -594,7 +738,10 @@ import SwiftUI
   }
 
   private func statusReset() {
-    if referenceError { referenceError = false; status = nil }
+    if referenceError || status == "账号或站点设置已改变，请重新检查" {
+      referenceError = false
+      status = nil
+    }
   }
 }
 

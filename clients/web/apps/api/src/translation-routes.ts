@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
@@ -101,20 +102,27 @@ function parseGoogle(body:string):string {
 }
 
 type TranslationWaiter={resolve:(text:string)=>void;reject:(error:unknown)=>void;cleanup:()=>void};
-type TranslationJob={key:string;text:string;locale:string;controller:AbortController;waiters:Set<TranslationWaiter>};
+type TranslationJob={id:string;persist:boolean;key:string;text:string;locale:string;controller:AbortController;waiters:Set<TranslationWaiter>};
 export class ContentTranslator {
-  private active=0;private jobs:TranslationJob[]=[];private pending=new Map<string,TranslationJob>();private cache=new Map<string,{text:string;at:number}>();
+  private active=0;private jobs:TranslationJob[]=[];private pending=new Map<string,TranslationJob>();
   private googleUntil=0;
   private microsoftUntil=0;
   private form?:BingForm;
   private opening?:Promise<BingForm>;
-  constructor(private readonly transfer:(request:NetworkRequest)=>Promise<NetworkResponse> = request => (request.url===bingPage ? forms : replies).request(request)){}
+  constructor(private readonly transfer:(request:NetworkRequest)=>Promise<NetworkResponse> = request => (request.url===bingPage ? forms : replies).request(request),private readonly db?:DatabaseSync){}
+  private canSave(){
+    return !!this.db && this.db.prepare("SELECT value_json FROM app_settings WHERE key='incognito'").get()?.value_json!=='true';
+  }
   async translate(text:string,locale:string,signal?:AbortSignal):Promise<string>{
     if(!text||text.length>1000||!locales.includes(locale)||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text))throw fail('BAD_REQUEST');signal?.throwIfAborted();
-    const key=JSON.stringify([text,locale]),cached=this.cache.get(key);if(cached&&cached.at>Date.now()-900000)return cached.text;
+    const id=createHash('sha256').update(JSON.stringify(['google-bing',targetCode(locale),text])).digest('hex');
+    const saved=this.db?.prepare('SELECT translation FROM content_translations WHERE id=?').get(id)?.translation;
+    if(typeof saved==='string')return saved;
+    const persist=this.canSave();
+    const key=(persist?'save:':'temporary:')+id;
     if(Date.now()<Math.min(this.googleUntil,this.microsoftUntil))throw this.cooldownError();
     let job=this.pending.get(key);
-    if(!job){if(this.jobs.length>=32)throw fail('RATE_LIMITED',429);job={key,text,locale,controller:new AbortController(),waiters:new Set()};this.pending.set(key,job);this.jobs.push(job);}
+    if(!job){if(this.jobs.length>=32)throw fail('RATE_LIMITED',429);job={id,persist,key,text,locale,controller:new AbortController(),waiters:new Set()};this.pending.set(key,job);this.jobs.push(job);}
     const shared=job;
     return new Promise((resolve,reject)=>{const waiter:TranslationWaiter={resolve,reject,cleanup:()=>signal?.removeEventListener('abort',abort)};
       const abort=()=>{if(!shared.waiters.delete(waiter))return;waiter.cleanup();reject(fail('CANCELLED',499));if(!shared.waiters.size){shared.controller.abort();if(this.pending.get(key)===shared)this.pending.delete(key);const at=this.jobs.indexOf(shared);if(at>=0)this.jobs.splice(at,1);}};
@@ -123,7 +131,14 @@ export class ContentTranslator {
   private cooldownError(){return Object.assign(fail('RATE_LIMITED',429),{details:{reason:'TRANSLATION_COOLDOWN',retryAfterSeconds:Math.max(1,Math.ceil((Math.min(this.googleUntil,this.microsoftUntil)-Date.now())/1000))}});}
   private finish(job:TranslationJob,text?:string,error?:unknown){if(this.pending.get(job.key)===job)this.pending.delete(job.key);for(const waiter of job.waiters){waiter.cleanup();error===undefined?waiter.resolve(text!):waiter.reject(error);}job.waiters.clear();}
   private pump(){while(this.active<2&&this.jobs.length){const job=this.jobs.shift()!;if(!job.waiters.size)continue;this.active++;
-    void this.load(job.text,job.locale,job.controller.signal).then(text=>{job.controller.signal.throwIfAborted();if(this.cache.size>=512)this.cache.delete(this.cache.keys().next().value!);this.cache.set(job.key,{text,at:Date.now()});this.finish(job,text);}).catch(error=>{
+    void this.load(job.text,job.locale,job.controller.signal).then(text=>{
+      job.controller.signal.throwIfAborted();
+      if (!text.trim()) throw fail('PARSE',502);
+      if (job.persist && this.canSave()) {
+        this.db!.prepare('INSERT OR REPLACE INTO content_translations(id,translation) VALUES(?,?)').run(job.id,text);
+      }
+      this.finish(job,text);
+    }).catch(error=>{
       this.finish(job,undefined,error);
     }).finally(()=>{this.active--;this.pump();});}}
   private limit(provider:'googleUntil'|'microsoftUntil', response:NetworkResponse) {
@@ -220,7 +235,7 @@ export class ContentTranslator {
 }
 export function registerTranslationRoutes(router:FastifyInstance,db:DatabaseSync,signal:(request:FastifyRequest)=>AbortSignal|undefined){
   const repository=new TagPackRepository(db);router.get('/tag-packs/available',async request=>({...await repository.available(signal(request)),requestId:request.id}));router.post('/tag-packs/download',async request=>({...await repository.install(request.body,signal(request)),requestId:request.id}));
-  const translator=new ContentTranslator();const enabled=()=>{const row=db.prepare("SELECT value_json FROM app_settings WHERE key='contentTranslationEnabled'").get();return row&&JSON.parse(String(row.value_json))===true;};
+  const translator=new ContentTranslator(undefined,db);const enabled=()=>{const row=db.prepare("SELECT value_json FROM app_settings WHERE key='contentTranslationEnabled'").get();return row&&JSON.parse(String(row.value_json))===true;};
   router.post('/translate',async request=>{const body=request.body as Row;if(!enabled()||body?.confirmed!==true)throw fail('CONFIRM_REQUIRED',409);if(typeof body.text!=='string'||typeof body.locale!=='string')throw fail('BAD_REQUEST');return {text:await translator.translate(body.text,body.locale,signal(request)),locale:body.locale,requestId:request.id};});
   router.post('/search/translate',async request=>{
     const body=request.body as Row;

@@ -6,6 +6,7 @@ type Props = {
   value: string;
   onChange: (value: string) => void;
   total: number;
+  countInHeader?: boolean;
   filtered: boolean;
   lookup: boolean;
   reveal?: boolean;
@@ -14,7 +15,7 @@ type Props = {
 };
 
 /** Collapsing the tools must not reset a filter, an import, or an editor in progress. */
-export function ShelfTools({title, value, onChange, total, filtered, lookup, reveal, compact, children}: Props) {
+export function ShelfTools({title, value, onChange, total, countInHeader, filtered, lookup, reveal, compact, children}: Props) {
   const [expanded, setExpanded] = useState(Boolean(reveal));
   useEffect(() => { if (reveal) setExpanded(true); }, [reveal]);
   const id = useId();
@@ -25,10 +26,13 @@ export function ShelfTools({title, value, onChange, total, filtered, lookup, rev
       {lookup && (
         <div className="shelf-lookup">
           <input type="search" aria-label={title} placeholder={title} value={value} onChange={e => onChange(e.target.value)} />
-          <span className="chapter-state">{t('共 {value0} 项', {value0: total})}</span>
+          {!countInHeader && <span className="chapter-state">{t('共 {value0} 项', {value0: total})}</span>}
           <button className={'chip shelf-tool-toggle' + (filtered ? ' active' : '')}
-            aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(!expanded)}>
-            {t('筛选与管理')}
+            aria-label={t('筛选与管理')} title={t('筛选与管理')} aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(!expanded)}>
+            <svg width="20" height="20" aria-hidden="true" viewBox="0 0 20 20" stroke="currentColor" strokeWidth="1.7" fill="none">
+              <path d="M2 6h3m4 0h9M2 14h9m4 0h3"/><circle cx="7" cy="6" r="2"/><circle cx="13" cy="14" r="2"/>
+            </svg>
+            <span>{t('筛选与管理')}</span>
           </button>
         </div>
       )}

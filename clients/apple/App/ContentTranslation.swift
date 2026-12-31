@@ -94,6 +94,13 @@ extension View {
     }
 }
 
+enum TitleVisibility {
+    static func needsFullTitle(original: String, displayed: String, width: CGFloat, available: CGFloat) -> Bool {
+        guard width.isFinite, available.isFinite, available > 0, width > 0 else { return false }
+        return original != displayed || displayed.contains(where: { $0.isNewline }) || width > available + 0.5
+    }
+}
+
 @MainActor struct RemoteText: View {
     let original: String
     let dictionary: String?
@@ -102,6 +109,7 @@ extension View {
     let locale: String
     @ObservedObject var page: TranslationPage
     var bookTitle = false
+    var fullTitleNeeded: Binding<Bool>? = nil
     @Environment(\.autoTranslateContent) private var automatic
     @Environment(\.privacyObscured) private var obscured
     @State private var result: String?
@@ -120,7 +128,20 @@ extension View {
     }
     var body: some View {
         let showing = page.override == false ? original : dictionary ?? (request.active && received == request.key ? result : nil) ?? original
-        Text(bookTitle ? bookTitleLines(showing) : showing).task(id: request) {
+        let displayed = bookTitle ? bookTitleLines(showing) : showing
+        Text(verbatim: displayed).background {
+            if let fullTitleNeeded {
+                GeometryReader { available in
+                    Text(verbatim: displayed).lineLimit(nil).fixedSize().hidden().accessibilityHidden(true)
+                        .background(GeometryReader { ideal in
+                            let needed = TitleVisibility.needsFullTitle(original: original, displayed: displayed,
+                                width: ideal.size.width, available: available.size.width)
+                            Color.clear.onAppear { fullTitleNeeded.wrappedValue = needed }
+                                .onChange(of: needed) { fullTitleNeeded.wrappedValue = $0 }
+                        })
+                }
+            }
+        }.task(id: request) {
             let target = request
             guard target.active, received != target.key else { return }
             do {

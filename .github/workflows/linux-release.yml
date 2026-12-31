@@ -33,7 +33,7 @@ jobs:
         shell: bash
     env:
       DEBIAN_FRONTEND: noninteractive
-      CARGO_BUILD_JOBS: '2'
+      CARGO_BUILD_JOBS: '4'
     steps:
       - name: Install Ubuntu build and desktop dependencies
         run: |
@@ -56,6 +56,10 @@ jobs:
           npm install --global pnpm@10.33.2
           pnpm --dir clients/web --filter @hentai-park/source-runner... install --frozen-lockfile
           node clients/web/scripts/build-polyfills.mjs clients/web/assets/runtime/polyfills.js
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-ubuntu-26.04-desktop
+          cache-on-failure: true
       - name: Run Linux and shared core tests
         run: |
           rustc --version

@@ -8,7 +8,6 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -100,7 +99,7 @@ private fun DetailActionTag(
     )
     Surface(
         modifier = Modifier.alpha(if (allowed) 1f else .38f),
-        shape = CircleShape,
+        shape = MaterialTheme.shapes.extraSmall,
         color = if (chosen) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
         contentColor = if (chosen) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
     ) {
@@ -187,7 +186,7 @@ internal fun DetailTags(store: ProgressStore, source: String, site: JSONObject, 
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (available.size >= 2) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (selecting) FilledTonalButton(enabled = selected.size >= 2, onClick = {
+            if (selecting) ParkSecondaryButton(enabled = selected.size >= 2, onClick = {
                 val first = groups.asSequence().flatMap { it.second.asSequence() }.firstOrNull { it.searchTerm == selected.first() }
                 if (first != null) navigate(searchDestination(selected.joinToString(" "), first.filters))
             }) { Text(prefs.tr("搜索（{count}）", mapOf("count" to selected.size.toString()))) }

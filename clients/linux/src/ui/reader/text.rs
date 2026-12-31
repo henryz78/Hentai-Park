@@ -1,30 +1,85 @@
 use super::*;
 use std::{
     cell::RefCell,
-    process::{Child, Command},
+    io::Write,
+    process::{Child, Command, Stdio},
     time::Duration,
 };
 mod tools;
 mod viewport;
 
-pub(super) fn open(
-    parent: &gtk::ApplicationWindow,
+fn page_action(
     app: Rc<App>,
-    key: ChapterKey,
-    title: String,
-    offline: bool,
-) {
-    let window = reader_window(parent, &title, app.pref_bool("novelKeepScreenOn"));
-    let content = column(6);
-    window.set_child(Some(&content));
-    let scope = Scope::default();
-    let cancel = scope.clone();
-    window.connect_unrealize(move |_| cancel.cancel());
-    load(&scope, content, app, key, title, offline, None);
-    window.present();
+    scroll: &gtk::ScrolledWindow,
+    cursor: ChapterCursor,
+    chapter: &str,
+) -> Rc<dyn Fn(f64)> {
+    let index = cursor.entries.iter().position(|entry| entry.0 == chapter);
+    let adjustment = scroll.vadjustment();
+    Rc::new(move |direction| {
+        let at_start = adjustment.value() <= adjustment.lower() + 0.5;
+        let at_end = adjustment.value() + adjustment.page_size() >= adjustment.upper() - 0.5;
+        if let Some(index) = index.filter(|_| app.pref_str("novelMode") == "paged") {
+            if direction < 0. && at_start && index > 0 {
+                cursor.select(index - 1, i64::MAX);
+                return;
+            }
+            if direction > 0. && at_end {
+                cursor.select(index + 1, 0);
+                return;
+            }
+        }
+        adjustment.set_value(adjustment.value() + direction * adjustment.page_size());
+    })
 }
 
-fn load(
+fn paging_options(
+    app: &Rc<App>,
+    options: &gtk::Box,
+    scroll: &gtk::ScrolledWindow,
+    auto: &gtk::ToggleButton,
+    turn: Rc<dyn Fn(f64)>,
+) {
+    let paged = gtk::CheckButton::with_label(&app.tr("分页阅读"));
+    paged.set_active(app.pref_str("novelMode") == "paged");
+    options.append(&paged);
+    auto.set_sensitive(!paged.is_active());
+    let toggle = auto.downgrade();
+    let owner = app.clone();
+    paged.connect_toggled(move |button| {
+        let enabled = button.is_active();
+        if let Some(auto) = toggle.upgrade() {
+            if enabled {
+                auto.set_active(false);
+            }
+            auto.set_sensitive(!enabled);
+        }
+        let mode = json!(if enabled { "paged" } else { "scroll" });
+        owner.set_pref_in_memory("novelMode", mode.clone());
+        let store = owner.store.clone();
+        gio::spawn_blocking(move || store.save_preference("novelMode".into(), mode.to_string()));
+    });
+    let wheel = gtk::EventControllerScroll::new(
+        gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+    );
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let last = Cell::new(None::<std::time::Instant>);
+    wheel.connect_scroll(move |controller, _, dy| {
+        if !paged.is_active() || dy == 0. || !controller.current_event_state().is_empty() {
+            return glib::Propagation::Proceed;
+        }
+        if !last
+            .replace(Some(std::time::Instant::now()))
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(190))
+        {
+            turn(dy.signum());
+        }
+        glib::Propagation::Stop
+    });
+    scroll.add_controller(wheel);
+}
+
+pub(super) fn load(
     scope: &Scope,
     content: gtk::Box,
     app: Rc<App>,
@@ -32,6 +87,7 @@ fn load(
     title: String,
     offline: bool,
     jump: Option<i64>,
+    chapters: ChapterCursor,
 ) {
     loading(&content, &app);
     let (store, service, identity) = (app.store.clone(), app.service.clone(), key.clone());
@@ -79,6 +135,7 @@ fn load(
                             title.clone(),
                             offline,
                             jump,
+                            chapters.clone(),
                         )
                     });
                     return;
@@ -104,6 +161,20 @@ fn load(
                 .and_then(|r| r.downcast::<gtk::Window>().ok())
             {
                 w.set_title(Some(&title));
+                if !offline && app.pref_bool("autoTranslateContent") && !title.trim().is_empty() {
+                    let service = app.service.clone();
+                    let target = viewport::target(&app.locale()).to_owned();
+                    let original = title.clone();
+                    let window = w.downgrade();
+                    retry.run(
+                        move |r| service.translate_text(original, target, r).map_err(source_error),
+                        move |result| {
+                            if let (Some(window), Ok(translated)) = (window.upgrade(), result) {
+                                window.set_title(Some(&translated));
+                            }
+                        },
+                    );
+                }
             }
             view.buffer().set_text(&doc.text);
             let scroll = gtk::ScrolledWindow::builder()
@@ -122,19 +193,57 @@ fn load(
                 .popover(&settings)
                 .build();
             bar.append(&appearance);
+            let page_action = page_action(app.clone(), &scroll, chapters.clone(), &key.chapter_id);
+            for (name, direction) in [("上一页", -1.), ("下一页", 1.)] {
+                let button = gtk::Button::with_label(&app.tr(name));
+                let turn = page_action.clone();
+                button.connect_clicked(move |_| turn(direction));
+                bar.append(&button);
+            }
+            let search = gtk::SearchEntry::new();
+            search.set_placeholder_text(Some(&app.tr("搜索正文")));
+            search.set_tooltip_text(Some(&app.tr("本章搜索")));
+            search.set_hexpand(true);
+            let target = view.downgrade();
+            let cursor = Rc::new(Cell::new(0));
+            let reset = cursor.clone();
+            search.connect_search_changed(move |_| reset.set(0));
+            search.connect_activate(move |entry| {
+                let Some(view) = target.upgrade() else { return };
+                let text = entry.text();
+                let term = text.trim();
+                if term.is_empty() {
+                    return;
+                }
+                let buffer = view.buffer();
+                let find = |start: gtk::TextIter| {
+                    start.forward_search(term, gtk::TextSearchFlags::CASE_INSENSITIVE, None)
+                };
+                if let Some((mut from, to)) =
+                    find(buffer.iter_at_offset(cursor.get())).or_else(|| find(buffer.start_iter()))
+                {
+                    cursor.set(to.offset());
+                    buffer.select_range(&from, &to);
+                    view.scroll_to_iter(&mut from, 0., true, 0., 0.);
+                    entry.remove_css_class("error");
+                } else {
+                    entry.add_css_class("error");
+                }
+            });
+            bar.append(&search);
             let more = column(6);
             margins(&more, 8);
             let extras = gtk::Popover::new();
             extras.set_child(Some(&more));
             content.append(&bar);
             content.append(&scroll);
+            if jump.is_some() {
+                view.grab_focus();
+            }
             let keys = gtk::EventControllerKey::new();
-            let page = scroll.downgrade();
+            let turn = page_action.clone();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
             keys.connect_key_pressed(move |_, key, _, flags| {
-                let Some(view) = page.upgrade() else {
-                    return glib::Propagation::Proceed;
-                };
                 let reverse = key == gdk::Key::space && flags == gdk::ModifierType::SHIFT_MASK;
                 if !flags.is_empty() && !reverse {
                     return glib::Propagation::Proceed;
@@ -145,8 +254,7 @@ fn load(
                     gdk::Key::Right | gdk::Key::Page_Down | gdk::Key::space => 1.,
                     _ => return glib::Propagation::Proceed,
                 };
-                let adj = view.vadjustment();
-                adj.set_value(adj.value() + step * adj.page_size() * 0.9);
+                turn(step);
                 glib::Propagation::Stop
             });
             scroll.add_controller(keys);
@@ -192,6 +300,7 @@ fn load(
             pixels.set_value(app.pref_f64("novelAutoScroll").unwrap_or(30.));
             pixels.set_tooltip_text(Some(&app.tr("自动滚动速度")));
             bar.append(&auto);
+            paging_options(&app, &options, &scroll, &auto, page_action);
             options.append(&label(&format!("{} (px/s)", app.tr("自动滚动速度"))));
             options.append(&pixels);
             let stop_auto = auto.clone();
@@ -241,23 +350,25 @@ fn load(
             );
             let control = speak.downgrade();
             let idle_label = app.tr("朗读");
+            let failed_label = app.tr("系统朗读不可用");
             glib::timeout_add_local(Duration::from_millis(500), move || {
                 let (Some(button), Some(speech)) = (control.upgrade(), watching.upgrade()) else {
                     return glib::ControlFlow::Break;
                 };
                 let mut process = speech.borrow_mut();
-                if process
-                    .as_mut()
-                    .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
-                {
+                if let Some(Ok(Some(status))) = process.as_mut().map(Child::try_wait) {
                     process.take();
-                    button.set_label(&idle_label);
+                    button.set_label(if status.success() {
+                        &idle_label
+                    } else {
+                        &failed_label
+                    });
                 }
                 glib::ControlFlow::Continue
             });
             {
                 let speech = speech.clone();
-                let text = doc.text.clone();
+                let target = view.downgrade();
                 let app = app.clone();
                 speak.connect_clicked(move |button| {
                     if let Some(mut child) = speech.borrow_mut().take() {
@@ -268,23 +379,48 @@ fn load(
                     }
                     stop_auto.set_active(false);
                     let factor = speed.value();
+                    let Some(view) = target.upgrade() else { return };
+                    let rect = view.visible_rect();
+                    let from = view
+                        .iter_at_location(rect.x() + view.left_margin(), rect.y() + 1)
+                        .unwrap_or_else(|| view.line_at_y(rect.y()).0);
+                    let buffer = view.buffer();
+                    let text = buffer.text(&from, &buffer.end_iter(), false).to_string();
+                    if text.trim().is_empty() {
+                        return;
+                    }
                     let child = Command::new("spd-say")
-                        .arg("-w")
-                        .arg("-r")
+                        .args(["-w", "-e", "-r"])
                         .arg(((factor - 1.) * 100.).round().to_string())
-                        .arg("--")
-                        .arg(&text)
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
                         .spawn()
                         .or_else(|_| {
                             Command::new("espeak-ng")
-                                .arg("-s")
+                                .args(["--stdin", "-s"])
                                 .arg((175. * factor).round().to_string())
-                                .arg("--")
-                                .arg(&text)
+                                .stdin(Stdio::piped())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
                                 .spawn()
-                        })
-                        .ok();
-                    if let Some(child) = child {
+                        });
+                    if let Ok(mut child) = child {
+                        if let Some(mut input) = child.stdin.take() {
+                            gio::spawn_blocking(move || {
+                                // Keep input bounded and never interpret a line as an spd-say pipe command.
+                                for line in text.lines() {
+                                    let mut rest = line;
+                                    while !rest.is_empty() {
+                                        let n = rest.floor_char_boundary(2048.min(rest.len()));
+                                        if writeln!(input, " {}", &rest[..n]).is_err() {
+                                            return;
+                                        }
+                                        rest = &rest[n..];
+                                    }
+                                }
+                            });
+                        }
                         *speech.borrow_mut() = Some(child);
                         button.set_label(&app.tr("停止朗读"));
                     } else {
@@ -294,7 +430,7 @@ fn load(
             }
             {
                 let speech = speech.clone();
-                content.connect_unrealize(move |_| {
+                view.connect_unmap(move |_| {
                     if let Some(mut child) = speech.borrow_mut().take() {
                         let _ = child.kill();
                         let _ = child.wait();
@@ -306,6 +442,11 @@ fn load(
             let host = content.downgrade();
             let app_for_jump = app.clone();
             let switch: Rc<dyn Fn(String, i64)> = Rc::new(move |id, offset| {
+                if let Some(index) = chapters.entries.iter().position(|entry| entry.0 == id) {
+                    if chapters.select(index, offset) {
+                        return;
+                    }
+                }
                 if let Some(host) = host.upgrade() {
                     let target = ChapterKey {
                         chapter_id: id.clone(),
@@ -320,6 +461,7 @@ fn load(
                         id,
                         offline,
                         Some(offset),
+                        chapters.clone(),
                     );
                 }
             });
@@ -388,45 +530,85 @@ fn load(
             let status = column(4);
             content.append(&status);
             let max = *offsets.last().unwrap_or(&0);
-            let restored = Rc::new(Cell::new(false));
-            let previous = Cell::new(-1);
             let start = offsets
                 .partition_point(|&p| p <= jump.unwrap_or(progress))
                 .saturating_sub(1) as i32;
-            let save = Rc::new(move |view: &gtk::TextView| {
-                let rect = view.visible_rect();
-                let pos = if adjust.value() > 0.
-                    && adjust.value() + adjust.page_size() >= adjust.upper() - 1.
-                {
-                    max
+            let anchor = Rc::new(Cell::new(start));
+            let pending = Rc::new(Cell::new(false));
+            let restore = {
+                let anchor = anchor.clone();
+                let pending = pending.clone();
+                let weak = weak.clone();
+                move || {
+                    let Some(view) = weak.upgrade() else { return };
+                    if pending.replace(true) {
+                        return;
+                    }
+                    let (anchor, pending) = (anchor.clone(), pending.clone());
+                    // A tick precedes allocation. Wait for a mapped, measured text viewport.
+                    view.add_tick_callback(move |view, _| {
+                        let rect = view.visible_rect();
+                        if rect.width() <= 1 || rect.height() <= 1 {
+                            return glib::ControlFlow::Continue;
+                        }
+                        let iter = view.buffer().iter_at_offset(anchor.get());
+                        let y = view.iter_location(&iter).y() + view.top_margin();
+                        let Some(adjust) = view.vadjustment() else {
+                            pending.set(false);
+                            return glib::ControlFlow::Break;
+                        };
+                        adjust.set_value(if anchor.get() == 0 { 0. } else { f64::from(y) });
+                        pending.set(false);
+                        glib::ControlFlow::Break
+                    });
+                }
+            };
+            restore();
+            // GTK updates the adjustment range after wrapping and CSS font changes,
+            // sometimes a frame later than the widget allocation itself.
+            adjust.connect_changed(move |_| restore());
+            // Capture the line before a resize can supersede the next throttled write.
+            let location = anchor.clone();
+            let aligning = pending.clone();
+            let reader = view.downgrade();
+            adjust.connect_value_changed(move |adjust| {
+                if aligning.get() {
+                    return;
+                }
+                let Some(view) = reader.upgrade() else { return };
+                if adjust.value() <= 0. {
+                    location.set(0);
+                } else if adjust.value() + adjust.page_size() >= adjust.upper() - 1. {
+                    location.set(view.buffer().end_iter().offset());
                 } else {
-                    let (first_line, _) = view.line_at_y(rect.y());
-                    offsets
-                        .get(first_line.offset() as usize)
-                        .copied()
-                        .unwrap_or(0)
-                };
+                    // line_at_y returns the beginning of the paragraph, even after wrapping.
+                    let rect = view.visible_rect();
+                    let y = rect.y() + 1;
+                    let mut iter = view
+                        .iter_at_location(rect.x() + view.left_margin(), y)
+                        .or_else(|| view.iter_at_location(rect.x() + rect.width() / 2, y))
+                        .unwrap_or_else(|| view.line_at_y(y).0);
+                    if !view.starts_display_line(&iter) {
+                        view.backward_display_line_start(&mut iter);
+                    }
+                    location.set(iter.offset());
+                }
+            });
+            let previous = Cell::new(-1);
+            let save = Rc::new(move || {
+                let pos = offsets[anchor.get() as usize];
                 if previous.replace(pos) != pos {
-                    save_position(&app, &key, &title, pos, max + 1, &status);
+                    save_position(&app, &key, &title, pos, max + 1, pos == max, &status);
                 }
             });
-            // Unmap still has the visible line. Waiting for unrealize loses its layout.
             let final_save = save.clone();
-            let ready = restored.clone();
-            view.connect_unmap(move |view| {
-                if ready.get() {
-                    final_save(view);
-                }
-            });
+            view.connect_unmap(move |_| final_save());
             glib::timeout_add_local(Duration::from_millis(220), move || {
-                let Some(view) = weak.upgrade().filter(|w| w.is_mapped()) else {
+                let Some(view) = weak.upgrade() else {
                     return glib::ControlFlow::Break;
                 };
-                if !restored.replace(true) {
-                    let mut iter = view.buffer().iter_at_offset(start);
-                    view.scroll_to_iter(&mut iter, 0., true, 0., 0.);
-                } else {
-                    save(&view);
+                if view.is_mapped() {
+                    save();
                 }
                 glib::ControlFlow::Continue
             });

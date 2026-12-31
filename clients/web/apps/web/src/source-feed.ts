@@ -14,12 +14,14 @@ type Feed = {
   seen: Set<string>;
   lastPage: number;
   cardPages: Map<string, number>;
+  pageCursors: Map<number, string | undefined>;
   empty: number;
 };
 
 export function appendPage(previous: Feed | undefined, page: Page, cursor: string | undefined,
   matches: (work: ApiWork) => boolean, manual: boolean, number = (previous?.lastPage ?? 0) + 1): Feed {
   const cardPages = new Map(previous?.cardPages);
+  const pageCursors = new Map(previous?.pageCursors).set(number, cursor);
   const visited = new Set(previous?.visited);
   if (cursor) visited.add(cursor);
   if (page.page.nextCursor && visited.has(page.page.nextCursor)) throw new Error(t('分页链接重复，请重试重新加载。'));
@@ -42,7 +44,7 @@ export function appendPage(previous: Feed | undefined, page: Page, cursor: strin
     else sections[i] = {...sections[i], items: [...sections[i].items, ...items]};
   }
   const items = [...(previous?.items ?? []), ...page.items.filter(accept)];
-  return { items, sections, visited, seen, cardPages, lastPage: number, cursor: page.page.nextCursor,
+  return { items, sections, visited, seen, cardPages, pageCursors, lastPage: number, cursor: page.page.nextCursor,
     aspect: previous?.aspect ?? (visible.length ? computeBatchAspect(visible) : undefined),
     empty: visible.length ? 0 : 1 + (manual ? 0 : previous?.empty ?? 0) };
 }

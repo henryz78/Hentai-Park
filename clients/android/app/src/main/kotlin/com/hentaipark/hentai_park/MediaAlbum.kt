@@ -269,19 +269,17 @@ internal fun MediaAlbum(
                             val formatter = remember {
                                 DateFormat.getDateInstance(DateFormat.SHORT).apply { timeZone = TimeZone.getTimeZone("UTC") }
                             }
-                            ParkTool(
+                            ParkClearableTool(
                                 label = if (start != null && end != null) {
                                     "${formatter.format(Date(start!!))} – ${formatter.format(Date(end!!))}"
                                 } else {
                                     prefs.tr("日期范围")
                                 },
                                 icon = R.drawable.calendar_action,
+                                active = start != null,
+                                clearLabel = prefs.tr("清除日期"),
+                                onClear = { applyFilter { start = null; end = null } },
                             ) { dates = true }
-                            if (start != null) {
-                                IconButton(onClick = { applyFilter { start = null; end = null } }) {
-                                    Icon(painterResource(R.drawable.close_action), prefs.tr("清除日期"))
-                                }
-                            }
                             Box {
                                 fun count(n: Int) = prefs.tr("每行 {count} 个", mapOf("count" to n.toString()))
                                 ParkMenuChip(count(prefs.albumColumns), false, { columnsMenu = true })
@@ -463,7 +461,7 @@ internal fun MediaAlbum(
                                 }
                             }
                             busy -> if (!initialLoad && !pulling) CircularProgressIndicator()
-                            more -> OutlinedButton(onClick = {
+                            more -> ParkSecondaryButton(onClick = {
                                 busy = true
                                 autoPages = 0
                                 request++

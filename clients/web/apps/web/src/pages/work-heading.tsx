@@ -26,10 +26,7 @@ export function WorkHeading({ source, title, subtitle, children }: { source: str
   };
   return (
     <div className="work-heading">
-      <div className="work-title" title={full} tabIndex={0} aria-haspopup="dialog"
-        onKeyDown={event => {
-          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setOpen(true); }
-        }}
+      <div className="work-title" title={full}
         onPointerDown={event => {
           if (event.pointerType === 'mouse' || !event.isPrimary) return;
           cancel();
@@ -40,7 +37,11 @@ export function WorkHeading({ source, title, subtitle, children }: { source: str
           if (Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y) > 10) cancel();
         }}
         onPointerCancel={cancel} onPointerUp={cancel} onPointerLeave={cancel}>
-        <h1><DiscoveryTitle source={source} text={title} /></h1>
+        <h1>
+          <button type="button" className="work-title-button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+            <span className="work-title-text"><DiscoveryTitle source={source} text={title} /></span>
+          </button>
+        </h1>
         {subtitle && subtitle !== title && <p className="chapter-state">{subtitle}</p>}
       </div>
       {children}

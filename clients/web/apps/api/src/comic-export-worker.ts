@@ -62,6 +62,10 @@ try {
   const error = cause as { code?: string; statusCode?: number; publicError?: boolean };
   let code = error.publicError ? error.code : undefined;
   let statusCode = error.publicError ? error.statusCode : undefined;
+  if (['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EROFS'].includes(error.code ?? '')) {
+    code = 'EXPORT_STORAGE';
+    statusCode = 507;
+  }
   if (error.code === 'ENOENT') { code = 'NOT_FOUND'; statusCode = 404; }
   if (job.format === 'pdf' && code === 'BAD_REQUEST') { code = 'PDF_REQUIRES_CLIENT_TRANSCODE'; statusCode = 422; }
   parentPort!.postMessage({ ok: false, code: code ?? 'EXPORT_FAILED', statusCode: statusCode ?? 500 });

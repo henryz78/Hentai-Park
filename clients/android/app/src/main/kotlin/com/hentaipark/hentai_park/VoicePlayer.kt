@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.ui.semantics.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -97,7 +98,9 @@ private fun VoiceTimeline(
         textDirection = TextDirection.Ltr,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Slider(
+    val positionLabel = prefs.tr(if (joined) "拼接播放" else "当前曲目")
+    val timeLabel = "${videoTime(displayMs)} / ${if (safeTotal > 0L) videoTime(safeTotal) else "—"}"
+    ParkSlider(
         value = drag ?: if (safeTotal > 0L) (elapsed.toFloat() / safeTotal).coerceIn(0f, 1f) else 0f,
         onValueChange = { if (safeTotal > 0L) drag = it },
         enabled = ready && safeTotal > 0L,
@@ -108,7 +111,10 @@ private fun VoiceTimeline(
                 seek((fraction * safeTotal).roundToLong().coerceIn(0L, safeTotal))
             }
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = positionLabel
+            stateDescription = timeLabel
+        },
     )
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -116,11 +122,11 @@ private fun VoiceTimeline(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "${videoTime(displayMs)} / ${if (safeTotal > 0L) videoTime(safeTotal) else "—"}",
+            text = timeLabel,
             style = numStyle,
         )
         Text(
-            text = prefs.tr(if (joined) "拼接播放" else "当前曲目"),
+            text = positionLabel,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -197,6 +203,7 @@ internal fun VoicePlayer(
     }
     val track = tracks[index.coerceIn(tracks.indices)]
     var wanted by rememberSaveable(source, work) { mutableStateOf(true) }
+    var autoplay by rememberSaveable(source, work) { mutableStateOf(true) }
     var joined by rememberSaveable(source, work) { mutableStateOf(false) }
     var speed by rememberSaveable(source, work) { mutableFloatStateOf(1f) }
     var translation by rememberSaveable(source, work) { mutableStateOf(PageTranslation.Default) }
@@ -453,7 +460,7 @@ internal fun VoicePlayer(
                         ready = true
                     }
                     if (state == Player.STATE_ENDED && currentWanted && !currentAppLocked) {
-                        if (index + 1 < tracks.size) currentSelect(index + 1, 0L)
+                        if (autoplay && index + 1 < tracks.size) currentSelect(index + 1, 0L)
                         else wanted = false
                     }
                 }
@@ -1161,6 +1168,10 @@ internal fun VoicePlayer(
 
             Spacer(Modifier.height(ParkGap.s))
 
+            if (tracks.size > 1) {
+                FilterChip(selected = autoplay, onClick = { autoplay = !autoplay },
+                    label = { Text(prefs.tr("自动连播")) })
+            }
             // Subtitle Panel (occupies all remaining height)
             VoiceSubtitlesPanel(
                 source = source,

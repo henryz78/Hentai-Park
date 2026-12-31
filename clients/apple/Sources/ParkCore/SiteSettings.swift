@@ -33,6 +33,7 @@ public struct PluginOption: Decodable, Sendable, Identifiable {
   public struct Choice: Decodable, Sendable {
     public let label: String
     public let value: PluginOptionValue
+    public let albumAvailable: Bool?
   }
   public let key: String
   public let label: String?

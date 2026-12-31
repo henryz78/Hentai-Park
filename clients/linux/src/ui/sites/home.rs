@@ -12,29 +12,34 @@ fn toggle(
     page: &Page,
     field: &'static str,
     key: String,
-    title: &str,
+    changed: impl Fn(&gtk::Button, bool) + 'static,
 ) -> gtk::Button {
-    let btn = gtk::Button::with_label(title);
-    let (s, p) = (shell.clone(), page.clone());
+    let btn = gtk::Button::new();
+    btn.add_css_class("flat");
+    changed(&btn, member(&shell.app, field, &key));
+    let (s, scope) = (shell.clone(), page.scope.clone());
+    let changed = Rc::new(changed);
+    let saving = Rc::new(Cell::new(false));
     btn.connect_clicked(move |btn| {
-        btn.set_sensitive(false);
+        if saving.replace(true) {
+            return;
+        }
+        let (saving, changed) = (saving.clone(), changed.clone());
         let (s, key, btn) = (s.clone(), key.clone(), btn.clone());
         let store = s.app.store.clone();
         let enable = !member(&s.app, field, &key);
-        p.scope.run(
+        scope.run(
             move |_| {
                 store
                     .set_home_membership(field.into(), key, enable)
                     .map_err(|_| "操作失败，请重试")
             },
             move |result| {
-                btn.set_sensitive(true);
+                saving.set(false);
                 match result {
                     Ok(values) => {
                         s.app.apply_preferences(vec![(field.into(), json!(values))]);
-                        if s.active_tab.get() == Tab::Discover {
-                            discover(s);
-                        }
+                        changed(&btn, enable);
                     }
                     Err(e) => s.toast(&s.tr(e)),
                 }
@@ -46,92 +51,59 @@ fn toggle(
 
 pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk::Box) {
     let app = &shell.app;
-    let controls = row(8);
-    let dim = gtk::ComboBoxText::new();
-    let media = gtk::ComboBoxText::new();
-    for (key, label) in [
+    let controls = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .halign(gtk::Align::Start)
+        .min_children_per_line(1)
+        .max_children_per_line(4)
+        .row_spacing(8)
+        .column_spacing(8)
+        .build();
+    const DIMENSIONS: [(&str, &str); 3] = [
         ("all", "全部内容"),
         ("twoD", "二次元"),
         ("threeD", "三次元"),
-    ] {
-        dim.append(Some(key), &shell.tr(label));
-    }
-    for (key, label) in [
+    ];
+    const MEDIA: [(&str, &str); 5] = [
         ("all", "全部类型"),
         ("image", "图片"),
         ("video", "视频"),
         ("voice", "音声"),
         ("other", "其他"),
-    ] {
-        media.append(Some(key), &shell.tr(label));
-    }
-    if !dim.set_active_id(Some(&app.pref_str("homeDimension"))) {
-        dim.set_active(Some(0));
-    }
-    if !media.set_active_id(Some(&app.pref_str("homeMedia"))) {
-        media.set_active(Some(0));
-    }
-    let save = {
-        let (s, p, bar) = (shell.clone(), page.clone(), controls.downgrade());
-        Rc::new(move |values: Vec<(String, Value)>| {
-            let root = s.app.data.join("park");
-            let disk = values.clone();
-            let (s, bar) = (s.clone(), bar.clone());
-            if let Some(b) = bar.upgrade() {
-                b.set_sensitive(false);
-            }
-            p.scope.run(
-                move |_| {
-                    park_storage::backup::set_preferences(&root, disk.into_iter())
-                        .map_err(|_| "保存失败，请重试")
-                },
-                move |result| {
-                    if let Some(b) = bar.upgrade() {
-                        b.set_sensitive(true);
-                    }
-                    if result.is_ok() {
-                        s.app.apply_preferences(values);
-                    } else {
-                        s.toast(&s.tr("保存失败，请重试"));
-                    }
-                    if s.active_tab.get() == Tab::Discover {
-                        discover(s);
-                    }
-                },
-            );
-        })
+    ];
+    let picker = |options: &[(&str, &str)], key: &str| {
+        let names: Vec<_> = options.iter().map(|(_, title)| shell.tr(title)).collect();
+        let menu =
+            gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let current = app.pref_str(key);
+        menu.set_selected(
+            options
+                .iter()
+                .position(|(id, _)| *id == current)
+                .unwrap_or(0) as u32,
+        );
+        menu
     };
-    for (choice, key) in [(&dim, "homeDimension"), (&media, "homeMedia")] {
-        controls.append(choice);
-        let save = save.clone();
-        choice.connect_changed(move |c| {
-            if let Some(id) = c.active_id() {
-                save(vec![(key.into(), json!(id.as_str()))]);
-            }
-        });
-    }
-    if dim.active() != Some(0) || media.active() != Some(0) {
-        controls.append(&button(&shell.tr("重置"), move || {
-            save(vec![
-                ("homeMedia".into(), json!("all")),
-                ("homeDimension".into(), json!("all")),
-            ])
-        }));
+    let dim = picker(&DIMENSIONS, "homeDimension");
+    let media = picker(&MEDIA, "homeMedia");
+    append_chip(&controls, &dim);
+    append_chip(&controls, &media);
+    let reset = gtk::Button::with_label(&shell.tr("重置"));
+    append_chip(&controls, &reset);
+    // Collapse the FlowBox cell too when there is nothing to reset.
+    if let Some(cell) = reset.parent() {
+        reset.bind_property("visible", &cell, "visible").sync_create().build();
     }
     body.append(&controls);
     let titles = Rc::new(Titles::default());
     let order = serde_json::from_value(app.pref("domainOrder")).unwrap_or_default();
-    let domains = park_ffi::discovery_domains(
-        order,
-        app.pref_str("homeDimension"),
-        app.pref_str("homeMedia"),
-    );
+    let domains = park_ffi::discovery_domains(order, "all".into(), "all".into());
+    let mut sections = Vec::new();
     // Android treats both saving levels as an explicit-entry home. Super mode
     // additionally turns a site's default page into search-only behavior.
     let saving = app.data_saver();
     let categories = app.pref("homeCategories");
     let mut shelves = Vec::new();
-    let mut count = 0;
     for domain in domains {
         if !rows(&categories).is_empty() && !rows(&categories).contains(&json!(domain)) {
             continue;
@@ -148,12 +120,13 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
                     && (v["feed"] == true || v["subscription"] == true || saving)
             })
             .collect();
-        let expanded = member(app, "homeExpandedDomains", &domain);
+        if group.is_empty() {
+            continue;
+        }
+        let section = column(12);
+        let extra = column(12);
         for (index, &site) in group.iter().enumerate() {
-            if index != 0 && !expanded {
-                break;
-            }
-            count += 1;
+            let target = if index == 0 { &section } else { &extra };
             let source = string(site, "key");
             let name = site["name"]
                 .as_str()
@@ -177,52 +150,56 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
             }
             header.append(&open);
             if index == 0 && group.len() > 1 {
+                let (more, s) = (extra.clone(), shell.clone());
                 let expand = toggle(
                     shell,
                     page,
                     "homeExpandedDomains",
                     domain.clone(),
-                    &shell.tr(if expanded { "收起" } else { "展开" }),
+                    move |btn, show| {
+                        more.set_visible(show);
+                        btn.set_label(&s.tr(if show { "收起" } else { "展开" }));
+                    },
                 );
-                expand.add_css_class("flat");
                 header.append(&expand);
             }
-            body.append(&header);
+            target.append(&header);
             if saving || site["feed"] != true {
                 continue;
             }
-            let hidden = member(app, "homeHiddenSources", &source);
+            let content = column(12);
+            let (panel, s) = (content.clone(), shell.clone());
             let visibility = toggle(
                 shell,
                 page,
                 "homeHiddenSources",
                 source,
-                &shell.tr(if hidden {
-                    "显示作品"
-                } else {
-                    "隐藏作品"
-                }),
+                move |btn, hidden| {
+                    panel.set_visible(!hidden);
+                    btn.set_label(&s.tr(if hidden {
+                        "显示作品"
+                    } else {
+                        "隐藏作品"
+                    }));
+                    btn.set_tooltip_text(Some(&s.tr(if hidden {
+                        "显示该站点的作品并自动加载"
+                    } else {
+                        "隐藏该站点的作品并停止自动加载"
+                    })));
+                },
             );
-            visibility.add_css_class("flat");
-            visibility.set_tooltip_text(Some(&shell.tr(if hidden {
-                "显示该站点的作品并自动加载"
-            } else {
-                "隐藏该站点的作品并停止自动加载"
-            })));
             header.append(&visibility);
-            if hidden {
-                continue;
-            }
+            target.append(&content);
             let strip = row(12);
             strip.set_margin_bottom(8);
             let viewport = gtk::ScrolledWindow::builder()
                 .child(&strip)
                 .vscrollbar_policy(gtk::PolicyType::Never)
-                .min_content_height(54)
+                .min_content_height(12)
                 .build();
-            body.append(&viewport);
+            content.append(&viewport);
             let status = row(6);
-            body.append(&status);
+            content.append(&status);
             let shelf = Rc::new(Shelf {
                 titles: titles.clone(),
                 site: Rc::new(site.clone()),
@@ -235,10 +212,74 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
             });
             shelves.push(shelf);
         }
+        if group.len() > 1 {
+            section.append(&extra);
+        }
+        body.append(&section);
+        sections.push((domain, section));
     }
-    if count == 0 {
-        body.append(&dim_label(&shell.tr("暂无可浏览站点")));
+    let empty = dim_label(&shell.tr("暂无可浏览站点"));
+    body.append(&empty);
+    // Keep the directory, scroll position and already loaded shelves when filtering.
+    // The existing viewport check below schedules work only for visible shelves.
+    let show = {
+        let reset = reset.downgrade();
+        move |(dimension, media): (u32, u32)| {
+            let domains = park_ffi::discovery_domains(
+                Vec::new(),
+                DIMENSIONS[dimension as usize].0.into(),
+                MEDIA[media as usize].0.into(),
+            );
+            let mut any = false;
+            for (id, section) in &sections {
+                let visible = domains.contains(id);
+                any |= visible;
+                section.set_visible(visible);
+            }
+            empty.set_visible(!any);
+            if let Some(reset) = reset.upgrade() {
+                reset.set_visible(dimension != 0 || media != 0);
+            }
+        }
+    };
+    let selected = (dim.selected(), media.selected());
+    show(selected);
+    let (a, b) = (dim.downgrade(), media.downgrade());
+    let s = shell.clone();
+    let root = app.data.join("park");
+    let values = |(d, m): (u32, u32)| [
+        ("homeDimension".into(), json!(DIMENSIONS[d as usize].0)),
+        ("homeMedia".into(), json!(MEDIA[m as usize].0)),
+    ];
+    let save = Rc::new(page.scope.choice(
+        selected,
+        move |next, _| {
+            park_storage::backup::set_preferences(&root, values(next).into_iter())
+                .map_err(|_| "保存失败，请重试")
+        },
+        move |saved, result| {
+            s.app.apply_preferences(values(saved).to_vec());
+            if let Some(field) = a.upgrade() {
+                field.set_selected(saved.0);
+            }
+            if let Some(field) = b.upgrade() {
+                field.set_selected(saved.1);
+            }
+            show(saved);
+            if let Err(e) = result {
+                s.toast(&s.tr(e));
+            }
+        },
+    ));
+    for choice in [&dim, &media] {
+        let (save, a, b) = (save.clone(), dim.downgrade(), media.downgrade());
+        choice.connect_selected_notify(move |_| {
+            if let (Some(a), Some(b)) = (a.upgrade(), b.upgrade()) {
+                save((a.selected(), b.selected()));
+            }
+        });
     }
+    reset.connect_clicked(move |_| save((0, 0)));
     if shelves.is_empty() {
         return;
     }
@@ -254,7 +295,7 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
         translator.toggle(&s, enabled);
     });
     translate.set_active(shell.app.pref_bool("autoTranslateContent"));
-    controls.append(&translate);
+    append_chip(&controls, &translate);
     let (s, p, token) = (shell.clone(), page.clone(), page.scope.token());
     let mut filter_revision = app.filter_revision();
     glib::timeout_add_local(Duration::from_millis(150), move || {
@@ -287,7 +328,9 @@ pub(super) fn render(shell: &Rc<Shell>, page: &Page, sites: &[Value], body: &gtk
             .count();
         let mut network_errors = HashSet::new();
         for shelf in &shelves {
-            shelf.fit_cards(p.scroll.width(), p.scroll.height());
+            if shelf.viewport.is_mapped() {
+                shelf.fit_cards(p.scroll.width(), p.scroll.height());
+            }
             let visible = s.window.is_active()
                 && shelf.viewport.is_mapped()
                 && shelf
@@ -620,11 +663,13 @@ impl Shelf {
     fn ready(&self) -> bool {
         let st = self.state.borrow();
         let a = self.viewport.hadjustment();
+        // Re-evaluated after layout, including resize and snapshot restoration.
+        let width = a.page_size();
+        let remaining = a.upper() - width - a.value();
         !st.finished
             && !st.paused
             && !st.retry.is_some_and(|at| at > Instant::now())
-            && (st.seen.is_empty()
-                || (a.page_size() > 0. && a.value() + a.page_size() >= a.upper() - 2.))
+            && (st.seen.is_empty() || (width > 0. && remaining <= width * 0.5))
     }
 
     fn pause(self: &Rc<Self>, shell: &Shell, error: &str) {
@@ -632,6 +677,8 @@ impl Shelf {
         clear(&self.status);
         if !error.is_empty() {
             let reason = dim_label(&shell.tr(error));
+            reason.set_hexpand(true);
+            reason.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             if matches!(error, "网络连接失败" | "请求超时" | "无法解析站点域名") {
                 reason.add_css_class("network-error");
             }
@@ -700,6 +747,7 @@ impl Shelf {
                                 Instant::now() + Duration::from_millis([1500, 4000][st.failures]),
                             );
                             st.failures += 1;
+                            inline_loading(&shelf.status, &s.app);
                             return;
                         }
                         if matches!(

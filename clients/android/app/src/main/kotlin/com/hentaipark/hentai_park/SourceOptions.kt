@@ -36,6 +36,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
     var state by remember {mutableStateOf<SiteAccount?>(null)}
     var retry by remember {mutableIntStateOf(0)}
     var busy by remember {mutableStateOf(false)}
+    var savingOption by remember { mutableStateOf(false) }
     var error by remember {mutableStateOf<String?>(null)}
     var edit by remember {mutableStateOf<JSONObject?>(null)}
     var document by rememberSaveable(source){mutableStateOf<String?>(null)}
@@ -52,7 +53,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
     }
     fun perform(option:String?=null, action:suspend ()->Unit){
         if(busy)return
-        busy=true;error=null
+        busy=true; savingOption = option != null && option != "siteCookieImport"; error=null
         scope.launch {
             try {action()}
             catch(e:CancellationException){throw e}
@@ -63,7 +64,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
                     else -> sourceMessage(e)
                 }
             }
-            finally{busy=false}
+            finally{busy=false; savingOption=false}
         }
     }
     fun save(key:String,value:Any){
@@ -132,18 +133,20 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
     fun label(s:String)=copy.text(s,emptyMap())
     BackHandler(onBack=leave)
     SettingsScrollPage(prefs, manifest?.optString("name") ?: source, leave) {
-        if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+        val available = !busy || savingOption
+        if(!available)LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let{Failure(it,prefs::tr){if(!busy)retry++}}
         manifest?.let { site->
             val homepage=site.optString("homepage")
             if(runCatching {allowedSiteDocument(java.net.URI(homepage),site)}.getOrDefault(false)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ParkTool(prefs.tr("打开原站"), R.drawable.open_external, !busy) {
+                    ParkTool(prefs.tr("打开原站"), R.drawable.open_external, available) {
                         try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(homepage))) }
                         catch (_:android.content.ActivityNotFoundException) { error="无法打开原站，请稍后重试" }
                         catch (_:SecurityException) { error="无法打开原站，请稍后重试" }
                     }
-                    if (!disabled) ParkTool(prefs.tr("站点主页"), R.drawable.nav_discovery, !busy) {
+                    if (!disabled) ParkTool(prefs.tr("站点主页"), R.drawable.nav_discovery, available) {
+                        if (busy) return@ParkTool
                         webLogin = false
                         document = homepage
                     }
@@ -162,7 +165,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
                     SettingsInset {
                         if(signed){
                             Text(state?.name?.takeIf{it.isNotBlank()} ?: prefs.tr("已登录"))
-                            OutlinedButton(enabled=!busy,onClick={perform{
+                            ParkSecondaryButton(enabled=available,onClick={perform{
                                 sourceCall(context){s,r->s.signOut(source,r); HomeSnapshots.invalidate(context, source)}
                                 importedCookies=false
                                 onSourceChanged()
@@ -171,18 +174,19 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
                             }}){Text(prefs.tr("退出"))}
                         }else if(managedActive){
                             Text(prefs.tr("专用账号尚未就绪。重试会继续使用已保存的账号，不会重复创建。"))
-                            Button(enabled=!busy,onClick={changeManaged(true)}) {
-                                Text(prefs.tr(if(busy) "正在准备专用账号…" else "重试专用账号"))
+                            ParkButton(enabled=available,onClick={if(!busy) changeManaged(true)}) {
+                                Text(prefs.tr(if(!available) "正在准备专用账号…" else "重试专用账号"))
                             }
                         }else if(fields.isNotEmpty() || account.optString("loginUrl").isNotBlank()){
                             val loginUrl=account.optString("loginUrl")
                             Text(prefs.tr("登录信息会发送给原站，登录会话会保存在本机。"))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if(loginUrl.isNotBlank()) ParkTool(prefs.tr("网页登录"), R.drawable.settings_network, !busy) {
+                                if(loginUrl.isNotBlank()) ParkTool(prefs.tr("网页登录"), R.drawable.settings_network, available) {
+                                    if (busy) return@ParkTool
                                     webLogin=true
                                     document=loginUrl
                                 }
-                                if(fields.isNotEmpty()) ParkTool(prefs.tr("登录"), R.drawable.nav_account, !busy) { signing = true }
+                                if(fields.isNotEmpty()) ParkTool(prefs.tr("登录"), R.drawable.nav_account, available) { if(!busy) signing = true }
                             }
                         }
                     }
@@ -200,7 +204,8 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
                 val managed=key=="managedAccount" && manifest?.optJSONObject("account")?.optBoolean("managedAccount")==true
                 val type=spec.optString("type","text")
                 if(type=="switch"){
-                    SettingsSwitch(title, value == true, !busy && (!managed || !disabled)) {
+                    SettingsSwitch(title, value == true, available && (!managed || !disabled)) {
+                        if (busy) return@SettingsSwitch
                         if(!managed) save(key,it) else if(it) confirmManaged=true else changeManaged(false)
                     }
                 }else{
@@ -210,7 +215,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
                         type=="select"->spec.settingChoices().find{it.opt("value")==value}?.optString("label")?.let(::label).orEmpty()
                         else->value?.takeUnless{it==JSONObject.NULL}?.toString().orEmpty()
                     }
-                    SettingAction(title, current.takeIf(String::isNotBlank), !busy) { edit = spec }
+                    SettingAction(title, current.takeIf(String::isNotBlank), available) { if (!busy) edit = spec }
                 }
             }
         }
@@ -289,23 +294,20 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
 
 @Composable
 internal fun SourceReadFailure(source:String,reason:String,prefs:ReaderPreferences,retry:()->Unit){
+    if (reason == ADDRESS_REJECTED_MESSAGE) {
+        AddressRejectedFailure(prefs, retry = retry)
+        return
+    }
     if(reason=="网络连接失败") {
         var network by rememberSaveable {mutableStateOf(false)}
-        val scope=rememberCoroutineScope()
-        var writing by remember { mutableStateOf(false) }
-        var error by remember { mutableStateOf<String?>(null) }
+        val writes = rememberPreferenceWrites()
+        fun close() = writes.leave { network = false }
         Failure(reason,prefs::tr,retry)
         TextButton(onClick={network=true}){Text(prefs.tr("网络设置"))}
-        if(network) AlertDialog(onDismissRequest={if(!writing) network=false},title={Text(prefs.tr("网络设置"))},text={Column {
-            NetworkSettingsFields(prefs,!writing){write->
-                if(!writing) {
-                    writing=true
-                    scope.launch {try {write();error=null} catch(e:CancellationException){throw e}
-                        catch(_:Exception){error="保存失败，请重试"} finally{writing=false}}
-                }
-            }
-            error?.let{Text(prefs.tr(it))}
-        }},confirmButton={TextButton(enabled=!writing,onClick={network=false}){Text(prefs.tr("返回"))}})
+        if(network) AlertDialog(onDismissRequest=::close,title={Text(prefs.tr("网络设置"))},text={Column {
+            NetworkSettingsFields(prefs, writes)
+            if (writes.failed) Text(prefs.tr("保存失败，请重试"))
+        }},confirmButton={TextButton(onClick=::close){Text(prefs.tr("返回"))}})
         return
     }
     if(reason!="这个站点需要登录后才能浏览"){

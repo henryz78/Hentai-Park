@@ -135,7 +135,7 @@ internal fun SubscriptionUpdates(store:ProgressStore,prefs:ReaderPreferences,eve
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(prefs.tr("还没有订阅"), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(12.dp))
-                    Button(onClick = { editor = "" }) { Text(prefs.tr("添加订阅")) }
+                    ParkButton(onClick = { editor = "" }) { Text(prefs.tr("添加订阅")) }
                 }
             }
             items(rows,key={it.getString("id")}){row->
@@ -143,7 +143,11 @@ internal fun SubscriptionUpdates(store:ProgressStore,prefs:ReaderPreferences,eve
                 var menu by remember { mutableStateOf(false) }
                 ListItem(modifier=Modifier.clickable { browsing=row.toString() },headlineContent={Text(row.getString("label"))},supportingContent={
                     val code=row.getString("error")
-                    Text(if(code.isNotBlank())prefs.copy.text("检查失败：{code}",mapOf("code" to code)) else prefs.tr(if(row.optBoolean("enabled"))"检查已开启" else "检查已暂停"))
+                    Text(when {
+                        !row.getBoolean("enabled") -> prefs.tr("检查已暂停")
+                        code.isNotBlank() -> prefs.copy.text("检查失败：{code}", mapOf("code" to prefs.tr(row.optString("errorKey", "站点加载失败，请重试"))))
+                        else -> prefs.tr("检查已开启")
+                    })
                 }, trailingContent = {
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.more_action),prefs.tr("管理")) }
@@ -181,7 +185,7 @@ internal fun SubscriptionUpdates(store:ProgressStore,prefs:ReaderPreferences,eve
             AlertDialog(onDismissRequest={status=null}, title={Text(prefs.tr("订阅状态"))}, text={
                 Column {
                     Text(prefs.tr(if (row.getBoolean("baseline")) "基线已建立" else "正在建立首次基线"))
-                    Text(if (code.isBlank()) prefs.tr("检查正常") else prefs.copy.text("检查失败：{code}",mapOf("code" to code)))
+                    Text(if (code.isBlank()) prefs.tr("检查正常") else prefs.copy.text("检查失败：{code}",mapOf("code" to prefs.tr(row.optString("errorKey", "站点加载失败，请重试")))))
                     if (last > 0) Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last)))
                 }
             },confirmButton={TextButton(onClick={status=null}){Text(prefs.tr("关闭"))}})

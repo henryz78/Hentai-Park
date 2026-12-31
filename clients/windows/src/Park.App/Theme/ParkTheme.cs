@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Park.App.Controls;
 using Park.Core.Configuration;
 using Park.Core.Localization;
 using Windows.UI;
@@ -545,6 +546,42 @@ public static class ParkKit
         return btn;
     }
 
+    public static Button DangerButton(string label, Action? onClick = null)
+    {
+        var c = ParkTheme.Current;
+        var button = new Button
+        {
+            Content = label, Foreground = c.Error,
+            Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0)),
+            BorderThickness = new Thickness(0), MinHeight = 34, Padding = new Thickness(12, 6, 12, 6),
+        };
+        ApplyButtonStateResources(button, c.ContainerHighestPointerOver, c.ContainerHighestPressed, c.Error);
+        if (onClick is not null) button.Click += (_, _) => onClick();
+        return button;
+    }
+
+    public static Button RemovalMenu(string label, Action remove)
+    {
+        var more = TonalButton(L.Tr("更多"), "\uE712");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more, L.Tr("更多"));
+        var flyout = new MenuFlyout();
+        var item = new MenuFlyoutItem { Text = label, Icon = new SymbolIcon(Symbol.Delete), Foreground = ParkTheme.Current.Error };
+        item.Click += (_, _) => remove();
+        flyout.Items.Add(item);
+        more.Flyout = flyout;
+        return more;
+    }
+
+    // Move a tool group to the next line as a unit. Only wrap inside it if it cannot
+    // fit on an empty line, e.g. with long translations or large text.
+    public static FlowWrapPanel ToolGroup(double spacing, params UIElement[] controls)
+    {
+        var group = new FlowWrapPanel { HorizontalSpacing = spacing, VerticalSpacing = spacing,
+            VerticalAlignment = VerticalAlignment.Center };
+        foreach (var control in controls) group.Children.Add(control);
+        return group;
+    }
+
     public static Button CompactIconButton(string glyph, string tooltip, Action? onClick = null, bool selected = false)
     {
         var c = ParkTheme.Current;
@@ -622,7 +659,7 @@ public static class ParkKit
         }
     }
 
-    public static void FadeIn(UIElement element, double durationMs = 150)
+    public static void FadeIn(UIElement element, double durationMs = 150, double from = 0)
     {
         try
         {
@@ -630,10 +667,10 @@ public static class ParkKit
         }
         catch { return; }
 
-        element.Opacity = 0.0;
         var anim = new DoubleAnimation
         {
-            From = 0.0,
+            From = from,
+            FillBehavior = FillBehavior.Stop,
             To = 1.0,
             Duration = TimeSpan.FromMilliseconds(durationMs),
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
@@ -645,7 +682,8 @@ public static class ParkKit
         sb.Begin();
     }
 
-    public static Border RowGroupCard(string? sectionTitle, IEnumerable<UIElement> rows, string? footer = null)
+    public static Border RowGroupCard(string? sectionTitle, IEnumerable<UIElement> rows, string? footer = null,
+        Action<Border, Border?>? rowCreated = null)
     {
         var c = ParkTheme.Current;
         var outer = new StackPanel { Spacing = 8 };
@@ -666,20 +704,24 @@ public static class ParkKit
         var list = rows.ToList();
         for (var i = 0; i < list.Count; i++)
         {
+            Border? divider = null;
             if (i > 0)
             {
-                cardStack.Children.Add(new Border
+                divider = new Border
                 {
                     Height = 1,
                     Background = c.OutlineVariant,
                     Margin = new Thickness(16, 0, 16, 0),
-                });
+                };
+                cardStack.Children.Add(divider);
             }
-            cardStack.Children.Add(new Border
+            var row = new Border
             {
                 Padding = new Thickness(16, 12, 16, 12),
                 Child = list[i],
-            });
+            };
+            cardStack.Children.Add(row);
+            rowCreated?.Invoke(row, divider);
         }
 
         var card = new Border

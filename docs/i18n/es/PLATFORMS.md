@@ -47,6 +47,8 @@ En iPadOS 15 o posterior se puede probar el mismo IPA que en iPhone. Consulta el
 
 El ZIP universal de vista previa para macOS 12 o posterior admite Apple silicon e Intel. Cuenta con firma ad hoc y aún no tiene la certificación de Apple.
 
+La app protege las sesiones de los sitios con la clave del llavero `com.hentaipark.hentaiPark.site-storage`. Tras actualizar la versión con firma ad hoc, macOS puede volver a solicitar acceso. Si confías en la app instalada, puedes elegir «Permitir siempre» en el aviso del sistema. Si eliminas esta clave, podrías perder el acceso a los datos cifrados.
+
 ## Windows
 
 En Windows, elige el instalador o el ZIP portátil para x64 o ARM64 según tu dispositivo. Descomprime el ZIP portátil para ejecutarlo. Los archivos marcados como `unsigned` no están firmados. Las copias de Windows incluyen anotaciones, recursos de la taberna y conversaciones. Las sesiones de los sitios son opcionales. Conserva el original y comprueba los pasajes y conversaciones restaurados. La aplicación necesita Microsoft Edge WebView2 en el sistema. Si falta, no se carga ningún sitio y un aviso en la parte inferior de la ventana explica el motivo y ofrece un botón de descarga.
@@ -58,3 +60,9 @@ La versión preliminar GTK permite explorar, leer y descargar. Usa GStreamer par
 ## Web
 
 Puedes [alojarla en tu servidor](../../../clients/web/DEPLOYMENT.md) para una persona. El acceso remoto requiere una credencial de la instancia. Se recomienda HTTPS. En una red privada de confianza también se puede usar HTTP. Los clientes no se sincronizan automáticamente. Web admite JSON y `.parkbak`. Las secciones compartidas de .parkbak incluyen colecciones, historial, progreso, notas, suscripciones, recursos y conversaciones de la taberna, ajustes comunes y sesiones opcionales. Consulta los elementos omitidos en el informe. Comprueba los favoritos y el progreso tras la importación y guarda por separado los archivos descargados.
+
+<a id="updates"></a>
+
+## Actualizaciones de la aplicación y los complementos
+
+Busca actualizaciones en Ajustes → Acerca de y revisa los complementos en la gestión de sitios. Puedes desactivar la comprobación al iniciar. Android y Linux entregan el paquete verificado al sistema. Windows abre el instalador o actualiza y reinicia la versión portátil con permisos de escritura, conservando `data`. En iPhone y iPad, comparte o exporta el IPA y vuelve a firmarlo. En macOS, `/Applications/HentaiPark.app` permite abrir el PKG sin firmar. Usa el ZIP en otras ubicaciones o si se bloquea la instalación. Web permite solicitar una actualización si se configura la [tarea del servidor](../../../clients/web/DEPLOYMENT.md#从-web-请求-docker-升级). De lo contrario, la realiza el administrador.

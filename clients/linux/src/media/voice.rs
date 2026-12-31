@@ -415,22 +415,26 @@ fn render(
     filters.set_margin_bottom(8);
     filters.set_visible(!rows.is_empty());
     list.append(&filters);
-    let album_tracks = Rc::new(
-        rows.iter()
-            .filter(|v| matches!(v["type"].as_str(), Some("audio" | "video")))
-            .map(|v| {
-                (
-                    ChapterKey {
-                        source: source.clone(),
-                        work_id: work.clone(),
-                        chapter_id: text(v, "id"),
-                    },
-                    text(v, "name"),
-                    captions(v, &rows),
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
+    let mut by_folder: std::collections::HashMap<Option<&str>, Vec<player::Track>> =
+        Default::default();
+    for item in rows
+        .iter()
+        .filter(|v| matches!(v["type"].as_str(), Some("audio" | "video")))
+    {
+        by_folder.entry(item["parent"].as_str()).or_default().push((
+            ChapterKey {
+                source: source.clone(),
+                work_id: work.clone(),
+                chapter_id: text(item, "id"),
+            },
+            text(item, "name"),
+            captions(item, &rows),
+        ));
+    }
+    let albums: std::collections::HashMap<_, _> = by_folder
+        .into_iter()
+        .map(|(key, tracks)| (key, Rc::new(tracks)))
+        .collect();
     let mut entries = Vec::new();
     let mixed =
         rows.iter().any(|n| n["type"] == "video") && rows.iter().any(|n| n["type"] == "audio");
@@ -486,14 +490,16 @@ fn render(
                 });
             }
             Some("audio" | "video") => {
-                let tracks = album_tracks.clone();
+                let tracks = albums
+                    .get(&row["parent"].as_str())
+                    .cloned()
+                    .unwrap_or_default();
                 let subs = captions(row, &rows);
                 button.connect_clicked(move |_| {
                     if let Some(w) = target.upgrade() {
                         if let Some(index) = tracks
                             .iter()
                             .position(|t| t.0.chapter_id == key.chapter_id)
-                            .filter(|_| tracks.len() > 1)
                         {
                             player::open_album(
                                 &w,
@@ -755,6 +761,7 @@ fn connect_frames(
         frames: RefCell::new(frames),
         next: RefCell::new(None),
         automatic: false,
+        vertical: false,
     });
     for (index, button) in buttons.into_iter().enumerate() {
         let sequence = sequence.clone();

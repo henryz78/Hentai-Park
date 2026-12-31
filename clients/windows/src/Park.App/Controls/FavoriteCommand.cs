@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Park.App.Services;
+using Park.App.Shell;
 using Park.Core.Configuration;
 using Park.Core.Localization;
 using Park.Core.Models;
@@ -12,12 +13,21 @@ internal static class FavoriteCommand
 {
     internal static async Task ToggleAsync(FrameworkElement anchor, WorkItem item, WorkNavigationCallbacks navigation, bool? desiredState = null)
     {
+        var owner = MainWindow.OwnerOf(anchor);
+        var epoch = owner?.NoticeEpoch;
         var library = AppHost.Instance.Library;
+        async Task ChangeAsync(bool add, IReadOnlyList<string>? names = null)
+        {
+            if (owner is not null && (owner.IsGated || owner.NoticeEpoch != epoch)) return;
+            var change = await library.ChangeFavoriteWithUndoAsync(item, add, names);
+            if (change is not null && owner is not null && owner.NoticeEpoch == epoch)
+                owner.OfferFavoriteUndo(change, item.Title);
+        }
         var isFavorite = await library.IsFavoriteAsync(item.Source, item.Id);
         if (isFavorite == desiredState) return;
         if (isFavorite)
         {
-            await library.SetFavoriteAsync(item, false);
+            await ChangeAsync(false);
             return;
         }
         var match = await library.SimilarFavoriteAsync(item);
@@ -49,6 +59,6 @@ internal static class FavoriteCommand
                 names = choices.SelectedItems.Cast<string>().ToList();
             }
         }
-        await library.SetFavoriteAsync(item, true, names);
+        await ChangeAsync(true, names);
     }
 }

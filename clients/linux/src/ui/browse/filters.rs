@@ -583,7 +583,7 @@ impl Editor {
             let group = column(6);
             self.area.append(&group);
             if !target {
-                group.append(&label(&c.shell.tr(&string(opt, "label"))));
+                group.append(&label(&c.option_label(&string(opt, "label"))));
             }
             let Some(req) = req else {
                 group.append(&dim_label(&c.shell.tr("请先选择上级条件或输入关键词")));
@@ -766,7 +766,7 @@ impl Editor {
             let body = column(4);
             let count_label = if !target && values.len() > 8 {
                 // Replace the loading caption with one labelled, keyboard-operable disclosure.
-                let name = self.catalog.shell.tr(&string(opt, "label"));
+                let name = self.catalog.option_label(&string(opt, "label"));
                 if let Some(title) = field.prev_sibling().and_downcast::<gtk::Label>() {
                     title.set_visible(false);
                 }
@@ -826,7 +826,7 @@ impl Editor {
                 let title = if opt["dynamic"] == true {
                     title
                 } else {
-                    self.catalog.shell.tr(&title)
+                    self.catalog.option_label(&title)
                 };
                 let toggle = gtk::CheckButton::with_label(&title);
                 choices.push((title.to_lowercase(), toggle.clone()));
@@ -858,7 +858,7 @@ impl Editor {
                     let label = if opt["dynamic"] == true {
                         title
                     } else {
-                        self.catalog.shell.tr(&title)
+                        self.catalog.option_label(&title)
                     };
                     (label, v["value"].clone())
                 })
@@ -891,7 +891,7 @@ impl Editor {
             );
             choices.set_enable_search(values.len() > 8);
             choices.update_property(&[gtk::accessible::Property::Label(
-                &self.catalog.shell.tr(&string(opt, "label")),
+                &self.catalog.option_label(&string(opt, "label")),
             )]);
             choices.set_selected(selected as u32);
             let editor = self.clone();

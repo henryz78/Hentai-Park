@@ -18,7 +18,11 @@ export function publicMetadata(value:ContentRow):ContentRow {
  for(const key of ['contentDomain','contentRating','coverRating'])if(value[key]!==undefined)out[key]=contentText(value[key],100,true);
  if(value.isNsfw!==undefined){if(typeof value.isNsfw!=='boolean')throw contentError();out.isNsfw=value.isNsfw;}
  if(value.duration!==undefined){if(typeof value.duration==='string')out.duration=contentText(value.duration,256,true);else if(typeof value.duration==='number'&&Number.isFinite(value.duration)&&value.duration>=0)out.duration=value.duration;else throw contentError();}
- for(const key of ['previewOnly','commentsAvailable','coverBlurred','locked','chaptersComplete'])if(value[key]!==undefined){if(typeof value[key]!=='boolean')throw contentError();out[key]=value[key];}
+ if(value.characterCount!==undefined){
+   if(!Number.isSafeInteger(value.characterCount)||Number(value.characterCount)<0)throw contentError();
+   out.characterCount=value.characterCount;
+ }
+ for(const key of ['previewOnly','commentsAvailable','interactionAvailable','relatedAvailable','coverBlurred','locked','chaptersComplete'])if(value[key]!==undefined){if(typeof value[key]!=='boolean')throw contentError();out[key]=value[key];}
  if(Array.isArray(value.media)&&value.media.length>0&&value.media.every(m=>m&&typeof m==='object'&&(m as ContentRow).previewOnly===true))out.previewOnly=true;
  for(const key of ['authorSearch','series','variants','related','relatedSections','voiceRoot','voiceSubtitles'])if(value[key]!==undefined)out[key]=publicValue(value[key]);
  return out;

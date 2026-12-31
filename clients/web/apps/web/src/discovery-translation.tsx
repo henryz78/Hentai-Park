@@ -27,7 +27,7 @@ export function useDiscoveryTranslation() {
     setManual(true);
     setAttempt(n => n + 1);
   };
-  return {enabled, manual, attempt, failed, start, original: () => setManual(false), ready: prefs.ready && !prefs.busy};
+  return {enabled, manual, attempt, failed, start, original: () => setManual(false), ready: prefs.ready};
 }
 
 export const DiscoveryTranslation = createContext<ReturnType<typeof useDiscoveryTranslation> | null | undefined>(undefined);

@@ -63,7 +63,7 @@ internal fun VideoReader(store: ProgressStore, work: LibraryWork, chapter: Offli
                          select: (String) -> Unit, back: () -> Unit, description: String = "", clipSeed:JSONObject?=null,
                          queue: VideoQueueActions? = null) {
     var display by rememberSaveable(work.source,work.workId) { mutableStateOf(VideoDisplay.Inline) }
-    if (display!=VideoDisplay.Inline && work.contentDomain=="aiDrama" && !work.downloaded && work.chapters.size>1) {
+    if (display!=VideoDisplay.Inline && work.contentDomain=="aiDrama" && work.chapters.size>1) {
         val seed = clipSeed ?: JSONObject().put("id", work.workId).put("title", work.title)
         val clips=remember(work,seed) { work.chapters.map { MovieClip(work.workId,it.id,it.title,seed) } }
         var current by rememberSaveable(work.source,work.workId) { mutableStateOf(chapter.id) }
@@ -75,9 +75,10 @@ internal fun VideoReader(store: ProgressStore, work: LibraryWork, chapter: Offli
     }
     // 倍速跟随作品保留：换集会重建播放器，选好的倍速不应回到 1 倍。
     var speed by rememberSaveable(work.source,work.workId) { mutableFloatStateOf(1f) }
+    var autoplay by rememberSaveable(work.source,work.workId) { mutableStateOf(true) }
     val barMemory = remember(work.source,work.workId) { SystemBarMemory() }
     key(work.source,work.workId,chapter.id) {
-        ChapterVideo(store,work,chapter,prefs,select,back,description,clipSeed,display,{display=it},queue,speed,{ speed=it },barMemory)
+        ChapterVideo(store,work,chapter,prefs,select,back,description,clipSeed,display,{display=it},queue,speed,{ speed=it },barMemory,autoplay,{ autoplay=it })
     }
 }
 
@@ -86,7 +87,9 @@ internal fun VideoReader(store: ProgressStore, work: LibraryWork, chapter: Offli
 private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineChapter,prefs:ReaderPreferences,
                          select:(String)->Unit,back:()->Unit,description:String,detail:JSONObject?,displayMode:VideoDisplay,
                          changeDisplay:(VideoDisplay)->Unit, queue: VideoQueueActions?,
-                         speed: Float, changeSpeed: (Float) -> Unit, barMemory: SystemBarMemory) {
+                         speed: Float, changeSpeed: (Float) -> Unit, barMemory: SystemBarMemory,
+                         autoplay: Boolean, changeAutoplay: (Boolean) -> Unit) {
+    val allowAdvance by rememberUpdatedState(autoplay && !LocalAppLocked.current)
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val appLocked = LocalAppLocked.current
@@ -253,11 +256,11 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                 }
                 if (state == Player.STATE_ENDED) {
                     val pending = save()
-                    if (player.playWhenReady && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    if (allowAdvance && player.playWhenReady && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                         val nextChapter = work.chapters.getOrNull(work.chapters.indexOfFirst { it.id == chapter.id } + 1)
                         if (nextChapter != null || queueActions?.next != null) {
                             scope.launch {
-                                if (pending?.await() != false && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                                if (pending?.await() != false && allowAdvance && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                                     if (nextChapter != null) selectChapter(nextChapter.id) else queueActions?.next?.invoke()
                                 }
                             }
@@ -506,7 +509,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                     ) {
                         for (author in authors) {
                             Surface(
-                                shape = androidx.compose.foundation.shape.CircleShape,
+                                shape = MaterialTheme.shapes.extraSmall,
                                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             ) {
@@ -520,7 +523,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                     }
                 }
                 if (work.chapters.size > 1) {
-                    OutlinedButton(onClick = { episodeSheetOpen = true }) {
+                    ParkSecondaryButton(onClick = { episodeSheetOpen = true }) {
                         Icon(painterResource(R.drawable.video_episodes), null, Modifier.size(18.dp))
                         Spacer(Modifier.width(ParkGap.xs))
                         Text("${prefs.tr("选集")} · ${chapter.title}", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -677,7 +680,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
             Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
                 Box(Modifier.weight(1f)) { Failure(error!!, prefs::tr, ::retryPlayback) }
                 if (needsConfirmation) {
-                    Button(onClick = { visiting = true }, enabled = !visiting) { Text(prefs.tr("去确认")) }
+                    ParkButton(onClick = { visiting = true }, enabled = !visiting) { Text(prefs.tr("去确认")) }
                 }
                 queue?.next?.let { TextButton(onClick = it) { Text(prefs.tr("跳过")) } }
             }
@@ -695,6 +698,10 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
         if (saveError) TextButton(onClick = { save() }) { Text(prefs.tr("保存失败，请重试")) }
         val fallbackControls = webTarget != null || error != null
         if (!fullscreen || error != null) Row(Modifier.displayCutoutPadding().horizontalScroll(rememberScrollState())) {
+            if (!fallbackControls && work.chapters.size > 1) {
+                FilterChip(selected = autoplay, onClick = { changeAutoplay(!autoplay) },
+                    label = { Text(prefs.tr("自动连播")) })
+            }
             queue?.previous?.let { TextButton(onClick = { leave(it) }) { Text(prefs.tr("上一集")) } }
             queue?.next?.let { TextButton(onClick = { leave(it) }) { Text(prefs.tr("下一集")) } }
             // 网页播放和原生播放失败时没有画面控制层，仍允许切集和换线路。

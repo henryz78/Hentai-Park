@@ -13,6 +13,8 @@ import SwiftUI
   @State private var category: Int64?
   @State private var showFilters = false
   @State private var operation: Task<Void, Never>?
+  @State private var savingPreference = false
+  private var performingAction: Bool { operation != nil && !savingPreference }
   @State private var result: FavoriteCheck?
   @State private var failed = false
   @State private var entry: FavoriteUpdates.Entry?
@@ -49,27 +51,27 @@ import SwiftUI
               Picker(tr("分类"), selection: $category) {
                 Text(tr("全部")).tag(nil as Int64?)
                 ForEach(data.categories) { group in Text(group.name).tag(Optional(group.id)) }
-              }.disabled(operation != nil)
+              }.disabled(performingAction)
             }
             if showFilters, let prefs {
               Toggle(tr("收藏时选择分类"), isOn: Binding(get: { prefs.askCategoryOnFavorite == true }, set: { enabled in
-                run { try await session.askForFavoriteCategory(enabled) }
+                run(preference: true) { try await session.askForFavoriteCategory(enabled) }
               }))
               let hours = prefs.libraryUpdateHours ?? 0
               Picker(tr("书库更新"), selection: Binding(get: { hours }, set: { value in
-                run { try await session.setFavoriteInterval(value) }
+                run(preference: true) { try await session.setFavoriteInterval(value) }
               })) {
                 ForEach(Array(Set([0, 6, 12, 24, 48, 168, hours])).sorted(), id: \.self) { item in
                   Text(item == 0 ? tr("关") : tr("每 {hours} 小时").replacingOccurrences(of: "{hours}", with: String(item))).tag(item)
                 }
-              }.disabled(operation != nil)
+              }.disabled(performingAction)
               ForEach(FavoriteFilter.allCases, id: \.self) { filter in
                 Toggle(tr(label(filter)), isOn: Binding(get: { prefs.enabled(filter) }, set: { value in
-                  run { try await session.setFavoriteFilter(filter, enabled: value) }
-                })).disabled(operation != nil)
+                  run(preference: true) { try await session.setFavoriteFilter(filter, enabled: value) }
+                })).disabled(performingAction)
               }
             }
-            if operation != nil { Button(tr("取消")) { operation?.cancel() } }
+            if performingAction { Button(tr("取消")) { operation?.cancel() } }
             else {
               Button(tr("检查更新")) {
                 run {
@@ -93,13 +95,13 @@ import SwiftUI
                   }
                 } label: {
                   VStack(alignment: .leading) { Text(row.title); Text(row.label).font(.caption) }
-                }.disabled(operation != nil)
+                }.disabled(performingAction)
               }
             }
           }.parkPageLoading(data == nil && !failed)
         }
       }
-    }.task(id: category) {
+    }.allowsHitTesting(!savingPreference).task(id: category) {
       result = nil
       failed = false
       do { try await reload() }
@@ -134,12 +136,20 @@ import SwiftUI
     data = rows
   }
 
-  private func run(_ action: @escaping @MainActor () async throws -> Void) {
+  private func run(preference: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {
     guard operation == nil else { return }
     failed = false
+    savingPreference = preference
     operation = Task {
-      defer { operation = nil }
-      do { try await action(); try await reload() }
+      defer { operation = nil; savingPreference = false }
+      do {
+        try await action()
+        if preference {
+          let latest = try await session.favoritePreferences()
+          try Task.checkCancellation()
+          prefs = latest
+        } else { try await reload() }
+      }
       catch { if !Task.isCancelled { failed = true } }
     }
   }

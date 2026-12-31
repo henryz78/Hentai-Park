@@ -141,14 +141,14 @@ internal fun AuthorVideos(store: ProgressStore, prefs: ReaderPreferences, source
                                 collection != null -> ParkTool(prefs.tr("取消"), R.drawable.close_action) { collection?.cancel() }
                                 loaded == false -> ParkTool(prefs.tr("重试"), R.drawable.refresh_action) { attempt++ }
                                 failure != null -> ParkTool(prefs.tr("重试"), R.drawable.refresh_action) { collect(shouldPlay, retry = true) }
-                                saved == null -> Button(enabled = loaded == true, onClick = { collect(true) }) {
+                                saved == null -> ParkButton(enabled = loaded == true, onClick = { collect(true) }) {
                                     Icon(painterResource(R.drawable.play_action), contentDescription = null)
                                     Spacer(Modifier.width(4.dp))
                                     Text(prefs.tr("播放全部"))
                                 }
                             }
                             if (collection == null && saved != null) {
-                                Button(onClick = {
+                                ParkButton(onClick = {
                                     privacyGeneration = prefs.privacyGeneration.takeUnless { prefs.incognito }
                                     player = saved
                                 }) {

@@ -5,7 +5,7 @@ const GITHUB: &str = "https://github.com/twobirdsfly/Hentai-Park/releases";
 #[derive(Debug)]
 pub struct InvalidRelease;
 #[derive(Clone)]
-pub struct Apk {
+pub struct ReleaseAsset {
     pub name: String,
     pub url: String,
     pub size: u64,
@@ -18,7 +18,7 @@ pub struct Release {
     pub notes: String,
     pub downgrade: bool,
     pub prerelease: bool,
-    assets: Vec<Apk>,
+    assets: Vec<ReleaseAsset>,
 }
 impl Release {
     pub fn parse_any(payload: &Value, current: &str) -> Result<Option<Self>, InvalidRelease> {
@@ -50,7 +50,7 @@ impl Release {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|row| Apk::parse(row, tag, text))
+            .filter_map(|row| ReleaseAsset::parse(row, tag, text))
             .collect();
         Ok(Some(Self {
             version: text.into(),
@@ -79,7 +79,7 @@ impl Release {
             .unwrap()
             .cmp(&Version::parse(&other.version).unwrap())
     }
-    pub fn apk(&self, abis: &[String]) -> Option<&Apk> {
+    pub fn apk(&self, abis: &[String]) -> Option<&ReleaseAsset> {
         abis.iter()
             .map(String::as_str)
             .chain(std::iter::once("universal"))
@@ -89,6 +89,33 @@ impl Release {
                     .iter()
                     .find(|a| a.name.ends_with(&format!("-{abi}.apk")))
             })
+    }
+    pub fn package(&self, platform: &str) -> Option<&ReleaseAsset> {
+        let mut matches = self.assets.iter().filter(|asset| match platform {
+            "macos-installer" => asset.name.ends_with("-macos-universal-unsigned.pkg"),
+            "macos" => asset.name.ends_with("-macos-universal-adhoc.zip"),
+            "ios" => asset.name.ends_with("-ios-arm64-unsigned.ipa"),
+            "windows-x64-setup" => {
+                asset.name.ends_with("-windows-x64-setup.exe")
+                    || asset.name.ends_with("-windows-x64-setup-unsigned.exe")
+            }
+            "windows-x64-portable" => {
+                asset.name.ends_with("-windows-x64-portable.zip")
+                    || asset.name.ends_with("-windows-x64-portable-unsigned.zip")
+            }
+            "windows-arm64-setup" => {
+                asset.name.ends_with("-windows-arm64-setup.exe")
+                    || asset.name.ends_with("-windows-arm64-setup-unsigned.exe")
+            }
+            "windows-arm64-portable" => {
+                asset.name.ends_with("-windows-arm64-portable.zip")
+                    || asset.name.ends_with("-windows-arm64-portable-unsigned.zip")
+            }
+            "linux-amd64" => asset.name.ends_with("_amd64.deb"),
+            _ => false,
+        });
+        let asset = matches.next()?;
+        matches.next().is_none().then_some(asset)
     }
     pub fn localized_notes(&self, chinese: bool) -> String {
         let text = self.notes.replace("\r\n", "\n");
@@ -109,18 +136,37 @@ impl Release {
             .to_owned()
     }
 }
-impl Apk {
+impl ReleaseAsset {
     fn parse(row: &Value, tag: &str, version: &str) -> Option<Self> {
         let name = row["name"].as_str()?;
-        let tail = name.strip_prefix(&format!("HentaiPark-{version}-"))?;
-        let (build, abi) = tail.split_once("-android-")?;
-        if build.is_empty()
-            || !build.bytes().all(|b| b.is_ascii_digit())
-            || !matches!(
-                abi,
-                "arm64-v8a.apk" | "armeabi-v7a.apk" | "x86_64.apk" | "universal.apk"
-            )
-        {
+        let build = if let Some(tail) = name.strip_prefix(&format!("HentaiPark-{version}-")) {
+            let (build, package) = tail.split_once('-')?;
+            if !matches!(
+                package,
+                "android-arm64-v8a.apk"
+                    | "android-armeabi-v7a.apk"
+                    | "android-x86_64.apk"
+                    | "android-universal.apk"
+                    | "windows-x64-setup.exe"
+                    | "windows-x64-setup-unsigned.exe"
+                    | "windows-x64-portable.zip"
+                    | "windows-x64-portable-unsigned.zip"
+                    | "windows-arm64-setup.exe"
+                    | "windows-arm64-setup-unsigned.exe"
+                    | "windows-arm64-portable.zip"
+                    | "windows-arm64-portable-unsigned.zip"
+                    | "ios-arm64-unsigned.ipa"
+                    | "macos-universal-unsigned.pkg"
+                    | "macos-universal-adhoc.zip"
+            ) {
+                return None;
+            }
+            build
+        } else {
+            name.strip_prefix(&format!("hentai-park_{version}-"))?
+                .strip_suffix("_amd64.deb")?
+        };
+        if build.is_empty() || !build.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         let url = format!("{GITHUB}/download/{tag}/{name}");

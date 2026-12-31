@@ -4,6 +4,7 @@ import { AdaptiveSheet, showToast } from '@hentai-park/design-system';
 import { workIdentityKey } from '@hentai-park/domain-model';
 import { api, type ApiWork } from '../api.js';
 import { CategoryCatalog, SourceNames, hrefFor, navigateClick } from '../app/app-context.js';
+import { TabChangesContext } from './tab-changes.js';
 import { CategoryEditor } from '../collection-controls.js';
 import { t } from '../i18n.js';
 import { NavigationIcon } from '../browse-ui.js';
@@ -20,6 +21,7 @@ export function FavoriteButton({ work, navigate, className, disabled, onChanged,
 }) {
   const { source, workId, title } = work;
   const shared = useSharedState();
+  const changes = useContext(TabChangesContext).favorites;
   const favorite = shared.collections[workIdentityKey({ source, id: workId })]?.favorite === true;
   const prefs = useContext(PreferenceSettingsContext);
   const categories = useContext(CategoryCatalog);
@@ -43,7 +45,7 @@ export function FavoriteButton({ work, navigate, className, disabled, onChanged,
     try {
       if (!favorite && !confirmed) {
         const result = await api.similarFavorite(source, workId, controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !changes.active) return;
         if (result.match) { onBeforeOpenModal?.(); setMatch(result.match); return; }
       }
       setMatch(undefined);
@@ -54,19 +56,25 @@ export function FavoriteButton({ work, navigate, className, disabled, onChanged,
       }
       const previousFavorite = favorite;
       const saved = await api.setLibrary({ source, workId, favorite: !previousFavorite });
+      if (!changes.active) return;
+      const key = workIdentityKey({ source, id: workId });
+      const change = { key, source, workId, version: saved.version, favorite: !previousFavorite, title };
+      changes.forget(key);
       onChanged?.();
-      showToast(t(previousFavorite ? '已取消本地收藏' : '已在本地收藏'), 'success', {
+      showToast(t(previousFavorite ? '已取消本地收藏' : '已在本地收藏') + ' · ' + title, 'success', {
+        replaceKey: 'favorite:' + key,
+        onExpire: () => changes.remember(change),
         actionLabel: t('撤销'),
-        onAction: async () => {
-          try {
-            await api.setLibrary({ source, workId, favorite: previousFavorite, version: saved.version });
-          } catch (reason) {
-            showToast(errorMessage(reason), 'danger');
-          }
+        batch: {
+          key: previousFavorite ? 'unfavorite' : 'favorite',
+          message: count => t(previousFavorite ? '已取消收藏 {count} 项' : '已收藏 {count} 项', { count }),
+          label: count => t('撤销这 {count} 项', { count }),
+          failure: (count, reason, total) => total === 1 ? errorMessage(reason) : t('有 {count} 项未能撤销，请核对收藏。', { count }),
         },
+        onAction: () => changes.undo(change),
       });
     } catch (reason) {
-      if (!controller.signal.aborted) showToast(errorMessage(reason), 'danger');
+      if (changes.active && !controller.signal.aborted) showToast(errorMessage(reason), 'danger');
     } finally {
       pending.current = null;
       setBusy(false);

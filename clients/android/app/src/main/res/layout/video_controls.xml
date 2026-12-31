@@ -16,11 +16,11 @@
 
     <ImageButton
         android:id="@+id/video_back"
-        android:layout_width="42dp"
-        android:layout_height="42dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
         android:layout_gravity="top|start"
         android:background="@drawable/video_ripple"
-        android:padding="9dp"
+        android:padding="12dp"
         android:scaleType="fitCenter"
         android:src="@drawable/video_back"
         android:visibility="gone"
@@ -54,21 +54,21 @@
 
         <ImageButton
             android:id="@+id/video_rotate"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="@drawable/video_ripple"
-            android:padding="7dp"
+            android:padding="12dp"
             android:scaleType="fitCenter"
             android:src="@drawable/video_rotate"
             android:visibility="gone" />
 
         <ImageButton
             android:id="@+id/video_more"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:layout_marginStart="6dp"
             android:background="@drawable/video_ripple"
-            android:padding="8dp"
+            android:padding="13dp"
             android:scaleType="fitCenter"
             android:src="@drawable/video_more" />
     </LinearLayout>
@@ -92,10 +92,10 @@
         <androidx.media3.ui.DefaultTimeBar
             android:id="@+id/exo_progress"
             android:layout_width="match_parent"
-            android:layout_height="26dp"
+            android:layout_height="48dp"
+            app:touch_target_height="48dp"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="4dp"
-            android:layout_marginBottom="-8dp"
             app:buffered_color="#80FFFFFF"
             app:unplayed_color="#40FFFFFF" />
 
@@ -108,29 +108,29 @@
 
             <ImageButton
                 android:id="@+id/video_previous"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="@drawable/video_ripple"
-                android:padding="9dp"
+                android:padding="13dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/video_previous"
                 android:visibility="gone" />
 
             <ImageButton
                 android:id="@+id/video_play"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="@drawable/video_ripple"
-                android:padding="8dp"
+                android:padding="12dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/video_pause" />
 
             <ImageButton
                 android:id="@+id/video_next"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="@drawable/video_ripple"
-                android:padding="9dp"
+                android:padding="13dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/video_next"
                 android:visibility="gone" />
@@ -159,7 +159,7 @@
                     android:layout_height="wrap_content"
                     android:includeFontPadding="false"
                     android:text=" / "
-                    android:textColor="#80FFFFFF"
+                    android:textColor="#E6FFFFFF"
                     android:textSize="12sp" />
 
                 <TextView
@@ -169,7 +169,7 @@
                     android:fontFeatureSettings="tnum"
                     android:includeFontPadding="false"
                     android:text="00:00"
-                    android:textColor="#80FFFFFF"
+                    android:textColor="#E6FFFFFF"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -205,10 +205,10 @@
 
             <ImageButton
                 android:id="@+id/video_fullscreen"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="@drawable/video_ripple"
-                android:padding="8dp"
+                android:padding="12dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/video_fullscreen" />
         </LinearLayout>

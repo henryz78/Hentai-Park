@@ -10,6 +10,7 @@ on:
       - 'tools/build_apple_core.py'
       - 'tools/package_apple.sh'
       - 'tools/platform_build.mjs'
+      - 'tools/rust_ffi_fingerprint.py'
       - '.github/workflows/build.yml'
       - '.github/workflows/ios.yml'
 permissions:
@@ -21,4 +22,4 @@ jobs:
   build:
     uses: ./.github/workflows/build.yml
     with:
-      matrix: '{"include":[{"platform":"apple","os":"xcode-27","arch":"universal"}]}'
+      matrix: '{"include":[{"platform":"ios","os":"xcode-27","arch":"arm64"},{"platform":"macos","os":"xcode-27","arch":"universal"}]}'

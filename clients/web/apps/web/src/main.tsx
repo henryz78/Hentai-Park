@@ -4,6 +4,7 @@ import {
   Suspense,
   lazy,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -12,6 +13,7 @@ import {
   type FormEvent,
 } from 'react';
 import { createRoot } from 'react-dom/client';
+import { UpdateNotices } from './software-updates.js';
 import { ConfirmProvider, StatusMessage, ToastHost, applySeedTheme } from '@hentai-park/design-system';
 import { workIdentityKey } from '@hentai-park/domain-model';
 import { progressIndex } from './progress-index.js';
@@ -40,7 +42,8 @@ import {
   settingsSectionTitles,
   type Route,
 } from './app/app-context.js';
-import { AppLockGate } from './app-lock.js';
+import { TabChangesContext, useTabChanges } from './shared/tab-changes.js';
+import { AppLockGate, AppLocked } from './app-lock.js';
 import { forgetLastSearch } from './shared/recent-search.js';
 import { clearBrowseSessions, handleBrowseSessionEvent } from './browse-session-cache.js';
 import { NavigationIcon, categoryLabels, domainHref, domainOrder } from './browse-ui.js';
@@ -65,7 +68,7 @@ import { CommentLinkDestination } from './content-controls.js';
 import { PreferenceSettingsContext as PreferenceContext, PreferencesProvider, usePreferences } from './preferences.js';
 
 /* Route-level React.lazy code splitting for secondary/heavy views */
-const OfflinePage = lazy(() => import('./data-controls.js').then((m) => ({ default: m.OfflinePage })));
+const OfflinePage = lazy(() => import('./pages/reader-page.js').then((m) => ({ default: m.OfflinePage })));
 const DownloadsPage = lazy(() => import('./pages/downloads-page.js').then((m) => ({ default: m.DownloadsPage })));
 const LibraryPage = lazy(() => import('./pages/library-page.js').then((m) => ({ default: m.LibraryPage })));
 const SettingsPage = lazy(() => import('./settings-page.js').then((m) => ({ default: m.SettingsPage })));
@@ -86,10 +89,12 @@ const LogsPage = lazy(() => import('./pages/logs-and-licenses.js').then((m) => (
 const LicensesPage = lazy(() => import('./pages/logs-and-licenses.js').then((m) => ({ default: m.LicensesPage })));
 
 function SessionGate() {
+  useLanguage();
   const [session, setSession] = useState<Session>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState('');
+  const [username, setUsername] = useState('');
   const [ageConfirmed, setAgeConfirmed] = useState<boolean>();
   const [initialSettings, setInitialSettings] = useState<Record<string, unknown>>();
   const [check, setCheck] = useState(0);
@@ -147,24 +152,29 @@ function SessionGate() {
       .catch((reason) => setError(errorMessage(reason)));
   }, []);
 
+  useEffect(refresh, [refresh]);
+
   useEffect(() => {
-    refresh();
-    const expire = () =>
-      setSession((value) => (value ? { ...value, authenticated: false } : { sessionId: '', mode: 'server', authenticated: false }));
+    const expire = () => {
+      setToken('');
+      setUsername('');
+      setSession(value => value ? { ...value, authenticated: false, username: undefined } : undefined);
+      if (session?.mode === 'server') refresh();
+    };
     window.addEventListener('hp:unauthorized', expire);
     window.addEventListener('hp:retry-read', refresh);
     return () => {
       window.removeEventListener('hp:unauthorized', expire);
       window.removeEventListener('hp:retry-read', refresh);
     };
-  }, [refresh]);
+  }, [refresh, session?.mode]);
 
   const login = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
     setError(undefined);
     try {
-      const value = await api.session.login(token);
+      const value = await api.session.login(token, session?.hasAccount ? username.trim() : undefined);
       setToken('');
       setSession(value);
     } catch (reason) {
@@ -229,7 +239,7 @@ function SessionGate() {
           {error ? (
             <StatusMessage tone="danger" title={t('读取或确认失败')}>
               {error}
-              <button className="chip" onClick={refresh}>
+              <button className="chip" onClick={() => { setError(undefined); setCheck(value => value + 1); }}>
                 {t('重试')}
               </button>
             </StatusMessage>
@@ -250,8 +260,12 @@ function SessionGate() {
         {!session ? <p className="session-help">{t('请确认实例已启动且当前地址可访问。')}</p> : null}
         {session ? (
           <form onSubmit={(e) => void login(e)}>
+            {session.hasAccount && <label>{t('用户名')}
+              <input autoComplete="username" required maxLength={64} value={username}
+                onChange={event => setUsername(event.target.value)} />
+            </label>}
             <label>
-              {t('实例访问凭据')}
+              {session.hasAccount ? t('密码') : t('实例访问凭据')}
               <input
                 type="password"
                 value={token}
@@ -268,6 +282,7 @@ function SessionGate() {
         {error ? (
           <StatusMessage tone="danger" title={t('连接或认证失败')}>
             {error}
+            {!session && <button className="chip" onClick={refresh}>{t('重试')}</button>}
           </StatusMessage>
         ) : null}
       </section>
@@ -290,6 +305,7 @@ function WebOnboarding({ initial, session, onComplete }: { initial: Record<strin
   const [pinError, setPinError] = useState('');
   const showPin = lock && !hasPin;
   const needsPin = showPin && (!session.hasInstanceCredential || pin.length > 0);
+  const shortPin = needsPin && pin.trim().length < 4;
   const [categories, setCategories] = useState<string[]>(() => {
     const saved = initial.homeCategories;
     const selected = Array.isArray(saved) ? domainOrder.filter((key) => saved.includes(key)) : [];
@@ -297,6 +313,7 @@ function WebOnboarding({ initial, session, onComplete }: { initial: Record<strin
   });
 
   const continuePrivacy = async () => {
+    if (busy || shortPin) return;
     if (needsPin) {
       setBusy(true);
       try {
@@ -347,7 +364,7 @@ function WebOnboarding({ initial, session, onComplete }: { initial: Record<strin
           <h1 ref={heading} tabIndex={-1}>{step === 'privacy' ? t('隐私与安全') : t('首页内容')}</h1>
           {step === 'privacy' ? (
             <>
-              <p>{t('先确认封面和应用锁偏好，之后可在“我的”中随时修改。')}</p>
+              <p>{t('之后可在设置中修改封面和应用锁偏好。')}</p>
               <label className="settings-toggle">
                 <span>{t('模糊封面')}</span>
                 <input type="checkbox" role="switch" checked={blur} disabled={busy} onChange={(event) => setBlur(event.target.checked)} />
@@ -361,12 +378,17 @@ function WebOnboarding({ initial, session, onComplete }: { initial: Record<strin
                 }} />
               </label>
               {showPin && (
-                <label>
-                  {t('设置应用锁 PIN（推荐）')}
-                  <input type="password" autoComplete="new-password" minLength={4} maxLength={64}
+                <div className="lock-pin-field">
+                  <label htmlFor="setup-pin">{session.hasInstanceCredential ? t('设置应用锁 PIN（推荐）') : t('应用锁 PIN（必填）')}</label>
+                  <input id="setup-pin" type="password" autoComplete="new-password" required={!session.hasInstanceCredential}
+                    minLength={4} maxLength={64} aria-describedby="setup-pin-hint"
+                    aria-invalid={pin.length > 0 && shortPin}
                     placeholder={t('至少 4 位字符')} value={pin} disabled={busy}
-                    onChange={(event) => setPin(event.target.value)} />
-                </label>
+                    onChange={(event) => { setPin(event.target.value); setPinError(''); }} />
+                  <small id="setup-pin-hint" aria-live="polite">
+                    {session.hasInstanceCredential && !pin ? t('留空时，使用实例访问凭据解锁。') : t('应用锁 PIN 至少需要 4 个字符。')}
+                  </small>
+                </div>
               )}
             </>
           ) : (
@@ -398,7 +420,7 @@ function WebOnboarding({ initial, session, onComplete }: { initial: Record<strin
                         );
                       }}
                     >
-                      {t(categoryLabels[category] ?? category)}
+                      {checked && <span aria-hidden="true">✓ </span>}{t(categoryLabels[category] ?? category)}
                     </button>
                   );
                 })}
@@ -418,7 +440,7 @@ function WebOnboarding({ initial, session, onComplete }: { initial: Record<strin
           ) : null}
           <div className="action-row">
             {step === 'privacy' ? (
-              <button className="primary-link" disabled={busy || (needsPin && pin.trim().length < 4)} onClick={() => void continuePrivacy()}>
+              <button className="primary-link" disabled={busy || shortPin} onClick={() => void continuePrivacy()}>
                 {t('继续')}
               </button>
             ) : (
@@ -455,6 +477,7 @@ function BrowserProgress() {
 }
 
 function App({ mode: _mode }: { mode: Session['mode'] }) {
+  const locked = useContext(AppLocked);
   const language = useLanguage();
   const preferences = usePreferences();
   const sourceNameVersion = useServerVersion(['plugin.installed','account.updated','sync.required']);
@@ -508,7 +531,8 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
   const [readingCollapsed, setReadingCollapsed] = useState(true);
   const [navigationCollapsed, setNavigationCollapsed] = useState(() => {
     try {
-      return localStorage.getItem('hp:desktop-navigation-collapsed') === 'true';
+      const saved = localStorage.getItem('hp:desktop-navigation-collapsed');
+      return saved === null ? matchMedia('(max-height: 540px)').matches : saved === 'true';
     } catch {
       return false;
     }
@@ -805,12 +829,15 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
     const path = location.split('?')[0]!.split('#')[0]!;
     if (previousPath.current !== path) {
       previousPath.current = path;
+      // An already mounted settings index focuses its search field during layout.
+      if (path === '/settings' && document.activeElement?.matches('.settings-search')) return;
       if (!location.includes('#')) document.getElementById('page-content')?.focus({ preventScroll: true });
     }
   }, [location]);
 
   // Keep the full private search in React only. Back/forward and reload open a blank search.
   const privateSearch = shared.incognito === true || preferences.settings.incognito === true;
+  const { changes, epoch } = useTabChanges(privateSearch, locked);
   useLayoutEffect(() => {
     if (!privateSearch) return;
     const state = window.history.state ?? {};
@@ -838,7 +865,11 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
     const internal = to;
     const query = privateSearch && to.startsWith('/search?') ? new URLSearchParams(to.slice(8)) : null;
     const search = query && (query.get('mode') !== 'reverse' || query.has('q'));
-    if (to === currentRoute() && !(privateSearch && to === '/search')) return;
+    if (to === currentRoute() && !(privateSearch && to === '/search')) {
+      setMobileOpen(false);
+      document.getElementById('navigation-toggle')?.focus({ preventScroll: true });
+      return;
+    }
     if (search) to = '/search';
     if (!window.dispatchEvent(new CustomEvent('hp:before-navigate', { cancelable: true }))) return;
     if (consumeBackDismissForNavigation(replace)) {
@@ -846,8 +877,11 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
       window.history.replaceState({ hpFrom: currentRoute() }, '', to);
     } else if (replace) {
       const previous = window.history.state?.hpFrom;
-      const samePath = to.split(/[?#]/, 1)[0] === window.location.pathname;
-      window.history.replaceState(samePath && previous ? { hpFrom: previous } : {}, '', to);
+      const path = to.split(/[?#]/, 1)[0]!;
+      const samePath = path === window.location.pathname;
+      const sameSeries = path.startsWith('/watch/') && path.slice(0, path.lastIndexOf('/')) ===
+        window.location.pathname.slice(0, window.location.pathname.lastIndexOf('/'));
+      window.history.replaceState((samePath || sameSeries) && previous ? { hpFrom: previous } : {}, '', to);
     } else {
       recordInternalPush();
       window.history.pushState({ hpFrom: currentRoute() }, '', to);
@@ -858,7 +892,7 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || locked || document.querySelector('dialog:modal')) return;
       const target = event.target as HTMLElement | null;
       const editable =
         target instanceof HTMLInputElement ||
@@ -870,19 +904,22 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
       if (!isCtrlK && !isSlash) return;
       if (isConsuming) return;
       event.preventDefault();
-      const input = document.querySelector<HTMLInputElement>(
+      const input = Array.from(document.querySelectorAll<HTMLInputElement>(
         '#page-content input[type="search"], #page-content .search-box input',
-      );
-      if (input && input.offsetParent !== null) {
+      )).find(element => !element.disabled && element.getClientRects().length > 0);
+      if (input) {
         input.focus();
         input.select();
-      } else {
+      } else if (window.location.pathname !== '/search') {
         navigate('/search');
+        if (window.location.pathname === '/search') {
+          window.history.replaceState({ ...window.history.state, focusSearch: true }, '');
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isConsuming, navigate]);
+  }, [isConsuming, locked, navigate]);
 
   const active = window.location.pathname.startsWith('/offline/')
     ? '/downloads'
@@ -901,11 +938,13 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
           <SourceNames.Provider value={sourceNames}>
             <CategoryCatalog.Provider value={categoryCatalog}>
             <CollectionCatalog.Provider value={collection}>
+            <TabChangesContext.Provider value={changes}>
             <div
               data-navigation-collapsed={sidebarCollapsed}
               data-browse={browsePage}
               className={'app-shell' + (rootNavigation ? ' has-root-navigation' : '') + (isConsuming ? ' is-consuming' : '')}
             >
+              <a className="skip-link" tabIndex={0} href="#page-content">{t('跳到页面内容')}</a>
               {mobileOpen && <div className="nav-scrim" aria-hidden="true" onClick={() => {
                 setMobileOpen(false);
                 document.getElementById('navigation-toggle')?.focus();
@@ -1050,9 +1089,6 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
                 </header>
 
                 <main id="main-content" className="content">
-                  <a className="skip-link" href="#page-content">
-                    {t('跳到页面内容')}
-                  </a>
                   {syncError || collection.error ? (
                     <StatusMessage tone="danger" title={t('状态同步失败')}>
                       {syncError || errorMessage(collection.error)}
@@ -1087,10 +1123,13 @@ function App({ mode: _mode }: { mode: Session['mode'] }) {
                 />
               ) : null}
             </div>
+            </TabChangesContext.Provider>
             </CollectionCatalog.Provider>
             </CategoryCatalog.Provider>
           </SourceNames.Provider>
         </SourceCatalog.Provider>
+        {!locked && !privateSearch && <UpdateNotices navigate={navigate} plugins={preferences.settings.autoSourceUpdates !== false ? sourceNameState.data : undefined} />}
+        {!locked && <ToastHost key={String(privateSearch) + ':' + epoch} />}
       </PreferenceContext.Provider>
     </AppNavigate.Provider>
   );
@@ -1265,7 +1304,7 @@ function MobileNav({
         { path: '/discover', label: '发现' },
         { path: '/library', label: '收藏' },
         { path: '/downloads', label: '下载' },
-        { path: '/settings', label: '我的' },
+        { path: '/settings', label: '设置' },
       ].map((route) => (
         <NavLink
           key={route.path}
@@ -1405,7 +1444,7 @@ function RouterSwitch({
             />
           ) : path.startsWith('/read/') || path.startsWith('/watch/') ? (
             <ReaderPage
-              key={JSON.stringify([path, params.get('page')])}
+              key={JSON.stringify([path.startsWith('/watch/') ? path.slice(0, path.lastIndexOf('/')) : path, params.get('page')])}
               requestedPage={Number(params.get('page'))}
               mode={path.startsWith('/watch/') ? 'watch' : 'read'}
               parts={path.split('/').slice(2)}
@@ -1425,7 +1464,7 @@ function RouterSwitch({
           ) : path === '/tavern' ? (
             <TavernLibraryPage />
           ) : path.startsWith('/offline/') ? (
-            <OfflinePage taskId={decodeURIComponent(path.slice('/offline/'.length))} />
+            <OfflinePage navigate={navigate} taskId={decodeURIComponent(path.slice('/offline/'.length))} />
           ) : path === '/logs' ? (
             <LogsPage navigate={navigate} />
           ) : path === '/licenses' ? (
@@ -1453,12 +1492,13 @@ if (
   });
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ConfirmProvider translate={t}>
-      <ConnectionNotice />
-      <SessionGate />
-      <ToastHost />
-    </ConfirmProvider>
-  </StrictMode>,
-);
+void setLanguage('').catch(() => setLanguage('zh-Hans')).then(() => {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <ConfirmProvider translate={t}>
+        <ConnectionNotice />
+        <SessionGate />
+      </ConfirmProvider>
+    </StrictMode>,
+  );
+});

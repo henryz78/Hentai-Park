@@ -136,7 +136,7 @@
     {
       "key": "pixibb",
       "name": "PixiBB",
-      "version": "0.0.15",
+      "version": "0.0.16",
       "type": "comic",
       "category": "gallery",
       "file": "pixibb.js",
@@ -146,7 +146,7 @@
     {
       "key": "xiuren",
       "name": "秀人网",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "comic",
       "category": "gallery",
       "file": "xiuren.js",
@@ -166,7 +166,7 @@
     {
       "key": "cosplaytele",
       "name": "CosplayTele",
-      "version": "0.0.9",
+      "version": "0.0.10",
       "type": "comic",
       "category": "gallery",
       "file": "cosplaytele.js",
@@ -176,7 +176,7 @@
     {
       "key": "nudecosplay",
       "name": "NudeCosplay",
-      "version": "0.0.9",
+      "version": "0.0.10",
       "type": "comic",
       "category": "gallery",
       "file": "nudecosplay.js",
@@ -216,7 +216,7 @@
     {
       "key": "ehentai",
       "name": "E-Hentai",
-      "version": "0.0.29",
+      "version": "0.0.30",
       "type": "comic",
       "category": "doujin",
       "file": "ehentai.js",
@@ -316,7 +316,7 @@
     {
       "key": "missav",
       "name": "MissAV",
-      "version": "0.0.19",
+      "version": "0.0.21",
       "type": "video",
       "category": "jav",
       "file": "missav.js",
@@ -656,7 +656,7 @@
     {
       "key": "sinparty",
       "name": "SinParty",
-      "version": "0.0.7",
+      "version": "0.0.8",
       "type": "video",
       "category": "live",
       "file": "sinparty.js",
@@ -666,11 +666,11 @@
     {
       "key": "pixiv",
       "name": "Pixiv",
-      "version": "0.0.16",
+      "version": "0.0.19",
       "type": "comic",
       "category": "other",
       "file": "pixiv.js",
-      "description": "插画与漫画社区，支持个性化推荐、排行、搜索和多页原图阅读",
+      "description": "插画、漫画与小说社区，支持推荐、排行、搜索、原图和小说阅读",
       "minAppVersion": "0.9.2"
     },
     {
@@ -696,7 +696,7 @@
     {
       "key": "myfans",
       "name": "myfans.jp",
-      "version": "0.0.15",
+      "version": "0.0.16",
       "type": "comic",
       "category": "other",
       "file": "myfans.js",

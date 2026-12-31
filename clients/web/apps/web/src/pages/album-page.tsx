@@ -1,3 +1,4 @@
+import { SiteDate, siteCalendarDay } from '../site-date.js';
 import { DiscoveryTitle } from '../discovery-translation.js';
 import { useEffect, useRef, useState } from 'react';
 import { EmptyState, StatusMessage } from '@hentai-park/design-system';
@@ -106,10 +107,8 @@ export function AlbumPage({
       if (!row.media.some((m) => (showBlocked || !m.hiddenByPreferences) && (kind === 'all' || m.type === kind))) return false;
       if (!from && !to) return true;
       if (!row.date) return false;
-      const date = new Date(row.date);
-      const day = row.date.length === 10 ? row.date :
-        [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
-      return (!from || day >= from) && (!to || day <= to);
+      const day = siteCalendarDay(String(row.date));
+      return !!day && (!from || day >= from) && (!to || day <= to);
     });
 
   useEffect(() => {
@@ -153,7 +152,7 @@ export function AlbumPage({
                     '?scope=' +
                     encodeURIComponent(JSON.stringify({ feed: feed.key, options: {} }));
                   return (
-                    <a className="chip" key={feed.key} href={href} onClick={(event) => navigateClick(event, navigate, href)}>
+                    <a className="plain-tool" key={feed.key} href={href} onClick={(event) => navigateClick(event, navigate, href)}>
                       {feed.label}
                       {t('相册')}
                     </a>
@@ -186,7 +185,7 @@ export function AlbumPage({
                   {t('每行数量')}
                   <select
                     value={Number(prefs.settings.albumColumns)}
-                    disabled={prefs.busy}
+                    disabled={!prefs.ready}
                     onChange={(event) => void prefs.save({ albumColumns: Number(event.target.value) })}
                   >
                     {[1, 2, 3, 4, 5, 6].map((value) => (
@@ -270,6 +269,7 @@ export function AlbumPage({
                 const media = row.media.filter(
                   (m) => (showBlocked || !m.hiddenByPreferences) && (kind === 'all' || m.type === kind),
                 );
+                const columns = Math.min(Math.max(1, Number(prefs.settings.albumColumns) || 4), Math.max(1, media.length));
                 const streamItems: LightboxMediaItem[] = media.map((m) => ({
                   id: m.id,
                   type: m.type,
@@ -296,7 +296,7 @@ export function AlbumPage({
                       </button>
                     </div>
                     <p style={{ fontSize: 12 }}>
-                      {row.date ? new Date(row.date).toLocaleString() : t('日期未知')}
+                      {row.date ? <SiteDate value={String(row.date)} /> : t('日期未知')}
                       {row.locked ? t(' · 原站锁定，仅公开预览') : ''}
                     </p>
                     {open ? (
@@ -307,7 +307,7 @@ export function AlbumPage({
                           style={{
                             display: 'grid',
                             gridTemplateColumns:
-                              'repeat(' + Math.min(Number(prefs.settings.albumColumns) || 4, Math.max(1, media.length)) + ',minmax(0,1fr))',
+                              `repeat(auto-fit, minmax(min(100%, max(88px, calc((100% - ${(columns - 1) * 10}px) / ${columns}))), 1fr))`,
                             gap: 10,
                           }}
                         >
@@ -321,9 +321,9 @@ export function AlbumPage({
                                   onClick={() => setLightbox({ items: streamItems, index: idx, title: row.title })}
                                 />
                                 {m.type === 'image' ? (
-                                  <CoverImage authorization={m.previewAuthorization ?? m.mediaAuthorization} alt={row.title + ' ' + (idx + 1)} allowUnblur />
+                                  <CoverImage authorization={m.previewAuthorization ?? m.mediaAuthorization} alt={row.title + ' ' + (idx + 1)} allowUnblur sourceBlurred={row.coverBlurred || m.blurred} />
                                 ) : m.previewAuthorization ? (
-                                  <CoverImage authorization={m.previewAuthorization} alt={t('视频预览')} allowUnblur />
+                                  <CoverImage authorization={m.previewAuthorization} alt={t('视频预览')} allowUnblur sourceBlurred={row.coverBlurred || m.blurred} />
                                 ) : (
                                   <span className="muted">{t('视频')}</span>
                                 )}

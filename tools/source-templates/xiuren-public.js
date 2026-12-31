@@ -41,12 +41,13 @@
     }
     if (!slugs.length || slugs.length > 30) throw Park.error('PARSE','未找到图片推荐或热门列表');
     const params = filtersFor(source, filters), bySlug = new Map();
+    const cards = () => slugs.map(slug=>bySlug.get(slug)).filter(Boolean).map(item).filter(Boolean);
     for (let i = 0; i < slugs.length; i += PAGE_SIZE) {
       const {data} = await posts(source, {per_page:PAGE_SIZE, slug:slugs.slice(i,i+PAGE_SIZE).join(','), ...params});
       for (const post of data) {
         if (allowed(source, post, filters)) bySlug.set(idValue(post.slug), post);
       }
+      if (i === 0 && slugs.length > PAGE_SIZE) req.onFirstBatch?.(cards());
     }
-    const items = slugs.map(slug=>bySlug.get(slug)).filter(Boolean).map(item).filter(Boolean);
-    return {items, page, hasNext};
+    return {items: cards(), page, hasNext};
   }

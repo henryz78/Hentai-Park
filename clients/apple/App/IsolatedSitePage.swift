@@ -49,6 +49,7 @@ import WebKit
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
       UUID().uuidString, isDirectory: true)
     private var active = true
+    private var navigationInProgress: WKNavigation?
     private var suspended = false
     func setSuspended(_ value: Bool, _ view: WKWebView) {
       guard active, value != suspended else { return }
@@ -135,7 +136,7 @@ import WebKit
           else { throw SiteReadError.malformed }
           let data = try JSONEncoder().encode([player, movie])
           let args = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")
-          view.loadHTMLString("""
+          navigationInProgress = view.loadHTMLString("""
             <!doctype html><meta name="viewport" content="width=device-width">
             <style>html,body,ruffle-player{margin:0;width:100%;height:100%;overflow:hidden}</style>
             <body><script>
@@ -147,12 +148,16 @@ import WebKit
             script.src=src;document.head.appendChild(script);
             </script>
             """, baseURL: url)
-        } else { view.load(request) }
+        } else {
+          navigationInProgress = view.load(request)
+        }
+        if navigationInProgress == nil { state(false, true) }
       } catch { if active { state(false, true) } }
     }
     func close(_ view: WKWebView) {
       active = false
-      verification?.close()
+      navigationInProgress = nil
+      verification?.close(view)
       controls?.detach(view)
       view.navigationDelegate = nil
       view.stopLoading()
@@ -196,26 +201,36 @@ import WebKit
         policy.permits(response.response.url, subframe: !response.isForMainFrame)
         && (!bad || verification != nil && (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "cf-mitigated") == "challenge")
         && response.canShowMIMEType
-      if !permit && response.isForMainFrame { state(false, true) }
+      if active && !permit && response.isForMainFrame { state(false, true) }
       decisionHandler(permit ? .allow : .cancel)
     }
     func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+      guard active else { return }
+      navigationInProgress = navigation
       verification?.navigationStarted()
       controls?.detach(view)
       state(false, false)
     }
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-      if active && policy.permits(view.url) { controls?.attach(view) }
-      state(policy.permits(view.url), !policy.permits(view.url))
+      guard active, navigation === navigationInProgress else { return }
+      navigationInProgress = nil
+      let allowed = policy.permits(view.url)
+      if allowed { controls?.attach(view) }
+      state(allowed, !allowed)
     }
     func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+      guard active, navigation === navigationInProgress else { return }
+      navigationInProgress = nil
       state(false, true)
     }
     func webView(
       _ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
       withError error: Error
-    ) { state(false, true) }
+    ) { webView(view, didFail: navigation, withError: error) }
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+      guard active else { return }
+      navigationInProgress = nil
+      verification?.navigationStarted()
       controls?.detach(view)
       state(false, true)
     }

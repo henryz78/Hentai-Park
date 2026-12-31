@@ -16,27 +16,27 @@ public static partial class LibraryAndSettingsViews
             ("每个下载任务的并发页数", () => settings.DownloadConcurrency, value => settings.DownloadConcurrency = value)
         };
 
-    private static void AddDisplayAndReadingSettings(StackPanel body, Action<string, FrameworkElement> addSection)
+    private static Grid Switch(string label, bool value, Action<bool> change)
+    {
+        var toggle = new ToggleSwitch { IsOn = value, OnContent = "", OffContent = "" };
+        toggle.Toggled += (_, _) => change(toggle.IsOn);
+        return MakeSettingRow(L.Tr(label), toggle);
+    }
+
+    private static Grid Choice<T>(string label, IEnumerable<T> options, T selected, Action<T> change, Func<T, string>? title = null)
+    {
+        var values = options.ToArray();
+        var box = new ComboBox { MinWidth = 96, MaxWidth = 230 };
+        foreach (var value in values) box.Items.Add(title == null ? $"{value}" : title(value));
+        box.SelectedIndex = Array.IndexOf(values, selected);
+        box.SelectionChanged += (_, _) => { if (box.SelectedIndex >= 0) change(values[box.SelectedIndex]); };
+        return MakeSettingRow(L.Tr(label), box);
+    }
+
+    private static void AddDisplaySettings(StackPanel body)
     {
         var prefs = AppSettings.Instance;
-        static Grid Switch(string label, bool value, Action<bool> change)
-        {
-            var toggle = new ToggleSwitch { IsOn = value, OnContent = "", OffContent = "" };
-            toggle.Toggled += (_, _) => change(toggle.IsOn);
-            return MakeSettingRow(L.Tr(label), toggle);
-        }
-
-        static Grid Choice<T>(string label, IEnumerable<T> options, T selected, Action<T> change, Func<T, string>? title = null)
-        {
-            var values = options.ToArray();
-            var box = new ComboBox { MinWidth = 96, MaxWidth = 230 };
-            foreach (var value in values) box.Items.Add(title == null ? $"{value}" : title(value));
-            box.SelectedIndex = Array.IndexOf(values, selected);
-            box.SelectionChanged += (_, _) => { if (box.SelectedIndex >= 0) change(values[box.SelectedIndex]); };
-            return MakeSettingRow(L.Tr(label), box);
-        }
-
-        body.Children.Add(ParkKit.RowGroupCard(L.Tr("外观"),
+        body.Children.Add(SettingsCard(L.Tr("外观"),
         [
             Choice("每行封面数", Enumerable.Range(0, 11), prefs.GridColumns, n => prefs.GridColumns = n,
                 n => n == 0 ? L.Tr("自动") : n.ToString()),
@@ -46,7 +46,11 @@ public static partial class LibraryAndSettingsViews
             Switch("收起同一作品的媒体", prefs.AlbumCollapsed, b => prefs.AlbumCollapsed = b),
             Switch("关闭主窗口时最小化到系统托盘", prefs.CloseToTray, b => prefs.CloseToTray = b),
         ]));
+    }
 
+    private static void BuildReadingSettings(StackPanel body)
+    {
+        var prefs = AppSettings.Instance;
         var comic = ParkKit.TonalButton(L.Tr("漫画"));
         var flyout = new Flyout();
         flyout.Opening += (_, _) =>
@@ -58,7 +62,7 @@ public static partial class LibraryAndSettingsViews
         comic.Flyout = flyout;
         var novel = ParkKit.TonalButton(L.Tr("小说"));
         novel.Click += async (_, _) => await NovelReaderView.ShowNovelTypographyAsync(novel, () => { });
-        addSection("阅读", ParkKit.RowGroupCard(L.Tr("阅读"),
+        body.Children.Add(SettingsCard(L.Tr("阅读"),
         [
             Choice("默认阅读模式", Enum.GetValues<ReaderPageMode>(), prefs.ReaderMode, m => prefs.ReaderMode = m,
                 m => L.Tr(m switch { ReaderPageMode.Vertical => "上下滚动（条漫）", ReaderPageMode.RightToLeft => "左右翻页（日漫，从右到左）", _ => "左右翻页（从左到右）" })),
@@ -69,9 +73,13 @@ public static partial class LibraryAndSettingsViews
             Choice("朗读速度", new[] { .4, .6, .8, 1, 1.2, 1.4, 1.6, prefs.NovelSpeechRate * 2 }.Distinct().Order(),
                 prefs.NovelSpeechRate * 2, speed => prefs.NovelSpeechRate = speed / 2, speed => $"{speed:g}×"),
         ]));
+    }
 
+    private static void BuildShelfSettings(StackPanel body)
+    {
+        var prefs = AppSettings.Instance;
         static string Layout(bool grid) => L.Tr(grid ? "网格" : "列表");
-        addSection("书架与下载", ParkKit.RowGroupCard(L.Tr("书架与下载"),
+        body.Children.Add(SettingsCard(L.Tr("书架与下载"),
         [
             Choice("收藏", new[] { true, false }, prefs.LibraryGrid, b => prefs.LibraryGrid = b, Layout),
             Choice("浏览历史", new[] { true, false }, prefs.HistoryGrid, b => prefs.HistoryGrid = b, Layout),

@@ -1,4 +1,6 @@
 // 组装实例 API。读取失败经错误处理器或逐站状态返回，验证标识只在响应边界按会话签发。
+import { softwareUpdates } from './software-updates.js';
+import { installInstanceNetwork } from './instance-network.js';
 import { exportBackup } from './backup.js';
 import { registerBackupRoutes } from './backup-routes.js';
 import { registerHistoryRoutes } from './history-routes.js';
@@ -115,7 +117,14 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
     app.addHook('preClose',async()=>media.close());
     let logins:SourceLogins|undefined;let chats:LiveChats|undefined;
     let special:ReturnType<typeof registerSpecialRoutes>|undefined;
-    const sessions = installSessions(app, {...options,securitySettings:()=>{let pinHash:unknown;let enabled=false;let after=0;for(const row of selectSecuritySettingsStmt.all() as Row[]){const parsed=JSON.parse(String(row.value_json));if(row.key==='__appLockPin')pinHash=parsed;else if(row.key==='appLockEnabled')enabled=parsed===true;else if(row.key==='appLockAfter')after=Number(parsed??0);}return {appLockEnabled:enabled,appLockTimeoutMs:after*1000,appLockPinHash:typeof pinHash==='string'&&pinHash?pinHash:undefined};},saveAppLockPinHash:(hash)=>{const now=new Date().toISOString();if(!hash)db.db.prepare("DELETE FROM app_settings WHERE key='__appLockPin'").run();else db.db.prepare("INSERT INTO app_settings(key,value_json,updated_at) VALUES('__appLockPin',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at").run(JSON.stringify(hash),now);}}, (id) => { media.revokeSession(id); options.catalog?.revokeSession(id); void special?.revokeSession(id); chats?.revoke(id);void logins?.revoke(id); });
+    const sessions = installSessions(app, {...options,
+      account: readSetting('__instanceAccount'),
+      saveAccount: account => {
+        db.db.prepare("INSERT OR REPLACE INTO app_settings(key,value_json,updated_at) VALUES('__instanceAccount',?,?)")
+          .run(JSON.stringify(account), new Date().toISOString());
+      },
+      securitySettings:()=>{let pinHash:unknown;let enabled=false;let after=0;for(const row of selectSecuritySettingsStmt.all() as Row[]){const parsed=JSON.parse(String(row.value_json));if(row.key==='__appLockPin')pinHash=parsed;else if(row.key==='appLockEnabled')enabled=parsed===true;else if(row.key==='appLockAfter')after=Number(parsed??0);}return {appLockEnabled:enabled,appLockTimeoutMs:after*1000,appLockPinHash:typeof pinHash==='string'&&pinHash?pinHash:undefined};},saveAppLockPinHash:(hash)=>{const now=new Date().toISOString();if(!hash)db.db.prepare("DELETE FROM app_settings WHERE key='__appLockPin'").run();else db.db.prepare("INSERT INTO app_settings(key,value_json,updated_at) VALUES('__appLockPin',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at").run(JSON.stringify(hash),now);}}, (id) => { media.revokeSession(id); options.catalog?.revokeSession(id); void special?.revokeSession(id); chats?.revoke(id);void logins?.revoke(id); });
+    const aiPolicy = installInstanceNetwork(app, db.db, sessions, () => options.sourceOperations?.host.forgetRoutes());
     const present=(request:FastifyRequest,work:Row)=>{const source=String(work.source),id=String(work.workId??work.id),stats=db.db.prepare(`SELECT COUNT(*) AS total,SUM(CASE WHEN read_state!='read' THEN 1 ELSE 0 END) AS unread FROM chapters WHERE source=? AND work_id=? AND ${listedChapter}`).get(source,id);return {...(catalog?catalog.presentWork(work,sessions.id(request)):{...work,cover:undefined}),unreadCount:Number(stats?.total)?Number(stats?.unread):null,downloaded:Boolean(db.db.prepare("SELECT 1 FROM download_tasks WHERE source=? AND work_id=? AND status='completed' LIMIT 1").get(source,id))};};
     const presentWorks=(request:FastifyRequest,works:Row[])=>{
       if(!works.length)return [];
@@ -183,7 +192,7 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
       });
       special = registerSpecialRoutes(app, catalog, db.db, {
         daemon, sessionId: request => sessions.id(request), signal, dataDirectory,
-        allowLoopbackAi: sessions.mode === 'local' || process.env.WEB_ALLOW_LOCAL_AI === 'true',
+        aiPolicy,
       });
     }
     const pendingWrites = new Map<string,Promise<unknown>>();
@@ -205,7 +214,8 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
         if(urlPath?.startsWith('/api/')) {
           const isFrame=/^\/api\/v1\/(?:game-sessions\/[^/]+\/(?:frame|audio)|web-player\/[^/]+\/(?:frames|audio)|source-logins\/[^/]+\/frames)$/.test(urlPath);
           if(!isFrame){
-            const login=urlPath==='/api/v1/session/login'||urlPath==='/api/v1/session/unlock';
+            const login=urlPath==='/api/v1/session/login'||urlPath==='/api/v1/session/unlock'||
+              urlPath==='/api/v1/session/account'||(urlPath==='/api/v1/instance/network'&&request.method==='PUT');
             const isMedia=urlPath.startsWith('/api/v1/media')||urlPath.startsWith('/api/v1/offline/');
             const read=['GET','HEAD'].includes(request.method)||urlPath==='/api/v1/search';
             const input=request.method==='POST'&&/^\/api\/v1\/(?:game-sessions\/[^/]+\/input|web-player\/[^/]+\/control|source-logins\/[^/]+\/control|session\/activity)$/.test(urlPath);
@@ -320,6 +330,9 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
         registerDataRoutes(router,{daemon,signal,db:db.db,downloadDir:options.downloadDir??join(dataDirectory,'downloads')});
         async function snapshotSourceSettings(){let settingsSnapshots:Record<string,{settings:Row;updatedAt:string}>|undefined;if(options.sourceOperations){settingsSnapshots={};for(const row of db.db.prepare('SELECT source,settings_json,updated_at FROM source_settings').all())settingsSnapshots[String(row.source)]={settings:JSON.parse(volumeKey(db.db).open('settings_json:'+row.source,String(row.settings_json))),updatedAt:String(row.updated_at)};for(const row of db.db.prepare('SELECT source,account_json,updated_at FROM source_accounts').all()){const state=JSON.parse(volumeKey(db.db).open('account_json:'+row.source,String(row.account_json)));if(state.settings&&(!settingsSnapshots[String(row.source)]||String(row.updated_at)>=settingsSnapshots[String(row.source)]!.updatedAt))settingsSnapshots[String(row.source)]={settings:state.settings,updatedAt:String(row.updated_at)};}for(const record of options.sourceOperations.host.registry.list()){const current=await options.sourceOperations.host.getSettings(record.source),pending=settingsSnapshots[record.source];if(!pending||current.version>0&&current.updatedAt>pending.updatedAt)settingsSnapshots[record.source]={settings:current.settings,updatedAt:current.updatedAt};}}return settingsSnapshots;}
         if(options.sourceOperations){const packages=new SourcePackages(options.sourceOperations.host,join(dataDirectory,'plugin-management'));registerSourceManagementRoutes(router,options.sourceOperations,{restorePrivate:source=>catalog?.restorePrivate(source)??Promise.resolve(),signal,write:sourceWrite,packages});if(options.dataDirectory&&catalog){const maintenance=new Maintenance(db.db,dataDirectory,signal=>catalog.checkLibraryUpdates(signal),signal=>packages.checkOfficial(signal),options.notifyControl,async()=>exportBackup(db.db,undefined,undefined,await snapshotSourceSettings()));app.addHook('onReady',async()=>maintenance.start());app.addHook('preClose',()=>maintenance.stop());}}
+        const software = softwareUpdates();
+        router.get('/maintenance/software', async request => software.check((request.query as Query).manual === '1'));
+        router.post('/maintenance/software', async request => software.schedule(request.body));
         router.get('/maintenance/backups',async()=>{const names=await readdir(join(dataDirectory,'automatic-backups')).catch(()=>[]);return {items:names.filter(name=>/^backup-\d+-[a-f0-9-]+\.(?:json|hpenc)$/.test(name)).sort().reverse()};});
         router.get('/maintenance/backups/:name',async(request,reply)=>{const name=String((request.params as Query).name);if(!/^backup-\d+-[a-f0-9-]+\.(?:json|hpenc)$/.test(name))throw bad('Invalid backup');const body=await readFile(join(dataDirectory,'automatic-backups',name)).catch(()=>{throw notFound('Backup not found');});return reply.type(name.endsWith('.hpenc')?'application/octet-stream':'application/json').header('cache-control','no-store').header('content-disposition','attachment; filename="'+name+'"').send(body);});
         router.get('/maintenance',async()=>({backup:readSetting('maintenanceBackup'),library:readSetting('maintenanceLibrary'),sources:readSetting('maintenanceSource')}));
@@ -330,7 +343,35 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
           const downloadBytes=Number((db.db.prepare("SELECT COALESCE(SUM(bytes),0) AS value FROM download_files WHERE status='completed'").get() as Row).value??0);
           return {databaseBytes,downloadBytes,backupBytes,backupCount:backups.filter(value=>/^backup-\d+-[a-f0-9-]+\.(?:json|hpenc)$/.test(value)).length};
         });
-        router.post('/maintenance/delete-read-downloads',async(request,reply)=>{const body=bodyObject(request.body);return idempotent(db,request,reply,'maintenance.delete-read-downloads',body,{},()=>{const rows=db.db.prepare("SELECT t.task_id,t.resource_key,t.status FROM download_tasks t JOIN chapters c USING(source,work_id,chapter_id) JOIN works w USING(source,work_id) WHERE t.source NOT IN ('_local','local') AND w.media_kind='comic' AND c.read_state='read' AND t.status='completed'").all() as Row[];const now=new Date().toISOString();for(const row of rows){const taskId=String(row.task_id),resourceKey=String(row.resource_key),intentId=randomUUID();db.db.prepare('INSERT OR IGNORE INTO deletion_intents(intent_id,resource_key,task_id,status,requested_at) VALUES(?,?,?,?,?)').run(intentId,resourceKey,taskId,'pending',now);db.db.prepare("UPDATE download_tasks SET status='cancelling',updated_at=?,version=version+1 WHERE task_id=? AND status='completed'").run(now,taskId);options.notifyControl?.(taskId);appendEvent(db,'download.statusChanged','download',taskId,{taskId,resourceKey,status:'cancelling',deletionIntentId:intentId});}return {count:rows.length,requestId:request.id};});});
+        function readDownloadSelection() {
+            const rows = db.db.prepare("SELECT t.task_id,t.resource_key,t.source,t.work_id,t.chapter_id,t.bytes FROM download_tasks t JOIN chapters c USING(source,work_id,chapter_id) JOIN works w USING(source,work_id) WHERE t.source NOT IN ('_local','local') AND w.media_kind='comic' AND c.read_state='read' AND t.status='completed' ORDER BY t.task_id").all() as Row[];
+            const chapters = new Set(rows.map(row => JSON.stringify([row.source, row.work_id, row.chapter_id]))).size;
+            const bytes = rows.reduce((sum, row) => sum + Number(row.bytes), 0);
+            const revision = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+            return { rows, summary: { chapters, bytes, revision } };
+        }
+        router.get('/maintenance/delete-read-downloads', async () => readDownloadSelection().summary);
+        router.post('/maintenance/delete-read-downloads', async (request, reply) => {
+            const body = bodyObject(request.body);
+            const expected = body.revision;
+            // Clients predating the preview only supply the request key.
+            return idempotent(db, request, reply, 'maintenance.delete-read-downloads', body,
+                expected === undefined ? {} : { revision: expected }, () => {
+                    const { rows, summary } = readDownloadSelection();
+                    if (expected !== undefined && expected !== summary.revision) throw conflict('Download selection changed');
+                    const now = new Date().toISOString();
+                    for (const row of rows) {
+                        const taskId = String(row.task_id), resourceKey = String(row.resource_key), intentId = randomUUID();
+                        db.db.prepare('INSERT OR IGNORE INTO deletion_intents(intent_id,resource_key,task_id,status,requested_at) VALUES(?,?,?,?,?)')
+                            .run(intentId, resourceKey, taskId, 'pending', now);
+                        db.db.prepare("UPDATE download_tasks SET status='cancelling',updated_at=?,version=version+1 WHERE task_id=? AND status='completed'")
+                            .run(now, taskId);
+                        options.notifyControl?.(taskId);
+                        appendEvent(db, 'download.statusChanged', 'download', taskId, { taskId, resourceKey, status: 'cancelling', deletionIntentId: intentId });
+                    }
+                    return { count: rows.length, requestId: request.id };
+                });
+        });
         router.get('/discovery',async request=>{if(!catalog)throw unavailable('source host unavailable');const query=queryObject(request),source=query.source===undefined?undefined:sourceKey(query.source),categories=categoryScope(query),forceRefresh=query.refresh==='true';const {limit}=pageArgs(request),result=await catalog.discovery(source,signal(request),undefined,categories,forceRefresh);if(!result.items.length&&result.sources.length&&result.sources.every(value=>value.status==='error')){const error=toPluginError(result.sources[0]),status:Record<string,number>={AUTH:401,LOGIN_REQUIRED:401,VERIFICATION_REQUIRED:409,CLOUDFLARE:409,CONFIG:409,BLOCKED:403,NOT_FOUND:404,RATE_LIMITED:429,UNSUPPORTED:422,TIMEOUT:504,CANCELLED:499};throw new HttpError(status[error.code]??502,error.code,'All source feeds failed','source',error.retryable,{...error.details,sources:result.sources});}const shelves=result.shelves.map(shelf=>{const items=visible(shelf.items as Row[]);const preview=source&&shelf.sectionIndex!==undefined?items:items.slice(0,limit);return {...shelf,itemCount:items.length,previewTruncated:preview.length<items.length,items:presentWorks(request,preview)};});return {items:shelves.flatMap(shelf=>shelf.items),shelves,sources:result.sources,partial:result.sources.some(value=>value.status==='error'),page:{limit,nextCursor:null},requestId:request.id};});
         router.get('/sources',async(request)=>{const {limit,offset}=pageArgs(request);const items=options.sourceOperations?.available()??(db.db.prepare('SELECT * FROM source_registry ORDER BY source').all() as Row[]).map(row=>({source:row.source,enabled:Boolean(row.enabled),installed:true,manifest:JSON.parse(String(row.manifest_json)),updatedAt:row.updated_at}));return {items:items.slice(offset,offset+limit).map(item=>{const saved=db.db.prepare('SELECT enabled FROM source_registry WHERE source=?').get(item.source as string);return {...item,homeScope:readSetting('incognito') === true ? undefined : catalog?.homeScope(String(item.source),sessions.id(request)),enabled:saved?Boolean(saved.enabled):item.enabled};}),page:{limit,nextCursor:offset+limit<items.length?Buffer.from(String(offset+limit)).toString('base64url'):null},requestId:request.id};});
         router.get('/sources/:key',async(request)=>{const source=sourceKey((request.params as Query).key);const available=options.sourceOperations?.available().find(value=>value.source===source);if(available){const saved=db.db.prepare('SELECT enabled FROM source_registry WHERE source=?').get(source);return {...available,enabled:saved?Boolean(saved.enabled):available.enabled,requestId:request.id};}const row=ensureSource(db,source);return {source,enabled:Boolean(row.enabled),installed:true,manifest:JSON.parse(String(row.manifest_json)),requestId:request.id};});
@@ -441,18 +482,37 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
             return { match: null, requestId: request.id };
         });
         router.get('/library/works',async request=>{const rows=db.db.prepare('SELECT DISTINCT w.* FROM works w WHERE EXISTS(SELECT 1 FROM work_collections c WHERE c.source=w.source AND c.work_id=w.work_id) OR EXISTS(SELECT 1 FROM history h WHERE h.source=w.source AND h.work_id=w.work_id) ORDER BY w.source,w.work_id').all() as Row[];return {items:presentWorks(request,visible(rows.map(mapWork))),requestId:request.id};});
-        router.get('/library/updates',async request=>{
-          const {limit,offset}=pageArgs(request,50);
-          const rows=db.db.prepare("SELECT c.source,c.work_id,c.chapter_id,c.title AS chapter_title,c.sort,c.read_state,c.version AS chapter_version,w.title AS work_title,w.cover,w.media_kind,w.category,w.content_updated_at,w.metadata_json FROM chapters c JOIN works w ON w.source=c.source AND w.work_id=c.work_id JOIN work_collections wc ON wc.source=c.source AND wc.work_id=c.work_id WHERE wc.favorite=1 AND c.read_state!='read' AND w.content_updated_at IS NOT NULL ORDER BY w.content_updated_at DESC,c.sort DESC LIMIT ? OFFSET ?").all(limit,offset) as Row[];
-          const sid=sessions.id(request);
+        router.get('/library/updates', async request => {
+          const {limit, offset} = pageArgs(request, 50);
+          // Look ahead without presenting or granting a cover for the extra row.
+          const rows = db.db.prepare(`
+            SELECT c.source, c.work_id, c.chapter_id, c.title AS chapter_title, c.sort, c.read_state,
+              c.version AS chapter_version, w.title AS work_title, w.cover, w.media_kind,
+              w.category, w.content_updated_at, w.metadata_json
+            FROM chapters c JOIN works w ON w.source=c.source AND w.work_id=c.work_id
+            JOIN work_collections wc ON wc.source=c.source AND wc.work_id=c.work_id
+            WHERE wc.favorite=1 AND c.read_state!='read' AND w.content_updated_at IS NOT NULL
+            ORDER BY w.content_updated_at DESC, c.sort DESC, c.source, c.work_id, c.chapter_id
+            LIMIT ? OFFSET ?`).all(limit + 1, offset) as Row[];
+          const sid = sessions.id(request);
+          const items = rows.slice(0, limit).map(row => {
+            const meta = JSON.parse(String(row.metadata_json ?? '{}')) as Row;
+            const presented = catalog?.presentWork({
+              source: row.source, workId: row.work_id, cover: row.cover,
+              coverAvailable: meta.coverAvailable, presentation: meta.presentation,
+            }, sid);
+            return {
+              source: row.source, workId: row.work_id, workTitle: row.work_title,
+              chapterId: row.chapter_id, chapterTitle: row.chapter_title, sort: row.sort,
+              readState: row.read_state, version: row.chapter_version, mediaKind: row.media_kind,
+              category: row.category, updatedAt: row.content_updated_at,
+              coverAuthorization: presented?.coverAuthorization, coverBlurred: meta.coverBlurred === true,
+            };
+          });
           return {
-            items:rows.map(row=>{
-              const meta=JSON.parse(String(row.metadata_json??'{}')) as Row;
-              const presented=catalog?catalog.presentWork({source:row.source,workId:row.work_id,cover:row.cover,coverAvailable:meta.coverAvailable},sid):{};
-              return {source:row.source,workId:row.work_id,workTitle:row.work_title,chapterId:row.chapter_id,chapterTitle:row.chapter_title,sort:row.sort,readState:row.read_state,version:row.chapter_version,mediaKind:row.media_kind,category:row.category,updatedAt:row.content_updated_at,coverAuthorization:(presented as Row).coverAuthorization};
-            }),
-            page:{limit,nextCursor:nextCursor(offset,rows.length,limit)},
-            requestId:request.id,
+            items,
+            page: {limit, nextCursor: rows.length > limit ? nextCursor(offset, items.length, limit) : null},
+            requestId: request.id,
           };
         });
         router.post('/library/check-updates', async request => {
@@ -560,7 +620,7 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
               source:row.source, workId:row.work_id, cover:row.cover, coverAvailable:meta.coverAvailable,
               presentation:meta.presentation,
             }, sid) : {};
-            return {...mapDownload(row), coverAuthorization:(work as Row).coverAuthorization,
+            return {...mapDownload(row), coverAuthorization:(work as Row).coverAuthorization, coverBlurred:meta.coverBlurred===true,
               lastReadAt:row.last_read_at, chapterSort:row.chapter_sort};
           });
           return {items, page:{limit, nextCursor:nextCursor(offset, rows.length, limit)}, requestId:request.id};
@@ -760,7 +820,7 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
         router.get('/settings', async (request) => { const versionRow = db.db.prepare("SELECT value_json FROM app_settings WHERE key='__version'").get() as Row | undefined; return { settings: readMergedSettings(), version: versionRow ? Number(JSON.parse(String(versionRow.value_json))) : 0, requestId: request.id }; });
         router.patch('/settings', async (request, reply) => { const body = bodyObject(request.body); const supplied = body.settings === undefined ? Object.fromEntries(Object.entries(body).filter(([key]) => !['requestKey', 'version'].includes(key))) : body.settings; if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied) || Object.keys(supplied as Row).length > 128)
             throw bad('settings is invalid'); jsonValue(supplied, 'settings', 256000); const suppliedSettings = supplied as Row;if(Array.isArray(suppliedSettings.blockedAuthors)){const previous=readSetting('blockedAuthorWorks'),links={...(previous&&typeof previous==='object'?previous as Row:{}),...(suppliedSettings.blockedAuthorWorks&&typeof suppliedSettings.blockedAuthorWorks==='object'?suppliedSettings.blockedAuthorWorks as Row:{})};const validAuthors=suppliedSettings.blockedAuthors.filter((author):author is string=>typeof author==='string');const allWorks=validAuthors.length?db.db.prepare('SELECT * FROM works').all().map(row=>mapWork(row as Row)):[];for(const author of validAuthors){const known=allWorks.filter(work=>isWorkBlocked(work,{blockedAuthors:[author]})).map(work=>String(work.source)+':'+String(work.workId));links[author]=[...new Set([...(Array.isArray(links[author])?links[author] as string[]:[]),...known])];}suppliedSettings.blockedAuthorWorks=links;}try{validatePreferences(suppliedSettings);}catch{throw bad('settings is invalid');}for(const key of ['homeSourceOrder','homeHiddenSources']){const value=suppliedSettings[key];if(value!==undefined&&(!Array.isArray(value)||value.length>1000||value.some(item=>typeof item!=='string'||!item.trim()||item.length>256||CONTROL.test(item))||new Set(value).size!==value.length))throw bad(key+' is invalid');}for(const key of ['siteConcurrency','taskConcurrency','pageConcurrency'])if(suppliedSettings[key]!==undefined)integer(suppliedSettings[key],key,1,16);if(suppliedSettings.subscriptionIntervalMs!==undefined)integer(suppliedSettings.subscriptionIntervalMs,'subscriptionIntervalMs',60000,86400000);if(suppliedSettings.language!==undefined&&!['','zh-Hans','zh-Hant','en','ja','ko','es','ru','ar'].includes(String(suppliedSettings.language)))throw bad('language is invalid');if(suppliedSettings.novelSpeechRate!==undefined&&(typeof suppliedSettings.novelSpeechRate!=='number'||!Number.isFinite(suppliedSettings.novelSpeechRate)||suppliedSettings.novelSpeechRate<0.5||suppliedSettings.novelSpeechRate>2))throw bad('novelSpeechRate is invalid');for(const key of ['blockedAuthors','blockedWorks'])if(suppliedSettings[key]!==undefined&&(!Array.isArray(suppliedSettings[key])||(suppliedSettings[key] as unknown[]).length>1000||(suppliedSettings[key] as unknown[]).some(value=>typeof value!=='string'||!value.trim()||value.length>1024||CONTROL.test(value))))throw bad(key+' is invalid');if(suppliedSettings.blockedWords!==undefined&&(!Array.isArray(suppliedSettings.blockedWords)||suppliedSettings.blockedWords.length>1000||suppliedSettings.blockedWords.some(word=>typeof word!=='string'||word.length>256||CONTROL.test(word))))throw bad('blockedWords is invalid');if(Array.isArray(suppliedSettings.blockedWords))for(const word of suppliedSettings.blockedWords){try{parseBlockRule(String(word));}catch{throw bad('blockedWords is invalid');}}for(const key of ['incognito','coverBlur','notificationsEnabled','contentTranslationEnabled','hidePreviews','subscriptionsEnabled'])if(suppliedSettings[key]!==undefined&&typeof suppliedSettings[key]!=='boolean')throw bad(key+' is invalid');if(suppliedSettings.theme!==undefined&&!['light','dark','system'].includes(String(suppliedSettings.theme)))throw bad('theme is invalid'); if (suppliedSettings.ageConfirmed !== undefined && typeof suppliedSettings.ageConfirmed !== 'boolean')
-            throw bad('ageConfirmed is invalid'); if(suppliedSettings.appLockEnabled===true && !readSetting('__appLockPin') && !options.authToken && !process.env.AUTH_TOKEN)throw bad('Configure an App Lock PIN or instance credential before enabling App Lock'); if (suppliedSettings.appLockEnabled !== undefined && typeof suppliedSettings.appLockEnabled !== 'boolean')
+            throw bad('ageConfirmed is invalid'); if(suppliedSettings.appLockEnabled===true && !readSetting('__appLockPin') && sessions.mode !== 'server' && !options.authToken && !process.env.AUTH_TOKEN)throw bad('Configure an App Lock PIN or instance credential before enabling App Lock'); if (suppliedSettings.appLockEnabled !== undefined && typeof suppliedSettings.appLockEnabled !== 'boolean')
             throw bad('appLockEnabled is invalid'); if (suppliedSettings.appLockTimeoutMs !== undefined)
             integer(suppliedSettings.appLockTimeoutMs, 'appLockTimeoutMs', 30000, 86400000); const expected = body.version === undefined ? undefined : integer(body.version, 'version'); return idempotent(db, request, reply, 'settings.update', body, { supplied, expected }, () => { const currentRow = db.db.prepare("SELECT value_json FROM app_settings WHERE key='__version'").get() as Row | undefined; const current = currentRow ? Number(JSON.parse(String(currentRow.value_json))) : 0; if (expected !== undefined && expected !== current)
             throw conflict('Settings version conflict', { version: current }); const now = new Date().toISOString(); for (const [key, value] of Object.entries(suppliedSettings)) {

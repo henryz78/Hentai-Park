@@ -58,6 +58,8 @@ internal sealed class SourceHeader
         _strip.Children.Add(_name);
         _canSearch = input.Visibility == Visibility.Visible;
         _search = ParkKit.CompactIconButton("\uE721", L.Tr("在此站点搜索"), FocusSearch);
+        ToolTipService.SetToolTip(_search, L.Tr("在此站点搜索") + " (Ctrl+F)");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAcceleratorKey(_search, "Ctrl+F");
         _expand = ParkKit.CompactIconButton("\uE712", L.Tr("更多"), () =>
         {
             _expanded = !_expanded;
@@ -98,6 +100,8 @@ internal sealed class SourceHeader
 
     internal Action? DirectorySearch { get; set; }
 
+    internal bool SearchAvailable => DirectorySearch != null || _canSearch;
+
     internal void FocusSearch()
     {
         if (DirectorySearch is { } open)
@@ -107,12 +111,10 @@ internal sealed class SourceHeader
         }
         _expanded = true;
         Arrange();
-        _input.DispatcherQueue.TryEnqueue(() =>
-        {
-            if (!_input.IsLoaded) return;
-            _viewport.ChangeView(null, 0, null, true);
-            _input.Focus(FocusState.Programmatic);
-        });
+        // Realize the editor before focusing it. Queued focus can override a later Ctrl+K.
+        _viewport.UpdateLayout();
+        _viewport.ChangeView(null, 0, null, true);
+        _input.Focus(FocusState.Keyboard);
     }
 
     internal void Collapse()

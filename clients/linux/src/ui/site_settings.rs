@@ -52,47 +52,33 @@ pub(super) fn open(shell: Rc<Shell>, manifest: Rc<Value>) {
                         let toggle = gtk::CheckButton::with_label(&name);
                         let initial = value == true;
                         toggle.set_active(initial);
-                        let reverting = Rc::new(Cell::new(false));
-                        let (site_key, s, p, k) = (
-                            string(&manifest, "key"),
-                            shell.clone(),
-                            page.clone(),
-                            key.clone(),
-                        );
-                        toggle.connect_toggled(move |b| {
-                            if reverting.get() {
-                                return;
-                            }
-                            let next = b.is_active();
-                            let (site, key, service, b_ref, s_ref, rev) = (
-                                site_key.clone(),
-                                k.clone(),
-                                s.app.service.clone(),
-                                b.clone(),
-                                s.clone(),
-                                reverting.clone(),
-                            );
-                            b.set_sensitive(false);
-                            p.scope.run(
-                                move |r| {
-                                    service
-                                        .set_source_option(site, key, json!(next).to_string(), r)
-                                        .map_err(source_error)
-                                },
-                                move |res| {
-                                    b_ref.set_sensitive(true);
-                                    match res {
-                                        Ok(_) => s_ref.toast(&s_ref.tr("已保存")),
-                                        Err(e) => {
-                                            rev.set(true);
-                                            b_ref.set_active(!next);
-                                            rev.set(false);
-                                            s_ref.toast(&s_ref.tr(e));
-                                        }
+                        let site = string(&manifest, "key");
+                        let service = shell.app.service.clone();
+                        let (s, button) = (shell.clone(), toggle.downgrade());
+                        let save = page.scope.choice(
+                            initial,
+                            move |next, r| {
+                                service
+                                    .set_source_option(
+                                        site.clone(),
+                                        key.clone(),
+                                        json!(next).to_string(),
+                                        r,
+                                    )
+                                    .map(|_| ())
+                                    .map_err(source_error)
+                            },
+                            move |saved, result| match result {
+                                Ok(()) => s.toast(&s.tr("已保存")),
+                                Err(e) => {
+                                    if let Some(b) = button.upgrade() {
+                                        b.set_active(saved);
                                     }
-                                },
-                            );
-                        });
+                                    s.toast(&s.tr(e));
+                                }
+                            },
+                        );
+                        toggle.connect_toggled(move |b| save(b.is_active()));
                         card.append(&toggle);
                     }
                     Some("select") => {

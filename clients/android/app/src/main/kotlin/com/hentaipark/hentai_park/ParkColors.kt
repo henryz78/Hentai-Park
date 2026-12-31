@@ -9,10 +9,17 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 
 internal const val DYNAMIC_ACCENT_SEED = 0L
+
+internal val ColorScheme.controlFill: Color
+    get() = if (surface.luminance() < onSurface.luminance()) surfaceContainerHighest else surfaceContainerHigh
+
+internal val ColorScheme.panelFill: Color
+    get() = if (surface.luminance() < onSurface.luminance()) surfaceContainerHigh else surfaceContainerLowest
 
 internal fun supportsDynamicAccent(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 

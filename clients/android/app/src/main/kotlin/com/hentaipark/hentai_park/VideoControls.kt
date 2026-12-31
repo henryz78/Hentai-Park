@@ -146,10 +146,10 @@ internal class VideoControls(
     private var centerPlay: ImageButton? = null
     private var loadingSpinner: android.widget.ProgressBar? = null
     private var centerShowing = false
-    private var playIconPlaying: Boolean? = null
+    private var playIcon: Int? = null
     private var popup: PopupWindow? = null
     private var menu: VideoMenu? = null
-    // 按优先级从低到高放进更多菜单的底栏胶囊；空间不足时先收起低优先级的。
+    // 底栏按钮按优先级从低到高排列，空间不足时先将低优先级的收进更多菜单。
     private val collapsed = HashSet<Int>()
 
     private val gestures = VideoGestures(
@@ -195,8 +195,8 @@ internal class VideoControls(
             Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null
         ))
         view.findViewById<DefaultTimeBar>(R.id.exo_progress)?.apply {
-            setPlayedColor(colors.accent)
-            setScrubberColor(colors.accent)
+            setPlayedColor(Color.WHITE)
+            setScrubberColor(Color.WHITE)
         }
         wireControls()
         player.addListener(listener)
@@ -400,7 +400,7 @@ internal class VideoControls(
     private fun isWindowPortrait() = activity.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
 
     /**
-     * 底栏胶囊的显示规则：竖屏全屏只保留时间轴与传输键，其余进菜单；倍速只在横屏全屏直显。
+     * 竖屏全屏只保留时间轴与传输键，其余进菜单；倍速只在横屏全屏直显。
      * 之后按可用宽度从低优先级起收进菜单（倍速、字幕、选集、清晰度），窄屏和大字体下不挤掉全屏键。
      */
     private fun updateChips() {
@@ -469,14 +469,18 @@ internal class VideoControls(
     }
 
     private fun updatePlayUi() {
-        val playing = player.isPlaying
-        val changed = playIconPlaying != null && playIconPlaying != playing
-        playIconPlaying = playing
-        view.findViewById<ImageButton>(R.id.video_play)?.let { btn ->
-            swapIcon(btn, if (playing) R.drawable.video_pause else R.drawable.video_play, changed)
-            btn.contentDescription = tr(if (playing) "暂停" else "播放")
+        val ended = player.playbackState == Player.STATE_ENDED
+        val (icon, label) = when {
+            ended -> R.drawable.replay_action to "重播"
+            player.isPlaying -> R.drawable.video_pause to "暂停"
+            else -> R.drawable.video_play to "播放"
         }
-        if (player.playbackState == Player.STATE_ENDED) gestures.showControls()
+        view.findViewById<ImageButton>(R.id.video_play)?.let { btn ->
+            if (playIcon != icon) swapIcon(btn, icon, playIcon != null)
+            playIcon = icon
+            btn.contentDescription = tr(label)
+        }
+        if (ended) gestures.showControls()
         gestures.onPlaybackStateUpdated()
         updateCenterPlay()
     }
@@ -510,6 +514,19 @@ internal class VideoControls(
         }
         view.addView(btn, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
         centerPlay = btn
+        // On short inline players the center button must not intercept timeline taps.
+        val bottomBar = view.findViewById<View>(R.id.video_bottom_bar)
+        bottomBar?.addOnLayoutChangeListener { bar, _, _, _, _, _, _, _, _ ->
+            val available = (view.height - bar.height).coerceAtLeast(0)
+            val side = minOf(size, available)
+            if (btn.layoutParams.width != side) {
+                btn.layoutParams = btn.layoutParams.apply { width = side; height = side }
+                val padding = side / 4
+                btn.setPadding(padding, padding, padding, padding)
+            }
+            btn.translationY = minOf(0f, available - (view.height + side) / 2f)
+            updateCenterPlay()
+        }
         updateCenterPlay()
     }
 
@@ -519,8 +536,8 @@ internal class VideoControls(
         val state = player.playbackState
         val ended = state == Player.STATE_ENDED
         btn.setImageResource(if (ended) R.drawable.replay_action else R.drawable.video_play)
-        btn.contentDescription = tr(if (ended) "重试" else "播放")
-        val show = !resolving && !scrubbing && !player.isPlaying && (state == Player.STATE_READY || ended)
+        btn.contentDescription = tr(if (ended) "重播" else "播放")
+        val show = btn.layoutParams.width >= dp(48) && !resolving && !scrubbing && !player.isPlaying && (state == Player.STATE_READY || ended)
         if (centerShowing == show && btn.visibility == (if (show) View.VISIBLE else View.INVISIBLE)) return
         centerShowing = show
         btn.animate().cancel()
@@ -827,9 +844,6 @@ internal class VideoControls(
         }
         view.findViewById<LinearLayout>(R.id.video_bottom_bar)?.let {
             if (fullscreen) it.setPadding(side, 0, side, dp(16)) else it.setPadding(dp(8), 0, dp(8), dp(4))
-        }
-        view.findViewById<View>(R.id.exo_progress)?.let { bar ->
-            bar.layoutParams = (bar.layoutParams as LinearLayout.LayoutParams).apply { bottomMargin = if (fullscreen) 0 else dp(-8) }
         }
         view.findViewById<LinearLayout>(R.id.video_button_row)?.let { gaps(it, if (fullscreen) dp(14) else dp(6), 2) }
         view.findViewById<ImageButton>(R.id.video_fullscreen)?.apply {

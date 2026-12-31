@@ -130,7 +130,6 @@ export function ContentShelf({
   batchAspect?: number;
 }) {
   const track = useRef<HTMLDivElement>(null);
-  const tail = useRef<HTMLDivElement>(null);
   const [showBlocked, setShowBlocked] = useState(false);
   const [scrollable, setScrollable] = useState(false);
   const [edges, setEdges] = useState({ start: true, end: true });
@@ -138,33 +137,24 @@ export function ContentShelf({
   const resolvedAspect = batchAspect ?? computeBatchAspect(items, items[0]?.mediaKind, shelf.category ?? items[0]?.category);
 
   useEffect(() => {
-    if (!tail.current || !track.current || !onReachEnd || loadingMore) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          observer.disconnect();
-          onReachEnd();
-        }
-      },
-      { root: track.current, rootMargin: '0px 360px 0px 0px' },
-    );
-    observer.observe(tail.current);
-    return () => observer.disconnect();
-  }, [onReachEnd, loadingMore, items.length]);
-
-  useEffect(() => {
     const element = track.current;
     if (!element) return;
     const cover = element.querySelector<HTMLElement>('.cover');
     const card = element.querySelector<HTMLElement>('.work-card');
     let rafId: number | undefined;
+    let inView = false;
     const updateEdges = () => {
       rafId = undefined;
-      const nextScrollable = element.scrollWidth > element.clientWidth + 2;
-      const nextStart = Math.abs(element.scrollLeft) < 2;
-      const nextEnd = Math.abs(element.scrollLeft) + element.clientWidth >= element.scrollWidth - 2;
+      const width = element.clientWidth;
+      const offset = Math.abs(element.scrollLeft);
+      const remaining = element.scrollWidth - width - offset;
+      const nextScrollable = element.scrollWidth > width + 2;
+      const nextStart = offset < 2;
+      const nextEnd = remaining <= 2;
       setScrollable((prev) => (prev === nextScrollable ? prev : nextScrollable));
       setEdges((prev) => (prev.start === nextStart && prev.end === nextEnd ? prev : { start: nextStart, end: nextEnd }));
+      // Check again after each page and resize, even when the row has never scrolled.
+      if (inView && !document.hidden && width > 0 && remaining <= width / 2) onReachEnd?.();
     };
     const updateLayout = () => {
       updateEdges();
@@ -180,6 +170,11 @@ export function ContentShelf({
     const onScroll = () => {
       if (rafId === undefined) rafId = requestAnimationFrame(updateEdges);
     };
+    const visibility = onReachEnd && !loadingMore ? new IntersectionObserver(entries => {
+      inView = entries.at(-1)?.isIntersecting === true;
+      if (inView) onScroll();
+    }) : undefined;
+    visibility?.observe(element);
     const observer = new ResizeObserver(updateLayout);
     observer.observe(element);
     if (cover) observer.observe(cover);
@@ -188,10 +183,11 @@ export function ContentShelf({
     element.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       if (rafId !== undefined) cancelAnimationFrame(rafId);
+      visibility?.disconnect();
       observer.disconnect();
       element.removeEventListener('scroll', onScroll);
     };
-  }, [items.length, loadingMore]);
+  }, [items.length, loadingMore, onReachEnd]);
   const move = (direction: number) => {
     const element = track.current;
     if (element) {
@@ -292,7 +288,6 @@ export function ContentShelf({
                 <span className="inline-spinner" aria-hidden="true" />
               </div>
             ) : null}
-            {onReachEnd ? <div ref={tail} className="shelf-tail" aria-hidden="true" /> : null}
           </div>
           <button
             className="shelf-side shelf-side-end"

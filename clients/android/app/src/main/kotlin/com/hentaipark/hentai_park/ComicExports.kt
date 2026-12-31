@@ -21,7 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import uniffi.park_ffi.*
 import java.io.File
 
-private data class ExportResult(val files: List<File> = emptyList(), val failed: Boolean = false)
+private data class ExportResult(val files: List<File> = emptyList(), val error: String? = null)
 private data class ExportKey(val source: String, val work: String, val format: ComicFormat)
 private object ExportJobs {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -47,7 +47,14 @@ private object ExportJobs {
                 }
                 tasks[key] = ExportResult(names.map { File(directory, it) })
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { tasks[key] = ExportResult(failed = true) }
+            catch (error: Exception) {
+                tasks[key] = ExportResult(error = when (error) {
+                    is StorageException.UnavailableDownload -> "离线文件不可用，请检查存储位置后重试"
+                    is StorageException.IoFailure, is java.io.IOException, is SecurityException -> "导出失败，请检查存储空间和写入权限"
+                    is StorageException.InvalidDownload -> "下载内容无效或图片无法处理，请检查后重新下载"
+                    else -> "导出失败，请重试"
+                })
+            }
         }
     }
 }
@@ -130,7 +137,7 @@ internal fun ExportLibrary(prefs:ReaderPreferences, back:()->Unit) {
                 ListItem(headlineContent={Text(ExportJobs.titles[key].orEmpty()+" · "+key.format.name)},
                     supportingContent={Text(when {
                         result==null -> prefs.tr("正在导出…")
-                        result.failed -> prefs.tr("导出失败，请重试")
+                        result.error != null -> prefs.tr(result.error)
                         else -> prefs.tr("已导出 {value0} 个文件",mapOf("value0" to result.files.size.toString()))
                     })},trailingContent={if(result!=null)TextButton(onClick={ExportJobs.tasks.remove(key);ExportJobs.titles.remove(key)}){Text(prefs.tr("移除记录"))}})
             }
@@ -192,7 +199,7 @@ internal fun ComicExports(work: LibraryWork, prefs: ReaderPreferences, menuDone:
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             for (result in jobs.values.filterNotNull()) {
-                if (result.failed) Text(prefs.tr("导出失败，请重试"))
+                if (result.error != null) Text(prefs.tr(result.error))
                 for (file in result.files) TextButton(onClick = {
                     val uri = ExportFileProvider.grant(context,file)
                     val mime = if (file.extension == "pdf") "application/pdf" else "application/vnd.comicbook+zip"
@@ -211,7 +218,7 @@ internal fun ComicExports(work: LibraryWork, prefs: ReaderPreferences, menuDone:
             Text(prefs.tr("每个文件最多页数"))
             FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 choices.forEach { pages ->
-                    ParkFilterChip(selected=limit==pages, onClick={limit=pages;editError=false}, label={
+                    ParkFilterChip(selected=limit==pages, multi=false, onClick={limit=pages;editError=false}, label={
                         Text(if(pages==0)prefs.tr("不限") else prefs.tr("{value0} 页",mapOf("value0" to pages.toString())))
                     })
                 }

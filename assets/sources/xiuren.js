@@ -252,14 +252,15 @@
     }
     if (!slugs.length || slugs.length > 30) throw Park.error('PARSE','未找到图片推荐或热门列表');
     const params = filtersFor(source, filters), bySlug = new Map();
+    const cards = () => slugs.map(slug=>bySlug.get(slug)).filter(Boolean).map(item).filter(Boolean);
     for (let i = 0; i < slugs.length; i += PAGE_SIZE) {
       const {data} = await posts(source, {per_page:PAGE_SIZE, slug:slugs.slice(i,i+PAGE_SIZE).join(','), ...params});
       for (const post of data) {
         if (allowed(source, post, filters)) bySlug.set(idValue(post.slug), post);
       }
+      if (i === 0 && slugs.length > PAGE_SIZE) req.onFirstBatch?.(cards());
     }
-    const items = slugs.map(slug=>bySlug.get(slug)).filter(Boolean).map(item).filter(Boolean);
-    return {items, page, hasNext};
+    return {items: cards(), page, hasNext};
   }
   async function getPost(source, value) {
     const id = idValue(value), cached = cache.get(id);
@@ -312,7 +313,7 @@
     "秀人网": "XiuRen"
   }
 },
-    key: SITE.key, name: SITE.name, version: '0.0.12', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
+    key: SITE.key, name: SITE.name, version: '0.0.13', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
     color: SITE.color, description: SITE.description, homepage: SITE.home, domains: [SITE.domain], language: SITE.language,
     network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: SITE.home + '/'},
     linkPatterns: [SITE.domain.replace(/\./g, '\\.') + '/([^/?#]+)(?:/|[?#]|$)'], idPattern: '^[1-9]\\d{0,14}$',

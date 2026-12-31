@@ -8,6 +8,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -49,6 +51,7 @@ internal fun WorkActions(store: ProgressStore, prefs: ReaderPreferences, source:
     val reader=rememberSiteReader(prefs)
     val scope=rememberCoroutineScope()
     var page by remember(source,id) { mutableStateOf("menu") }
+    var confirmRemoval by remember(source, id) { mutableStateOf<HistoryPosition?>(null) }
     var item by remember(source,id) { mutableStateOf<JSONObject?>(null) }
     var favorite by remember(source,id) { mutableStateOf(initialFavorite ?: false) }
     var authors by remember { mutableStateOf(emptyList<String>()) }
@@ -88,6 +91,37 @@ internal fun WorkActions(store: ProgressStore, prefs: ReaderPreferences, source:
             changed()
         }
         return
+    }
+    confirmRemoval?.let { snapshot ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) confirmRemoval = null },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
+                    Text(prefs.tr("删除阅读记录"), Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                    Text(prefs.tr("从继续阅读与历史中移除，章节的已读状态会保留。"))
+                    HistoryRemovalItem(snapshot, title, sites[snapshot.source]?.optString("name"))
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    perform {
+                        try {
+                            withContext(Dispatchers.IO) { store.removeHistoryPositions(listOf(snapshot)) }
+                        } catch (_: uniffi.park_ffi.StorageException.Conflict) {
+                            notifyUser("历史记录已变化，本次未删除。请核对后重试。")
+                        } finally {
+                            confirmRemoval = null
+                        }
+                        changed()
+                    }
+                }) { Text(prefs.tr("移除")) }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { confirmRemoval = null }) { Text(prefs.tr("取消")) }
+            }
+        )
     }
     ModalBottomSheet(onDismissRequest={if(!busy)dismiss()},
         sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
@@ -130,7 +164,7 @@ internal fun WorkActions(store: ProgressStore, prefs: ReaderPreferences, source:
                 if(favorite) WorkMenuRow(prefs.tr("设置分类"),!busy) { page="categories" }
                 WorkMenuRow(prefs.tr("打开详情"),!busy,details)
                 if(position!=null) WorkMenuRow(prefs.tr("删除阅读记录"),!busy) {
-                    perform {withContext(Dispatchers.IO){store.removeHistoryPositions(listOf(position))};changed()}
+                    confirmRemoval = position
                 }
             } else if(error==null) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { if(summary==null) Failure(it,prefs::tr){reload++}

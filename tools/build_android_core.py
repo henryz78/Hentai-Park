@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 
+from rust_ffi_fingerprint import android_fingerprint
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
     "arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
@@ -15,13 +17,27 @@ TARGETS = {
 
 
 def main(ndk, output, abis):
+    output = Path(output)
+    abi_list = [item.strip() for item in abis.split(",") if item.strip()]
+    fingerprint = android_fingerprint(abis, Path(ndk).name)
+    fingerprint_file = output / ".fingerprint"
+    kotlin_binding = output / "kotlin/uniffi/park_ffi/park_ffi.kt"
+    if (
+        fingerprint_file.is_file()
+        and kotlin_binding.is_file()
+        and all((output / "jniLibs" / abi / "libpark_ffi.so").is_file() for abi in abi_list)
+        and fingerprint_file.read_text(encoding="utf8").strip() == fingerprint
+    ):
+        print(f"复用匹配的 Android 核心产物（指纹命中：{fingerprint[:12]}）", flush=True)
+        return
+    if fingerprint_file.exists():
+        fingerprint_file.unlink()
+
     host = {"Windows": "windows", "Linux": "linux", "Darwin": "darwin"}[platform.system()]
     toolchain = Path(ndk) / "toolchains/llvm/prebuilt" / (host + "-x86_64") / "bin"
     build = ROOT / "build/rust"
     base_env = dict(os.environ, CARGO_TARGET_DIR=str(build))
-    output = Path(output)
-    abis = abis.split(",")
-    for abi in abis:
+    for abi in abi_list:
         target, prefix = TARGETS[abi]
         key = target.replace("-", "_")
         clang = toolchain / (prefix + "24-clang" + (".cmd" if host == "windows" else ""))
@@ -39,7 +55,8 @@ def main(ndk, output, abis):
             f'--target={prefix}24 --sysroot="{(toolchain.parent / "sysroot").as_posix()}" '
             f'-resource-dir="{Path(resources).as_posix()}"'
         )
-        subprocess.run(["cargo", "build", "--locked", "--release", "-p", "park-ffi", "--target", target], cwd=ROOT, env=env, check=True)
+        subprocess.run(["cargo", "rustc", "--locked", "--release", "-p", "park-ffi", "--target", target,
+                        "--lib", "--crate-type", "cdylib"], cwd=ROOT, env=env, check=True)
         dest = output / "jniLibs" / abi
         dest.mkdir(parents=True, exist_ok=True)
         lib = dest / "libpark_ffi.so"
@@ -48,6 +65,7 @@ def main(ndk, output, abis):
                     "--config", ROOT / "native/park-ffi/uniffi.toml",
                     "--language", "kotlin", "--out-dir", str(output / "kotlin"), "--no-format"],
                    cwd=ROOT, env=base_env, check=True)
+    fingerprint_file.write_text(fingerprint + "\n", encoding="utf8")
 
 
 if __name__ == "__main__":

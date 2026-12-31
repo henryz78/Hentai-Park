@@ -18,7 +18,7 @@ using Windows.System;
 
 namespace Park.App.Views;
 
-internal sealed class RankingsView : UserControl
+internal sealed class RankingsView : WorkspacePage
 {
     private static readonly string[] SectionOrder = ["market", "site"];
     private static readonly string[] KindOrder = ["work", "actress", "genre", "seller"];
@@ -89,29 +89,19 @@ internal sealed class RankingsView : UserControl
         _configButton = ParkKit.CompactIconButton("\uE713", L.Tr("排行榜配置"), () => _ = OpenConfigurationAsync());
         _configButton.IsEnabled = _allBoards.Count > 0;
 
-        var header = new Grid { ColumnSpacing = 12 };
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(ParkKit.SerifHeader(L.Tr("排行榜"), 26));
-
-        var tools = new StackPanel
+        var tools = new Park.App.Controls.FlowWrapPanel
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            HorizontalSpacing = 6, VerticalSpacing = 6,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _titles.Controls, _blockedButton, _refreshButton, _configButton },
+            Children = { _titles.Controls, ParkKit.ToolGroup(6, _blockedButton, _refreshButton, _configButton) },
         };
-        Grid.SetColumn(tools, 1);
-        header.Children.Add(tools);
-        _body.Children.Add(header);
-
         if (_allBoards.Count == 0)
         {
             _body.Children.Add(ParkKit.EmptyState(
                 "\uE8CB",
                 L.Tr("暂无可用排行榜"),
                 L.Tr("在站点管理中启用或安装站点"),
-                ParkKit.TonalButton(L.Tr("查看全部"), onClick: () => _window.OpenSourceManagement())));
+                ParkKit.TonalButton(L.Tr("管理站点"), onClick: () => _window.OpenSourceManagement())));
         }
         else
         {
@@ -145,15 +135,9 @@ internal sealed class RankingsView : UserControl
             RebuildBoardSelectors();
         }
 
-        var container = new Grid { Padding = new Thickness(24, 18, 24, 36) };
-        container.Children.Add(_body);
-        SizeChanged += (_, e) =>
-        {
-            var compact = e.NewSize.Width < 720;
-            container.Padding = compact ? new Thickness(16, 14, 16, 28) : new Thickness(24, 18, 24, 36);
-        };
-
-        Content = new ScrollViewer { Content = container };
+        _body.Padding = new Thickness(0, 0, 0, 36);
+        SetScrollingBody(ParkKit.SerifHeader(L.Tr("排行榜"), 26), _allBoards.Count == 0 ? null : tools,
+            new ScrollViewer { Content = _body });
         Loaded += (_, _) =>
         {
             _lifetime = new CancellationTokenSource();
@@ -216,16 +200,43 @@ internal sealed class RankingsView : UserControl
         nav[$"board-{board.Category}-{board.Section}-{board.Kind}"] = board.Id;
     }
 
-    private void SelectBoard(RankingBoard next)
+    private void SelectBoard(RankingBoard next, ComboBox picker)
     {
         if (_board?.Id == next.Id) return;
+        var focus = picker.FocusState == FocusState.Keyboard ? _boardSelectors.Children.IndexOf(picker) : -1;
         _board = next;
         AppSettings.Instance.UpdateRankingSelection(state => RememberBoard(state, next));
         _options = null;
         _optionReaders.Clear();
         _optionSelectors.Children.Clear();
         RebuildBoardSelectors();
+        if (focus >= 0 && _boardSelectors.Children[focus] is ComboBox replacement)
+        {
+            void RestoreFocus(object sender, RoutedEventArgs args)
+            {
+                replacement.Loaded -= RestoreFocus;
+                replacement.Focus(FocusState.Keyboard);
+            }
+            replacement.Loaded += RestoreFocus;
+        }
         _ = LoadAsync(reset: true);
+    }
+
+    private static ComboBox RankingPicker(string title, double minimum = 0, double maximum = double.PositiveInfinity)
+    {
+        var picker = new ComboBox
+        {
+            Header = title, MinWidth = minimum, MaxWidth = maximum,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemTemplate = (DataTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("""
+                <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                    <TextBlock Text="{Binding}" TextWrapping="Wrap" />
+                </DataTemplate>
+                """),
+        };
+        AutomationProperties.SetName(picker, title);
+        picker.SelectionChanged += (_, _) => ToolTipService.SetToolTip(picker, picker.SelectedItem);
+        return picker;
     }
 
     private void RebuildBoardSelectors()
@@ -237,7 +248,7 @@ internal sealed class RankingsView : UserControl
             _boardSelectors.Children.Clear();
             var board = _board;
 
-            var catBox = new ComboBox { Header = L.Tr("分类"), MinWidth = 140, MaxWidth = 240 };
+            var catBox = RankingPicker(L.Tr("分类"), 140, 240);
             foreach (var cat in _categories) catBox.Items.Add(L.DomainDisplayName(cat));
             catBox.SelectedIndex = Math.Max(0, _categories.IndexOf(board.Category));
             catBox.SelectionChanged += (_, _) =>
@@ -245,13 +256,13 @@ internal sealed class RankingsView : UserControl
                 if (_suppressSelectors || catBox.SelectedIndex < 0) return;
                 var chosenCat = _categories[catBox.SelectedIndex];
                 if (chosenCat != _board?.Category)
-                    SelectBoard(ChooseBoard(AppSettings.Instance.GetRankingSelection(), chosenCat));
+                    SelectBoard(ChooseBoard(AppSettings.Instance.GetRankingSelection(), chosenCat), catBox);
             };
             _boardSelectors.Children.Add(catBox);
 
             var inCat = _allBoards.Where(b => b.Category == board.Category).ToList();
             var sections = SectionOrder.Where(s => inCat.Any(b => b.Section == s)).ToList();
-            var secBox = new ComboBox { Header = L.Tr("来源"), MinWidth = 140, MaxWidth = 220 };
+            var secBox = RankingPicker(L.Tr("来源"), 140, 220);
             foreach (var s in sections) secBox.Items.Add(SectionLabel(s));
             secBox.SelectedIndex = Math.Max(0, sections.IndexOf(board.Section));
             secBox.SelectionChanged += (_, _) =>
@@ -259,13 +270,13 @@ internal sealed class RankingsView : UserControl
                 if (_suppressSelectors || secBox.SelectedIndex < 0 || _board == null) return;
                 var chosenSec = sections[secBox.SelectedIndex];
                 if (chosenSec != _board.Section)
-                    SelectBoard(ChooseBoard(AppSettings.Instance.GetRankingSelection(), _board.Category, section: chosenSec));
+                    SelectBoard(ChooseBoard(AppSettings.Instance.GetRankingSelection(), _board.Category, section: chosenSec), secBox);
             };
             _boardSelectors.Children.Add(secBox);
 
             var inSection = inCat.Where(b => b.Section == board.Section).ToList();
             var kinds = KindOrder.Where(k => inSection.Any(b => b.Kind == k)).ToList();
-            var kindBox = new ComboBox { Header = L.Tr("类型"), MinWidth = 130, MaxWidth = 200 };
+            var kindBox = RankingPicker(L.Tr("类型"), 130, 200);
             foreach (var k in kinds) kindBox.Items.Add(KindLabel(k));
             kindBox.SelectedIndex = Math.Max(0, kinds.IndexOf(board.Kind));
             kindBox.SelectionChanged += (_, _) =>
@@ -273,19 +284,19 @@ internal sealed class RankingsView : UserControl
                 if (_suppressSelectors || kindBox.SelectedIndex < 0 || _board == null) return;
                 var chosenKind = kinds[kindBox.SelectedIndex];
                 if (chosenKind != _board.Kind)
-                    SelectBoard(ChooseBoard(AppSettings.Instance.GetRankingSelection(), _board.Category, _board.Section, chosenKind));
+                    SelectBoard(ChooseBoard(AppSettings.Instance.GetRankingSelection(), _board.Category, _board.Section, chosenKind), kindBox);
             };
             _boardSelectors.Children.Add(kindBox);
 
             var matching = inSection.Where(b => b.Kind == board.Kind).ToList();
-            var boardBox = new ComboBox { Header = L.Tr("榜单"), MinWidth = 200, MaxWidth = 340 };
+            var boardBox = RankingPicker(L.Tr("榜单"), 200, 340);
             foreach (var item in matching) boardBox.Items.Add($"{item.Source.Name} · {TranslateBoard(item, item.Label)}");
             boardBox.SelectedIndex = Math.Max(0, matching.FindIndex(b => b.Id == board.Id));
             boardBox.SelectionChanged += (_, _) =>
             {
                 if (_suppressSelectors || boardBox.SelectedIndex < 0) return;
                 var chosen = matching[boardBox.SelectedIndex];
-                if (chosen.Id != _board?.Id) SelectBoard(chosen);
+                if (chosen.Id != _board?.Id) SelectBoard(chosen, boardBox);
             };
             _boardSelectors.Children.Add(boardBox);
 
@@ -333,6 +344,7 @@ internal sealed class RankingsView : UserControl
                     multiGroup.Children.Add(new TextBlock
                     {
                         Text = label,
+                        TextWrapping = TextWrapping.Wrap,
                         FontFamily = ParkTheme.SansFont,
                         FontSize = 12,
                         Foreground = ParkTheme.Current.OnSurfaceVariant,
@@ -341,11 +353,10 @@ internal sealed class RankingsView : UserControl
                     for (var i = 0; i < choices.Count; i++)
                     {
                         var idx = i;
-                        var chip = ParkKit.TonalButton(Choice(choices[idx]), selected: selectedFlags[idx]);
+                        var chip = new CheckBox { Content = Choice(choices[idx]), IsChecked = selectedFlags[idx] };
                         chip.Click += (_, _) =>
                         {
-                            selectedFlags[idx] = !selectedFlags[idx];
-                            ParkKit.SetTonalButtonSelection(chip, selectedFlags[idx]);
+                            selectedFlags[idx] = chip.IsChecked == true;
                             _ = LoadAsync(reset: true);
                         };
                         chips.Children.Add(chip);
@@ -389,7 +400,7 @@ internal sealed class RankingsView : UserControl
 
                 default:
                     if (choices.Count == 0) continue;
-                    var select = new ComboBox { Header = label, MinWidth = 140, MaxWidth = 280 };
+                    var select = RankingPicker(label, 140, 280);
                     foreach (var c in choices) select.Items.Add(Choice(c));
                     var savedIdx = savedVal is not null ? choices.FindIndex(c => JsonNode.DeepEquals(savedVal, c["value"])) : -1;
                     var defaultIdx = choices.FindIndex(c => JsonNode.DeepEquals(fallback, c["value"]));
@@ -1035,7 +1046,7 @@ internal sealed class RankingsView : UserControl
         var saved = AppSettings.Instance.GetRankingSelection();
         var savedDetails = saved["detailSources"] as JsonObject;
         var savedSearches = saved["searchSources"] as JsonObject;
-        var groups = new StackPanel { Spacing = 16, MinWidth = 420 };
+        var groups = new StackPanel { Spacing = 16 };
 
         foreach (var category in _categories)
         {
@@ -1045,7 +1056,7 @@ internal sealed class RankingsView : UserControl
                 : null;
             var detailSites = DetailSitesFor(cat, originForCat);
             var detailKeys = new List<string> { "" };
-            var detailBox = new ComboBox { MinWidth = 220, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var detailBox = RankingPicker(L.Tr("详情站点"));
             detailBox.Items.Add(L.Tr("源站优先"));
             foreach (var s in detailSites)
             {
@@ -1068,7 +1079,7 @@ internal sealed class RankingsView : UserControl
 
             var searchSites = SearchSitesFor(cat);
             var searchKeys = new List<string> { "", "preferred" };
-            var searchBox = new ComboBox { MinWidth = 220, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var searchBox = RankingPicker(L.Tr("搜索站点"));
             searchBox.Items.Add(L.Tr("全部"));
             searchBox.Items.Add(L.Tr("域首选项"));
             foreach (var s in searchSites)
@@ -1088,26 +1099,9 @@ internal sealed class RankingsView : UserControl
                 });
             };
 
-            static Grid SettingRow(string title, ComboBox picker)
-            {
-                var g = new Grid { ColumnSpacing = 12 };
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
-                g.Children.Add(new TextBlock
-                {
-                    Text = title,
-                    FontFamily = ParkTheme.SansFont,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Foreground = ParkTheme.Current.OnSurface,
-                });
-                Grid.SetColumn(picker, 1);
-                g.Children.Add(picker);
-                return g;
-            }
-
             groups.Children.Add(ParkKit.RowGroupCard(
                 L.DomainDisplayName(cat),
-                [SettingRow(L.Tr("详情站点"), detailBox), SettingRow(L.Tr("搜索站点"), searchBox)]));
+                [detailBox, searchBox]));
         }
 
         var dialog = new ContentDialog

@@ -5,7 +5,7 @@ import {domainOrder,categoryLabels} from './browse-ui.js';
 import {t} from './i18n.js';
 import {searchable} from './search-scope.js';
 import {languages} from '@hentai-park/domain-model';
-export function CollectionPreferences({settings,onChange,kind,disabled=false}:{settings:Record<string,unknown>;onChange:(patch:Record<string,string[]>)=>void;kind:'home'|'sources'|'languages';disabled?:boolean}){
+export function CollectionPreferences({settings,onChange,kind,disabled=false,pending=false}:{settings:Record<string,unknown>;onChange:(patch:Record<string,string[]>)=>void;kind:'home'|'sources'|'languages';disabled?:boolean;pending?:boolean}){
  const [sources,setSources]=useState<Source[]>([]),[error,setError]=useState('');
  useEffect(()=>{if(kind==='sources')void allPages(api.sources).then(setSources).catch(error=>setError(String(error.message)));},[kind]);
  const key=kind==='home'?'homeCategories':kind==='sources'?'aggregateExcluded':'translateTargets';
@@ -30,7 +30,8 @@ export function CollectionPreferences({settings,onChange,kind,disabled=false}:{s
    const confirmed=await confirmAction({title:t('恢复默认顺序'),description:t('将替换当前手动排列的分类顺序，是否继续？'),confirmLabel:t('恢复')});
    if(confirmed)onChange({domainOrder:[...domainOrder]});
  };
- return <fieldset disabled={disabled}>
+ return <fieldset disabled={disabled} aria-disabled={disabled || pending}
+   onClickCapture={event=>{if(pending){event.preventDefault();event.stopPropagation();}}}>
    <legend>{t(kind==='home'?'首页内容与顺序':kind==='sources'?'排除聚合搜索站点':'搜索翻译目标语言')}</legend>
    {error?<p role="status">{error}</p>:null}
    {kind==='home'&&<button type="button" className="chip" disabled={domains.every((d,i)=>d===domainOrder[i])} onClick={()=>void resetOrder()}>{t('恢复默认顺序')}</button>}

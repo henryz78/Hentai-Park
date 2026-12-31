@@ -64,7 +64,7 @@ export const TavernComposer = forwardRef<ComposerHandle, Props>(function TavernC
       {input.failed && <p role="alert">{t('操作失败，请重试')} <button className="chip" onClick={() => input.flush()}>{t('重试保存')}</button></p>}
       <div className="action-row">
         {!busy && <button
-          className="primary-link"
+          className="primary-link compose-action compose-send"
           disabled={busy || !draft.trim() || !connected}
           onClick={send}
         >
@@ -87,9 +87,12 @@ export const TavernComposer = forwardRef<ComposerHandle, Props>(function TavernC
           </button>
         </>}
         {busy ? (
-          <button className="primary-link" onClick={onCancel}>
+          <>
+          <button className="chip compose-action compose-stop" onClick={onCancel}>
             {t('取消生成')}
           </button>
+          <span role="status">{t('正在生成')}</span>
+          </>
         ) : null}
       </div>
       {note ? <p role="status">{note}</p> : null}

@@ -230,11 +230,7 @@ impl ProgressStore {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&chapter);
-            let basename = format!(
-                "{} - {}",
-                exports::filename(title),
-                exports::filename(label)
-            );
+            let basename = exports::ComicName::new(title, Some(label));
             match format {
                 ComicFormat::Cbz => {
                     let mut names = Vec::new();
@@ -372,15 +368,11 @@ impl ProgressStore {
             let chapter_title = chapter["title"].as_str().unwrap_or("");
             let (basename, label) = if chapters.len() > 1 {
                 (
-                    format!(
-                        "{} - {}",
-                        exports::filename(title),
-                        exports::filename(chapter_title)
-                    ),
+                    exports::ComicName::new(title, Some(chapter_title)),
                     chapter_title,
                 )
             } else {
-                (exports::filename(title), title)
+                (exports::ComicName::new(title, None), title)
             };
             match format {
                 ComicFormat::Cbz => {

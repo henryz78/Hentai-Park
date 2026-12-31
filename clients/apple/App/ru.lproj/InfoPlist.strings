@@ -1,3 +1,4 @@
 "NSFaceIDUsageDescription" = "Подтвердите личность для разблокировки HentaiPark.";
 "NSPhotoLibraryAddUsageDescription" = "Сохранение выбранных изображений в медиатеку.";
 "NSPhotoLibraryUsageDescription" = "Сохранение выбранных изображений в альбом HentaiPark медиатеки.";
+"NSLocalNetworkUsageDescription" = "Подключение к настроенному вами сервису ИИ в локальной сети.";

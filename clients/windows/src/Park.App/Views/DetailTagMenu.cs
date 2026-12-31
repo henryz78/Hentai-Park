@@ -16,16 +16,17 @@ namespace Park.App.Views;
 
 internal static class DetailTagMenu
 {
-    public static Task<Dictionary<(string, string), string>> ReadLabelsAsync(WorkDetail work, CancellationToken ct = default) =>
+    // Null means no usable pack. An installed pack may match none of the current tags.
+    public static Task<Dictionary<(string, string), string>?> ReadLabelsAsync(WorkDetail work, CancellationToken ct = default) =>
         ReadLabelsAsync(work.Item.Source, work.TagGroups.SelectMany(group => group.Tags
             .Select(tag => new DictionaryTerm(tag.Name, group.Namespace))), ct);
 
-    internal static Task<Dictionary<(string, string), string>> ReadChoicesAsync(string source,
+    internal static async Task<Dictionary<(string, string), string>> ReadChoicesAsync(string source,
         IEnumerable<(string Key, string Label)> choices, CancellationToken ct) =>
-        ReadLabelsAsync(source, choices.Where(row => row.Key is "genre" or "category" or "categories" or "tag" or "tags")
-            .Select(row => new DictionaryTerm(row.Label, row.Key)), ct);
+        await ReadLabelsAsync(source, choices.Where(row => row.Key is "genre" or "category" or "categories" or "tag" or "tags")
+            .Select(row => new DictionaryTerm(row.Label, row.Key)), ct).ConfigureAwait(false) ?? [];
 
-    internal static async Task<Dictionary<(string, string), string>> ReadLabelsAsync(string source,
+    internal static async Task<Dictionary<(string, string), string>?> ReadLabelsAsync(string source,
         IEnumerable<DictionaryTerm> input, CancellationToken ct)
     {
         var result = new Dictionary<(string, string), string>();
@@ -35,7 +36,7 @@ internal static class DetailTagMenu
         try
         {
             var bytes = await AppHost.Instance.Database.DictionaryAsync(source, locale, ct).ConfigureAwait(false);
-            if (bytes == null) return result;
+            if (bytes == null) return null;
             await Task.Run(() =>
             {
                 using var pack = new SearchDictionary(bytes, source, locale);
@@ -45,7 +46,7 @@ internal static class DetailTagMenu
                     if (translated[i] is { } text) result[(terms[i].Namespace, terms[i].Name)] = text;
             }, ct).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PreferenceException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PreferenceException) { return null; }
         return result;
     }
 

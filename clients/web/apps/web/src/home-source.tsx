@@ -66,10 +66,10 @@ export function HomeSource({ source, visible, directory, hiddenWorks = false, sa
     if (!visible || !canLoad) session.pauseIfHidden();
   }, [activated, visible, canLoad, session]);
   useEffect(() => {
-    if (!activated || !visible || !canLoad || error || snapshot.paused || loading || snapshot.loadingMore) return;
+    if (!foreground || !activated || !visible || !canLoad || error || snapshot.paused || loading || snapshot.loadingMore) return;
     const more = !!pages.at(-1)?.page.nextCursor && !pages.some(p => [...p.items,...(p.sections?.flatMap(s=>s.items) ?? [])].some(w=>!w.blocked));
     void session.load(more);
-  }, [activated, visible, canLoad, session, snapshot, error]);
+  }, [foreground, activated, visible, canLoad, session, snapshot, error]);
   useLayoutEffect(() => {
     if (!visible || !canLoad || privateMode) return;
     const track = root.current?.querySelector<HTMLElement>('.shelf-carousel:not(.home-skeleton-carousel) .shelf-track');
@@ -112,7 +112,7 @@ export function HomeSource({ source, visible, directory, hiddenWorks = false, sa
       {albumHref && <a href={albumHref} onClick={event => navigateClick(event, navigate, albumHref)}>{t('打开相册')}</a>}
       {!directory && (manifest.capabilities as Record<string,unknown> | undefined)?.feed === true && onToggleHidden ? <button className="source-visibility" disabled={saving} aria-pressed={hiddenWorks} aria-label={t(hiddenWorks ? '显示该站点的作品并自动加载' : '隐藏该站点的作品并停止自动加载')} title={t(hiddenWorks ? '显示该站点的作品并自动加载' : '隐藏该站点的作品并停止自动加载')} onClick={onToggleHidden}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>{hiddenWorks?<path d="m3 3 18 18"/>:null}</svg></button>:null}<a href={href} onClick={event => {if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigate(href);}}}>{t('进入站点')}</a></div></div>
     {canLoad ? <>
-      {pages.length ? <ContentShelf shelf={shelf} heading={false} local navigate={navigate} renderItem={renderItem} batchAspect={aspect} loadingMore={snapshot.loadingMore} onReachEnd={activated && visible && nextCursor && !snapshot.paused && !loading && !error ? loadNext : undefined} /> : null}
+      {pages.length ? <ContentShelf shelf={shelf} heading={false} local navigate={navigate} renderItem={renderItem} batchAspect={aspect} loadingMore={snapshot.loadingMore} onReachEnd={foreground && activated && visible && nextCursor && !snapshot.paused && !loading && !error ? loadNext : undefined} /> : null}
       {snapshot.paused && !error && <button className="chip" onClick={() => void session.load(true,true)}>{t('继续加载')}</button>}
       {!hasPages && !error ? <HomeShelfSkeleton manifest={manifest} aspect={aspect} /> : null}
       {error ? <div className="source-feed-status" role="status">

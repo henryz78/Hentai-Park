@@ -161,6 +161,8 @@ return { browser: {
 
 支援匿名存取、但推薦需要登入的源宣告 `anonymousDefaultFeed: 'ranking'`，值必須指向 `feeds` 中實際可匿名存取的入口，優先排行榜。首頁和站點頁在未登入時使用此入口；已登入時使用 `defaultFeed`，使用者明確選擇的分頁維持原選擇。不要把空列表或網路失敗一概視為匿名狀態。
 
+首次載入 `feed(key, req)` 時，支援分批顯示的宿主可提供 `req.onFirstBatch`。外掛可呼叫一次 `req.onFirstBatch?.(items)`，先顯示已通過篩選且順序與最終清單開頭一致的作品。仍須傳回包含這些作品的完整頁面。只有最終結果決定分頁與快取，後續批次失敗時照常拋出錯誤。
+
 ### 選項定義
 
 站點設定中的 `siteUserAgent`、`siteRequestHeaders` 和 `siteCookieImport` 由用戶端保留。外掛無需宣告這些欄位，也無法透過 `this.config` 讀取它們。
@@ -256,6 +258,7 @@ media: { mode: 'native', scope: 'session', origin: 'https://example.com' },
 ```
 
 - `media.mode` 為 `'native'` 或 `'browser'`。`media.origin` 必須屬於外掛宣告的站點，使用 HTTPS 預設埠 443，不含使用者憑據、查詢或片段。
+- 瀏覽器模式下，`videos()` 傳回的 `headers.Origin` 可指定本次 HLS 播放的啟動來源。它必須是 `domains` 內的純 HTTPS 來源，省略時使用 `media.origin`。
 - `'native'`：使用獨立且無憑據的客戶端，不讀寫站點 Cookie、Authorization 或代理認證，每次重新導向前檢查目標。只允許 `Referer`、`Origin`、`Accept`、`Accept-Language`；前兩者須屬於宣告的站點域（含語言子域），`Origin` 只含來源 origin。
 - `media.referrerDomains` 為選填，僅限原生影片媒體，最多 16 個有效公網網域（含子網域）。它只為 `Referer` 增加允許的來源，作為上述站點網域限制的明確例外；不擴大 `Origin`、媒體地址、文件導覽或 Cookie 權限，不得用於 `imageNetwork` 或瀏覽器媒體。
 - 響應流式限長並重新校驗響應地址：清單最多 2 MiB，單個分段最多 32 MiB，AES-128 金鑰必須 16 位元組；超限、空響應或不允許的地址一律拒絕。
@@ -426,6 +429,8 @@ WorkItem 的全部欄位，再加：
 - 播放時使用只繫結 `127.0.0.1` 的隨機埠和隨機令牌，透過有限 URL 登錄檔按需讀取已驗證的分段，關閉會話即取消請求。原生離線下載逐段驗證並儲存 SHA-256，可恢復、可取消：單路 MPEG-TS 封裝為帶 `sidx` 索引的 fMP4 以支援隨機定位，若 `#EXT-X-DISCONTINUITY` 前後初始化參數不相容則改存已解密的本地 `.m3u8` 清單與分段；fMP4 依序儲存初始化段與片段，完整成品才進入離線庫。
 
 ### 小說：`textChapter`
+
+Web、macOS、Linux 和 Windows 混合站點可保留外掛的原有類型，透過作品的 `mediaKind: 'novel'` 和 `textChapter` 提供小說。不同媒體的作品 ID 不得衝突。`characterCount` 是選填的非負整數字數。作品可用 `interactionAvailable: false` 和 `relatedAvailable: false` 分別關閉原站互動及遠端推薦，保留靜態關聯分組。分區或搜尋篩選值可用 `albumAvailable: false` 關閉相簿。省略時沿用站點能力。 Pixiv 僅在宿主宣告 `Park.__native.mixedNovel === true` 時開放小說欄目、搜尋篩選、連結和正文。
 
 小說外掛宣告 `type: 'novel', category: 'novel'`，實現 `textChapter` 後執行時匯出 `capabilities.textChapter: true`。列表和詳情填寫 `mediaKind: 'novel'` 和 `language: 'zh'` 或 `'en'`。沒有真實封面時返回 `cover: ''`，應用顯示文字封面，不請求虛構圖片。
 
@@ -719,6 +724,10 @@ comments(workId, {page = 1, cursor = null, parentId = null, sort = 'default', co
 resolveContentLink(url) // null | {type: 'work', id} | {type: 'search', url} | {type: 'external', url}
 searchLink(url, request) // WorkPage
 ```
+
+只有宿主（Web、macOS、Linux、Windows）提供 `Park.__native.authorSearch === true` 時，Pixiv 才會註冊 `searchAuthors` 和 `searchLink` 並擴充作者連結。用 `{keyword, page}` 搜尋候選，或用 `{url}` 讀取單一作者與分類。作者獨立於作品，按站內 ID 區分，頭像使用工作階段授權。
+
+`searchAuthors({keyword, page} | {url}) → {items: [{id, name, url, avatar?}], hasNext, total?, tabs?: [{label, url}], selected?}`
 
 - `WorkItem`、`WorkDetail` 和 `SubscriptionPost` 的頂層欄位 `commentsAvailable?: boolean` 表示該作品是否開放留言。嚴格布林值 `false` 隱藏留言入口；`true` 仍要求來源支援 `capabilities.comments`；省略或非布林值表示未知，依來源能力顯示。留言數為 0 不代表關閉留言。讀取時若發現原貼文已關閉留言，拋出 `UNSUPPORTED`，不得以空清單掩蓋。
 - `workId` 使用來源的作品識別；`context` 攜帶原頁面、分集或排行榜脈絡。分集留言須依作品與集數隔離，不得混入其他集。

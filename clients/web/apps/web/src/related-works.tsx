@@ -61,7 +61,7 @@ export function RelatedShelf({ source, navigate, title, items, children }: Props
                 <div className={'browse-cover-frame' + (work.coverBlurred ? ' source-blurred' : '')}
                   style={{aspectRatio: aspect}}>
                   {work.coverAuthorization
-                    ? <CoverImage authorization={work.coverAuthorization} alt="" className="cover-image" retryLabel={t('重试封面')} allowUnblur/>
+                    ? <CoverImage authorization={work.coverAuthorization} alt="" className="cover-image" retryLabel={t('重试封面')} allowUnblur sourceBlurred={work.coverBlurred}/>
                     : <MediaPlaceholderIcon mediaKind={work.mediaKind} category={work.category}/>}
                   <a
                     href={href}
@@ -72,7 +72,7 @@ export function RelatedShelf({ source, navigate, title, items, children }: Props
                 </div>
                 <h3 className="browse-card-title">
                   <a href={href} title={work.title} onClick={event => navigate && navigateClick(event, navigate, href)}>
-                    <DiscoveryTitle text={work.title}/>
+                    <span><DiscoveryTitle text={work.title}/></span>
                   </a>
                 </h3>
               </article>

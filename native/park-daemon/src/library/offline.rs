@@ -54,7 +54,7 @@ pub async fn describe(
     let root = app.downloads.clone();
     let id = task.clone();
     let partial = query.allow_incomplete;
-    let (mut result,mut files)=read(app,move|db|{
+    let (mut result,mut files)=read(app.clone(),move|db|{
         let (task_key,meta):(String,String)=db.query_row("SELECT t.resource_key,json_object(
             'source',t.source,'workId',t.work_id,'chapterId',t.chapter_id,'workTitle',coalesce(w.title,t.work_id),
             'title',coalesce(c.title,t.chapter_id),'pageProgress',c.page_progress,'videoPosition',c.video_position,
@@ -89,6 +89,27 @@ pub async fn describe(
         file.path = owned_file(&directory, file.index, file.bytes).await?;
     }
     add_content(&mut result, &files).await?;
+    // A download can be the first read of a chapter. History and notes validate
+    // offsets against the same UTF-16 length as the online reader, including
+    // the two newline characters between paragraphs. Never trust a client length.
+    if result["mediaKind"] == "novel" && result["incomplete"] == false {
+        let length = result["textLength"].as_i64().ok_or_else(changed)?;
+        let version = result["version"].as_i64().ok_or_else(changed)?;
+        tokio::task::spawn_blocking(move || {
+            let db = app.db.lock().map_err(|_| storage())?;
+            db.execute(
+                "UPDATE chapters SET node_metadata_json=json_set(coalesce(node_metadata_json,'{}'),'$.textLength',?1)
+                 WHERE (source,work_id,chapter_id) IN
+                   (SELECT source,work_id,chapter_id FROM download_tasks WHERE task_id=?2 AND status='completed')
+                 AND version=?3 AND json_extract(node_metadata_json,'$.textLength') IS NOT ?1",
+                params![length, task, version],
+            )
+            .map_err(|_| storage())?;
+            Ok::<_, ApiError>(())
+        })
+        .await
+        .map_err(|_| storage())??;
+    }
     result["files"] = Value::Array(files.into_iter().map(|f| f.metadata).collect());
     Ok(Json(result))
 }
@@ -119,12 +140,23 @@ async fn add_content(result: &mut Value, files: &[Entry]) -> Result<(), ApiError
     let media = files.iter().find(|f| matches!(f.kind(), "audio" | "video"));
     let manifest = files.iter().find(|f| f.kind() == "manifest");
     if let Some(f) = novel {
-        let text = f.text(2 * 1024 * 1024).await?;
+        // The download limit counts UTF-16 units, not UTF-8 file bytes.
+        let text = f.text(8_000_000).await?;
         let doc: Value = serde_json::from_str(&text).map_err(|_| changed())?;
         let paragraphs = doc["paragraphs"]
             .as_array()
             .filter(|a| a.iter().all(Value::is_string))
             .ok_or_else(changed)?;
+        let length = paragraphs
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|text| text.encode_utf16().count())
+            .sum::<usize>()
+            + paragraphs.len().saturating_sub(1) * 2;
+        if paragraphs.is_empty() || length > 2_000_000 {
+            return Err(changed());
+        }
+        result["textLength"] = json!(length);
         result["paragraphs"] = json!(paragraphs);
         if doc["title"].is_string() {
             result["title"] = doc["title"].clone();

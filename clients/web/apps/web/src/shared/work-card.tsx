@@ -6,7 +6,7 @@ import type { ApiWork } from '../api.js';
 import { CategoryCatalog, SourceNames, hrefFor, navigateClick } from '../app/app-context.js';
 import { NavigationIcon, MediaPlaceholderIcon, computeBatchAspect, mediaLabels, workCoverAspect } from '../browse-ui.js';
 import { FavoriteButton } from './favorite-button.js';
-import { CategoryEditor } from '../collection-controls.js';
+import { CategoryEditor, selectableChapter, supportsChapterDownloads } from '../collection-controls.js';
 import { CoverImage } from '../cover-image.js';
 import { t } from '../i18n.js';
 import { TranslatedTag } from '../language-tools.js';
@@ -38,7 +38,9 @@ export const WorkCard = memo(function WorkCard({
   coverAspect,
   layout = 'grid',
   onRemove,
+  heading: Heading = 'h3',
 }: {
+  heading?: 'h2' | 'h3';
   work: ApiWork;
   navigate: (to: string) => void;
   manageCollections?: boolean;
@@ -50,7 +52,7 @@ export const WorkCard = memo(function WorkCard({
   progressRatio?: number;
   coverAspect?: number;
   layout?: 'grid' | 'list';
-  onRemove?: () => void;
+  onRemove?: (trigger: HTMLButtonElement | null) => void;
 }) {
   const prefs = useContext(PreferenceSettingsContext);
   const href = hrefFor(work);
@@ -58,6 +60,9 @@ export const WorkCard = memo(function WorkCard({
   const sourceNames = useContext(SourceNames);
   const identity = workIdentityKey({ source: work.source, id: work.workId });
   const isLive = work.category === 'live';
+  // Articles download inline. Voice folders require choosing a playable child in the directory first.
+  const hasDownloadTarget = work.mediaKind !== 'article' && work.presentation !== 'post' &&
+    (work.mediaKind !== 'voice' || (work.voiceRoot && selectableChapter({ nodeType: work.voiceRoot.type })));
   const collection = useSharedSelector((s) => s.collections[identity]);
   const incognito = useSharedSelector((s) => s.incognito);
   const progressState = useProgress(!isLive && incognito !== true ? identity : undefined);
@@ -144,6 +149,7 @@ export const WorkCard = memo(function WorkCard({
             retryLabel={t('重试封面')}
             scope={cacheScope}
             allowUnblur
+            sourceBlurred={work.coverBlurred}
           />
         ) : book ? (
           <BookJacket work={work} />
@@ -153,7 +159,8 @@ export const WorkCard = memo(function WorkCard({
         <a
           href={actionHref}
           className="browse-cover-link"
-          aria-label={t('打开作品 ') + work.title}
+          tabIndex={0}
+          aria-label={t('打开作品 ') + work.title + (progressLabel ? ' · ' + progressLabel : '')}
           title={book ? work.title : undefined}
           onClick={(event) => navigateClick(event, navigate, actionHref)}
         >
@@ -174,7 +181,7 @@ export const WorkCard = memo(function WorkCard({
             </div>
           ) : null}
           {!isLive && !book ? (
-            <div className="browse-cover-bottom-scrim">
+            <div className="browse-cover-bottom-scrim" data-resume={progressLabel ? true : undefined}>
               <span>{t(work.capabilities.metadataOnly ? '资料' : mediaLabels[work.mediaKind] ?? work.mediaKind)}</span>
               {scrimMeta ? <span>{scrimMeta}</span> : null}
             </div>
@@ -203,11 +210,11 @@ export const WorkCard = memo(function WorkCard({
 
       <div className="browse-card-body work-meta">
         {!book && (
-          <h3 className="browse-card-title">
+          <Heading className="browse-card-title">
             <a title={work.title} href={actionHref} onClick={(event) => navigateClick(event, navigate, actionHref)}>
-              {remote ? <DiscoveryTitle text={work.title} /> : work.title}
+              <span>{remote ? <DiscoveryTitle text={work.title} /> : work.title}</span>
             </a>
-          </h3>
+          </Heading>
         )}
         {!book && subtitleLine ? (
           <p className="browse-card-subtitle">
@@ -270,7 +277,7 @@ export const WorkCard = memo(function WorkCard({
               {!work.capabilities.metadataOnly ? <span className="favorite-button-slot" ref={setFavoriteSlot} /> : null}
             </div>
             <div className="work-menu-links">
-              {!work.capabilities.metadataOnly && !compact ? (
+              {!compact && hasDownloadTarget && supportsChapterDownloads(work) ? (
                 <a
                   className="chip"
                   href={href + '#chapter-downloads'}
@@ -293,10 +300,10 @@ export const WorkCard = memo(function WorkCard({
                   className="chip danger-action"
                   onClick={() => {
                     setSheetOpen(false);
-                    onRemove();
+                    onRemove(menuButton.current);
                   }}
                 >
-                  {t('移除')}
+                  {t('从历史记录移除')}
                 </button>
               ) : null}
             </div>
@@ -348,9 +355,13 @@ export function WorkGrid({
   cacheScope = 'transient',
   selection,
   editorial = false,
+  openHref,
+  heading,
 }: {
+  heading?: 'h2' | 'h3';
   firstAspect?: number;
   items: ApiWork[];
+  openHref?: (work: ApiWork) => string | undefined;
   view: 'grid' | 'list';
   navigate: (to: string) => void;
   manageCollections?: boolean;
@@ -398,7 +409,9 @@ export function WorkGrid({
             <WorkCard
               key={key}
               work={work}
+              openHref={openHref?.(work)}
               navigate={navigate}
+              heading={heading}
               manageCollections={manageCollections}
               cacheScope={cacheScope}
               coverAspect={batchAspect}

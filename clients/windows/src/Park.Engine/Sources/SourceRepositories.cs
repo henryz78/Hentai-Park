@@ -26,10 +26,45 @@ public sealed partial class SourceManager
     private static bool ValidUrl(Uri uri) => uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps &&
         uri.Port == 443 && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 && uri.HostNameType == UriHostNameType.Dns;
 
+    private static readonly Uri[] OfficialIndexes = PublicContract.OfficialChannels
+        .Select(channel => new Uri($"{PublicContract.OfficialRepositoryBase}/{channel}/index.json")).ToArray();
+
+    private static bool Official(RepositoryItem item)
+    {
+        if (!OfficialIndexes.Contains(item.RepositoryUrl) ||
+            item.Sha256 is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit)) return false;
+        var prefix = PublicContract.OfficialRepositoryBase + "/";
+        var url = item.Url.AbsoluteUri;
+        return url.StartsWith(prefix, StringComparison.Ordinal) &&
+            url.Length >= prefix.Length + 40 && url.Substring(prefix.Length, 40).All(Uri.IsHexDigit) &&
+            url[(prefix.Length + 40)..] == $"/assets/sources/{item.Key}.js";
+    }
+
+    public async Task<(List<RepositoryItem> Items, bool Incomplete)> OfficialUpdatesAsync(CancellationToken ct)
+    {
+        var entries = new List<RepositoryItem>();
+        var incomplete = false;
+        foreach (var index in OfficialIndexes)
+        {
+            try
+            {
+                var rows = await CheckRepositoryAsync(index, ct);
+                entries.AddRange(rows.Where(item => GetSource(item.Key)?.IsBuiltIn == true));
+            }
+            catch when (!ct.IsCancellationRequested) { incomplete = true; }
+        }
+        var groups = entries.GroupBy(e => e.Key).ToArray();
+        return (groups.Where(g => g.Count() == 1).Select(g => g.Single()).ToList(),
+            incomplete || groups.Any(g => g.Count() > 1));
+    }
+
     internal static IReadOnlyList<RepositoryItem> ParseRepository(Uri index, byte[] data)
     {
         if (!ValidUrl(index)) throw new InvalidDataException();
         using var doc = JsonDocument.Parse(data);
+        var official = OfficialIndexes.Contains(index);
+        if (official && doc.RootElement.GetProperty("apiVersion").GetInt32() != PublicContract.ApiVersion)
+            throw new InvalidDataException();
         var rows = doc.RootElement.GetProperty("sources");
         if (rows.GetArrayLength() > 512) throw new InvalidDataException();
         var results = new List<RepositoryItem>();
@@ -46,16 +81,28 @@ public sealed partial class SourceManager
             var type = row.TryGetProperty("type", out var kind) && kind.ValueKind == JsonValueKind.String ? kind.GetString() : null;
             var summary = row.TryGetProperty("description", out var desc) && desc.ValueKind == JsonValueKind.String ? desc.GetString() : null;
             var href = row.TryGetProperty("file", out var file) ? file.GetString() : row.GetProperty("url").GetString();
+            if (official && href != null && href.StartsWith(PublicContract.LegacyOfficialRepositoryBase + "/", StringComparison.Ordinal))
+                href = PublicContract.OfficialRepositoryBase + href[PublicContract.LegacyOfficialRepositoryBase.Length..];
             if (!Regex.IsMatch(key, @"\A[A-Za-z0-9_-]{1,64}\z") || !keys.Add(key) ||
                 !Version.TryParse(version, out _) || minApp is null || !Version.TryParse(minApp, out var minimum) ||
                 (maxApp is not null && (!Version.TryParse(maxApp, out var maximum) || maximum <= minimum)) ||
-                minimum > Version.Parse(PublicContract.AppVersion) ||
-                (maxApp is not null && Version.Parse(PublicContract.AppVersion) >= Version.Parse(maxApp)) ||
                 string.IsNullOrWhiteSpace(href) ||
                 !Uri.TryCreate(index, href, out var url) || !ValidUrl(url) ||
                 !string.Equals(index.IdnHost, url.IdnHost, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException();
-            results.Add(new(key, name ?? key, version, index, url, digest, category, type, summary));
+            var item = new RepositoryItem(key, name ?? key, version, index, url, digest, category, type, summary);
+            static bool Flag(JsonElement row, string key) => row.TryGetProperty(key, out var flag) && flag.GetBoolean();
+            if (official && (!Official(item) || row.GetProperty("apiVersion").GetInt32() != PublicContract.ApiVersion ||
+                Flag(row, "rankingOnly") || Flag(row, "metadataOnly") != index.AbsolutePath.EndsWith("/metadata/index.json") ||
+                Flag(row, "reverseSearchOnly") != index.AbsolutePath.EndsWith("/reverse-search/index.json")))
+                throw new InvalidDataException();
+            if (minimum > Version.Parse(PublicContract.AppVersion) ||
+                (maxApp is not null && Version.Parse(PublicContract.AppVersion) >= Version.Parse(maxApp)))
+            {
+                if (official) continue;
+                throw new InvalidDataException();
+            }
+            results.Add(item);
         }
         return results;
     }
@@ -76,14 +123,17 @@ public sealed partial class SourceManager
     private bool CanInstall(RepositoryItem item)
     {
         if (HasKeyAlias(item.Key)) return false;
-        if (_records.TryGetValue(item.Key, out var rec) && rec.IsBuiltIn) return false;
+        if (_records.TryGetValue(item.Key, out var rec) && rec.IsBuiltIn)
+            return Official(item) && Version.TryParse(rec.Manifest.Version, out var current) &&
+                Version.Parse(item.Version) > current;
         if (!_installed.TryGetValue(item.Key, out var previous)) return true;
+        if (Official(previous.Item) != Official(item)) return false;
         return previous.Item.RepositoryUrl == item.RepositoryUrl &&
             (Version.Parse(item.Version) > Version.Parse(previous.Item.Version) ||
                 item.Version == previous.Item.Version && (previous.Removed || !_records.ContainsKey(item.Key)));
     }
 
-    public IReadOnlyList<Uri> RepositoryUrls => _installed.Values.Where(x => !x.Removed)
+    public IReadOnlyList<Uri> RepositoryUrls => _installed.Values.Where(x => !x.Removed && !Official(x.Item))
         .Select(x => x.Item.RepositoryUrl).Distinct().ToList();
 
     public bool IsRegistered(string key) => _installed.TryGetValue(key, out var entry) && !entry.Removed;
@@ -118,7 +168,9 @@ public sealed partial class SourceManager
                 _conflictingRegistrations.Add(entry);
                 continue;
             }
-            if (_records.ContainsKey(item.Key)) continue;
+            // Bundled scripts stay authoritative unless the overlay is a newer pinned official asset.
+            if (_records.ContainsKey(item.Key) && !CanInstall(item)) continue;
+            if (Official(item) && !entry.Digest.Equals(item.Sha256, StringComparison.OrdinalIgnoreCase)) continue;
             _installed[item.Key] = entry;
             if (entry.Removed) continue;
             var path = ScriptFile(entry.Digest);
@@ -151,7 +203,8 @@ public sealed partial class SourceManager
             }
             _records[item.Key] = new InstalledSourceRecord {
                 Key=item.Key, ScriptPath=path, ScriptSha256=entry.Digest, Enabled=GetSavedEnabledState(item.Key),
-                Manifest=manifest
+                Manifest=manifest, IsBuiltIn=Official(item),
+                ReverseSearchCategory=GetSource(item.Key)?.ReverseSearchCategory ?? "general"
             };
         }
         if (migrated && !_registryDamaged)
@@ -201,7 +254,8 @@ public sealed partial class SourceManager
             await _js.DisposeRuntimeAsync(item.Key);
             await RegisterAsync(new(item, digest, false, probe.Manifest.RawManifest));
             _records[item.Key] = new InstalledSourceRecord {
-                Key=item.Key, ScriptPath=path, ScriptSha256=digest, Enabled=GetSavedEnabledState(item.Key), Manifest=probe.Manifest
+                Key=item.Key, ScriptPath=path, ScriptSha256=digest, Enabled=GetSavedEnabledState(item.Key), Manifest=probe.Manifest,
+                IsBuiltIn=Official(item), ReverseSearchCategory=GetSource(item.Key)?.ReverseSearchCategory ?? "general"
             };
             ApplyCategory(_records[item.Key]);
             if (previous != null) DeleteUnusedScript(previous.Digest);

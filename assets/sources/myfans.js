@@ -55,20 +55,29 @@
    if(!Array.isArray(d.data))throw Park.error('PARSE','站点接口已变化，请稍后重试');
    const page=Math.max(1,Number(req.page)||1);
    // 排行与推荐接口可能只给摘要；补全真实媒体，不能拿封面冒充写真。
-   const posts=await Park.utils.mapLimit(d.data,3,async p=>{
+   const preview=[];
+   const items=await Park.utils.mapLimit(d.data,3,async (summary,index)=>{
+     const p=post(await complete(summary));
+     const item={...p,subtitle:p.text,cover:p.media[0]?.preview||'',mediaKind:p.media[0]?.type==='video'?'video':'comic',presentation:'post'};
+     if(req.onFirstBatch && index<3 && d.data.length>3){
+       preview[index]=item;
+       if(preview[0] && preview[1] && preview[2])req.onFirstBatch(preview);
+     }
+     return item;
+   });
+   async function complete(p){
      if(Array.isArray(p.images)||(p.videos&&typeof p.videos==='object'))return p;
      const detail=await api(source,'/v2/posts/'+encodeURIComponent(p.id));
      if(detail.id!==p.id||(!Array.isArray(detail.images)&&!detail.videos))throw Park.error('PARSE','站点接口已变化，请稍后重试');
      return {...p,...detail};
-   });
-   const items=posts.map(post).map(p=>({...p,subtitle:p.text,cover:p.media[0]?.preview||'',mediaKind:p.media[0]?.type==='video'?'video':'comic',presentation:'post'}));
+   }
    const next=d.pagination?.next;
    const hasNext=next!=null||(d.pagination?.next===undefined&&d.data.length===10&&(d.pagination?.total_pages==null||page<d.pagination.total_pages));
    return {items,page,cursor:hasNext?String(next||page+1):null,hasNext};
  }
  Park.register({
   previewContent: true,
- i18n:{"zh-Hant": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "創作者訂閱，公開圖片、影片及影片預覽；會員內容需在原站授權", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "支援在應用程式內查看公開圖片、影片及影片預覽；完整會員內容取決於原站權限。", "精选": "精選"}, "ja": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "クリエイターの購読、公開画像・動画・動画プレビュー。会員向けコンテンツにはサイトの権限が必要です", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "公開画像、動画、動画プレビューをアプリ内で閲覧できます。会員向け完全版の閲覧はサイトの権限によります。", "精选": "ピックアップ"}, "ko": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "크리에이터 구독, 공개 이미지·동영상·미리보기. 회원 콘텐츠는 원본 사이트의 권한이 필요합니다", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "공개 이미지, 동영상 및 동영상 미리보기를 앱 내에서 볼 수 있습니다. 회원 전용 전체 콘텐츠는 원본 사이트의 권한에 따라 달라집니다.", "精选": "엄선"}, "en": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "Creator subscriptions with public images, videos and video previews; member content requires site authorization", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "View public images, videos and video previews in the app. Full member content depends on site permissions.", "精选": "Pickup"}, "es": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "Suscripciones a creadores, imágenes, vídeos y vistas previas públicas; el contenido para miembros requiere autorización del sitio", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "Puedes ver imágenes, vídeos y vistas previas públicas en la aplicación. El contenido completo para miembros depende de los permisos del sitio.", "精选": "Selección"}, "ru": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "Подписки на авторов, общедоступные изображения, видео и предпросмотры; контент для участников требует разрешения сайта", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "Общедоступные изображения, видео и предпросмотры доступны в приложении. Полный контент для участников зависит от прав на сайте.", "精选": "Подборка"}, "ar": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "اشتراكات المبدعين والصور والفيديوهات والمعاينات العامة؛ يتطلب محتوى الأعضاء تفويض الموقع", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "يمكن عرض الصور والفيديوهات والمعاينات العامة داخل التطبيق. يعتمد محتوى الأعضاء الكامل على صلاحيات الموقع.", "精选": "مختارات"}},key:'myfans',name:'myfans.jp',version: '0.0.15', minAppVersion: '0.13.6',postShortVideos:true,type:'comic',category:'other',homepage:HOME,domains:['myfans.jp','api.myfans.jp','mfcdn.jp'],network:{vpnHint:true},media:{mode:'native',scope:'session',origin:HOME},description:'创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权',idExample:'haruni',
+ i18n:{"zh-Hant": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "創作者訂閱，公開圖片、影片及影片預覽；會員內容需在原站授權", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "支援在應用程式內查看公開圖片、影片及影片預覽；完整會員內容取決於原站權限。", "精选": "精選"}, "ja": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "クリエイターの購読、公開画像・動画・動画プレビュー。会員向けコンテンツにはサイトの権限が必要です", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "公開画像、動画、動画プレビューをアプリ内で閲覧できます。会員向け完全版の閲覧はサイトの権限によります。", "精选": "ピックアップ"}, "ko": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "크리에이터 구독, 공개 이미지·동영상·미리보기. 회원 콘텐츠는 원본 사이트의 권한이 필요합니다", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "공개 이미지, 동영상 및 동영상 미리보기를 앱 내에서 볼 수 있습니다. 회원 전용 전체 콘텐츠는 원본 사이트의 권한에 따라 달라집니다.", "精选": "엄선"}, "en": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "Creator subscriptions with public images, videos and video previews; member content requires site authorization", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "View public images, videos and video previews in the app. Full member content depends on site permissions.", "精选": "Pickup"}, "es": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "Suscripciones a creadores, imágenes, vídeos y vistas previas públicas; el contenido para miembros requiere autorización del sitio", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "Puedes ver imágenes, vídeos y vistas previas públicas en la aplicación. El contenido completo para miembros depende de los permisos del sitio.", "精选": "Selección"}, "ru": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "Подписки на авторов, общедоступные изображения, видео и предпросмотры; контент для участников требует разрешения сайта", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "Общедоступные изображения, видео и предпросмотры доступны в приложении. Полный контент для участников зависит от прав на сайте.", "精选": "Подборка"}, "ar": {"创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权": "اشتراكات المبدعين والصور والفيديوهات والمعاينات العامة؛ يتطلب محتوى الأعضاء تفويض الموقع", "支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。": "يمكن عرض الصور والفيديوهات والمعاينات العامة داخل التطبيق. يعتمد محتوى الأعضاء الكامل على صلاحيات الموقع.", "精选": "مختارات"}},key:'myfans',name:'myfans.jp',version: '0.0.16', minAppVersion: '0.13.6',postShortVideos:true,type:'comic',category:'other',homepage:HOME,domains:['myfans.jp','api.myfans.jp','mfcdn.jp'],network:{vpnHint:true},media:{mode:'native',scope:'session',origin:HOME},description:'创作者订阅，公开图片、视频及视频预览；会员内容需在原站授权',idExample:'haruni',
   defaultFeed:'recommend',feeds:[{key:'recommend',label:'精选'},{key:'ranking',label:'排行榜', directory: {option: 'category', mode: 'shortcut'},options:[{key:'category',label:'分类',default:'all',dynamic:true,values:[]},{key:'term',label:'周期',default:'daily',values:[{value:'daily',label:'每天'},{value:'weekly',label:'每周'}]}]}],
   async categories(){
    if(this.categoryCache&&Date.now()-this.categoryCache.time<300000)return this.categoryCache.values;
@@ -139,7 +148,7 @@
     // 官网总览的“全部”入口提供同一榜单的后续分页。
     d=await api(this,key==='ranking'?'/ranking/posts/'+encodeURIComponent(category):'/stream/posts/pick',{page,per_page:10,...(key==='ranking'?{term}:{})});
    }
-   return workPage(this,d,{page});
+   return workPage(this,d,{page,onFirstBatch:req.onFirstBatch});
   },
   subscription:{hint:'支持应用内查看公开图片、视频及视频预览；完整会员内容取决于原站权限。',normalize,
    async resolve(input){const t=normalize(input),u=await api(this,'/v2/users/show_by_username',{username:t.id});if(!u.id)throw Park.error('NOT_FOUND','内容不存在或已被删除');return {id:t.id,label:u.name||t.label};},

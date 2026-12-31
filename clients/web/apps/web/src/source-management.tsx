@@ -97,10 +97,11 @@ export function SourceSelectionBar({ visible, selected, grouping, moves, busy, c
     <AdaptiveSheet open={open} side="right" title={t('批量操作') + ' · ' + summary} onClose={() => setMore(false)}>
       <div className="source-batch-options">
         {message && <p role="status">{message}</p>}
-        <div className="action-row">
-          <button type="button" className="chip" disabled={busy || !moves.first} onClick={() => organize('first')}>{t('置顶')}</button>
-          <button type="button" className="chip" disabled={busy || !moves.last} onClick={() => organize('last')}>{t('置底')}</button>
-        </div>
+        <details>
+          <summary>{t('排序')}</summary>
+          <button type="button" className="plain-tool" disabled={busy || !moves.first} onClick={() => organize('first')}>{t('置顶')}</button>
+          <button type="button" className="plain-tool" disabled={busy || !moves.last} onClick={() => organize('last')}>{t('置底')}</button>
+        </details>
         <div className="action-row">
           <label className="reader-control-group">{t('站点分区')}
             <select value={domain} disabled={busy} onChange={event => setDomain(event.target.value)}>

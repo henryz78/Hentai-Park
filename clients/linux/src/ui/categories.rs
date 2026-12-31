@@ -65,7 +65,9 @@ pub(super) fn open(shell: Rc<Shell>, work: Option<Identity>) {
 fn render(shell: Rc<Shell>, page: Page, list: gtk::Box, work: Option<Identity>) {
     let saved_scroll = page.scroll.vadjustment().value();
     page.scope.cancel();
-    loading(&list, &shell.app);
+    if list.first_child().is_none() {
+        loading(&list, &shell.app);
+    }
     let store = shell.app.store.clone();
     let (source, id) = work.clone().unzip();
     page.scope.clone().run(
@@ -96,38 +98,34 @@ fn render(shell: Rc<Shell>, page: Page, list: gtk::Box, work: Option<Identity>) 
                     let row_box = column(4);
                     row_box.add_css_class("park-list-row");
                     row_box.append(&toggle);
-                    toggle.connect_toggled(move |b| {
-                        let (source, id, store, b, s) = (
-                            source.clone(),
-                            id.clone(),
-                            s.app.store.clone(),
-                            b.clone(),
-                            s.clone(),
-                        );
-                        let (add, remove) = if b.is_active() {
-                            (vec![choice.id], vec![])
-                        } else {
-                            (vec![], vec![choice.id])
-                        };
-                        b.set_sensitive(false);
-                        p.scope.run(
-                            move |_| {
-                                store
-                                    .edit_favorite_categories(source, id, add, remove)
-                                    .map_err(|_| "操作失败，请重试")
-                            },
-                            move |result| {
-                                b.set_sensitive(true);
-                                match result {
-                                    Ok(()) => {
-                    if let Some(library) = s.library.borrow().upgrade() {library.reload();}
-                    s.toast(&s.tr("已保存"));
-                },
-                                    Err(k) => s.toast(&s.tr(k)),
+                    let (store, button) = (s.app.store.clone(), toggle.downgrade());
+                    let save = p.scope.choice(
+                        choice.selected,
+                        move |selected, _| {
+                            let (add, remove) = if selected {
+                                (vec![choice.id], vec![])
+                            } else {
+                                (vec![], vec![choice.id])
+                            };
+                            store
+                                .edit_favorite_categories(source.clone(), id.clone(), add, remove)
+                                .map_err(|_| "操作失败，请重试")
+                        },
+                        move |saved, result| {
+                            if let Err(e) = result {
+                                if let Some(b) = button.upgrade() {
+                                    b.set_active(saved);
                                 }
-                            },
-                        );
-                    });
+                                s.toast(&s.tr(e));
+                            } else {
+                                s.toast(&s.tr("已保存"));
+                            }
+                            if let Some(library) = s.library.borrow().upgrade() {
+                                library.reload();
+                            }
+                        },
+                    );
+                    toggle.connect_toggled(move |b| save(b.is_active()));
                     list.append(&row_box);
                 } else {
                     let card = column(8);
@@ -353,11 +351,14 @@ fn change(
         list.clone(),
         shell.app.store.clone(),
     );
-    list.set_sensitive(false);
+    if !list.can_target() {
+        return;
+    }
+    list.set_can_target(false);
     page.scope.run(
         move |_| op(store).map_err(|_| "操作失败，请重试"),
         move |v| {
-            out.set_sensitive(true);
+            out.set_can_target(true);
             match v {
                 Ok(()) => {
                     s.toast(&s.tr("已保存"));

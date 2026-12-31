@@ -29,6 +29,16 @@ import org.json.JSONObject
 import uniffi.park_ffi.LibraryWork
 import uniffi.park_ffi.ProgressStore
 
+internal fun historyClock(seconds: Long): String =
+    if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+    else "%d:%02d".format(seconds / 60, seconds % 60)
+
+internal fun LibraryWork.historyPageLabel(count: Long, prefs: ReaderPreferences): String {
+    val page = historyPage.coerceIn(0L, count - 1) + 1
+    return if (media == "novel") (page * 100.0 / count).toInt().toString() + "%"
+    else prefs.tr("{value0}/{value1} 页", mapOf("value0" to page.toString(), "value1" to count.toString()))
+}
+
 @Composable
 internal fun RecentHistoryCards(store:ProgressStore,prefs:ReaderPreferences,rows:List<LibraryWork>,
     history:WorkCardProgress,sites:Map<String,JSONObject>,translated:Boolean,
@@ -64,8 +74,7 @@ internal fun RecentHistoryCards(store:ProgressStore,prefs:ReaderPreferences,rows
         fun playbackTime(row: LibraryWork): String? {
             if (row.media != "video" && !row.isVoiceWork) return null
             val seconds = positions.getValue(row.source to row.workId).position ?: return null
-            return if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
-            else "%d:%02d".format(seconds / 60, seconds % 60)
+            return historyClock(seconds)
         }
         fun sourceName(row: LibraryWork): String =
             when (row.source) {
@@ -88,7 +97,7 @@ internal fun RecentHistoryCards(store:ProgressStore,prefs:ReaderPreferences,rows
         val landscapeHeight = 36.dp
         val portraitWidth = 36.dp
         val portraitHeight = 50.dp
-        val metaLines = if (fontScale > 1.3f) 2 else 1
+        val metaLines = if (width < 200.dp || fontScale > 1.3f) 2 else 1
         val barGap = 5.dp
         val barHeight = 3.dp
         val inset = 8.dp
@@ -176,12 +185,7 @@ internal fun RecentHistoryCards(store:ProgressStore,prefs:ReaderPreferences,rows
                                 if (stacked) Text(site, style = subtitleStyle, color = colors.onSurfaceVariant,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                             } else if (p.pageCount > 0) {
-                                val page = row.historyPage.coerceIn(0L, p.pageCount - 1) + 1
-                                val progress = if (row.media == "novel") {
-                                    "${(page * 100.0 / p.pageCount).toInt()}%"
-                                } else prefs.tr("{value0}/{value1} 页", mapOf(
-                                    "value0" to page.toString(), "value1" to p.pageCount.toString(),
-                                ))
+                                val progress = row.historyPageLabel(p.pageCount, prefs)
                                 val site = sourceName(row)
                                 val muted = colors.onSurfaceVariant
                                 if (metaLines > 1) {

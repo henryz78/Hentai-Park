@@ -279,6 +279,13 @@ struct Book {
     current: Cell<usize>,
     status: gtk::Label,
     image: gtk::Picture,
+    other: gtk::Picture,
+    dual: gtk::ToggleButton,
+    split: gtk::ToggleButton,
+    cover: gtk::ToggleButton,
+    half: Cell<bool>,
+    stride: Cell<usize>,
+    wide: RefCell<std::collections::HashSet<i32>>,
     prev: gtk::Button,
     next: gtk::Button,
 }
@@ -298,22 +305,73 @@ fn read(shell: Rc<Shell>, root: String, name: String) {
         next: gtk::Button::with_label(&shell.tr("下一页")),
         status: label(""),
         image: gtk::Picture::new(),
+        other: gtk::Picture::new(),
+        dual: gtk::ToggleButton::with_label(&shell.tr("双页")),
+        split: gtk::ToggleButton::with_label(&shell.tr("拆分宽页")),
+        cover: gtk::ToggleButton::with_label(&shell.tr("首页单独显示")),
+        half: Cell::new(false),
+        stride: Cell::new(1),
+        wide: RefCell::default(),
     });
     let retry = gtk::Button::with_label(&shell.tr("重试"));
     bar.append(&b.prev);
     bar.append(&b.status);
     bar.append(&b.next);
     bar.append(&retry);
+    b.split.set_active(shell.app.pref_bool("readerSplitWide"));
+    b.cover
+        .set_active(shell.app.pref("readerCoverSingle") != false);
+    b.cover.set_visible(false);
+    for toggle in [&b.dual, &b.cover, &b.split] {
+        bar.append(toggle);
+        let owner = Rc::downgrade(&b);
+        toggle.connect_toggled(move |_| {
+            let Some(book) = owner.upgrade() else { return };
+            book.half.set(false);
+            book.split.set_visible(!book.dual.is_active());
+            book.cover.set_visible(book.dual.is_active());
+            book.show(book.current.get());
+        });
+    }
     page.body.append(&bar);
-    b.image.set_vexpand(true);
-    b.image.set_can_shrink(true);
-    b.image.set_content_fit(gtk::ContentFit::Contain);
-    page.body.append(&b.image);
+    let pages = row(4);
+    pages.set_homogeneous(true);
+    for pic in [&b.image, &b.other] {
+        pic.set_vexpand(true);
+        pic.set_hexpand(true);
+        pic.set_can_shrink(true);
+        pic.set_content_fit(gtk::ContentFit::Contain);
+    }
+    if shell.app.pref_i64("readerMode") == Some(2) {
+        pages.append(&b.other);
+        pages.append(&b.image);
+    } else {
+        pages.append(&b.image);
+        pages.append(&b.other);
+    }
+    b.other.set_visible(false);
+    page.body.append(&pages);
     for (btn, delta) in [(&b.prev, -1), (&b.next, 1)] {
         let w = Rc::downgrade(&b);
         btn.connect_clicked(move |_| {
             if let Some(b) = w.upgrade() {
-                b.show(b.current.get().saturating_add_signed(delta));
+                let at = b.current.get();
+                if b.is_split() && b.half.get() == (delta < 0) {
+                    b.half.set(delta > 0);
+                    b.show(at);
+                } else if delta < 0 && at > 0 {
+                    b.half.set(true);
+                    let target = if b.dual.is_active() {
+                        reader::spread_before(at as i32, b.cover.is_active(), &b.wide.borrow())
+                            as usize
+                    } else {
+                        at - 1
+                    };
+                    b.show(target);
+                } else if delta > 0 {
+                    b.half.set(false);
+                    b.show(at + b.stride.get());
+                }
             }
         });
     }
@@ -346,6 +404,12 @@ fn read(shell: Rc<Shell>, root: String, name: String) {
 }
 
 impl Book {
+    fn is_split(&self) -> bool {
+        !self.dual.is_active()
+            && self.split.is_active()
+            && self.wide.borrow().contains(&(self.current.get() as i32))
+    }
+
     fn refresh(self: &Rc<Self>) {
         self.page.scope.cancel();
         let (data, root, name) = (
@@ -370,6 +434,7 @@ impl Book {
             move |r| match r {
                 Err(e) => {
                     b.files.borrow_mut().clear();
+                    b.other.set_visible(false);
                     b.image.set_paintable(gdk::Paintable::NONE);
                     b.status.set_label(&b.shell.tr(e));
                 }
@@ -379,6 +444,8 @@ impl Book {
                         .position(|f| Some(f) == selected.as_ref())
                         .unwrap_or(0);
                     b.files.replace(files);
+                    b.wide.borrow_mut().clear();
+                    b.half.set(false);
                     b.show(at);
                 }
             },
@@ -390,48 +457,103 @@ impl Book {
         };
         let count = self.files.borrow().len();
         self.current.set(at);
-        self.prev.set_sensitive(at > 0);
-        self.next.set_sensitive(at + 1 < count);
+        self.prev.set_sensitive(false);
+        self.next.set_sensitive(false);
+        self.other.set_visible(false);
+        self.other.set_paintable(gdk::Paintable::NONE);
         self.status.set_label(&self.shell.tr("加载中…"));
         self.page.scope.cancel();
-        let path = Path::new(&self.root).join(&self.name).join(&file);
+        let folder = Path::new(&self.root).join(&self.name);
+        let path = folder.join(&file);
+        let next = self
+            .files
+            .borrow()
+            .get(at + 1)
+            .map(|file| folder.join(file));
+        let dual = self.dual.is_active();
+        let pair = dual && !(at == 0 && self.cover.is_active());
+        let split = !dual && self.split.is_active();
+        let right = (self.shell.app.pref_i64("readerMode") == Some(2)) != self.half.get();
+        let filter = reader::PageFilter::read(&self.shell.app);
         let b = self.clone();
         self.page.scope.run(
             move |_| {
-                if path.canonicalize().map_err(|_| ACCESS)? != path || !path.is_file() {
-                    return Err(ACCESS);
+                let decode = |path: PathBuf| -> UiResult<image::RgbaImage> {
+                    if path.canonicalize().map_err(|_| ACCESS)? != path || !path.is_file() {
+                        return Err(ACCESS);
+                    }
+                    let mut reader = image::ImageReader::open(path)
+                        .and_then(|v| v.with_guessed_format())
+                        .map_err(|_| IO)?;
+                    let mut limits = image::Limits::default();
+                    limits.max_alloc = Some(256_000_000);
+                    reader.limits(limits);
+                    let mut image = reader
+                        .decode()
+                        .map_err(|_| "服务器返回的不是图片")?
+                        .into_rgba8();
+                    filter.apply(image.as_mut(), 4);
+                    Ok(image)
+                };
+                let mut first = decode(path)?;
+                let (w, h) = first.dimensions();
+                let wide = w > h;
+                if split && wide {
+                    let x = if right { w / 2 } else { 0 };
+                    let width = if right { w - x } else { w / 2 };
+                    first = image::imageops::crop_imm(&first, x, 0, width, h).to_image();
                 }
-                let mut reader = image::ImageReader::open(path)
-                    .and_then(|v| v.with_guessed_format())
-                    .map_err(|_| IO)?;
-                let mut limits = image::Limits::default();
-                limits.max_alloc = Some(256_000_000);
-                reader.limits(limits);
-                let pixels = reader
-                    .decode()
-                    .map_err(|_| "服务器返回的不是图片")?
-                    .into_rgba8();
-                let (w, h) = pixels.dimensions();
-                Ok((w, h, pixels.into_raw()))
+                let second = if pair && !wide {
+                    next.map(decode).transpose()?
+                } else {
+                    None
+                };
+                Ok((first, second, wide))
             },
             move |r| {
-                let (w, h, bytes) = match r {
+                let (first, second, wide) = match r {
                     Ok(v) => v,
                     Err(e) => {
                         b.image.set_paintable(gdk::Paintable::NONE);
                         b.status.set_label(&b.shell.tr(e));
+                        b.stride.set(1);
+                        b.prev.set_sensitive(at > 0);
+                        b.next.set_sensitive(at + 1 < count);
                         return;
                     }
                 };
-                let texture = gdk::MemoryTexture::new(
-                    w as i32,
-                    h as i32,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &glib::Bytes::from_owned(bytes),
-                    w as usize * 4,
-                );
-                b.image.set_paintable(Some(&texture));
-                b.image.set_alternative_text(Some(&format!("{w} × {h}")));
+                if wide {
+                    b.wide.borrow_mut().insert(at as i32);
+                }
+                if !b.is_split() {
+                    b.half.set(false);
+                }
+                let display = |pic: &gtk::Picture, image: image::RgbaImage| {
+                    let (w, h) = image.dimensions();
+                    let texture = gdk::MemoryTexture::new(
+                        w as i32,
+                        h as i32,
+                        gdk::MemoryFormat::R8g8b8a8,
+                        &glib::Bytes::from_owned(image.into_raw()),
+                        w as usize * 4,
+                    );
+                    pic.set_paintable(Some(&texture));
+                    pic.set_alternative_text(Some(&format!("{w} × {h}")));
+                };
+                display(&b.image, first);
+                b.stride.set(1);
+                if let Some(other) = second {
+                    if other.width() > other.height() {
+                        b.wide.borrow_mut().insert(at as i32 + 1);
+                    } else {
+                        display(&b.other, other);
+                        b.other.set_visible(true);
+                        b.stride.set(2);
+                    }
+                }
+                b.prev.set_sensitive(at > 0 || b.half.get());
+                b.next
+                    .set_sensitive(at + b.stride.get() < count || b.is_split() && !b.half.get());
                 b.status.set_label(&format!("{} / {count}", at + 1));
                 if b.shell.app.incognito() {
                     return;

@@ -147,10 +147,10 @@ internal fun LibraryUpdates(store:ProgressStore,prefs:ReaderPreferences,changed:
                 color=MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Row(Modifier.pageGutter().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                ParkFilterChip(category==null,{category=null},{Text(prefs.tr("全部"))},enabled=!working)
+                ParkFilterChip(category == null, { category = null }, { Text(prefs.tr("全部")) }, enabled = !working, multi = false)
                 for(row in data?.optJSONArray("categories").objects()){
                     val id=row.getLong("id")
-                    ParkFilterChip(category==id,{category=id},{Text(row.getString("name"))},enabled=!working)
+                    ParkFilterChip(category == id, { category = id }, { Text(row.getString("name")) }, enabled = !working, multi = false)
                 }
             }
             if(options) {
@@ -189,7 +189,7 @@ internal fun LibraryUpdates(store:ProgressStore,prefs:ReaderPreferences,changed:
           LazyColumn(Modifier.fillMaxSize()) {
             if (shelfChapter!=null && data!=null && entries.isEmpty() && !error && !readFailed) {
                 item { LibraryEmptyState(prefs,R.drawable.refresh_action,"暂无更新","下拉检查收藏中连载作品的新章节。自动检查可在“我的 → 书架与下载”中设置。") {
-                    FilledTonalButton(onClick=::check,enabled=!working){ Text(prefs.tr("检查更新")) }
+                    ParkSecondaryButton(onClick=::check,enabled=!working){ Text(prefs.tr("检查更新")) }
                 } }
             }
             val groups=if(shelfChapter==null) mapOf("" to entries) else entries.groupBy {dateFormat.format(Date(it.getLong("fetched")))}

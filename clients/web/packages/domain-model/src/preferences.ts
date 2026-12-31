@@ -35,6 +35,7 @@ export const preferenceDefinitions = {
   novelTheme: {default:'paper',choices:['paper','white','green','dark','system']}, novelDim: {default:0,min:0,max:.7},
   novelMode:{default:'scroll',choices:['scroll','paged']},novelAnimate:{default:true},novelAutoScroll:{default:30,min:10,max:100},novelShowStatus:{default:true},novelTapToPage:{default:true},novelOrientation:{default:'auto',choices:['auto','portrait','landscape']},
   novelKeepScreenOn: {default:true}, novelSpeechRate: {default:1,min:.5,max:2},
+  videoDoubleTapSeekSeconds: {default:5,choices:[5,10,15,30]}, videoLongPressSpeed: {default:2,choices:[2,3,4]},
   voiceBackgroundPlayback: {default:false}, playbackRate: {default:1,min:.5,max:2},
   cacheLimitMb:{default:1024,min:0,max:1048576},pdfPagesPerFile:{default:300,min:0,max:5000},
   imageConcurrency: {default:6,min:2,max:12},

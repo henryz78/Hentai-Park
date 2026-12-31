@@ -116,6 +116,10 @@ export function comicExporter(downloadDir: string, attachmentName: (name: string
       signal?.addEventListener('abort', stop, { once: true });
       streaming = true;
       try { return reply.send(stream); } catch (error) { stream.destroy(); throw error; }
+    } catch (error) {
+      if (['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EROFS'].includes((error as NodeJS.ErrnoException).code ?? ''))
+        throw fail('EXPORT_STORAGE', 507);
+      throw error;
     } finally {
       if (!streaming) await cleanup();
     }

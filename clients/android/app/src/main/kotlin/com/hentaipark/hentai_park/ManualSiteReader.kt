@@ -376,7 +376,7 @@ internal fun ManualSitePage(
                     ) {
                         Icon(androidx.compose.ui.res.painterResource(R.drawable.refresh_action), prefs.tr("刷新"))
                     }
-                    Button(
+                    ParkButton(
                         enabled = loaded && !failure && !committing,
                         onClick = ::confirm,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),

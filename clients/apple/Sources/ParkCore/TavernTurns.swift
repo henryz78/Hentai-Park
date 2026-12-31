@@ -13,6 +13,17 @@ public final class TavernTurn:TavernOutput,@unchecked Sendable {
     init(session:LocalTavernSession,key:String,plan:String,messages:String,model:String,endpoint:String){
         self.session=session;self.key=key;self.plan=plan;self.messages=messages;self.model=model;self.endpoint=endpoint
     }
+    static func key(_ directory: URL, _ id: String, _ privateMode: Bool) -> String {
+        directory.path + "\u{0}" + (privateMode ? "private:" : "library:") + id
+    }
+
+    deinit {
+        // A window can disappear before a failed save is acknowledged. Leave
+        // its checkpoint on disk without holding the session open indefinitely.
+        let key = key, id = id
+        Task { await AuthorPlaylistFiles.shared.releaseTurn(key: key, id: id) }
+    }
+
     public func delta(text:String){lock.lock();defer{lock.unlock()};output+=text}
     public var preview:String{lock.lock();defer{lock.unlock()};return output}
     fileprivate func start()throws{lock.lock();defer{lock.unlock()};guard !started else{throw StorageError.Conflict};started=true}
@@ -20,10 +31,11 @@ public final class TavernTurn:TavernOutput,@unchecked Sendable {
 
 extension AuthorPlaylistFiles {
     func beginTurn(_ h:LocalTavernSession,snapshot:TavernConversation,mode:TavernTurnMode,input:String,config:String,terms:String,model:String,endpoint:String)throws->TavernTurn{
-        let key=h.directory.path+"\u{0}"+(h.isPrivate ? "private:" : "library:")+snapshot.id
+        let key = TavernTurn.key(h.directory, snapshot.id, h.isPrivate)
         try tavernOperation(h){}
         do{
-            guard try h.chat.document()==snapshot.original,activeTavernTurns[key]==nil else{throw StorageError.Conflict}
+            guard activeTavernTurns[key] == nil else { throw TavernSessionBusy() }
+            guard try h.chat.document()==snapshot.original else{throw StorageError.Conflict}
             let begin=String(decoding:try JSONEncoder().encode(["action":"begin","mode":mode.rawValue,"text":input]),as:UTF8.self)
             _=try h.chat.change(operation:begin)
             do{
@@ -38,10 +50,29 @@ extension AuthorPlaylistFiles {
             }
         }
     }
+    func releaseTurn(key: String, id: UUID) {
+        if activeTavernTurns[key] == id { activeTavernTurns.removeValue(forKey: key) }
+    }
+
     func checkTurn(_ turn:TavernTurn)throws{
         try tavernOperation(turn.session){}
         guard activeTavernTurns[turn.key]==turn.id else{throw StorageError.Conflict}
     }
+    // Only a confirmed discard may release a turn whose final write failed.
+    // Use the last stored checkpoint, never the unsaved preview or a newer turn.
+    func discardTurn(_ turn: TavernTurn) -> TavernConversation? {
+        guard activeTavernTurns[turn.key] == turn.id else { return nil }
+        defer { activeTavernTurns.removeValue(forKey: turn.key) }
+        do {
+            try tavernOperation(turn.session) {}
+            let raw = try turn.session.chat.change(operation: #"{"action":"recover"}"#)
+            return try TavernConversation.snapshot(raw)
+        } catch {
+            // Leave the saved checkpoint untouched. Reopening the session will retry recovery.
+            return nil
+        }
+    }
+
     func changeTurn(_ turn:TavernTurn,status:TavernTurnStatus?)throws->TavernConversation{
         try checkTurn(turn)
         var fields=["action":status==nil ? "checkpoint" : "finish","text":turn.preview]
@@ -83,6 +114,11 @@ public extension ProgressSession {
         guard directory==turn.session.directory else{throw StorageError.Conflict}
         _=try await AuthorPlaylistFiles.shared.changeTurn(turn,status:nil)
     }
+    func discardTavernTurn(_ turn: TavernTurn) async -> TavernConversation? {
+        guard directory == turn.session.directory else { return nil }
+        return await AuthorPlaylistFiles.shared.discardTurn(turn)
+    }
+
     func finishTavernTurn(_ turn:TavernTurn,status:TavernTurnStatus)async throws->TavernConversation{
         guard directory==turn.session.directory else{throw StorageError.Conflict}
         return try await AuthorPlaylistFiles.shared.changeTurn(turn,status:status)

@@ -84,6 +84,8 @@ async function alreadyEncrypted(root:string,database:string){
   if(!await stat(database).catch(e=>{if(missing(e))return;throw e;}))return false;
   const db=new DatabaseSync(database,{readOnly:true});
   try{
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings'").get() &&
+        db.prepare("SELECT 1 FROM app_settings WHERE key='__instanceNetwork'").get()) return true;
     for(const [table,field] of [['source_accounts','account_json'],['source_settings','settings_json'],['tavern_connections','secret_cipher']]){
       if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)&&
         db.prepare(`SELECT 1 FROM ${table} WHERE ${field} LIKE 'hp1:%' LIMIT 1`).get())return true;
@@ -183,6 +185,8 @@ export async function migrateDatabase(db:DatabaseSync,root:string,key:VolumeKey)
   const legacy=await readFile(path).catch(error=>{if(missing(error))return;throw error;});
   db.exec('BEGIN IMMEDIATE');
   try{
+    const network = db.prepare("SELECT value_json FROM app_settings WHERE key='__instanceNetwork'").get();
+    if (network) key.open('instance-network', JSON.parse(String(network.value_json)));
     for(const row of db.prepare("SELECT connection_id,key_endpoint,secret_cipher FROM tavern_connections WHERE secret_cipher<>''").all()){
       const aad=JSON.stringify([row.connection_id,row.key_endpoint]),purpose='model:'+aad;
       const stored=String(row.secret_cipher);

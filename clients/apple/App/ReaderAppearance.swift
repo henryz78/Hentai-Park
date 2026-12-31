@@ -9,6 +9,45 @@ import UIKit
 import AppKit
 #endif
 
+struct ComicZoom: ViewModifier {
+    @Binding var zoom: CGFloat
+    @Binding var pan: CGSize
+    let vertical: Bool
+    @State private var pinchStart: CGFloat?
+    @State private var dragStart: CGSize?
+
+    private func bounded(_ offset: CGSize, in size: CGSize) -> CGSize {
+        let x = size.width * max(0, zoom - 1) / 2
+        let y = vertical ? 0 : size.height * max(0, zoom - 1) / 2
+        return CGSize(width: min(x, max(-x, offset.width)), height: min(y, max(-y, offset.height)))
+    }
+
+    func body(content: Content) -> some View {
+        GeometryReader { area in
+            let drag = DragGesture(minimumDistance: 8).onChanged { gesture in
+                if dragStart == nil { dragStart = pan }
+                guard let start = dragStart else { return }
+                pan = bounded(CGSize(width: start.width + gesture.translation.width,
+                                     height: start.height + gesture.translation.height), in: area.size)
+            }.onEnded { _ in dragStart = nil }
+            content
+                .frame(width: area.size.width, height: area.size.height)
+                .scaleEffect(vertical ? 1 : zoom)
+                .offset(vertical ? .zero : pan)
+                .contentShape(Rectangle())
+                .simultaneousGesture(zoom > 1 ? drag : nil)
+                .simultaneousGesture(MagnificationGesture().onChanged { value in
+                    if pinchStart == nil { pinchStart = zoom }
+                    zoom = min(3, max(0.5, (pinchStart ?? 1) * value))
+                }.onEnded { _ in pinchStart = nil })
+                .onChange(of: zoom) { _ in
+                    pan = bounded(pan, in: area.size)
+                    if zoom <= 1 { dragStart = nil }
+                }
+        }.clipped()
+    }
+}
+
 struct ReaderTaps: ViewModifier {
     let tap: (UnitPoint) -> Void
     let doubleTap: (UnitPoint) -> Void
@@ -60,22 +99,43 @@ struct ReaderTaps: ViewModifier {
 
 #if os(macOS)
 @MainActor struct ReaderKeyboard: NSViewRepresentable {
+    var zoom: ((CGFloat) -> Void)? = nil
     let handle: (UInt16) -> Bool
     func makeNSView(context: Context) -> Monitor { Monitor() }
-    func updateNSView(_ view: Monitor, context: Context) { view.handle = handle }
+    func updateNSView(_ view: Monitor, context: Context) {
+        view.handle = handle
+        view.zoom = zoom
+    }
     static func dismantleNSView(_ view: Monitor, coordinator: ()) { view.stop() }
     final class Monitor: NSView {
         var handle: ((UInt16) -> Bool)?
+        var zoom: ((CGFloat) -> Void)?
         private var token: Any?
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
             guard window != nil else { return }
-            token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            token = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .scrollWheel]) { [weak self] event in
                 guard let self, let window = self.window, window === event.window, window.isKeyWindow,
-                      window.attachedSheet == nil, !(window.firstResponder is NSTextView),
-                      event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty else { return event }
+                      window.attachedSheet == nil, !(window.firstResponder is NSTextView) else { return event }
+                if event.type == .scrollWheel {
+                    guard let zoom = self.zoom, event.modifierFlags.contains(.control),
+                          self.bounds.contains(self.convert(event.locationInWindow, from: nil)),
+                          event.scrollingDeltaY != 0 else { return event }
+                    zoom(event.scrollingDeltaY > 0 ? 0.1 : -0.1)
+                    return nil
+                }
+                if let zoom = self.zoom, event.modifierFlags.contains(.command) {
+                    switch event.charactersIgnoringModifiers {
+                    case "+", "=": zoom(0.1)
+                    case "-": zoom(-0.1)
+                    case "0": zoom(0)
+                    default: return event
+                    }
+                    return nil
+                }
+                guard event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty else { return event }
                 return self.handle?(event.keyCode) == true ? nil : event
             }
         }
@@ -253,9 +313,17 @@ struct ReaderArtwork: View {
             Form {
                 Section(header: Text(tr("阅读模式"))) {
                     if vertical {
-                        Slider(value: $draft.gap, in: 0...100, step: 1) { Text(tr("页间距")) }
-                            .accessibilityIdentifier("reader-gap")
-                        Text(tr("页间距") + " · " + String(Int(draft.gap))).font(.caption)
+                        VStack(alignment: .leading) {
+                            HStack {
+                                Text(tr("页间距"))
+                                Spacer()
+                                Text(String(Int(draft.gap)) + " pt").monospacedDigit()
+                            }
+                            Slider(value: $draft.gap, in: 0...100, step: 1) { Text(tr("页间距")) }
+                                .labelsHidden()
+                                .accessibilityValue(Text(String(Int(draft.gap)) + " pt"))
+                                .accessibilityIdentifier("reader-gap")
+                        }
                     } else {
                         Picker(tr("双页显示"), selection: $draft.dual) {
                             Text(tr("关")).tag("off")
@@ -295,13 +363,27 @@ struct ReaderArtwork: View {
                 Toggle(tr("显示页码"), isOn: $draft.showPageNumber)
                 Toggle(tr("保持屏幕常亮"), isOn: $draft.keepAwake)
                 VStack(alignment: .leading) {
-                    Text(tr("调暗"))
+                    let amount = draft.dim
+                    HStack {
+                        Text(tr("调暗"))
+                        Spacer()
+                        Text(amount, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                    }
                     Slider(value: $draft.dim, in: 0...0.8, step: 0.05) { Text(tr("调暗")) }
+                        .labelsHidden()
+                        .accessibilityValue(Text(amount, format: .percent.precision(.fractionLength(0))))
                         .accessibilityIdentifier("reader-dim")
                 }
                 VStack(alignment: .leading) {
-                    Text(tr("护眼（暖色）"))
+                    let amount = draft.warmth * 2
+                    HStack {
+                        Text(tr("护眼（暖色）"))
+                        Spacer()
+                        Text(amount, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                    }
                     Slider(value: $draft.warmth, in: 0...0.5, step: 0.05) { Text(tr("护眼（暖色）")) }
+                        .labelsHidden()
+                        .accessibilityValue(Text(amount, format: .percent.precision(.fractionLength(0))))
                         .accessibilityIdentifier("reader-warmth")
                 }
                 Toggle(tr("灰度"), isOn: $draft.gray)

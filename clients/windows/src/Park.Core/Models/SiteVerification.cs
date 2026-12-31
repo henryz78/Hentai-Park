@@ -28,7 +28,7 @@ public sealed class SiteVerification(string source, string operation, Uri origin
         enabled && adultConfirmed && !Session.IsCancellationRequested && key == Source && currentScript == ScriptIdentity;
 
     public static bool IsPublicRead(string operation) =>
-        operation is "feed" or "filterOptions" or "searchSuggestions" or "search" or "searchLink" or "metadataSearch" or "detail" or "metadataDetail"
+        operation is "feed" or "filterOptions" or "searchSuggestions" or "search" or "searchAuthors" or "searchLink" or "metadataSearch" or "detail" or "metadataDetail"
             or "ranking" or "rankingOptions" or "comments" or "related" or "thumbnails" or "voiceDirectory"
             or "metadataMagnets"
             or "subscription.targets" or "subscription.resolve" or "subscription.posts" or "subscription.media"

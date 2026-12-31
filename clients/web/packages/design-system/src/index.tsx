@@ -106,6 +106,14 @@ export function hexToSeedColor(hex: string): number {
   return ((0xff000000 | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]) >>> 0);
 }
 
+function accentLuminance(hex: string) {
+  const [r, g, b] = parseHexColor(hex)!.map(byte => {
+    const v = byte / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 /** Derives WCAG AA contrast-safe accent tokens from a user seed color (ARGB int or hex string). */
 export function computeSeedPalette(seedColor: number | string | undefined, mode: 'light' | 'dark') {
   const normalizedHex = seedColorToHex(seedColor);
@@ -113,23 +121,33 @@ export function computeSeedPalette(seedColor: number | string | undefined, mode:
   if (!rgb) {
     return mode === 'dark'
       ? { accent: '#d97757', accentHover: '#e59277', soft: '#33221c', onAction: '#1a1714', themeMeta: '#11100f' }
-      : { accent: '#c96442', accentHover: '#ae5234', soft: '#f4e4dd', onAction: '#ffffff', themeMeta: '#f5f3ef' };
+      : { accent: '#9b482c', accentHover: '#833a24', soft: '#f4e4dd', onAction: '#ffffff', themeMeta: '#f5f3ef' };
   }
   const [h, s] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
   const sat = Math.max(0.38, Math.min(0.82, s));
   if (mode === 'dark') {
+    const soft = hslToHex(h, sat * 0.55, 0.22);
+    let lightness = 0.72;
+    while (lightness < 1 && (accentLuminance(hslToHex(h, sat * 0.85, lightness)) + 0.05) / (accentLuminance(soft) + 0.05) < 4.5) {
+      lightness += 0.01;
+    }
     return {
-      accent: hslToHex(h, sat * 0.85, 0.72),
-      accentHover: hslToHex(h, sat * 0.9, 0.8),
-      soft: hslToHex(h, sat * 0.55, 0.22),
+      accent: hslToHex(h, sat * 0.85, lightness),
+      accentHover: hslToHex(h, sat * 0.85, lightness + 0.08),
+      soft,
       onAction: '#0b121c',
       themeMeta: '#0d1119',
     };
   }
+  const soft = hslToHex(h, sat * 0.65, 0.93);
+  let lightness = 0.39;
+  while (lightness > 0 && (accentLuminance(soft) + 0.05) / (accentLuminance(hslToHex(h, sat, lightness)) + 0.05) < 4.5) {
+    lightness -= 0.01;
+  }
   return {
-    accent: hslToHex(h, sat, 0.39),
-    accentHover: hslToHex(h, sat, 0.32),
-    soft: hslToHex(h, sat * 0.65, 0.93),
+    accent: hslToHex(h, sat, lightness),
+    accentHover: hslToHex(h, sat, lightness - 0.07),
+    soft,
     onAction: '#ffffff',
     themeMeta: '#edf1f8',
   };
@@ -214,11 +232,29 @@ export function SegmentedTabs<T extends string>({
 }) {
   return (
     <div className="segmented-tabs" role="tablist" aria-label={ariaLabel}>
-      {items.map((item) => (
+      {items.map((item, index) => (
         <button
           key={item.value}
           type="button"
           role="tab"
+          tabIndex={value === item.value ? 0 : -1}
+          onKeyDown={event => {
+            const list = event.currentTarget.parentElement;
+            if (!list || event.altKey || event.ctrlKey || event.metaKey) return;
+            const forward = getComputedStyle(list).direction === 'rtl' ? -1 : 1;
+            let next = index;
+            switch (event.key) {
+              case 'ArrowRight': next += forward; break;
+              case 'ArrowLeft': next -= forward; break;
+              case 'Home': next = 0; break;
+              case 'End': next = items.length - 1; break;
+              default: return;
+            }
+            event.preventDefault();
+            const target = (next + items.length) % items.length;
+            list.querySelectorAll<HTMLButtonElement>('[role=tab]')[target]?.focus();
+            onChange(items[target]!.value);
+          }}
           aria-selected={value === item.value}
           className={`segmented-tab ${value === item.value ? 'active' : ''}`}
           onClick={() => onChange(item.value)}
@@ -261,7 +297,7 @@ export function CoverCardSkeleton({ aspectRatio = '7 / 10' }: { aspectRatio?: st
   );
 }
 
-export function EmptyState({ title, detail, action, icon }: { title: string; detail: string; action?: ReactNode; icon?: ReactNode }) {
+export function EmptyState({ title, detail, action, icon, pageTitle = false }: { title: string; pageTitle?: boolean; detail: string; action?: ReactNode; icon?: ReactNode }) {
   return (
     <div className="empty-state">
       {icon ? <span className="empty-mark" aria-hidden="true">{icon}</span> : <svg
@@ -276,7 +312,7 @@ export function EmptyState({ title, detail, action, icon }: { title: string; det
       >
         <path d="M3 7h6l2 2h10v11H3zM3 7V4h7l2 3h9v2" />
       </svg>}
-      <h3>{title}</h3>
+      {pageTitle ? <h1 className="empty-title">{title}</h1> : <strong className="empty-title">{title}</strong>}
       <p>{detail}</p>
       {action ? <div className="empty-action">{action}</div> : null}
     </div>
@@ -447,6 +483,7 @@ export function ConfirmProvider({
   const [pending, setPending] = useState<{ options: ConfirmOptions; resolve: ConfirmResolver } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const description = useRef<HTMLDivElement>(null);
+  const defaultAction = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const descriptionId = useId();
 
@@ -468,6 +505,8 @@ export function ConfirmProvider({
 
   useModalDialog(dialogRef, !!pending);
   useLayoutEffect(() => {
+    // A scrollable description can otherwise win initial focus in showModal().
+    defaultAction.current?.focus();
     const body = description.current;
     if (!body) return;
     // Only long confirmations need a separate keyboard stop to review the list.
@@ -506,15 +545,15 @@ export function ConfirmProvider({
           >
             <h2 id={titleId}>{pending.options.title}</h2>
             {pending.options.description ? (
-              <div className="confirm-dialog-desc" id={descriptionId} ref={description}>{pending.options.description}</div>
+              <div className="confirm-dialog-desc" id={descriptionId} ref={description} tabIndex={-1}>{pending.options.description}</div>
             ) : null}
             <div className="action-row confirm-dialog-actions">
-              <button type="button" className="chip" autoFocus={pending.options.danger === true} onClick={() => settle(false)}>
+              <button type="button" className="chip" ref={pending.options.danger ? defaultAction : undefined} onClick={() => settle(false)}>
                 {pending.options.cancelLabel ?? defaultCancelLabel ?? translate('取消')}
               </button>
               <button
                 type="button"
-                autoFocus={!pending.options.danger}
+                ref={pending.options.danger ? undefined : defaultAction}
                 className={pending.options.danger ? 'button danger-action' : 'primary-link'}
                 onClick={() => settle(true)}
               >
@@ -529,8 +568,20 @@ export function ConfirmProvider({
 }
 
 export interface ToastAction {
+  /** A newer write to this resource supersedes the previous undo token. */
+  replaceKey?: string;
+  /** Independent actions run in sequence. Actions sharing a revision must supply one atomic write. */
+  batch?: {
+    key: string;
+    perform?: (actions: ToastAction[]) => Promise<void>;
+    message: (count: number) => string;
+    label: (count: number) => string;
+    failure: (count: number, reason: unknown, total: number) => string;
+  };
   actionLabel: string;
   onAction: () => void | Promise<void>;
+  /** Transfer a timed-out action to its owning page. Superseded actions never expire. */
+  onExpire?: () => void;
 }
 
 export interface ToastItem {
@@ -548,57 +599,161 @@ export function showToast(message: string, tone: ToastItem['tone'] = 'info', act
   toastSubscribers.forEach((fn) => fn(item));
 }
 
-export function ToastHost() {
-  const [items, setItems] = useState<ToastItem[]>([]);
-  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+interface ToastGroup {
+  id: number;
+  updated: number;
+  entries: ToastItem[];
+  signal: AbortSignal;
+}
 
-  const dismiss = useCallback((id: number) => {
-    const timer = timers.current.get(id);
-    if (timer) {
-      clearTimeout(timer);
-      timers.current.delete(id);
+function enqueueToast(previous: ToastGroup[], item: ToastItem, updated: number, signal: AbortSignal, held: Set<number>) {
+  const key = item.action?.replaceKey;
+  const batch = item.action?.batch?.key;
+  const queue: ToastGroup[] = [];
+  let reuse: number | undefined;
+  for (const group of previous) {
+    const first = group.entries[0]!;
+    if (!first.action && !item.action) continue;
+    if (!key || !group.entries.some(entry => entry.action?.replaceKey === key)) {
+      queue.push(group);
+      continue;
     }
-    setItems((prev) => prev.filter((x) => x.id !== id));
+    const entries = group.entries.filter(entry => entry.action?.replaceKey !== key);
+    if (entries.length) queue.push({ ...group, entries });
+    else reuse = group.id;
+  }
+  // Keep the requested scope stable under a pointer or keyboard focus. A
+  // status, a different action or a long pause starts a separate group.
+  const tail = queue.at(-1);
+  if (key && batch && tail && reuse === undefined && !held.has(tail.id) && tail.entries.length < 8 &&
+      updated - tail.updated <= 3500 && tail.entries[0]?.action?.batch?.key === batch) {
+    queue[queue.length - 1] = { ...tail, entries: [...tail.entries, item], updated };
+  } else {
+    queue.push({ id: reuse ?? item.id, updated, entries: [item], signal });
+  }
+  return queue;
+}
+
+async function performToastAction(group: ToastGroup) {
+  const batch = group.entries[0]?.action?.batch;
+  if (!batch) {
+    await group.entries[0]?.action?.onAction();
+    return;
+  }
+  if (group.signal.aborted) return;
+  if (batch.perform) {
+    try { await batch.perform(group.entries.map(entry => entry.action!)); }
+    catch (reason) {
+      const count = group.entries.length;
+      if (!group.signal.aborted) showToast(batch.failure(count, reason, count), 'danger');
+    }
+    return;
+  }
+  let failures = 0;
+  let lastError: unknown;
+  for (const entry of group.entries) {
+    if (group.signal.aborted) return;
+    try { await entry.action?.onAction(); }
+    catch (reason) { failures++; lastError = reason; }
+  }
+  if (failures && !group.signal.aborted) showToast(batch.failure(failures, lastError, group.entries.length), 'danger');
+}
+
+function ToastNotice({ group, dismiss, hold }: {
+  group: ToastGroup; dismiss: (group: ToastGroup) => void; hold: (id: number, active: boolean) => void;
+}) {
+  const item = group.entries[0]!;
+  const count = group.entries.length;
+  const batch = count > 1 ? item.action?.batch : undefined;
+  const message = batch ? batch.message(count) : item.message;
+  const label = batch ? batch.label(count) : item.action?.actionLabel;
+  const [focused, setFocused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  useLayoutEffect(() => {
+    hold(group.id, focused || hovered);
+    return () => hold(group.id, false);
+  }, [group.id, hold, focused, hovered]);
+  useEffect(() => {
+    if (focused || hovered) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const update = () => {
+      clearTimeout(timer);
+      if (!document.hidden) {
+        timer = setTimeout(() => {
+          if (!group.signal.aborted) {
+            for (const entry of group.entries) entry.action?.onExpire?.();
+          }
+          dismiss(group);
+        }, item.action ? 8000 : 3200);
+      }
+    };
+    update();
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [item, group, dismiss, focused, hovered]);
+
+  return (
+    <div className={'toast-pill toast-' + (item.tone ?? 'info')}
+      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+      onPointerEnter={event => { if (event.pointerType !== 'touch') setHovered(true); }}
+      onPointerLeave={() => setHovered(false)}>
+      <span>{message}</span>
+      {item.action && (
+        <button type="button" className="toast-action"
+          aria-label={label + ' · ' + message}
+          onClick={event => {
+            const fromKeyboard = event.detail === 0 && document.activeElement === event.currentTarget;
+            const host = event.currentTarget.closest('.toast-host');
+            dismiss(group);
+            void performToastAction(group);
+            if (fromKeyboard) requestAnimationFrame(() => {
+              if (group.signal.aborted || document.activeElement !== document.body) return;
+              (host?.querySelector<HTMLButtonElement>('.toast-action') ??
+                document.getElementById('page-content'))?.focus({ preventScroll: true });
+            });
+          }}>
+          {label}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function ToastHost() {
+  const [items, setItems] = useState<ToastGroup[]>([]);
+  const held = useRef(new Set<number>());
+  const hold = useCallback((id: number, active: boolean) => {
+    if (active) held.current.add(id);
+    else held.current.delete(id);
+  }, []);
+  const dismiss = useCallback((group: ToastGroup) => {
+    setItems(previous => previous.filter(current => current !== group));
   }, []);
 
   useEffect(() => {
+    const context = new AbortController();
     const listener = (item: ToastItem) => {
-      setItems((prev) => [...prev.slice(-3), item]);
-      const timer = setTimeout(() => {
-        timers.current.delete(item.id);
-        setItems((prev) => prev.filter((x) => x.id !== item.id));
-      }, item.action ? 4800 : 3200);
-      timers.current.set(item.id, timer);
+      const now = performance.now();
+      const snapshot = new Set(held.current);
+      setItems(previous => enqueueToast(previous, item, now, context.signal, snapshot));
     };
     toastSubscribers.add(listener);
     return () => {
+      context.abort();
       toastSubscribers.delete(listener);
-      timers.current.forEach((timer) => clearTimeout(timer));
-      timers.current.clear();
     };
   }, []);
 
-  if (!items.length) return null;
+  // Only visible actions have a running timeout. Keep room for immediate feedback.
+  const visible = items.filter(group => group.entries[0]?.action).slice(0, 2);
+  const status = items.find(group => !group.entries[0]?.action);
+  if (status) visible.push(status);
   return (
     <div className="toast-host" role="status" aria-live="polite">
-      {items.map((item) => (
-        <div key={item.id} className={`toast-pill toast-${item.tone ?? 'info'}`}>
-          <span>{item.message}</span>
-          {item.action ? (
-            <button
-              type="button"
-              className="toast-action"
-              onClick={() => {
-                const action = item.action;
-                dismiss(item.id);
-                void action?.onAction();
-              }}
-            >
-              {item.action.actionLabel}
-            </button>
-          ) : null}
-        </div>
-      ))}
+      {visible.map(group => <ToastNotice key={group.id} group={group} dismiss={dismiss} hold={hold} />)}
     </div>
   );
 }

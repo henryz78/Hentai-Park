@@ -69,7 +69,7 @@ public sealed record WorkIdentity(string Source, string Id)
     public string Uid => $"{Source}:{Id}";
 }
 
-public sealed record FeedChoice(JsonValue Value, string Label, string? Color = null);
+public sealed record FeedChoice(JsonValue Value, string Label, string? Color = null, bool AlbumAvailable = true);
 
 public sealed record FilterOptionDef(
     string Key,
@@ -101,7 +101,8 @@ public sealed record FeedDefinition(
     string Label,
     IReadOnlyList<FilterOptionDef> Options,
     string? DirectoryOption = null,
-    bool DirectoryFirst = false);
+    bool DirectoryFirst = false,
+    bool AlbumAvailable = true);
 
 public sealed record SourceCapabilities(
     bool Feed = false,
@@ -131,7 +132,8 @@ public sealed record SourceCapabilities(
     bool ResolveLink = false,
     bool MetadataSearch = false,
     bool MetadataDetail = false, bool Interaction = false,
-    bool SearchSuggestions = false);
+    bool SearchSuggestions = false,
+    bool SearchAuthors = false);
 
 public sealed record SiteInteraction(string Type, bool? Enabled, double? Rating, bool CanUnset);
 
@@ -256,7 +258,7 @@ public sealed record SourceManifest(
                     node["label"]?.GetValue<string>() ?? string.Empty,
                     ReadFilterOptions(node["options"] as JsonArray),
                     mode is "page" or "shortcut" ? directory?["option"]?.ToString() : null,
-                    mode == "page"));
+                    mode == "page", node["albumAvailable"]?.GetValue<bool>() != false));
             }
         }
 
@@ -289,7 +291,8 @@ public sealed record SourceManifest(
             ResolveContentLink: Cap("resolveContentLink"), SearchLink: Cap("searchLink"),
             Thumbnails: Cap("thumbnails"), Random: Cap("random"), ResolveLink: Cap("resolveLink"),
             MetadataSearch: Cap("metadataSearch"), MetadataDetail: Cap("metadataDetail"), Interaction: Cap("interaction"),
-            SearchSuggestions: Cap("searchSuggestions"));
+            SearchSuggestions: Cap("searchSuggestions"),
+            SearchAuthors: Cap("searchAuthors"));
 
         var i18n = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
         if (obj["i18n"] is JsonObject i18nObj)
@@ -343,7 +346,7 @@ public sealed record SourceManifest(
                     choices.Add(new FeedChoice(
                         c["value"] as JsonValue ?? JsonValue.Create(string.Empty),
                         c["label"]?.GetValue<string>() ?? string.Empty,
-                        c["color"]?.GetValue<string>()));
+                        c["color"]?.GetValue<string>(), c["albumAvailable"]?.GetValue<bool>() != false));
                 }
             }
             result.Add(new FilterOptionDef(
@@ -391,6 +394,9 @@ public sealed record WorkItem(
     JsonObject RawJson)
 {
     public string Uid => $"{Source}:{Id}";
+
+    public bool InteractionAvailable => RawJson["interactionAvailable"]?.GetValue<bool>() != false;
+    public long? CharacterCount => RawJson["characterCount"] is JsonValue count && count.TryGetValue<long>(out var n) && n >= 0 ? n : null;
 
     public static WorkItem FromJson(string sourceKey, JsonObject obj, string? sourceType = null)
     {

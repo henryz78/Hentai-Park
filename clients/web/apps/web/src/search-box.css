@@ -17,3 +17,15 @@
     .discovery-search .search-box { padding: 6px 10px; gap: 6px; }
   }
 }
+
+/* 作者头像与姓名配对，窄屏下保留 UID 和提交按钮。 */
+.author-search .search-box { margin-block: 16px; max-width: none; }
+.author-search input { min-width: 0; }
+.author-search button { flex: none; white-space: nowrap; }
+.author-identity { display: flex; gap: 12px; align-items: center; padding-block: 8px; min-width: 0; }
+.author-identity > :is(a, div):not(.author-avatar) { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.author-identity > a { flex: 1; padding-block: 4px; color: inherit; text-decoration: none; }
+.author-identity small { color: var(--browse-muted); text-align: start; }
+.author-identity .author-avatar { width: 48px; height: 48px; flex: none; border-radius: 50%; overflow: hidden; }
+.author-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.author-profile .author-identity { flex: 1 1 180px; }

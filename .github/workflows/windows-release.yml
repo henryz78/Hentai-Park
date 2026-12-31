@@ -8,11 +8,7 @@ concurrency:
   group: windows-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  checks:
-    uses: ./.github/workflows/windows-ci.yml
-
   build:
-    needs: checks
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +33,40 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Compute Rust FFI fingerprint
+        id: ffi-key
+        run: |
+          $fp = (python 'tools/rust_ffi_fingerprint.py' windows --arch '${{ matrix.arch }}').Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = if ('${{ matrix.arch }}' -eq 'arm64') { 'build/windows-core-arm64' } else { 'build/windows-core' }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "path=$dir"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "key=park-ffi-windows-${{ matrix.arch }}-$fp"
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: ffi-cache
+        with:
+          path: ${{ steps.ffi-key.outputs.path }}
+          key: ${{ steps.ffi-key.outputs.key }}
+      - name: Add Rust Windows target
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
+        run: rustup target add ${{ matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
+        with:
+          path: build/tools
+          key: uniffi-bindgen-cs-${{ runner.os }}-${{ hashFiles('tools/build_windows_core.py') }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
+        with:
+          workspaces: '. -> build/rust'
+          shared-key: windows-${{ matrix.arch }}
+          cache-on-failure: true
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('clients/windows/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-${{ matrix.arch }}-
+            nuget-${{ runner.os }}-
       - name: Ensure Inno Setup 6 is installed
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'

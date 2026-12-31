@@ -29,8 +29,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -77,7 +75,7 @@ internal fun OnboardingFrame(
 
 @Composable
 internal fun RowScope.OnboardingPrimary(label: String, enabled: Boolean, onClick: () -> Unit) {
-    Button(onClick, Modifier.weight(1f).heightIn(min = 48.dp), enabled,
+    ParkButton(onClick, Modifier.weight(1f).heightIn(min = 48.dp), enabled,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         Text(label, fontWeight = FontWeight.SemiBold)
     }
@@ -99,7 +97,7 @@ internal fun OnboardingPoint(icon: Int, text: String) {
 }
 
 @Composable
-internal fun PrivacyChoice(title: String, detail: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
+internal fun PrivacyChoice(title: String, detail: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
     ListItem(headlineContent = { Text(title) }, supportingContent = { Text(detail) },
         colors=ListItemDefaults.colors(containerColor=Color.Transparent),
         trailingContent = { Switch(checked, onCheckedChange = null, enabled = enabled) },
@@ -107,7 +105,7 @@ internal fun PrivacyChoice(title: String, detail: String, checked: Boolean, enab
 }
 
 @Composable
-internal fun AppLockChoice(prefs: ReaderPreferences, enabled: Boolean, save: (Boolean) -> Unit) {
+internal fun AppLockChoice(prefs: ReaderPreferences, enabled: Boolean = true, save: (Boolean) -> Unit) {
     val context = LocalContext.current
     var pending by rememberSaveable { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -129,66 +127,70 @@ internal fun AppLockChoice(prefs: ReaderPreferences, enabled: Boolean, save: (Bo
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun OnboardingSetup(prefs: ReaderPreferences) {
-    val scope = rememberCoroutineScope()
+    val writes = rememberPreferenceWrites()
     val domains = remember(prefs.domainOrder) { uniffi.park_ffi.discoveryDomains(prefs.domainOrder, "all", "all") }
     var interests by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(ArrayList(domains.filter { prefs.homeCategories.isEmpty() || it in prefs.homeCategories })) }
-    var saving by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    fun save(action: suspend () -> Unit) {
-        if (saving) return
-        saving = true
-        failed = false
-        scope.launch {
-            try { action() } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { failed = true } finally { saving = false }
-        }
-    }
-    BackHandler { if (!saving) interests = false }
+    fun save(action: suspend () -> Unit) = writes.save(action)
+    BackHandler(enabled = interests || writes.busy) { if (!writes.busy) interests = false }
     OnboardingFrame(prefs,if (interests) 2 else 1, prefs.tr(if (interests) "感兴趣的分类" else "隐私偏好"),
-        prefs.tr(if (interests) "发现页会为这些分类放上书架。所有分类仍可在发现页顶部切换。" else "都可以稍后在“我的 → 隐私与安全”中修改。"),
+        prefs.tr(if (interests) "发现页会为这些分类放上书架。所有分类仍可在发现页顶部切换。" else "稍后可在“我的”中的“隐私与安全”或“网络”修改。"),
         secondary = {
             if (interests) {
-                OnboardingSecondary(prefs.tr("返回"), !saving) { interests = false }
-                OnboardingSecondary(prefs.tr("跳过"), !saving) { save { prefs.finishOnboarding(emptySet()) } }
+                OnboardingSecondary(prefs.tr("返回"), !writes.busy) { interests = false }
+                OnboardingSecondary(prefs.tr("跳过"), !writes.busy) { save { prefs.finishOnboarding(emptySet()) } }
             }
         },
         actions = {
-            OnboardingPrimary(prefs.tr(if (interests) "开始使用" else "下一步"), !saving && (!interests || selected.isNotEmpty())) {
+            OnboardingPrimary(prefs.tr(if (interests) "开始使用" else "下一步"), !interests || (!writes.busy && selected.isNotEmpty())) {
                 if (interests) save {
                     prefs.finishOnboarding(if (selected.size == domains.size) emptySet() else domains.filter { it in selected }.toSet())
-                } else interests = true
+                } else writes.leave { interests = true }
             }
         }) {
         if (interests) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
                 itemVerticalAlignment = Alignment.CenterVertically) {
                 val all = selected.size == domains.size
-                ParkTool(prefs.tr(if (all) "取消全选" else "全选"), enabled = !saving) {
+                ParkTool(prefs.tr(if (all) "取消全选" else "全选"), enabled = !writes.busy) {
                     selected = if (all) arrayListOf() else ArrayList(domains)
                 }
                 Text(prefs.tr("已选 {count}", mapOf("count" to selected.size.toString())),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            InterestChoices(prefs, domains, selected, !saving) { id ->
+            InterestChoices(prefs, domains, selected, !writes.busy) { id ->
                 selected = ArrayList(if (id in selected) selected - id else selected + id)
             }
         } else {
+            val originalSavingMode = rememberSaveable {
+                prefs.dataSavingMode.takeUnless { it == "super" } ?: "off"
+            }
             val scheme=MaterialTheme.colorScheme
             val card=if(scheme.surface.luminance()<scheme.onSurface.luminance())scheme.surfaceContainer else scheme.surfaceContainerLowest
             Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(card)) {
-            PrivacyChoice(prefs.tr("模糊封面"), prefs.tr("在列表与预览中模糊所有封面"), prefs.blurCovers, !saving) {
-                save { prefs.setBlurCovers(it) }
-            }
-            HorizontalDivider(color=scheme.outlineVariant)
-            PrivacyChoice(prefs.tr("防截屏与多任务预览"), prefs.tr("最近任务中隐藏内容，并禁止截屏（Android）"), prefs.secure, !saving) {
-                save { prefs.setSecureScreen(it) }
-            }
-            HorizontalDivider(color=scheme.outlineVariant)
-            AppLockChoice(prefs, !saving) { save { prefs.setAppLock(it) } }
+                PrivacyChoice(prefs.tr("模糊封面"), prefs.tr("在列表与预览中模糊所有封面"), prefs.blurCovers) {
+                    save { prefs.setBlurCovers(it) }
+                }
+                HorizontalDivider(color=scheme.outlineVariant)
+                PrivacyChoice(prefs.tr("防截屏与多任务预览"), prefs.tr("最近任务中隐藏内容，并禁止截屏（Android）"), prefs.secure) {
+                    save { prefs.setSecureScreen(it) }
+                }
+                HorizontalDivider(color=scheme.outlineVariant)
+                AppLockChoice(prefs) { save { prefs.setAppLock(it) } }
+                val context = LocalContext.current
+                if (remember(context) { AndroidSources.doh(context).isEmpty() }) {
+                    HorizontalDivider(color = scheme.outlineVariant)
+                    PrivacyChoice(prefs.tr("备用 DNS"), prefs.tr("原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。"),
+                        prefs.siteDnsFallback) { save { prefs.updateSiteDns(it) } }
+                }
+                HorizontalDivider(color = scheme.outlineVariant)
+                PrivacyChoice(prefs.tr("超级省流"), prefs.tr("主页和域页仅显示站点入口；站点页不自动加载作品，只响应搜索"),
+                    prefs.dataSavingMode == "super") { enabled ->
+                    save { prefs.setDataSavingMode(if (enabled) "super" else originalSavingMode) }
+                }
             }
         }
-        if (failed) Text(prefs.tr("保存失败，请重试"), color = MaterialTheme.colorScheme.error)
+        if (writes.failed) Text(prefs.tr("保存失败，请重试"), color = MaterialTheme.colorScheme.error)
     }
 }
 
@@ -198,6 +200,6 @@ internal fun InterestChoices(prefs: ReaderPreferences, domains: List<String>, se
                             enabled: Boolean, toggle: (String) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (id in domains) ParkFilterChip(id in selected, { toggle(id) },
-            { Text(prefs.tr(domainNames.getValue(id))) }, enabled = enabled, shape = CircleShape)
+            { Text(prefs.tr(domainNames.getValue(id))) }, enabled = enabled)
     }
 }

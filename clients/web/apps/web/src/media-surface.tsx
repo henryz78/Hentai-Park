@@ -1,14 +1,10 @@
-import { useSeekPreview } from './seek-preview.js';
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { usePreferences } from './preferences.js';
+import { playbackTime as time, timelineStyle, useSeekPreview } from './seek-preview.js';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { t } from './i18n.js';
 import './media-surface.css';
 
-const time = (value: number) =>
-  Number.isFinite(value) ? Math.floor(value / 60) + ':' + String(Math.floor(value % 60)).padStart(2, '0') : '0:00';
-export function timelineStyle(position: number, duration: number): CSSProperties {
-  const fraction = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
-  return { '--played': fraction * 100 + '%' } as CSSProperties;
-}
+export { timelineStyle } from './seek-preview.js';
 
 export function PlayIcon({ playing }: { playing: boolean }) {
   return (
@@ -27,28 +23,85 @@ export function VolumeIcon({ silent }: { silent: boolean }) {
   );
 }
 
+function VideoSubtitles({ media }: { media: HTMLVideoElement }) {
+  const [options, setOptions] = useState<TextTrack[]>([]);
+  const [selected, setSelected] = useState(-1);
+  useEffect(() => {
+    const list = media.textTracks;
+    const update = () => {
+      const tracks = Array.from(list).filter((track) => track.kind === 'captions' || track.kind === 'subtitles');
+      setOptions(tracks);
+      setSelected(tracks.findIndex((track) => track.mode === 'showing'));
+    };
+    update();
+    list.addEventListener('addtrack', update);
+    list.addEventListener('removetrack', update);
+    list.addEventListener('change', update);
+    media.addEventListener('loadedmetadata', update);
+    return () => {
+      list.removeEventListener('addtrack', update);
+      list.removeEventListener('removetrack', update);
+      list.removeEventListener('change', update);
+      media.removeEventListener('loadedmetadata', update);
+    };
+  }, [media]);
+
+  if (!options.length) return null;
+  return (
+    <label className="media-subtitles">
+      {t('字幕')}
+      <select
+        value={selected}
+        onChange={(event) => {
+          const next = Number(event.target.value);
+          options.forEach((track, index) => {
+            track.mode = index === next ? 'showing' : 'disabled';
+          });
+          setSelected(next);
+        }}
+      >
+        <option value="-1">{t('关')}</option>
+        {options.map((track, index) => (
+          <option key={index} value={index} dir="auto">
+            {track.label || track.language || String(index + 1)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 /** Owns only presentation and input. The caller retains loading, authorization and progress. */
 export function MediaSurface({
   children,
   settings,
   live = false,
+  active = true,
   audio = false,
+  audioHeading = false,
   title,
   artwork,
   subtitle,
   directory,
   adjacent,
+  subtitleFailure,
 }: {
   children: ReactNode;
   settings?: ReactNode;
   live?: boolean;
+  active?: boolean;
   audio?: boolean;
+  audioHeading?: boolean;
   title?: string;
   artwork?: ReactNode;
   subtitle?: string;
   directory?: ReactNode;
   adjacent?: { previous?: string; next?: string };
+  subtitleFailure?: { message: string; retry: () => void } | undefined;
 }) {
+  const prefs = usePreferences();
+  const seconds = Number(prefs.settings.videoDoubleTapSeekSeconds ?? 5);
+  const holdRate = Number(prefs.settings.videoLongPressSpeed ?? 2);
   const root = useRef<HTMLDivElement>(null),
     menuButton = useRef<HTMLButtonElement>(null);
   const [media, setMedia] = useState<HTMLMediaElement | null>(null),
@@ -272,28 +325,51 @@ export function MediaSurface({
     media instanceof HTMLVideoElement ? (media as HTMLVideoElement & { webkitEnterFullscreen?: () => void }) : null;
   useEffect(() => {
     const update = () => {
-      const active = document.fullscreenElement === root.current;
-      setFull(active);
-      if (!active) {
+      const fullRoot = document.fullscreenElement ?? root.current?.closest('[data-viewport-playback]');
+      const inFullscreen = active && !!fullRoot && !!root.current && fullRoot.contains(root.current);
+      setFull(inFullscreen);
+      if (!inFullscreen) {
         cancelTap();
         finish();
         resetPicture();
       }
     };
+    update();
+    const escape = (event: KeyboardEvent) => {
+      const host = root.current?.closest('[data-viewport-playback]');
+      if (event.key !== 'Escape' || !active || !host || event.defaultPrevented) return;
+      host.removeAttribute('data-viewport-playback');
+      update();
+    };
     document.addEventListener('fullscreenchange', update);
-    return () => document.removeEventListener('fullscreenchange', update);
-  }, [media]);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('fullscreenchange', update);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [media, active]);
   const toggleFullscreen = async () => {
     setError('');
     try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else if (document.fullscreenEnabled && root.current) {
+      const host = root.current?.closest('[data-vertical-playback]')?.closest('.short-video-page, .watch-host');
+      if (document.fullscreenElement) return await document.exitFullscreen();
+      if (host?.hasAttribute('data-viewport-playback')) {
+        host.removeAttribute('data-viewport-playback');
+        setFull(false);
+        resetPicture();
+        return;
+      }
+      if (document.fullscreenEnabled && root.current) {
         try {
-          await root.current.requestFullscreen();
+          return await (host ?? root.current).requestFullscreen();
         } catch (reason) {
-          if (!video?.webkitEnterFullscreen) throw reason;
-          video.webkitEnterFullscreen();
+          if (!host && !video?.webkitEnterFullscreen) throw reason;
         }
+      }
+      // iPhone's video-only fullscreen moves input outside the document.
+      if (host) {
+        host.setAttribute('data-viewport-playback', '');
+        setFull(true);
       } else video?.webkitEnterFullscreen?.();
     } catch {
       setError(t('全屏不可用'));
@@ -328,6 +404,8 @@ export function MediaSurface({
         max={1}
         step={0.05}
         value={volume}
+        style={timelineStyle(volume, 1)}
+        aria-valuetext={Math.round(volume * 100) + '%'}
         onChange={(event) => {
           media.muted = false;
           media.volume = Number(event.target.value);
@@ -372,6 +450,7 @@ export function MediaSurface({
       }}
       style={ratio ? ({ '--media-ratio': ratio } as React.CSSProperties) : undefined}
       tabIndex={0}
+      role="group"
       aria-label={t(audio ? '音声播放器' : '视频播放器')}
       onKeyDown={(event) => {
         reveal();
@@ -396,8 +475,9 @@ export function MediaSurface({
           return;
         const key = event.key.toLowerCase();
         if (![' ', 'k', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'm', 'f'].includes(key)) return;
-        if ((key === 'arrowup' || key === 'arrowdown') && !full && root.current?.closest('[data-short-video]')) return;
-        if (key === 'f' && (audio || (!document.fullscreenEnabled && !video?.webkitEnterFullscreen))) return;
+        if ((key === 'arrowup' || key === 'arrowdown') && root.current?.closest('[data-vertical-playback]')) return;
+        if (key === 'f' && (audio || (!document.fullscreenEnabled && !video?.webkitEnterFullscreen &&
+          !root.current?.closest('[data-vertical-playback]')))) return;
         event.preventDefault();
         cancelTap();
         if (event.repeat && !key.startsWith('arrow')) return;
@@ -489,7 +569,7 @@ export function MediaSurface({
               if (!drag || drag.seek !== undefined || video.paused) return;
               cancelTap();
               drag.rate = video.playbackRate;
-              video.playbackRate = 2;
+              video.playbackRate = holdRate;
               setBoost(true);
             }, 450);
         }}
@@ -499,7 +579,7 @@ export function MediaSurface({
           const dx = event.clientX - drag.x,
             dy = event.clientY - drag.y;
           if (
-            full &&
+            full && !root.current?.closest('[data-vertical-playback]') &&
             drag.seek === undefined &&
             !drag.vertical &&
             Math.abs(dy) > 12 &&
@@ -576,11 +656,11 @@ export function MediaSurface({
           }
           const rect = root.current!.getBoundingClientRect();
           const fraction = (x - rect.left) / rect.width;
-          const delta = fraction < 0.2 ? -5 : fraction > 0.8 ? 5 : 0;
+          const delta = fraction < 0.2 ? -seconds : fraction > 0.8 ? seconds : 0;
           if (!delta) toggle();
           else if (!live && duration) {
             seek(video.currentTime + delta);
-            flash(delta > 0 ? '+5' : '−5');
+            flash((delta > 0 ? '+' : '−') + seconds);
           }
           reveal();
         }}
@@ -606,7 +686,9 @@ export function MediaSurface({
             )}
           </div>
           <div>
-            <strong dir="auto" title={subtitle || title}>{subtitle || title || t('音声')}</strong>
+            {audioHeading ? (
+              <h1 dir="auto" title={subtitle || title}>{subtitle || title || t('音声')}</h1>
+            ) : <strong dir="auto" title={subtitle || title}>{subtitle || title || t('音声')}</strong>}
             {title && subtitle && subtitle.trim() !== title.trim() ? <span dir="auto" title={title}>{title}</span> : null}
           </div>
         </div>
@@ -634,7 +716,7 @@ export function MediaSurface({
       )}
       {boost || feedback || preview !== null ? (
         <span className="media-boost" role="status">
-          {boost ? '2×' : preview !== null ? time(preview) + ' / ' + time(duration) : feedback}
+          {boost ? holdRate + '×' : preview !== null ? time(preview) + ' / ' + time(duration) : feedback}
         </span>
       ) : null}
       {media && !native ? (
@@ -653,7 +735,7 @@ export function MediaSurface({
                 max={duration || 1}
                 step={0.1}
                 value={duration ? displayedTime : 0}
-                aria-valuetext={duration ? time(displayedTime) : undefined}
+                aria-valuetext={duration ? time(displayedTime) + ' / ' + time(duration) : undefined}
                 style={timelineStyle(displayedTime, duration)}
                 disabled={!duration}
                 {...seekHandlers}
@@ -688,7 +770,7 @@ export function MediaSurface({
                       strokeWidth="1.7"
                       aria-hidden="true"
                     >
-                      <path d="M5 8a8 8 0 1 1-1 7M5 3v5h5" />
+                      <path d="M5.3 6.3A9.5 9.5 0 1 1 2.5 13M5.3 1.8v4.5h4.5" />
                     </svg>
                     <span>15</span>
                   </button>
@@ -708,7 +790,7 @@ export function MediaSurface({
                       strokeWidth="1.7"
                       aria-hidden="true"
                     >
-                      <path d="M19 8a8 8 0 1 0 1 7M19 3v5h-5" />
+                      <path d="M18.7 6.3A9.5 9.5 0 1 0 21.5 13M18.7 1.8v4.5h-4.5" />
                     </svg>
                     <span>15</span>
                   </button>
@@ -748,7 +830,7 @@ export function MediaSurface({
                   <circle cx="15" cy="17" r="2" />
                 </svg>
               </button>
-              {!audio && (document.fullscreenEnabled || video?.webkitEnterFullscreen) ? (
+              {!audio && (document.fullscreenEnabled || video?.webkitEnterFullscreen || root.current?.closest('[data-vertical-playback]')) ? (
                 <button type="button" aria-label={t(full ? '退出全屏' : '全屏')} title={t(full ? '退出全屏' : '全屏')} onClick={toggleFullscreen}>
                   <svg
                     className="media-compact-icon"
@@ -796,26 +878,34 @@ export function MediaSurface({
               </select>
             </label>
           ))}
-        {media?.textTracks.length ? (
-          <label>
-            {t('字幕')}
-            <select
-              defaultValue="-1"
-              onChange={(event) =>
-                Array.from(media.textTracks).forEach((track, index) => {
-                  track.mode = index === Number(event.target.value) ? 'showing' : 'disabled';
-                })
-              }
-            >
-              <option value="-1">{t('关')}</option>
-              {Array.from(media.textTracks).map((track, index) => (
-                <option key={index} value={index}>
-                  {track.label || track.language || String(index + 1)}
-                </option>
-              ))}
+        {video && !live && <>
+          <label>{t('双击快进/快退秒数')}
+            <select value={seconds} disabled={!prefs.ready} onChange={event=>void prefs.save({videoDoubleTapSeekSeconds:Number(event.target.value)})}>
+              {[5,10,15,30].map(value=><option key={value} value={value}>{value}</option>)}
             </select>
           </label>
-        ) : null}
+          <label>{t('长按倍速')}
+            <select value={holdRate} disabled={!prefs.ready} onChange={event=>void prefs.save({videoLongPressSpeed:Number(event.target.value)})}>
+              {[2,3,4].map(value=><option key={value} value={value}>{value}×</option>)}
+            </select>
+          </label>
+          {prefs.error && <p role="alert">{prefs.error}</p>}
+        </>}
+        {media instanceof HTMLVideoElement && <VideoSubtitles media={media} />}
+        {open && video && subtitleFailure && (
+          <div className="media-subtitle-warning">
+            <div role="status">
+              <strong>{t('部分字幕不可用')}</strong>
+              <bdi>{subtitleFailure.message}</bdi>
+            </div>
+            <button type="button" className="chip" onClick={() => {
+              root.current?.querySelector<HTMLSelectElement>('.media-subtitles select')?.focus();
+              subtitleFailure.retry();
+            }}>
+              {t('重新加载字幕')}
+            </button>
+          </div>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -827,6 +917,16 @@ export function MediaSurface({
           {t('使用浏览器播放控件')}
         </button>
       </section>
+      {!open && video && subtitleFailure && (
+        <div className="media-subtitle-retry" role="status">
+          <button type="button" title={subtitleFailure.message} onClick={() => {
+            (menuButton.current ?? root.current)?.focus();
+            subtitleFailure.retry();
+          }}>
+            {t('重新加载字幕')}
+          </button>
+        </div>
+      )}
       {(!media || native) && directory}
       {native ? (
         <button className="media-native-return" onClick={() => setNative(false)}>

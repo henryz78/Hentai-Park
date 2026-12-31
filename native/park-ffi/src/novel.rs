@@ -298,6 +298,9 @@ impl ProgressStore {
             .map(|p| ((p.start, p.end), p.translation))
             .collect();
         let _gate = park_storage::recovery::gate(&self.root, true)?;
+        if self.saved_settings()?["incognito"] == true {
+            return Ok(());
+        }
         let mut values: Vec<Option<String>> = match fs::read(&cache) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .ok()

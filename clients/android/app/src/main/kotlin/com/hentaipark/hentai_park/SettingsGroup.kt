@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.painterResource
@@ -72,7 +74,7 @@ private fun SettingsIcon(icon: Int) {
 internal fun SettingsSwitch(
     title: String,
     checked: Boolean,
-    enabled: Boolean,
+    enabled: Boolean = true,
     detail: String? = null,
     icon: Int? = null,
     change: (Boolean) -> Unit,
@@ -114,14 +116,14 @@ internal fun SettingAction(
 }
 
 @Composable
-internal fun SettingsSliderLabel(label: String, value: Int) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(ParkGap.m)) {
+internal fun DownloadLimitStepper(label: String, saved: Int, step: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
-            Text(value.toString(), Modifier.padding(horizontal = ParkGap.m, vertical = ParkGap.xs),
-                style = MaterialTheme.typography.labelLarge)
-        }
+        IconButton(enabled = saved > 1, onClick = { step(-1) },
+            modifier = Modifier.semantics { contentDescription = "$label −" }) { Text("−") }
+        Text(saved.toString(), style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { stateDescription = "$label · $saved" })
+        IconButton(enabled = saved < 8, onClick = { step(1) },
+            modifier = Modifier.semantics { contentDescription = "$label +" }) { Text("+") }
     }
 }

@@ -46,6 +46,10 @@ When you sign in to PicACG (哔咔漫画) manually, the app keeps a session toke
 | Game resources | KUN Galgame · GalgameX · 次元茶馆 · Shuishi Games |
 | Online games | itch.io · Gamcore |
 
+Open Pixiv under Creator communities and choose Novels, or select Novels in the Work type search filter. On Web, macOS, Linux and Windows, paste a link to an individual novel into the Pixiv search box to open its details. Save and resume each story separately. Return to its details to open the previous or next story when available. The reader shows plain text. Open the original for illustrations. The same Pixiv login and access rules apply.
+
+On Web, macOS, Linux and Windows, select Author within Pixiv to search for creators. Searching by nickname requires signing in to Pixiv. You can look up a numeric UID or paste a public profile link without signing in. Select an author on a work’s details page to open the matching tab and browse pages of illustrations, manga or novels. On existing installations, review the Pixiv update under Sites.
+
 Rule34Video opens on the ratings chart. You can also browse the latest or most popular videos, or explore by category.
 
 CamwhoresBay offers latest, most viewed, top rated, categories, tags and playlists. Rankings cover today, this week, this month or all time.

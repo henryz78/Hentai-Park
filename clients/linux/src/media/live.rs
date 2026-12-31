@@ -282,6 +282,7 @@ pub(super) fn library(w: &gtk::ApplicationWindow, app: &Rc<App>, root: &gtk::Box
                         chapter_id: format!("recording:{id}:{volume}"),
                     };
                     let (w, a, id, title) = (w.clone(), a.clone(), id.clone(), title.clone());
+                    let resume = Arc::new(std::sync::atomic::AtomicU64::new(0));
                     b.connect_clicked(move |_| {
                         if let Some(w) = w.upgrade() {
                             super::player::open(
@@ -289,7 +290,11 @@ pub(super) fn library(w: &gtk::ApplicationWindow, app: &Rc<App>, root: &gtk::Box
                                 a.clone(),
                                 key.clone(),
                                 title.clone(),
-                                super::player::Origin::Recording(id.clone(), volume),
+                                super::player::Origin::Recording(
+                                    id.clone(),
+                                    volume,
+                                    resume.clone(),
+                                ),
                                 vec![],
                             );
                         }

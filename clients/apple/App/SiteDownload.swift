@@ -101,6 +101,7 @@ import SwiftUI
   let detail: SiteWork
   let work: LibraryWork
   let tr: (String) -> String
+  let incognito: Bool
   let canDownload: Bool
   let open: (OfflineChapter) -> Void
   @State private var descending = false
@@ -169,7 +170,7 @@ import SwiftUI
           readIDs = saved; loadFailed = false
         } catch { if !Task.isCancelled { loadFailed = true } }
       }
-      .sheet(isPresented: $editing) {
+      .parkSheet(isPresented: $editing) {
         VStack(alignment: .leading, spacing: 12) {
           HStack {
             Text(tr("已选 {count}").replacingOccurrences(of: "{count}", with: String(selected.count))).font(.headline)
@@ -185,6 +186,9 @@ import SwiftUI
             }))
           }
           if saveFailed { Text(tr("保存失败，请重试")) }
+          if incognito && work.media != "video" {
+            Text(tr("无痕模式下无法更改已读状态")).font(.caption).foregroundStyle(.secondary)
+          }
           HStack {
             if work.media != "video" {
               Menu(tr("管理")) {
@@ -194,7 +198,7 @@ import SwiftUI
                   let earlier = Array(work.chapters.prefix { $0.id != id })
                   Button(tr("之前的章节标为已读")) { mark(earlier, read: true) }.disabled(earlier.isEmpty)
                 }
-              }.disabled(selected.isEmpty)
+              }.disabled(incognito || selected.isEmpty)
             }
             if canDownload {
               Button(tr("下载")) { downloading = true }.disabled(selected.isEmpty)
@@ -206,7 +210,7 @@ import SwiftUI
         .frame(minWidth: 320, minHeight: 300)
         #endif
         .disabled(saving).interactiveDismissDisabled(saving)
-        .sheet(isPresented: $downloading) {
+        .parkSheet(isPresented: $downloading) {
           SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr, initialSelection: selected)
         }
       }
@@ -218,7 +222,7 @@ import SwiftUI
   }
 
   private func mark(_ chapters: [OfflineChapter], read: Bool) {
-    guard !saving, !chapters.isEmpty else { return }
+    guard !incognito, !saving, !chapters.isEmpty else { return }
     saving = true; saveFailed = false
     Task {
       defer { saving = false }

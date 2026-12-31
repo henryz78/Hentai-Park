@@ -80,10 +80,24 @@ impl Events {
         Ok(())
     }
 }
+/// Shared by the settings editors and request path. DNS answers are checked at connect time.
+pub fn valid_model_endpoint(base: &str) -> bool {
+    model_url(base, "").is_ok()
+}
+
 fn model_url(base: &str, key: &str) -> Result<Url, Error> {
     let url = Url::parse(base).map_err(|_| Error::Blocked)?;
     if base.len() > 2048
-        || url.host().is_none()
+        || !(base.starts_with("https://") || base.starts_with("http://"))
+        || base
+            .chars()
+            .any(|c| c.is_control() || c == '\\' || c.is_whitespace())
+        || base.split_once("://").is_none_or(|(_, rest)| {
+            rest.starts_with('/') || rest.split('/').next().is_some_and(|s| s.contains('@'))
+        })
+        || url.port() == Some(0)
+        || url.path().starts_with("//")
+        || !crate::connect::model_host_allowed(&url)
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -91,6 +105,7 @@ fn model_url(base: &str, key: &str) -> Result<Url, Error> {
         || !matches!(url.scheme(), "http" | "https")
         || (url.scheme() == "http" && !key.is_empty())
         || key.len() > 4096
+        || key.chars().any(char::is_control)
     {
         return Err(Error::Blocked);
     }
@@ -176,11 +191,16 @@ impl Transport {
                     }
                 }
                 let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Network)?;
-                let rows = parsed["data"].as_array().ok_or(Error::Network)?;
+                let rows = parsed["data"]
+                    .as_array()
+                    .or_else(|| parsed["models"].as_array())
+                    .ok_or(Error::Network)?;
                 let mut ids: Vec<String> = rows
                     .iter()
                     .filter_map(|row| {
-                        let id = if row["id"].is_null() {
+                        let id = if row.is_string() {
+                            row
+                        } else if row["id"].is_null() {
                             &row["name"]
                         } else {
                             &row["id"]

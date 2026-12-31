@@ -20,6 +20,7 @@ pub fn host_live_lines(
     proxy: Box<dyn crate::SystemProxyResolver>,
     system_roots: Vec<Vec<u8>>,
     site_dns_fallback: bool,
+    browser: Box<dyn SourceBrowser>,
     request: Arc<Request>,
 ) -> Result<Arc<HostLiveGrant>> {
     if key.work_id.is_empty() || key.chapter_id != "_" {
@@ -33,6 +34,7 @@ pub fn host_live_lines(
         proxy,
         system_roots,
         site_dns_fallback,
+        browser,
         None,
         true,
         &request,

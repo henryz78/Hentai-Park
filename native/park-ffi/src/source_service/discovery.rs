@@ -43,9 +43,15 @@ pub enum BrowseMethod {
     SubscriptionQuery,
     FavoriteFolders,
     Favorites,
+    // 保持各平台绑定一致，未接入的宿主不开放调用。
+    SearchAuthors,
 }
 impl BrowseMethod {
     pub(super) fn arguments(&self, raw: &str) -> Result<Vec<Value>> {
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        if matches!(self, Self::SearchAuthors) {
+            return Err(SourceFailure::Unsupported);
+        }
         let (_, minimum, maximum) = self.protocol();
         if raw.len() > 2 * 1024 * 1024 {
             return Err(SourceFailure::Unsupported);
@@ -69,6 +75,7 @@ impl BrowseMethod {
             Self::SubscriptionMedia => ("subscription.media", 2, 2),
             Self::SubscriptionQuery => ("updateSubscriptions.query", 1, 1),
             Self::Search => ("search", 1, 1),
+            Self::SearchAuthors => ("searchAuthors", 1, 1),
             Self::Detail => ("detail", 1, 2),
             Self::Related => ("related", 2, 2),
             Self::Comments => ("comments", 2, 2),

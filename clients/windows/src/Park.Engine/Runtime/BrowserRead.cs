@@ -42,9 +42,7 @@ internal static class BrowserRead
         target.Scheme == "https" && target.IsDefaultPort && target.HostNameType == UriHostNameType.Dns &&
         target.UserInfo.Length == 0 && target.Fragment.Length == 0 &&
         PublicAddressValidator.HostInDomains(target.IdnHost, source.Domains) &&
-        (source.RawManifest["network"]?["origin"]?.ToString() is { Length: > 0 } declared
-            ? declared == target.GetLeftPart(UriPartial.Authority)
-            : source.NetworkMode == "auto") &&
+        AllowsPageOrigin(source, target, request) &&
         request.TryGetProperty("origin", out var origin) && origin.GetString() == target.GetLeftPart(UriPartial.Authority) &&
         request.TryGetProperty("mode", out var mode) && mode.GetString() == transport &&
         (!request.TryGetProperty("method", out var method) ||
@@ -57,6 +55,23 @@ internal static class BrowserRead
             headers.ValueKind == JsonValueKind.Object && !headers.EnumerateObject().Any()) &&
         (!request.TryGetProperty("followRedirects", out var redirects) || redirects.ValueKind == JsonValueKind.True) &&
         (!request.TryGetProperty("responseType", out var type) || type.GetString() == "text");
+
+    private static bool AllowsPageOrigin(SourceManifest source, Uri target, JsonElement request)
+    {
+        if (source.RawManifest["network"]?["origin"]?.ToString() is not { Length: > 0 } declared)
+            return source.NetworkMode == "auto";
+        if (declared == target.GetLeftPart(UriPartial.Authority)) return true;
+
+        // 主站不可用时，允许插件在明确声明的备用域名上独立读取公开文档。
+        // 请求 origin 仍须与目标完全一致，不能从主站跨域导航或沿用其会话。
+        return source.NetworkMode == "browser" &&
+            request.TryGetProperty("document", out var document) && document.ValueKind == JsonValueKind.True &&
+            source.Domains.Contains(target.IdnHost, StringComparer.OrdinalIgnoreCase) &&
+            Uri.TryCreate(declared, UriKind.Absolute, out var primary) &&
+            primary.Scheme == "https" && primary.IsDefaultPort && primary.UserInfo.Length == 0 &&
+            primary.GetLeftPart(UriPartial.Authority) == declared &&
+            PublicAddressValidator.HostInDomains(primary.IdnHost, source.Domains);
+    }
 
     // 外部图片域永远不使用源站 Cookie。只在请求与声明完全同源时复制当前站点可用的条目。
     public static async Task<ParkHttpResponse> GetAsync(CoreWebView2Environment env, nint parent,
@@ -602,11 +617,11 @@ internal static class BrowserRead
     }
 
     // 按解压后的流式字节数限制响应，不依赖可能缺失或不准确的 Content-Length。
-    private const string ReadScript = """
-        async ({url,site,image,head,follow,limit}) => {
+    internal const string ReadScript = """
+        async ({url,site,image,head,follow,limit,media,headers}) => {
           const reply = value => window.chrome.webview.postMessage(value);
           try {
-            const r = await fetch(url, {method:head?'HEAD':'GET', mode:'same-origin', credentials: site ? 'same-origin' : 'omit',
+            const r = await fetch(url, {method:head?'HEAD':'GET', mode:media?'cors':'same-origin', headers, credentials: site ? 'same-origin' : 'omit',
               redirect: follow ? 'follow' : 'error', cache:'no-store'});
             const reader = r.body?.getReader(), chunks = [];
             let size = 0;
@@ -614,12 +629,14 @@ internal static class BrowserRead
               const {value,done} = await reader.read();
               if (done) break;
               size += value.length;
-              if (size > limit) { reader.cancel(); reply({oversized:true}); return; }
+              if (size > limit) { reader.cancel(); reply(media ? {error:'LIMIT'} : {oversized:true}); return; }
               chunks.push(value);
             }
             const blob = new Blob(chunks);
-            const send = body => reply({url:r.url, status:r.status, type:r.headers.get('content-type'), challenge:r.headers.get('cf-mitigated'), body});
-            if (!image) { send(await blob.text()); return; }
+            const send = body => reply(media
+              ? {url:r.url, status:r.status, headers:{'content-type':r.headers.get('content-type')}, bodyBase64:body}
+              : {url:r.url, status:r.status, type:r.headers.get('content-type'), challenge:r.headers.get('cf-mitigated'), body});
+            if (!image && !media) { send(await blob.text()); return; }
             if (!r.ok) { send(''); return; }
             const file = new FileReader();
             file.onload = () => send(file.result.split(',')[1]);

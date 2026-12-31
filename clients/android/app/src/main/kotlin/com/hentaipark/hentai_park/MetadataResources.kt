@@ -48,8 +48,8 @@ internal fun MetadataActions(sourceKey:String,detail:JSONObject,site:JSONObject,
     if(code.isNotBlank()) Text(code,style=MaterialTheme.typography.titleMedium)
     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         TextButton(onClick={original=true}) { Text(prefs.tr("原站")) }
-        if(code.isNotBlank()) OutlinedButton(onClick={copyMetadata(context,prefs,code)}) { Text(prefs.tr(if(jav) "复制番号" else "复制编号")) }
-        if(keyword.isNotBlank()) OutlinedButton(onClick={
+        if(code.isNotBlank()) ParkSecondaryButton(onClick={copyMetadata(context,prefs,code)}) { Text(prefs.tr(if(jav) "复制番号" else "复制编号")) }
+        if(keyword.isNotBlank()) ParkSecondaryButton(onClick={
             val preferred=prefs.rankingSelection.optJSONObject("searchSources")?.optString(category)
             val choices=catalog.filter { it.optString("category")==category && it.optBoolean("search") && it.isOrdinarySite() }
             val source=if(preferred=="preferred") choices.firstOrNull() else choices.find { it.optString("key")==preferred }

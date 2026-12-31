@@ -75,12 +75,12 @@ function Reminder({source, locale}: {source: string; locale: string}) {
     <div className="action-row">
       <button className="secondary-link" disabled={installing} onClick={() => void install()}>{t(error ? '重试' : '立即下载')}</button>
       <a href="/settings?section=search">{t('查看标签词包')}</a>
-      <button className="chip" disabled={prefs.busy || installing} onClick={defer}>{t('稍后')}</button>
+      <button className="chip" disabled={installing} onClick={defer}>{t('稍后')}</button>
     </div>
     <details>
       <summary>{t('更多')}</summary>
-      <button className="chip" disabled={prefs.busy || installing} onClick={() => void prefs.save({tagDownloadIgnoredSources: [...new Set([...ignored,source])]})}>{t('不再提醒此站点')}</button>
-      <button className="chip" disabled={prefs.busy || installing} onClick={() => void prefs.save({tagDownloadReminders:false})}>{t('所有站点不再提醒')}</button>
+      <button className="chip" disabled={installing} onClick={() => void prefs.save({tagDownloadIgnoredSources: [...new Set([...ignored,source])]})}>{t('不再提醒此站点')}</button>
+      <button className="chip" disabled={installing} onClick={() => void prefs.save({tagDownloadReminders:false})}>{t('所有站点不再提醒')}</button>
     </details>
     {(error || prefs.error) && <p role="alert">{error || prefs.error}</p>}
   </section>;

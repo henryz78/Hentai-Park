@@ -18,7 +18,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.park_ffi.LibraryWork
@@ -111,11 +110,9 @@ internal fun ReaderPreferences.relativeTimeLabel(millis: Long): String {
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable
 internal fun FavoriteOptions(prefs: ReaderPreferences, rows: List<LibraryWork>, dismiss: () -> Unit) {
-    val scope=rememberCoroutineScope()
+    val writes = rememberPreferenceWrites()
     val context=LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var busy by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
     var siteFailure by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     var sites by remember { mutableStateOf(emptyMap<String,String>()) }
@@ -130,35 +127,27 @@ internal fun FavoriteOptions(prefs: ReaderPreferences, rows: List<LibraryWork>, 
         } catch (e:CancellationException){throw e}
         catch (_:Exception){siteFailure=true}
     }
-    fun save(update:suspend ()->Unit) {
-        if(busy)return
-        busy=true
-        scope.launch {
-            try { update();failed=false }
-            catch(e:CancellationException){throw e}
-            catch(_:Exception){failed=true}
-            finally{busy=false}
-        }
-    }
-    ModalBottomSheet(onDismissRequest={if(!busy)dismiss()}, sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
+    ModalBottomSheet(onDismissRequest={writes.leave(dismiss)}, sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
         Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).horizontalScroll(rememberScrollState()).selectableGroup()) {
             for ((i,label) in listOf("筛选","排序","徽标").withIndex()) ParkTab(prefs.tr(label), tab==i) { tab=i }
         }
         HorizontalDivider(Modifier.padding(horizontal=16.dp), color=MaterialTheme.colorScheme.outlineVariant)
-        if(failed)Text(prefs.tr("保存失败，请重试"),Modifier.padding(horizontal=16.dp),color=MaterialTheme.colorScheme.error)
+        if(writes.failed)Text(prefs.tr("保存失败，请重试"),Modifier.padding(horizontal=16.dp),color=MaterialTheme.colorScheme.error)
         key(tab) {
             LazyColumn(contentPadding=PaddingValues(16.dp)) {
                 if(tab==0) item {
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { for((kind,label) in favoriteKinds)
-                        ParkFilterChip(prefs.favoriteKind==kind,{save{prefs.setFavoriteKindFilter(kind)}},{Text(prefs.tr(label))},enabled=!busy) }
+                        ParkFilterChip(prefs.favoriteKind == kind, { writes.save { prefs.setFavoriteKindFilter(kind) } },
+                            { Text(prefs.tr(label)) }, multi = false)
+                    }
                 }
                 if(tab!=1) {
                     val flags = if(tab==0) listOf("libraryFilterDownloaded" to "已下载","libraryFilterUnread" to "有未读")
                         else listOf("badgeUnread" to "未读数徽标","badgeDownloaded" to "已下载徽标","badgeSource" to "站点图标")
                     items(flags){(key,label)->
                         val checked=prefs.favoriteOptions[key]==true
-                        ListItem(headlineContent={Text(prefs.tr(label))},trailingContent={Checkbox(checked,null,enabled=!busy)},
-                            modifier=Modifier.toggleable(checked,enabled=!busy,role=Role.Checkbox){save{prefs.favoriteOption(key,it)}})
+                        ListItem(headlineContent={Text(prefs.tr(label))},trailingContent={Checkbox(checked,null)},
+                            modifier = Modifier.toggleable(checked, role = Role.Checkbox) { writes.save { prefs.favoriteOption(key, it) } })
                     }
                 }
                 if(tab==0)item {
@@ -168,12 +157,16 @@ internal fun FavoriteOptions(prefs: ReaderPreferences, rows: List<LibraryWork>, 
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { for (key in options) {
                         val label = if (key == "local") prefs.tr("本地") else sites[key] ?: key
                         val chosen=key in prefs.favoriteSources
-                        ParkFilterChip(chosen,{save{prefs.setFavoriteSourceFilter(if(chosen)prefs.favoriteSources-key else prefs.favoriteSources+key)}},
-                            {Text(label)},enabled=!busy)
+                        ParkFilterChip(chosen, {
+                            writes.save {
+                                val latest = prefs.favoriteSources
+                                prefs.setFavoriteSourceFilter(if (key in latest) latest - key else latest + key)
+                            }
+                        }, { Text(label) })
                     } }
                 }
                 if(tab==1)items(listOf("added" to "最近添加","read" to "最近阅读","updated" to "最近发现更新","title" to "标题")){(key,label)->
-                    TextButton(enabled=!busy,onClick={save{prefs.changeFavoriteSort(key)}}) {
+                    TextButton(onClick = { writes.save { prefs.changeFavoriteSort(key) } }) {
                         Text(prefs.tr(label))
                         if(prefs.favoriteSort==key)Text(if(prefs.favoriteAscending)" ↑" else " ↓")
                     }

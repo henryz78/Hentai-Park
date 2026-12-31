@@ -1,6 +1,16 @@
 import ParkCore
 import SwiftUI
 
+enum AlbumGrid {
+    static let spacing: CGFloat = 8
+
+    static func columns(preferred: Int, width: CGFloat, tile: CGFloat) -> Int {
+        guard width.isFinite, width > 0, tile.isFinite, tile > 0 else { return 1 }
+        let limit = min(6, max(1, preferred))
+        return max(1, Int(min(CGFloat(limit), (width + spacing) / (tile + spacing))))
+    }
+}
+
 @MainActor struct SiteAlbumPage: View {
     let session: ProgressSession
     let library: SourceLibrary
@@ -14,6 +24,7 @@ import SwiftUI
     @State private var album = SiteAlbum()
     @State private var media = "all"
     @State private var columns = 3
+    @ScaledMetric(relativeTo: .body) private var tileWidth: CGFloat = 88
     @State private var collapsed = false
     @State private var saving = false
     @State private var dates: ClosedRange<Date>?
@@ -47,51 +58,65 @@ import SwiftUI
                 Spacer()
                 Button(tr("刷新")) { fetch(reset: true) }.keyboardShortcut("r", modifiers: .command)
             }
-            HStack {
-                Picker(tr("媒体类型"), selection: $media) {
-                    Text(tr("全部")).tag("all"); Text(tr("照片")).tag("image"); Text(tr("视频")).tag("video")
-                }.pickerStyle(.menu)
-                Button(tr("日期范围")) { pickingDates = true }
-                if dates != nil { Button(tr("清除日期")) { dates = nil } }
-                Menu(tr("更多")) {
-                    Picker(tr("相册列数"), selection: Binding(get: { columns }, set: { number in
-                        save { try await session.saveAlbumColumns(number); columns = number }
-                    })) { ForEach(1...6, id: \.self) { Text(String($0)).tag($0) } }
-                    Toggle(tr("收起同一作品的媒体"), isOn: Binding(get: { collapsed }, set: { value in
-                        save { try await session.saveAlbumCollapsed(value); collapsed = value }
-                    }))
-                }.disabled(saving)
-            }
-            if let dates {
-                Text(dates.lowerBound.formatted(date: .abbreviated, time: .omitted) + " – " +
-                     dates.upperBound.formatted(date: .abbreviated, time: .omitted)).font(.caption)
-            }
-            if settingsFailed { Text(tr("保存失败，请重试")) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    ForEach(album.entries) { entry in
-                        let attachments = matching(entry)
-                        if !attachments.isEmpty {
-                            Button(entry.title) { selected = entry }
-                            if let date = entry.date { Text(date, style: .date).font(.caption) }
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 16)), count: columns)) {
-                                ForEach(collapsed ? Array(attachments.prefix(1)) : attachments) { attachment in
-                                    AlbumPreviewTile(session: session, library: library, site: site.key,
-                                                     attachment: attachment, title: entry.title, tr: tr) { selected = entry }
+            GeometryReader { area in
+                let visibleColumns = AlbumGrid.columns(preferred: columns, width: area.size.width, tile: tileWidth)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        ParkFlowLayout {
+                            Picker(tr("媒体类型"), selection: $media) {
+                                Text(tr("全部")).tag("all"); Text(tr("照片")).tag("image"); Text(tr("视频")).tag("video")
+                            }.pickerStyle(.menu)
+                            Button(tr("日期范围")) { pickingDates = true }
+                            Menu(tr("更多")) {
+                                Picker(tr("相册列数"), selection: Binding(get: { columns }, set: { number in
+                                    save { try await session.saveAlbumColumns(number); columns = number }
+                                })) { ForEach(1...6, id: \.self) { Text(String($0)).tag($0) } }
+                                Toggle(tr("收起同一作品的媒体"), isOn: Binding(get: { collapsed }, set: { value in
+                                    save { try await session.saveAlbumCollapsed(value); collapsed = value }
+                                }))
+                            }.allowsHitTesting(!saving)
+                        }
+                        if let dates {
+                            let range = dates.lowerBound.formatted(date: .abbreviated, time: .omitted) + " – " +
+                                dates.upperBound.formatted(date: .abbreviated, time: .omitted)
+                            Button { self.dates = nil } label: {
+                                HStack {
+                                    Text(range).font(.callout).multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Image(systemName: "xmark.circle.fill").accessibilityHidden(true)
+                                }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(tr("清除日期"))
+                            .accessibilityValue(range)
+                        }
+                        if settingsFailed { Text(tr("保存失败，请重试")) }
+                        ForEach(album.entries) { entry in
+                            let attachments = matching(entry)
+                            if !attachments.isEmpty {
+                                Button(entry.title) { selected = entry }
+                                if let date = entry.date { Text(date, style: .date).font(.caption) }
+                                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: AlbumGrid.spacing), count: visibleColumns)) {
+                                    ForEach(collapsed ? Array(attachments.prefix(1)) : attachments) { attachment in
+                                        AlbumPreviewTile(session: session, library: library, site: site.key,
+                                                         attachment: attachment, title: entry.title, tr: tr) { selected = entry }
+                                    }
+                                }
+                                if collapsed && attachments.count > 1 {
+                                    Text(tr("已收起 {count} 项").replacingOccurrences(of: "{count}", with: String(attachments.count - 1))).font(.caption)
                                 }
                             }
-                            if collapsed && attachments.count > 1 {
-                                Text(tr("已收起 {count} 项").replacingOccurrences(of: "{count}", with: String(attachments.count - 1))).font(.caption)
-                            }
                         }
-                    }
-                    if let failure {
-                        Text(tr(failure)); Button(tr("重试")) { fetch(reset: reset) }
-                    } else if loading {
-                        if !album.entries.isEmpty { ProgressView().frame(maxWidth: .infinity) }
-                    } else {
-                        if album.entries.allSatisfy({ matching($0).isEmpty }) { Text(tr("当前筛选下没有媒体")) }
-                        if album.cursor != nil { Button(tr("加载更多")) { fetch(reset: false) } }
+                        if let failure {
+                            Text(tr(failure)); Button(tr("重试")) { fetch(reset: reset) }
+                        } else if loading {
+                            if !album.entries.isEmpty { ProgressView().frame(maxWidth: .infinity) }
+                        } else {
+                            if album.entries.allSatisfy({ matching($0).isEmpty }) { Text(tr("当前筛选下没有媒体")) }
+                            if album.cursor != nil { Button(tr("加载更多")) { fetch(reset: false) } }
+                        }
                     }
                 }
             }.parkPageLoading(loading && album.entries.isEmpty && failure == nil).refreshable { fetch(reset: true) }
@@ -123,10 +148,10 @@ import SwiftUI
         }
         .onChange(of: dates) { _ in fillEmptyFilter() }.onChange(of: media) { _ in fillEmptyFilter() }
         .siteConfirmation(prompt, tr: tr)
-        .sheet(isPresented: $pickingDates) {
+        .parkSheet(isPresented: $pickingDates) {
             AlbumDates(dates: dates, tr: tr) { dates = $0; pickingDates = false }
         }
-        .sheet(item: $selected) { entry in
+        .parkSheet(item: $selected) { entry in
             AlbumDestination(session: session, library: library, site: site, entry: entry, locale: locale,
                              incognito: incognito, tr: tr, close: { selected = nil })
         }

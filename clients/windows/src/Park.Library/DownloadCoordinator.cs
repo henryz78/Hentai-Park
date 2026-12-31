@@ -244,7 +244,7 @@ public sealed partial class DownloadCoordinator
 
     public async Task AdoptFavoriteChaptersAsync(WorkItem work, IReadOnlyList<string> chapters, string? sourceType = null)
     {
-        if ((sourceType ?? work.MediaKind) is "novel" or "video" or "voice")
+        if (work.MediaKind == "novel" || (sourceType ?? work.MediaKind) is "novel" or "video" or "voice")
         {
             await RefreshNativeAsync(work);
             PumpQueue();
@@ -373,31 +373,48 @@ public sealed partial class DownloadCoordinator
         PumpQueue();
     }
 
-    public async Task<int> DeleteReadChaptersAsync(LibraryStore library, CancellationToken ct = default)
+    public async Task<IReadOnlySet<DownloadTaskItem>> ReadDownloadsAsync(LibraryStore library, CancellationToken ct = default)
     {
         var candidates = Snapshot().Where(t => t.Status == DownloadStatus.Completed && t.Work.MediaKind == "comic"
             && t.Work.Source is not ("local" or "_local"));
-        int removed = 0;
+        var result = new HashSet<DownloadTaskItem>();
         foreach (var work in candidates.GroupBy(t => (t.Work.Source, t.Work.Id)))
         {
             var chapters = await library.GetChapterProgressAsync(work.Key.Source, work.Key.Id, ct).ConfigureAwait(false);
             foreach (var task in work.Where(t => chapters.GetValueOrDefault(t.ChapterId)?.Read == true))
-            {
-                await DeleteTaskAsync(task.Uid, ct).ConfigureAwait(false);
-                removed++;
-            }
+                result.Add(task);
         }
-        return removed;
+        return result;
     }
 
-    public async Task DeleteTaskAsync(string uid, CancellationToken ct = default)
+    public static int ChapterCount(IEnumerable<DownloadTaskItem> items) =>
+        items.Select(t => (t.Work.Source, t.Work.Id, t.ChapterId)).Distinct().Count();
+
+    public async Task<int> DeleteReadChaptersAsync(LibraryStore library, CancellationToken ct = default,
+        IReadOnlySet<DownloadTaskItem>? confirmed = null)
+    {
+        var current = await ReadDownloadsAsync(library, ct).ConfigureAwait(false);
+        var removed = new List<DownloadTaskItem>();
+        foreach (var task in current)
+        {
+            // A replacement with the same uid is not the task the user confirmed.
+            if (confirmed is not null && !confirmed.Contains(task)) continue;
+            if (await DeleteTaskCoreAsync(task.Uid, task, ct).ConfigureAwait(false)) removed.Add(task);
+        }
+        return ChapterCount(removed);
+    }
+
+    public Task DeleteTaskAsync(string uid, CancellationToken ct = default) => DeleteTaskCoreAsync(uid, null, ct);
+
+    private async Task<bool> DeleteTaskCoreAsync(string uid, DownloadTaskItem? expected, CancellationToken ct)
     {
         DownloadTaskItem? target;
         Task settled;
         lock (_lock)
         {
             target = _tasks.FirstOrDefault(t => t.Uid == uid);
-            if (target is null) return;
+            if (target is null || (expected is not null &&
+                (!ReferenceEquals(target, expected) || target.Status != DownloadStatus.Completed))) return false;
             target.Status = DownloadStatus.Cancelling;
             target.ActiveCts?.Cancel();
             settled = target.Settled?.Task ?? Task.CompletedTask;
@@ -434,6 +451,7 @@ public sealed partial class DownloadCoordinator
             _tasks.Remove(target);
         }
         TasksChanged?.Invoke();
+        return true;
     }
 
     public async Task SuspendAllAsync()

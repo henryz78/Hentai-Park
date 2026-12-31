@@ -2,6 +2,32 @@ use crate::{ProgressStore, Request, StorageError};
 use park_storage::backup::{self, Scope};
 use std::{path::Path, sync::Arc};
 
+/// Session-only receipt. Keep the previous rule and its linked work IDs out of
+/// client-side logs, navigation state and settings.
+#[derive(uniffi::Object)]
+pub struct LibraryBlockUndo {
+    change: backup::LibraryBlockChange,
+}
+
+impl LibraryBlockUndo {
+    fn field(&self) -> &'static str {
+        if self.change.author { "blockedAuthors" } else { "blockedWorks" }
+    }
+}
+
+#[uniffi::export]
+impl LibraryBlockUndo {
+    pub fn rule_id(&self) -> String {
+        self.change.id.clone()
+    }
+    pub fn is_author(&self) -> bool {
+        self.change.author
+    }
+    pub fn had_rule(&self) -> bool {
+        self.change.before.is_some()
+    }
+}
+
 #[derive(uniffi::Enum)]
 pub enum KeywordHistoryEdit {
     Read,
@@ -15,6 +41,37 @@ pub enum BackupScope {
     Manual,
     WithCredentials,
     Automatic,
+}
+
+// Hold the decoded archive in memory until confirmation. A later change to
+// the selected file must not change the data that the user agreed to restore.
+#[derive(uniffi::Object)]
+pub struct BackupPreview {
+    decoded: std::sync::Mutex<Option<backup::DecodedBackup>>,
+    contents: backup::BackupContents,
+}
+
+#[derive(uniffi::Record)]
+pub struct BackupSections {
+    pub library: bool,
+    pub settings: bool,
+    pub sources: bool,
+    pub notes: bool,
+    pub subscriptions: bool,
+    pub tavern: bool,
+    pub credentials: bool,
+}
+
+#[uniffi::export]
+impl BackupPreview {
+    pub fn sections(&self) -> BackupSections {
+        let c = &self.contents;
+        BackupSections {
+            library: c.library, settings: c.settings, sources: c.sources,
+            notes: c.notes, subscriptions: c.subscriptions, tavern: c.tavern,
+            credentials: c.credentials,
+        }
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -65,6 +122,36 @@ impl ProgressStore {
 
 #[uniffi::export]
 impl ProgressStore {
+    pub fn preview_backup(
+        &self,
+        file: String,
+        password: Option<String>,
+        request: Arc<Request>,
+    ) -> Result<Arc<BackupPreview>, StorageError> {
+        request.check()?;
+        let decoded = backup::DecodedBackup::open(Path::new(&file), password.as_deref(), || {
+            request.cancelled.is_cancelled()
+        })?;
+        let contents = decoded.contents()?;
+        Ok(Arc::new(BackupPreview {
+            decoded: std::sync::Mutex::new(Some(decoded)),
+            contents,
+        }))
+    }
+
+    pub fn restore_preview(
+        &self,
+        preview: Arc<BackupPreview>,
+        polyfills: String,
+        browser: Box<dyn crate::RecoveryBrowser>,
+        request: Arc<Request>,
+    ) -> Result<Vec<RestoredSource>, StorageError> {
+        request.check()?;
+        let decoded = preview.decoded.lock().map_err(|_| StorageError::IoFailure)?
+            .take().ok_or(StorageError::InvalidBackup)?;
+        self.restore_decoded(decoded, polyfills, browser, request)
+    }
+
     pub fn restore_backup(
         &self,
         file: String,
@@ -73,34 +160,13 @@ impl ProgressStore {
         password: Option<String>,
         request: Arc<Request>,
     ) -> Result<Vec<RestoredSource>, StorageError> {
-        use park_storage::recovery;
         request.check()?;
         let decoded = backup::DecodedBackup::open(Path::new(&file), password.as_deref(), || {
             request.cancelled.is_cancelled()
         })?;
-        let _gate = recovery::gate(&self.root, true)?;
-        let mut db = self.lock()?;
-        let bridge = crate::recovery::Browser(browser.as_ref());
-        recovery::recover(&self.root, &db, Some(&bridge))?;
-        park_storage::plugins::recover(&self.root, Some(&bridge))?;
-        request.check()?;
-        let mut plan = decoded.portable(&self.root, |source, digest| {
-            let call = park_runtime::Invocation::child(
-                std::time::Duration::from_secs(10),
-                &request.cancelled,
-            );
-            let manifest =
-                park_runtime::installed_manifest(&self.root, source, digest, &polyfills, call)
-                    .map_err(|_| backup::Error::Invalid)?;
-            Ok(park_storage::cookies::declared_domains(&manifest))
-        })?;
-        let missing = std::mem::take(&mut plan.missing_urls);
-        self.apply_backup(&mut db, plan, Some(&bridge), &request)?;
-        Ok(missing
-            .into_iter()
-            .map(|(key, url)| RestoredSource { key, url })
-            .collect())
+        self.restore_decoded(decoded, polyfills, browser, request)
     }
+
     pub fn restore_desktop_backup(
         &self,
         file: String,
@@ -374,7 +440,20 @@ impl ProgressStore {
             return Err(StorageError::InvalidBackup);
         }
         let _gate = park_storage::recovery::gate(&self.root, true)?;
+        // Forget an old receipt even if the same entry is re-created later.
+        // Keep unrelated receipts and never consume one on a failed save.
+        let mut receipts = self.block_undos.lock().unwrap_or_else(|e| e.into_inner());
+        let retained = receipts.iter().filter_map(|weak| {
+            let undo = weak.upgrade()?;
+            if let Some(entries) = values.get(undo.field()) {
+                if entries.get(&undo.change.id) != Some(&undo.change.after) {
+                    return None;
+                }
+            }
+            Some(weak.clone())
+        }).collect();
         backup::set_preferences(&self.root, values)?;
+        *receipts = retained;
         Ok(())
     }
 
@@ -423,14 +502,42 @@ impl ProgressStore {
         title: String,
         author: Option<String>,
     ) -> Result<(), StorageError> {
+        self.block_library_item_with_undo(source, work, title, author).map(|_| ())
+    }
+
+    pub fn block_library_item_with_undo(
+        &self,
+        source: String,
+        work: String,
+        title: String,
+        author: Option<String>,
+    ) -> Result<Option<Arc<LibraryBlockUndo>>, StorageError> {
         let _gate = park_storage::recovery::gate(&self.root, true)?;
-        Ok(backup::block_library_item(
-            &self.root,
-            &source,
-            &work,
-            &title,
-            author.as_deref(),
-        )?)
+        let change = backup::block_library_item_with_undo(
+            &self.root, &source, &work, &title, author.as_deref(),
+        )?;
+        let Some(change) = change else { return Ok(None) };
+        let mut receipts = self.block_undos.lock().unwrap_or_else(|e| e.into_inner());
+        receipts.retain(|weak| weak.upgrade().is_some_and(|old| {
+            old.change.id != change.id || old.change.author != change.author
+        }));
+        let undo = Arc::new(LibraryBlockUndo { change });
+        receipts.push(Arc::downgrade(&undo));
+        Ok(Some(undo))
+    }
+
+    pub fn undo_library_block(&self, undo: Arc<LibraryBlockUndo>) -> Result<bool, StorageError> {
+        let _gate = park_storage::recovery::gate(&self.root, true)?;
+        let mut receipts = self.block_undos.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = receipts.iter().position(|weak| weak.as_ptr() == Arc::as_ptr(&undo)) else {
+            return Ok(false);
+        };
+        let row = &undo.change;
+        let restored = backup::update_block_rule(
+            &self.root, undo.field(), &row.id, Some(&row.after), row.before.as_ref(),
+        )?;
+        receipts.swap_remove(index);
+        Ok(restored)
     }
 
     pub fn add_blocked_tag(&self, tag: String) -> Result<Vec<String>, StorageError> {
@@ -440,6 +547,39 @@ impl ProgressStore {
 }
 
 impl ProgressStore {
+    fn restore_decoded(
+        &self,
+        decoded: backup::DecodedBackup,
+        polyfills: String,
+        browser: Box<dyn crate::RecoveryBrowser>,
+        request: Arc<Request>,
+    ) -> Result<Vec<RestoredSource>, StorageError> {
+        use park_storage::recovery;
+        request.check()?;
+        let _gate = recovery::gate(&self.root, true)?;
+        let mut db = self.lock()?;
+        let bridge = crate::recovery::Browser(browser.as_ref());
+        recovery::recover(&self.root, &db, Some(&bridge))?;
+        park_storage::plugins::recover(&self.root, Some(&bridge))?;
+        request.check()?;
+        let mut plan = decoded.portable(&self.root, |source, digest| {
+            let call = park_runtime::Invocation::child(
+                std::time::Duration::from_secs(10),
+                &request.cancelled,
+            );
+            let manifest =
+                park_runtime::installed_manifest(&self.root, source, digest, &polyfills, call)
+                    .map_err(|_| backup::Error::Invalid)?;
+            Ok(park_storage::cookies::declared_domains(&manifest))
+        })?;
+        let missing = std::mem::take(&mut plan.missing_urls);
+        self.apply_backup(&mut db, plan, Some(&bridge), &request)?;
+        Ok(missing
+            .into_iter()
+            .map(|(key, url)| RestoredSource { key, url })
+            .collect())
+    }
+
     fn apply_backup(
         &self,
         db: &mut rusqlite::Connection,
@@ -462,6 +602,7 @@ impl ProgressStore {
             }
             Ok(())
         })?;
+        self.block_undos.lock().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(())
     }
 }
@@ -477,6 +618,17 @@ impl From<BackupScope> for Scope {
 
 #[cfg(target_os = "linux")]
 impl ProgressStore {
+    pub fn update_block_rule(
+        &self,
+        field: &str,
+        uid: &str,
+        expected: Option<&serde_json::Value>,
+        value: Option<&serde_json::Value>,
+    ) -> Result<bool, StorageError> {
+        let _gate = park_storage::recovery::gate(&self.root, true)?;
+        Ok(backup::update_block_rule(&self.root, field, uid, expected, value)?)
+    }
+
     pub fn update_work_block(
         &self,
         uid: &str,

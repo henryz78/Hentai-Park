@@ -205,6 +205,7 @@ public struct SiteBrowseOptions: Sendable {
 
   public struct Feed: Decodable, Sendable, Identifiable {
     public let directory: Directory?
+    public let albumAvailable: Bool?
     public var directoryOption: PluginOption? {
       guard let directory, ["page", "shortcut"].contains(directory.mode) else { return nil }
       return options?.first { $0.key == directory.option && ["select", "multi"].contains($0.type ?? "select") }

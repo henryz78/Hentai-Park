@@ -27,6 +27,38 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Compute Rust FFI fingerprint
+        id: ffi-key
+        run: |
+          $fp = (python 'tools/rust_ffi_fingerprint.py' windows --arch x64).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "key=park-ffi-windows-x64-$fp"
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: ffi-cache
+        with:
+          path: build/windows-core
+          key: ${{ steps.ffi-key.outputs.key }}
+      - name: Add Rust Windows target
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
+        run: rustup target add x86_64-pc-windows-msvc
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
+        with:
+          path: build/tools
+          key: uniffi-bindgen-cs-${{ runner.os }}-${{ hashFiles('tools/build_windows_core.py') }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
+        with:
+          workspaces: '. -> build/rust'
+          shared-key: windows-x64
+          cache-on-failure: true
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-x64-${{ hashFiles('clients/windows/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-x64-
+            nuget-${{ runner.os }}-
       - name: Sync shared assets and generate contract
         run: node 'clients/windows/scripts/sync-assets.mjs'
       - name: Check 8-language localizations

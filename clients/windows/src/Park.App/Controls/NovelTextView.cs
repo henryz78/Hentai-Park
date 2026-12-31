@@ -56,6 +56,7 @@ internal sealed class NovelTextView : UserControl
         viewer.Content = _singleLayout;
         Content = viewer;
         Loaded += (_, _) => Restore();
+        Unloaded += (_, _) => viewer.LayoutUpdated -= RestoreAfterLayout;
         SizeChanged += (_, _) => { if (IsLoaded) Restore(); };
         viewer.ViewChanged += (_, args) => { if (!args.IsIntermediate) SavePosition(); };
     }
@@ -414,10 +415,21 @@ internal sealed class NovelTextView : UserControl
     private double Top(Paragraph paragraph) =>
         paragraph.Block.TransformToVisual(viewer).TransformPoint(new Point()).Y + viewer.VerticalOffset;
 
+    private void RestoreAfterLayout(object? sender, object args)
+    {
+        if (IsLoaded && viewer.ViewportHeight > 0 && viewer.ViewportWidth > 0) Restore();
+    }
+
     private void Restore()
     {
-        if (paragraphs.Count == 0 || viewer.ViewportHeight <= 0) return;
+        if (paragraphs.Count == 0) return;
         restoring = true;
+        viewer.LayoutUpdated -= RestoreAfterLayout;
+        if (viewer.ViewportHeight <= 0 || viewer.ViewportWidth <= 0)
+        {
+            viewer.LayoutUpdated += RestoreAfterLayout;
+            return;
+        }
         UpdateLayout();
         var paragraph = paragraphs.LastOrDefault(p => p.Start <= offset) ?? paragraphs[0];
         column = paragraph.Column;

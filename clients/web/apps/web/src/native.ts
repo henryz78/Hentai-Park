@@ -1,9 +1,9 @@
 import { uuid } from './uuid.js';
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import type { LibraryEntry } from './api.js';
 import { downloadTaskId } from '@hentai-park/domain-model';
 
-export type ProgressState = { position: number; duration?: number; page?: number; pageCount?: number; updatedAt: number };
+export type ProgressState = { position: number; duration?: number; page?: number; pageCount?: number; comicFinished?: boolean; updatedAt: number };
 export type DownloadState = { key: string; status: string; updatedAt: number };
 export type DownloadTelemetrySample = {
   taskId: string;
@@ -156,7 +156,9 @@ if (typeof window !== 'undefined') {
 export function useBackDismissable(active: boolean, onDismiss: () => void, keepOpen = false) {
   const callbackRef = useRef(onDismiss);
   callbackRef.current = onDismiss;
-  useEffect(() => {
+  // A freshly opened sheet must own Back before the first visible frame,
+  // including when the sheet opened after an async request.
+  useLayoutEffect(() => {
     if (!active || typeof window === 'undefined') return;
     const id = uuid();
     let closedByPop = false;

@@ -1,3 +1,6 @@
+import { LocalImage } from './data-controls.js';
+import { ImageReaderLayout } from './image-reader-layout.js';
+import { ReadingChrome } from './reading-chrome.js';
 import { useEffect, useRef, useState } from 'react';
 import { confirmAction } from '@hentai-park/design-system';
 import { t } from './i18n.js';
@@ -41,7 +44,8 @@ export function FolderBooks(){
   const [selected,select]=useState<Root>();
   const [books,setBooks]=useState<Book[]>([]);
   const [current,setCurrent]=useState<{book:Book; index:number}>();
-  const [url,setUrl]=useState('');
+  const decoded = useRef(new Set<number>());
+  const pageIndex = useRef(0);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const epoch=useRef(0);
@@ -121,21 +125,15 @@ export function FolderBooks(){
     }
   }
 
-  useEffect(()=>{
-    let active=true;
-    let src='';
-    setUrl('');
-    if(current && selected){
-      const {book,index}=current;
-      const file=book.pages[index];
-      void file.read().then(blob=>{
-        if(!active)return;
-        src=URL.createObjectURL(blob);
-        setUrl(src);
-      }).catch(failed);
-    }
-    return ()=>{active=false;if(src)URL.revokeObjectURL(src);};
-  },[current,selected]);
+  function remember(index:number) {
+    pageIndex.current=index;
+    if (!current || !selected || incognito || !decoded.current.has(index)) return;
+    const {book} = current;
+    const name=book.pages[index]?.name;
+    if (!name || selected.positions.get(book.name)===name) return;
+    selected.positions.set(book.name,name);
+    void storage('put',selected).catch(failed);
+  }
 
   async function remove(root:Root){
     if(!(await confirmAction({
@@ -165,19 +163,43 @@ export function FolderBooks(){
     </div>)}
     {selected&&!current&&!busy&&<div className="action-row">
       {!books.length&&t('这一章没有图片')}
-      {books.map(book=><button key={book.name} className="chip" onClick={()=>setCurrent({book,index:Math.max(0,book.pages.findIndex(p=>p.name===selected.positions.get(book.name)))})}>{book.name} · {book.pages.length}</button>)}
+      {books.map(book=><button key={book.name} className="chip" onClick={()=>{
+        decoded.current.clear();
+        pageIndex.current=Math.max(0,book.pages.findIndex(p=>p.name===selected.positions.get(book.name)));
+        setCurrent({book,index:pageIndex.current});
+      }}>{book.name} · {book.pages.length}</button>)}
     </div>}
     {current&&selected&&<>
       <div className="action-row">
         <button className="chip" onClick={()=>setCurrent(undefined)}>{t('返回')}</button>
-        <button className="chip" disabled={!current.index} onClick={()=>setCurrent({...current,index:current.index-1})}>{t('上一页')}</button>
-        <span>{current.index+1} / {current.book.pages.length}</span>
-        <button className="chip" disabled={current.index+1===current.book.pages.length} onClick={()=>setCurrent({...current,index:current.index+1})}>{t('下一页')}</button>
       </div>
-      {url&&<img src={url} alt={current.book.name} style={{display:'block',maxWidth:'100%',maxHeight:'78dvh',margin:'auto'}} onError={failed} onLoad={()=>{
-        selected.positions.set(current.book.name,current.book.pages[current.index].name);
-        if(!incognito)void storage('put',selected).catch(failed);
-      }}/>}
+      <ReadingChrome active>
+        <div className="reader-canvas offline-image-reader">
+          <ImageReaderLayout source="" workId="" localOnly title={current.book.name} count={current.book.pages.length}
+            initialPage={current.index} pageTransform={()=>undefined} onPageChange={remember}
+            renderPage={(index,active,crop)=><FolderImage key={index} file={current.book.pages[index]!} index={index}
+              active={active} crop={crop} failed={failed} ready={loaded=>{
+                if (loaded) decoded.current.add(index); else decoded.current.delete(index);
+                if (loaded && pageIndex.current===index) remember(index);
+              }} />} />
+        </div>
+      </ReadingChrome>
     </>}
   </section>;
+}
+
+function FolderImage({file,index,active,crop,failed,ready}:{
+  file:Page; index:number; active:boolean; crop:boolean; failed:()=>void; ready:(loaded:boolean)=>void;
+}) {
+  const [url,setUrl]=useState('');
+  useEffect(()=>{
+    if (!active) return;
+    let live=true, src='';
+    void file.read().then(blob=>{
+      if (live) { src=URL.createObjectURL(blob); setUrl(src); }
+    }).catch(()=>{ if (live) failed(); });
+    return ()=>{live=false; if (src) URL.revokeObjectURL(src); setUrl('');};
+  },[file,active]);
+  return <LocalImage page={{index,url}} active={active && !!url} cropMargins={crop} onFailure={failed}
+    onImageState={(_page,_image,loaded)=>ready(loaded)} />;
 }

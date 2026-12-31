@@ -16,13 +16,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.foundation.selection.triStateToggleable
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
@@ -454,6 +452,37 @@ private fun ReverseHistoryDialog(store: ProgressStore, prefs: ReaderPreferences,
        }) { Text(prefs.tr("清空")) } })
 }
 
+@Composable
+private fun ServiceSelection(
+    prefs: ReaderPreferences, group: String?, keys: Set<String>, selected: Set<String>,
+    select: (Set<String>) -> Unit,
+) {
+    val count = keys.count { it in selected }
+    val state = when (count) {
+        0 -> ToggleableState.Off
+        keys.size -> ToggleableState.On
+        else -> ToggleableState.Indeterminate
+    }
+    val action = prefs.tr(if (state == ToggleableState.On) "取消全选" else "全选")
+    val ratio = "\u2066$count/${keys.size}\u2069"
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).triStateToggleable(
+            state = state, role = Role.Checkbox,
+            onClick = { select(if (state == ToggleableState.On) selected - keys else selected + keys) },
+        ).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(group ?: prefs.tr("选择服务（可多选）"),
+                style = if (group == null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall)
+            Text(action + " · " + prefs.tr("已选 {count}", mapOf("count" to ratio)),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        TriStateCheckbox(state = state, onClick = null)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:List<JSONObject>,manageSites:()->Unit){
@@ -461,6 +490,7 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
     val services=remember(catalog){catalog.filter{it.optBoolean("reverse")}}
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
+    val available = remember(services) { services.map { it.getString("key") }.toSet() }
     var picture by remember{mutableStateOf<SearchPicture?>(null)}
     var preparing by remember{mutableStateOf(false)}
     var pictureError by remember{mutableStateOf(false)}
@@ -470,7 +500,8 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
     var preparation by remember{mutableStateOf<Job?>(null)}
     var crop by remember{mutableStateOf(false)}
     var keyword by remember{mutableStateOf<String?>(null)}
-    var selected by remember{mutableStateOf(emptySet<String>())}
+    var chosen by remember { mutableStateOf(emptySet<String>()) }
+    val selected = remember(chosen, available) { chosen.intersect(available) }
     val pages=remember{mutableStateMapOf<String,MatchPage>()}
     val handles=remember{mutableMapOf<String,ReverseQuery>()}
     val jobs=remember{mutableMapOf<String,Job>()}
@@ -506,7 +537,7 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
         if(uri!=null)prepare{readSearchPicture(context.contentResolver,uri)}
     }
-    fun select(keys:Set<String>){clear();selected=keys}
+    fun select(keys:Set<String>){clear();chosen=keys}
     fun fetch(key:String,more:Boolean=false){
         val image=picture ?: return
         val epoch=revision
@@ -595,6 +626,43 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
     val tr: (String) -> String = prefs::tr
     val colors = MaterialTheme.colorScheme
     val busy = pages.values.any { it.busy }
+    var confirmUpload by remember(picture, selected, services, prefs.incognito) { mutableStateOf(false) }
+    if (confirmUpload) {
+        val recipients = services.filter { it.getString("key") in selected }
+        AlertDialog(
+            onDismissRequest = { confirmUpload = false },
+            title = { Text(tr("图片反搜上传")) },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片")) }
+                    item { Text(prefs.tr("已选 {count}", mapOf("count" to recipients.size.toString())),
+                        style = MaterialTheme.typography.titleSmall) }
+                    items(recipients) { site -> Text(site.optString("name", site.getString("key"))) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmUpload = false }) { Text(tr("取消")) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (!confirmUpload || busy || preparing || selected.isEmpty()) return@TextButton
+                    confirmUpload = false
+                    val image = picture ?: return@TextButton
+                    val keys = selected.toList()
+                    clear()
+                    historyError = false
+                    if (!prefs.incognito) scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                val time = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.ROOT).format(java.util.Date())
+                                store.rememberReverseImage(image.png, keys, time)
+                            }
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { historyError = true }
+                    }
+                    keys.forEach { fetch(it) }
+                }) { Text(tr("上传并搜索")) }
+            },
+        )
+    }
     var info by remember { mutableStateOf<JSONObject?>(null) }
     info?.let { site ->
         AlertDialog(onDismissRequest = { info = null }, title = { Text(site.optString("name", site.getString("key"))) },
@@ -606,7 +674,7 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
     if (historyOpen) ReverseHistoryDialog(store, prefs, { historyOpen = false }) { restored, keys ->
         clear()
         picture = restored
-        selected = keys.intersect(services.map { it.getString("key") }.toSet())
+        chosen = keys.intersect(available)
         pictureError = false
         clipboardError = false
         historyOpen = false
@@ -624,14 +692,14 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
                         title = "没有启用的反搜服务",
                         hint = "从截图或插画查找出处，再用作品名或番号搜索资源",
                         action = {
-                            Button(onClick = manageSites) { Text(tr("站点管理")) }
+                            ParkButton(onClick = manageSites) { Text(tr("站点管理")) }
                         },
                     )
                 }
                 return@LazyColumn
             }
             item {
-                Text(tr("寻找图片出处"), style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Serif)
+                Text(tr("寻找图片出处"), style = MaterialTheme.typography.titleMedium)
                 Text(tr("从截图或插画查找出处，再用作品名或番号搜索资源"), Modifier.padding(top = 4.dp, bottom = 8.dp),
                     style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             }
@@ -653,6 +721,9 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
                             if (preparing) LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
                         }
                     }
+                    Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"),
+                        Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant)
                     FlowRow(verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(ParkGap.xs)) {
                         ParkTool(tr("粘贴图片"), R.drawable.paste_action, enabled = !preparing) {
                             val manager = context.getSystemService(android.content.ClipboardManager::class.java)
@@ -674,19 +745,14 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
                     if(historyError)Text(tr("保存失败，请重试"))
                 }
             }
-            item{Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically){
-                Text(tr("选择服务（可多选）"),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-                val all=services.map{it.getString("key")}.toSet()
-                TextButton(onClick={select(if(selected.containsAll(all))emptySet() else all)}){Text(tr(if(selected.containsAll(all))"取消全选" else "全选"))}
-            }}
+            item {
+                ServiceSelection(prefs, null, available, selected, ::select)
+            }
             for((group,name) in listOf("general" to "通用","gallery" to "本子","anime" to "里番","jav" to "JAV")){
                 val members=services.filter{(it.opt("reverseCategory") as? String ?: "general")==group}
                 if(members.isEmpty())continue
                 val keys=members.map{it.getString("key")}.toSet()
-                item{Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically){
-                    Text(tr(name),Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
-                    TextButton(onClick={select(if(selected.containsAll(keys))selected-keys else selected+keys)}){Text(tr(if(selected.containsAll(keys))"取消全选" else "全选"))}
-                }}
+                item { ServiceSelection(prefs, tr(name), keys, selected, ::select) }
                 item(key = "engines/$group") {
                     FlowRow(Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(ParkGap.s)) {
@@ -694,47 +760,21 @@ internal fun ReverseSearch(store:ProgressStore,prefs:ReaderPreferences,catalog:L
                             val key = site.getString("key")
                             val enabled = key in selected
                             val explain = site.optBoolean("vpnHint") || !(site.opt("description") as? String).isNullOrBlank()
-                            Box(Modifier.heightIn(min = 48.dp).combinedClickable(
-                                role = Role.Checkbox,
+                            ParkFilterChip(
+                                selected = enabled,
+                                onClick = { select(if (enabled) selected - key else selected + key) },
+                                label = { Text(site.optString("name", key)) },
                                 onLongClick = if (explain) ({ info = site }) else null,
-                                onClick = { select(if (enabled) selected - key else selected + key) }
-                            ).semantics { this.selected = enabled }, contentAlignment = Alignment.Center) {
-                                Surface(shape = RoundedCornerShape(10.dp),
-                                    color = if (enabled) colors.secondaryContainer else colors.surfaceContainer,
-                                    contentColor = if (enabled) colors.onSecondaryContainer else colors.onSurface) {
-                                    Row(Modifier.heightIn(min = 34.dp).padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        if (enabled) Icon(painterResource(R.drawable.check_action), null, Modifier.padding(end = 4.dp).size(16.dp))
-                                        Text(site.optString("name", key), Modifier.padding(horizontal = if (enabled) 0.dp else 10.dp),
-                                            style = MaterialTheme.typography.labelLarge)
-                                    }
-                                }
-                            }
+                            )
                         }
                     }
                 }
             }
             item{
-                Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ParkGap.s)){
-                    if (busy) OutlinedButton(modifier = Modifier.weight(1f), onClick = ::cancel) { Text(tr("取消")) }
-                    else Button(modifier = Modifier.weight(1f), enabled=picture!=null && selected.isNotEmpty() && !preparing,
-                        onClick={
-                            val image = picture ?: return@Button
-                            val keys = selected.toList()
-                            clear()
-                            historyError = false
-                            if (!prefs.incognito) scope.launch {
-                                try {
-                                    withContext(Dispatchers.IO) {
-                                        val time = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.ROOT).format(java.util.Date())
-                                        store.rememberReverseImage(image.png, keys, time)
-                                    }
-                                } catch (e: CancellationException) { throw e }
-                                catch (_: Exception) { historyError = true }
-                            }
-                            keys.forEach { fetch(it) }
-                        }){Text(tr("开始反搜"))}
+                    if (busy) ParkSecondaryButton(modifier = Modifier.weight(1f), onClick = ::cancel) { Text(tr("取消")) }
+                    else ParkButton(modifier = Modifier.weight(1f), enabled = picture != null && selected.isNotEmpty() && !preparing,
+                        onClick = { confirmUpload = true }) { Text(tr("开始反搜")) }
                 }
             }
             val withResults=services.filter { pages[it.getString("key")]?.rows?.isNotEmpty()==true }

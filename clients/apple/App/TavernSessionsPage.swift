@@ -1,12 +1,18 @@
 import ParkCore
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 private struct TurnTarget:Identifiable{
     let id=UUID(),handle:LocalTavernSession,mode:TavernTurnMode,snapshot:TavernConversation
 }
 @MainActor private struct SessionTurnSheet:View{
     let app:ProgressSession,target:TurnTarget,tr:(String)->String
+    let discarded: () -> Void
     let changed:(TavernConversation,String)->Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -18,13 +24,21 @@ private struct TurnTarget:Identifiable{
     @State private var preview=""
     @State private var errorKey:String?
     @State private var complete=false
+    @State private var confirmDiscard=false
+    @State private var saving = false
+    @State private var copyFeedback: String?
     private var action:String{switch target.mode{case .reply:return "发送";case .regenerate:return "重新生成";case .continuation:return "续写"}}
     private func finish(_ live:TavernTurn,_ status:TavernTurnStatus) async {
+        saving = true
+        copyFeedback = nil
+        defer { saving = false }
         do{
             // 取消传输不取消该轮的收尾持久化。若存储失败，保留原 live 与部分文本单独重试。
             let result=try await Task{try await app.finishTavernTurn(live,status:status)}.value
-            pending=nil;complete=true;preview=live.preview;changed(result,live.plan)
-        }catch{pending=status;errorKey="回复暂存于当前页面，保存失败，请重试"}
+            pending=nil;complete=true;preview=live.preview
+            errorKey = status == .error ? "生成失败，请检查模型连接后重试" : nil
+            changed(result,live.plan)
+        }catch{preview=live.preview;pending=status;errorKey="回复暂存于当前页面，保存失败，请重试"}
     }
     private func generate(){
         guard job==nil,turn==nil else{return}
@@ -49,30 +63,111 @@ private struct TurnTarget:Identifiable{
                 do{try await app.streamTavernTurn(live,library:library)}
                 catch{status=Task.isCancelled ? .cancelled : .error;if status == .error{errorKey="生成失败，请检查模型连接后重试"}}
                 updates.cancel();await updates.value;await finish(live,status)
-            }catch{if !Task.isCancelled{errorKey="操作失败，请重试"}}
+            } catch is TavernSessionBusy {
+                if !Task.isCancelled { errorKey = "请先在原窗口完成或放弃当前回复。" }
+            } catch { if !Task.isCancelled { errorKey = "操作失败，请重试" } }
         }
     }
-    var body:some View{
-        VStack(alignment:.leading){
-            Text(tr(action)).font(.headline)
-            Text(tr("接口地址")+": "+endpoint);Text(tr("模型名称")+": "+model)
-            Text(tr("消息和角色设定会发送到你配置的 AI 服务。")).font(.caption)
-            if target.mode == .reply{Text(target.snapshot.inputDraft ?? "").lineLimit(4)}
-            if let errorKey{Text(tr(errorKey)).foregroundColor(.red)}
-            if let live=turn{
-                DisclosureGroup(tr("本轮提示词")){ScrollView{Text(live.plan).textSelection(.enabled)}.frame(maxHeight:180)}
-                ScrollView{Text(preview).frame(maxWidth:.infinity,alignment:.leading)}.frame(maxHeight:180)
+    @ViewBuilder private func recovery(_ live: TavernTurn, _ status: TavernTurnStatus) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(tr(errorKey ?? "回复暂存于当前页面，保存失败，请重试"), systemImage: "exclamationmark.triangle")
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Button {
+                guard job == nil else { return }
+                saving = true
+                job = Task { await finish(live, status); job = nil }
+            } label: {
+                Text(tr("重试保存")).frame(maxWidth: .infinity, minHeight: 32)
             }
-            if job != nil {HStack{ProgressView();Button(tr("停止生成")){job?.cancel()}}}
-            else if let pending,let live=turn{Button(tr("重试")){job=Task{await finish(live,pending);job=nil}}}
-            else if !complete{Button(tr(action)){generate()}.disabled(endpoint.isEmpty || model.isEmpty)}
-            if job==nil && pending==nil{Button(tr("返回")){dismiss()}}
+            .parkProminentAction()
+            if !preview.isEmpty {
+                Button {
+                    #if os(macOS)
+                    NSPasteboard.general.clearContents()
+                    copyFeedback = NSPasteboard.general.setString(preview, forType: .string) ? "已复制" : "复制失败，请重试"
+                    #else
+                    UIPasteboard.general.setItems([[UTType.plainText.identifier: preview]], options: [.localOnly: true])
+                    copyFeedback = "已复制"
+                    #endif
+                } label: {
+                    Label(tr("复制未保存的回复"), systemImage: "doc.on.doc")
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .buttonStyle(.bordered)
+                if let copyFeedback { Text(tr(copyFeedback)).font(.callout) }
+            }
+            Button(role: .destructive) {
+                confirmDiscard = true
+            } label: {
+                Text(tr("放弃更改")).frame(maxWidth: .infinity, minHeight: 44)
+            }
+            Divider()
+            Text(preview).textSelection(.enabled)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(tr(action)).font(.headline)
+            if let pending, let live = turn, job == nil {
+                // Keep the actions reachable even for large type and long replies.
+                ScrollView { recovery(live, pending) }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(tr("接口地址") + ": " + endpoint)
+                        Text(tr("模型名称") + ": " + model)
+                        Text(tr("消息和角色设定会发送到你配置的 AI 服务。")).font(.caption)
+                        if target.mode == .reply { Text(target.snapshot.inputDraft ?? "").lineLimit(4) }
+                        if let live = turn {
+                            DisclosureGroup(tr("本轮提示词")) { Text(live.plan).textSelection(.enabled) }
+                            Text(preview).textSelection(.enabled)
+                        }
+                        if let errorKey, !saving { Text(tr(errorKey)).foregroundColor(.red) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if saving { ProgressView(tr("正在保存…")) }
+                else if job != nil { HStack { ProgressView(); Button(tr("停止生成")) { job?.cancel() } } }
+                else {
+                    if !complete { Button(tr(action)) { generate() }.disabled(endpoint.isEmpty || model.isEmpty) }
+                    Button(tr("返回")) { dismiss() }
+                }
+            }
         }.padding().interactiveDismissDisabled(job != nil || pending != nil)
+        .alert(tr("放弃未保存的更改？"), isPresented: $confirmDiscard) {
+            Button(tr("取消"), role: .cancel) {}
+            Button(tr("放弃更改"), role: .destructive) {
+                guard let live = turn, pending != nil, job == nil else { return }
+                saving = true
+                job = Task {
+                    if let result = await app.discardTavernTurn(live) {
+                        changed(result, live.plan)
+                    } else {
+                        discarded()
+                    }
+                    pending = nil
+                    complete = true
+                    saving = false
+                    job = nil
+                    dismiss()
+                }
+            }
+        } message: {
+            Text(tr("已保存的内容会保留，未保存的部分将丢失。"))
+        }
         .task{
             do{let s=try await app.tavernServiceSettings();endpoint=s.endpoint;model=s.model
                 if endpoint.isEmpty || model.isEmpty{errorKey="请先在酒馆设置中配置 AI 服务"}}
             catch{if !Task.isCancelled{errorKey="加载失败"}}
-        }.onChange(of:phase){p in if p != .active,let live=turn,job != nil {Task{do{try await app.checkpointTavernTurn(live)}catch{if !complete{errorKey="保存失败，请重试"}}}}}
+        }.onChange(of: phase) { phase in
+            guard phase != .active, let live = turn, job != nil, !saving, pending == nil else { return }
+            Task {
+                do { try await app.checkpointTavernTurn(live) }
+                catch { if !complete && !saving && pending == nil { errorKey = "保存失败，请重试" } }
+            }
+        }
         .onDisappear{job?.cancel()}
         #if os(macOS)
         .frame(minWidth:440,minHeight:360)
@@ -82,46 +177,127 @@ private struct TurnTarget:Identifiable{
 
 private struct SummaryTarget:Identifiable {let id=UUID(),handle:LocalTavernSession;let snapshot:TavernConversation}
 
-@MainActor private struct SessionSummarySheet:View{
-    let app:ProgressSession,target:SummaryTarget,tr:(String)->String,accepted:(TavernConversation)->Void
+@MainActor private struct SessionSummarySheet: View {
+    let app: ProgressSession
+    let target: SummaryTarget
+    let tr: (String) -> String
+    let accepted: (TavernConversation) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var endpoint=""
-    @State private var preview:String?
-    @State private var error:String?
-    @State private var job:Task<Void,Never>?
-    var body:some View{
-        VStack(alignment:.leading){
-            Text(tr("生成会话摘要")).font(.headline)
-            Text(tr("接口地址")+": "+endpoint)
-            Text(tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。")).font(.caption)
-            ScrollView{Text(target.snapshot.summaryInput).frame(maxWidth:.infinity,alignment:.leading)}.frame(maxHeight:160)
-            if let error{Text(tr(error)).foregroundColor(.red)}
-            if job != nil {HStack{ProgressView();Button(tr("停止生成")){job?.cancel()}}}
-            else{
-                Button(tr("生成草稿")){
-                    guard let lib=InstalledSources.library else{return}
-                    error=nil;preview=nil
-                    job=Task{defer{job=nil};do{
-                        let result=try await app.summarizeTavern(lib,endpoint:endpoint,session:target.handle,snapshot:target.snapshot)
-                        try Task.checkCancellation();preview=result
-                    }catch{if !Task.isCancelled{self.error="生成失败，请检查模型连接后重试"}}}
-                }.disabled(endpoint.isEmpty || target.snapshot.summaryInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                if preview != nil{
-                    TextEditor(text:Binding(get:{preview ?? ""},set:{preview=$0})).frame(minHeight:100)
-                    Button(tr("应用")){
-                        guard let value=preview else{return}
-                        job=Task{defer{job=nil};do{
-                            let result=try await app.applyTavernSummary(value,session:target.handle,snapshot:target.snapshot)
-                            accepted(result);dismiss()
-                        }catch{if !Task.isCancelled{self.error="保存失败，请重试"}}}
-                    }.disabled((preview ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+    @State private var endpoint = ""
+    @State private var preview: String?
+    @State private var error: String?
+    @State private var job: Task<Void, Never>?
+    @State private var saving = false
+    @State private var confirmDiscard = false
+    @State private var replacing = false
+
+    private var hasDraft: Bool {
+        !(preview ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func generate() {
+        guard job == nil, !endpoint.isEmpty else { return }
+        guard let library = InstalledSources.library else { error = "加载失败"; return }
+        error = nil
+        job = Task {
+            defer { job = nil }
+            do {
+                // Keep the last editable draft until a replacement actually arrives.
+                let result = try await app.summarizeTavern(library, endpoint: endpoint,
+                    session: target.handle, snapshot: target.snapshot)
+                try Task.checkCancellation()
+                guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    error = "生成失败，请检查模型连接后重试"
+                    return
                 }
+                preview = result
+            } catch {
+                if !Task.isCancelled { self.error = "生成失败，请检查模型连接后重试" }
             }
-            Button(tr("返回")){job?.cancel();dismiss()}
-        }.padding().task{
-            do{endpoint=try await app.tavernServiceSettings().endpoint;if endpoint.isEmpty{error="请先在酒馆设置中配置 AI 服务"}}
-            catch{if !Task.isCancelled{self.error="加载失败"}}
-        }.onDisappear{job?.cancel()}
+        }
+    }
+
+    private func save() {
+        guard job == nil, hasDraft, let value = preview else { return }
+        saving = true
+        error = nil
+        job = Task {
+            defer { saving = false; job = nil }
+            do {
+                let result = try await app.applyTavernSummary(value, session: target.handle, snapshot: target.snapshot)
+                accepted(result)
+                dismiss()
+            } catch {
+                if !Task.isCancelled { self.error = "保存失败，请重试" }
+            }
+        }
+    }
+
+    private func requestAction(regenerate: Bool) {
+        guard job == nil else { return }
+        if hasDraft {
+            replacing = regenerate
+            confirmDiscard = true
+        } else if regenerate { generate() }
+        else { dismiss() }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(tr("生成会话摘要")).font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(tr("接口地址") + ": " + endpoint)
+                    Text(tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。")).font(.caption)
+                    DisclosureGroup(tr("消息")) {
+                        Text(target.snapshot.summaryInput).textSelection(.enabled)
+                    }
+                    if let error { Text(tr(error)).foregroundColor(.red) }
+                    if preview != nil {
+                        Text(tr("草稿")).font(.headline)
+                        TextEditor(text: Binding(get: { preview ?? "" }, set: { preview = $0 }))
+                            .accessibilityLabel(Text(tr("草稿")))
+                            .frame(minHeight: 150)
+                            .disabled(job != nil)
+                    }
+                    if saving {
+                        ProgressView(tr("正在保存…"))
+                    } else if job != nil {
+                        HStack {
+                            ProgressView()
+                            Button(tr("停止生成")) { job?.cancel() }
+                        }
+                    } else {
+                        if preview != nil {
+                            Button(tr("应用")) { save() }
+                                .parkProminentAction()
+                                .disabled(!hasDraft)
+                        }
+                        Button(tr(preview == nil ? "生成草稿" : "重新生成")) { requestAction(regenerate: true) }
+                            .buttonStyle(.bordered)
+                            .disabled(endpoint.isEmpty || target.snapshot.summaryInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button(tr("返回")) { requestAction(regenerate: false) }.disabled(job != nil)
+        }
+        .padding()
+        .interactiveDismissDisabled(job != nil || hasDraft)
+        .alert(tr("丢弃编辑草稿？"), isPresented: $confirmDiscard) {
+            Button(tr("取消"), role: .cancel) {}
+            Button(tr(replacing ? "重新生成" : "放弃更改"), role: .destructive) {
+                if replacing { generate() } else { dismiss() }
+            }
+        }
+        .task {
+            do {
+                endpoint = try await app.tavernServiceSettings().endpoint
+                if endpoint.isEmpty { error = "请先在酒馆设置中配置 AI 服务" }
+            } catch {
+                if !Task.isCancelled { self.error = "加载失败" }
+            }
+        }
+        .onDisappear { job?.cancel() }
     }
 }
 
@@ -134,6 +310,29 @@ private struct SessionFile: FileDocument {
         bytes = data
     }
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: bytes) }
+}
+
+// A long last message can be mounted before its final line clears the composer.
+private struct ConversationViewport: Equatable {
+    var top: CGFloat?
+    var input: CGFloat?
+    var end: CGFloat?
+    var message: String?
+
+    func showsEnd(of id: String) -> Bool {
+        guard message == id, let top, let input, let end, input > top else { return false }
+        return end > top && end <= input + 0.5
+    }
+}
+
+private struct ConversationBounds: PreferenceKey {
+    static var defaultValue: ConversationViewport { ConversationViewport() }
+    static func reduce(value: inout ConversationViewport, nextValue: () -> ConversationViewport) {
+        let next = nextValue()
+        if let top = next.top { value.top = top }
+        if let input = next.input { value.input = input }
+        if let end = next.end { value.end = end; value.message = next.message }
+    }
 }
 
 /// 显式选中角色才新建，已有会话按稳定 ID 继续。无痕只使用独立的临时句柄。
@@ -176,6 +375,7 @@ private struct SessionFile: FileDocument {
     @State private var turnTarget:TurnTarget?
     @State private var lastPlan=""
     @State private var visibleMessage:String?
+    @ScaledMetric(relativeTo: .body) private var draftHeight: CGFloat = 64
     private func startTurn(_ mode:TavernTurnMode,_ handle:LocalTavernSession,_ current:TavernConversation){
         perform{try await save();guard let latest=doc,latest.id==current.id else{return}
             turnTarget=TurnTarget(handle:handle,mode:mode,snapshot:latest)}
@@ -254,6 +454,7 @@ private struct SessionFile: FileDocument {
         Task { defer { busy=false }
             await draftWrite?.value
             do { try await body() }
+            catch is TavernSessionBusy { if !Task.isCancelled { failure = "请先在原窗口完成或放弃当前回复。" } }
             catch { if !Task.isCancelled { failure="操作失败，请重试" } } }
     }
     private func reload() async throws { entries = try await session.localTavernEntries() }
@@ -299,7 +500,7 @@ private struct SessionFile: FileDocument {
             if let failure { Text(tr(failure)).foregroundColor(.red).accessibilityIdentifier("tavern-session-error") }
             if let model=doc, let handle=selected {
                 ScrollViewReader { proxy in
-                let last=model.id+":"+String(model.messages.count-1)
+                let last=model.id+":"+String(model.messages.count - 1)
                 if !busy && !model.messages.isEmpty && visibleMessage != last {
                     Button(tr("回到底部")) {
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
@@ -355,13 +556,17 @@ private struct SessionFile: FileDocument {
                             .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
                             .padding(.vertical, ParkGap.xs)
                             .id(model.id+":"+String(i))
-                            .onAppear{if i==model.messages.count-1{visibleMessage=model.id+":"+String(i)}}
-                            .onDisappear{if visibleMessage==model.id+":"+String(i){visibleMessage=nil}}
+                            .background {
+                                if i == model.messages.count - 1 {
+                                    GeometryReader { area in
+                                        Color.clear.preference(key: ConversationBounds.self, value: ConversationViewport(
+                                            end: area.frame(in: .named("conversation")).maxY, message: last))
+                                    }
+                                }
+                            }
                         }
                     }
-                    Section(header: Text(tr("草稿"))) {
-                        TextEditor(text:$draft).frame(minHeight:60).accessibilityIdentifier("tavern-session-input")
-                        Button(tr("发送")){startTurn(.reply,handle,model)}.buttonStyle(.borderedProminent).disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    Section {
                         if model.messages.last?.role=="assistant"{
                             Button(tr("续写")){startTurn(.continuation,handle,model)}
                             Button(tr("重新生成")){startTurn(.regenerate,handle,model)}
@@ -396,6 +601,35 @@ private struct SessionFile: FileDocument {
                     } }.accessibilityIdentifier("tavern-session-export")
                     if !handle.isPrivate { Button(tr("删除"),role:.destructive) { deleting=true } }
                 }
+                .background(GeometryReader { area in
+                    Color.clear.preference(key: ConversationBounds.self,
+                        value: ConversationViewport(top: area.frame(in: .named("conversation")).minY))
+                })
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    HStack(alignment: .center, spacing: ParkGap.s) {
+                        TextEditor(text: $draft)
+                            .frame(height: min(96, max(56, draftHeight)))
+                            .accessibilityLabel(Text(tr("草稿")))
+                            .accessibilityIdentifier("tavern-session-input")
+                            .modifier(DraftFieldSurface())
+                        Button { startTurn(.reply, handle, model) } label: {
+                            Text(tr("发送")).frame(minWidth: 44, minHeight: 44)
+                        }
+                            .parkProminentAction()
+                            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .padding(.horizontal).padding(.vertical, ParkGap.s)
+                    .modifier(ConversationBarSurface())
+                    .background(GeometryReader { area in
+                        Color.clear.preference(key: ConversationBounds.self,
+                            value: ConversationViewport(input: area.frame(in: .named("conversation")).minY))
+                    })
+                }
+                .coordinateSpace(name: "conversation")
+                .onPreferenceChange(ConversationBounds.self) { bounds in
+                    let visible = bounds.showsEnd(of: last) ? last : nil
+                    if visibleMessage != visible { visibleMessage = visible }
+                }
                 }
             } else if let entries {
                 List {
@@ -419,9 +653,17 @@ private struct SessionFile: FileDocument {
         .onChange(of: draft) { _ in scheduleDraft() }
         .onChange(of: phase) { value in if value != .active { scheduleDraft(immediate: true) } }
         .onDisappear { scheduleDraft(immediate: true) }
-        .sheet(item:$messageTarget) { editPanel($0) }
-        .sheet(item:$summaryTarget){target in SessionSummarySheet(app:session,target:target,tr:tr,accepted:apply)}
-        .sheet(item:$turnTarget){target in SessionTurnSheet(app:session,target:target,tr:tr){updated,plan in
+        .parkSheet(item:$messageTarget) { editPanel($0) }
+        .parkSheet(item:$summaryTarget){target in SessionSummarySheet(app:session,target:target,tr:tr,accepted:apply)}
+        .parkSheet(item:$turnTarget){target in SessionTurnSheet(app:session,target:target,tr:tr,discarded: {
+            guard target.snapshot.id == doc?.id else { return }
+            // A failed recovery leaves a stale handle. Reopen from the saved conversation.
+            selected = nil
+            doc = nil
+            lastPlan = ""
+            failure = "保存失败，请重试"
+            if initialSessionID != nil { close() }
+        }){updated,plan in
             if updated.id==doc?.id{apply(updated);lastPlan=plan}
         }}
         .fileImporter(isPresented:$importing,allowedContentTypes:[.json]) { result in
@@ -441,7 +683,9 @@ private struct SessionFile: FileDocument {
                     try Task.checkCancellation();selected=handle;lastPlan="";apply(try handle.document())
                     try await reload()
                 }else{try await reload()}
-            }catch{if !Task.isCancelled{failure="加载失败"}}
+            } catch is TavernSessionBusy {
+                if !Task.isCancelled { failure = "请先在原窗口完成或放弃当前回复。" }
+            } catch { if !Task.isCancelled { failure = "加载失败" } }
         }
         .fileExporter(isPresented:$exporting,document:file,contentType:.json,defaultFilename:"tavern-session") { result in
             if case .failure(let error)=result, (error as NSError).code != NSUserCancelledError { failure="保存失败，请重试" }
@@ -455,6 +699,36 @@ private struct SessionFile: FileDocument {
         }
         #if os(macOS)
         .frame(minWidth:460,minHeight:400)
+        #endif
+    }
+}
+
+private struct DraftFieldSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            content.scrollContentBackground(.hidden)
+                .padding(.horizontal, 10)
+                .parkFloatingGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        } else { legacy(content) }
+        #else
+        legacy(content)
+        #endif
+    }
+
+    private func legacy(_ content: Content) -> some View {
+        content.overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.5)).allowsHitTesting(false))
+    }
+}
+
+private struct ConversationBarSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            content.parkGlassGroup(spacing: ParkGap.s)
+        } else { content.background(.regularMaterial) }
+        #else
+        content.background(.regularMaterial)
         #endif
     }
 }

@@ -192,8 +192,13 @@ export function ReverseSearch({ navigate, standalone = false }: { navigate: (to:
       ? selected.filter(key => !keys.includes(key)) : [...new Set([...selected, ...keys])]);
   };
 
-  const selectButton = (keys: string[]) => <button className="reverse-toggle" disabled={busy}
-    onClick={() => selectGroup(keys)}>{t(keys.every(key => selected.includes(key)) ? '取消全选' : '全选')}</button>;
+  const selectButton = (keys: string[], label: string) => {
+    const count = keys.filter(key => selected.includes(key)).length;
+    const action = t(count === keys.length ? '取消全选' : '全选');
+    return <button className="reverse-toggle" disabled={busy}
+      aria-label={[action, label, count + ' / ' + keys.length].join(' · ')}
+      onClick={() => selectGroup(keys)}>{action} · <bdi>{count}/{keys.length}</bdi></button>;
+  };
 
   const submit = async (more = false) => {
     const cursor = currentService && cursors.get(currentService);
@@ -290,7 +295,8 @@ export function ReverseSearch({ navigate, standalone = false }: { navigate: (to:
           if (next) void acceptPreparedFile(next);
           event.target.value = '';
         }} />
-      <button className="reverse-picker" aria-label={t('选择图片')} onClick={() => picker.current?.click()}>
+      <p id="reverse-privacy">{t('点击搜索后，图片会经本实例上传至所选服务。请勿上传私人或敏感图片。')}</p>
+      <button className="reverse-picker" aria-describedby="reverse-privacy" aria-label={t('选择图片')} onClick={() => picker.current?.click()}>
         {preview ? <img className="reverse-preview" src={preview} alt={t('本次反搜图片预览')} /> : <>
           <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
             <rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/>
@@ -309,7 +315,10 @@ export function ReverseSearch({ navigate, standalone = false }: { navigate: (to:
         <ReverseHistory file={file} source={selected[0]} onLoadFile={(f) => void acceptPreparedFile(f)} />
       </div>
       {available.length > 0 && <>
-        <div className="reverse-heading"><h3>{t('选择服务（可多选）')}</h3>{selectButton(available.map(item => item.source))}</div>
+        <div className="reverse-heading">
+          {standalone ? <h2>{t('选择服务（可多选）')}</h2> : <h3>{t('选择服务（可多选）')}</h3>}
+          {selectButton(available.map(item => item.source), t('选择服务（可多选）'))}
+        </div>
         {reverseGroups.map(([group, label]) => {
           const members = available.filter(item => {
             const category = item.manifest?.reverseSearchCategory;
@@ -317,7 +326,12 @@ export function ReverseSearch({ navigate, standalone = false }: { navigate: (to:
           });
           if (!members.length) return null;
           return <section className="reverse-group" key={group}>
-            <div className="reverse-heading"><h4>{t(label)}</h4>{selectButton(members.map(item => item.source))}</div>
+            {members.length < available.length && (
+              <div className="reverse-heading">
+                {standalone ? <h3>{t(label)}</h3> : <h4>{t(label)}</h4>}
+                {selectButton(members.map(item => item.source), t(label))}
+              </div>
+            )}
             <div className="reverse-engines">{members.map(({source: key, manifest}) => {
               const checked = selected.includes(key);
               const name = String(manifest?.name ?? key);
@@ -331,7 +345,6 @@ export function ReverseSearch({ navigate, standalone = false }: { navigate: (to:
             })}</div>
           </section>;
         })}
-        <p>{t('点击搜索后，图片会经本实例上传至所选服务。请勿上传私人或敏感图片。')}</p>
         {busy ? <button onClick={() => {cancel(); setMessage(t('本次反搜已取消，可重新提交。'));}}>{t('取消反搜')}</button>
           : <button className="primary-link" disabled={!file || !selected.length} onClick={() => void submit()}>{t('开始反搜')}</button>}
       </>}
@@ -356,7 +369,7 @@ export function ReverseSearch({ navigate, standalone = false }: { navigate: (to:
       ) : !services.loading && !available.length ? (
         <StatusMessage title={t('暂无可用反搜服务')}>
           {t('请先在站点管理中安装并启用支持图片反搜的服务。')}
-          <a href="/sites" onClick={event => navigateClick(event, navigate, '/sites')}>{t('站点管理')}</a>
+          <a href="/sources" onClick={event => navigateClick(event, navigate, '/sources')}>{t('站点管理')}</a>
         </StatusMessage>
       ) : null}
       {message ? <p role="status">{message}</p> : null}
@@ -416,24 +429,27 @@ export function ReverseSearch({ navigate, standalone = false }: { navigate: (to:
                   <div className="reverse-candidate-images">
                     {item.images.map((image, imageIndex) => (
                       <figure key={imageIndex} className="reverse-candidate-image">
-                        <button
-                          type="button"
-                          className="work-preview-button"
-                          onClick={() =>
-                            setLightbox({
-                              title: item.title,
-                              index: imageIndex,
-                              items: item.images!.map((img, i) => ({
-                                id: String(i),
-                                type: 'image',
-                                authorization: img.mediaAuthorization,
-                                caption: img.label,
-                              })),
-                            })
-                          }
-                        >
-                          <CoverImage authorization={image.mediaAuthorization} alt={image.label ?? t('候选相关图片')} />
-                        </button>
+                        <div className="preview-target">
+                          <CoverImage authorization={image.mediaAuthorization} alt="" />
+                          <button
+                            type="button"
+                            className="work-preview-button"
+                            aria-label={image.label || t('候选相关图片')}
+                            aria-haspopup="dialog"
+                            onClick={() =>
+                              setLightbox({
+                                title: item.title,
+                                index: imageIndex,
+                                items: item.images!.map((img, i) => ({
+                                  id: String(i),
+                                  type: 'image',
+                                  authorization: img.mediaAuthorization,
+                                  caption: img.label,
+                                })),
+                              })
+                            }
+                          />
+                        </div>
                         <figcaption>
                           {image.label ?? t('相关图片')}
                           {image.similarity === undefined ? '' : ' · ' + image.similarity + '%'}
@@ -618,7 +634,7 @@ export function SearchPage({
     keyword: initialQuery, options: declarations, values: parsedFilters ?? {}, version: [execution, manifest?.version],
   });
   const { current, change: setViewInUrl } = useBrowseView();
-  const view = current === 'list' || current === 'grid' ? current : initialSource ? defaultLayout(manifest) : 'grouped';
+  const override = current === 'list' || current === 'grid' ? current : undefined;
   const parsedSelection = JSON.parse(selection) as { sources?: string[]; mediaKind?: string; category?: string };
   const candidates = searchable(sourceCatalog.data ?? [], initialScope);
   const eligibleMultiSources = candidates.filter(item => !excluded.includes(item.source)
@@ -634,6 +650,7 @@ export function SearchPage({
   const previous = shared.incognito && !initialQuery && !routeFilters ? undefined : searchVisits.get(visitKey(requestScope) ?? '');
   const [nextCursor, setNextCursor] = useState<string | null | undefined>(previous?.nextCursor);
   const [loadedResults, setResults] = useState<ApiWork[]>(previous?.items ?? []);
+  const view = override ?? (initialSource ? defaultLayout(manifest, loadedResults) : 'grouped');
   const resultFilter = useResultFilters(initialSource, manifest?.type === 'voice',
     (manifest?.capabilities as Record<string, unknown> | undefined)?.previewContent === true);
   const dated = loadedResults.filter(work => !(from || to) || withinWorkDates(work, from, to));
@@ -767,7 +784,9 @@ export function SearchPage({
             groupBatches.current.set(src, batch);
           } catch (err) {
             if (controller.signal.aborted || current !== generation.current) return;
-            accumulatedSources.push(...failedSources(err, src));
+            const failed = failedSources(err, src);
+            accumulatedSources.push(...failed);
+            groupBatches.current.set(src, { items: [], sources: failed });
           } finally {
             done++;
             if (!controller.signal.aborted && current === generation.current) {
@@ -846,7 +865,7 @@ export function SearchPage({
     source = initialSource,
     cursor = '',
     limit = initialLimit,
-    nextView = view,
+    nextView: string = override ?? (initialSource ? '' : 'grouped'),
     filters = filtersForQuery(queryValue),
   ) =>
     '/search?q=' +
@@ -859,8 +878,7 @@ export function SearchPage({
     (cursor ? '&cursor=' + encodeURIComponent(cursor) : '') +
     '&limit=' +
     String(limit) +
-    '&view=' +
-    encodeURIComponent(nextView) +
+    (nextView ? '&view=' + encodeURIComponent(nextView) : '') +
     (filters || (source && dateParams.has('filters')) ? '&filters=' + encodeURIComponent(filters) : '') +
     (queryValue === initialQuery && initialKeywords ? '&keywords=' + encodeURIComponent(initialKeywords) : '') +
     searchSelectionQuery(dateParams);
@@ -878,7 +896,7 @@ export function SearchPage({
     // 混合结果的游标绑定整个站点集合。打开独立结果页，返回时复用原集合及位置。
     if (!inPlace && (!fanOut || !previous?.groups)) {
       if (source === initialSource && !initialCursor) repeatSearch();
-      else navigate(submitUrl(initialQuery, initialScope, source, '', initialLimit, defaultLayout(sourceCatalog.data?.find(item => item.source === source)?.manifest))
+      else navigate(submitUrl(initialQuery, initialScope, source, '', initialLimit, '')
         + (initialFilters || dateParams.has('filters') ? '' : '&filters='));
       return;
     }
@@ -964,7 +982,7 @@ export function SearchPage({
       (params.get('source') ?? '') === initialSource &&
       (params.get('cursor') ?? '') === initialCursor &&
       Number(params.get('limit')) === initialLimit &&
-      params.get('view') === view &&
+      (params.get('view') ?? view) === view &&
       (params.get('filters') ?? '') === initialFilters
     ) {
       repeatSearch();
@@ -1020,13 +1038,85 @@ export function SearchPage({
     );
   }
 
+  const failures = searchFailures(sourceResults);
+  const needsVerification = new Set(sourceResults
+    .filter(status => status.status === 'error' && verificationIdOf(status))
+    .map(status => status.source));
+  const bulkSources = [...failures.keys()].filter(source => !needsVerification.has(source));
+  const successfulSites = new Set(sourceResults
+    .filter(status => status.status !== 'error' && !failures.has(status.source))
+    .map(status => status.source)).size;
+  const foldFailures = bulkSources.length > 1 && !!previous?.groups;
+  const renderFailure = ([source, errors]: [string, Set<string>]) => (
+    <StatusMessage
+      key={source}
+      tone="warning"
+      title={sourceLabel(source) + ' · ' + t('站点查询失败')}
+    >
+      {[...errors].map(message => <span key={message}>{message}</span>)}
+      <a
+        href={'/source/' + encodeURIComponent(source)}
+        onClick={(event) => navigateClick(event, navigate, '/source/' + encodeURIComponent(source))}
+      >
+        {t('查看站点')}
+      </a>
+      <button className="chip" disabled={loading} onClick={() => void retrySource(source)}>
+        {t('重新查询')}
+      </button>
+      <ReadVerification source={source} disabled={loading || cancelled}
+        error={sourceResults.find(status => status.source === source && status.status === 'error' && verificationIdOf(status))}
+        onRetry={() => void retrySource(source, true)} />
+    </StatusMessage>
+  );
+  const failureCards = [...failures].filter(([source]) => !foldFailures || needsVerification.has(source)).map(renderFailure);
+  const hiddenFailures = foldFailures ? [...failures].filter(([source]) => !needsVerification.has(source)).map(renderFailure) : null;
+  const retryFailed = async () => {
+    if (loading || !previous?.groups) return;
+    const key = ensureVisitKey(requestScope);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoading(true);
+    setCancelled(false);
+    const groups = new Map(previous.groups);
+    const queue = bulkSources.slice();
+    const worker = async () => {
+      while (queue.length && !controller.signal.aborted) {
+        const source = queue.shift()!;
+        const prior = groups.get(source);
+        try {
+          const batch = await queryGroup(source, {
+            query: initialQuery, scope: initialScope, ...JSON.parse(selection),
+            keywords: prior?.keywords ?? (initialKeywords ? JSON.parse(initialKeywords) : undefined),
+            filters: initialFilters ? JSON.parse(initialFilters) : undefined,
+            requestGeneration: generation.current,
+          }, controller.signal);
+          const items = prior?.items ?? [];
+          const known = new Set(items.map(item => item.workId));
+          groups.set(source, { ...batch, items: [...items, ...batch.items.filter(item => !known.has(item.workId))] });
+        } catch (error) {
+          groups.set(source, { items: [], ...prior, sources: failedSources(error, source) });
+        }
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(queue.length, 3)}, worker));
+    if (controller.signal.aborted) return;
+    setLoading(false);
+    if (visitKey(requestScope) !== key || searchVisits.get(key) !== previous) return;
+    const items = [...groups.values()].flatMap(group => group.items);
+    const sources = [...groups.values()].flatMap(group => group.sources);
+    saveVisit(key, { ...previous, items, sources, groups });
+    groupBatches.current = groups;
+    setResults(items);
+    setSourceResults(sources);
+  };
+
   const scopeLabel = (
     <span className="search-scope-label" id={scopeDescriptionId}>
       {t('搜索范围：')}{' '}
       {initialSource ? <bdi>{sourceLabel(initialSource)}</bdi> : awaitingCatalog ? t('正在加载') :
         <>{t('参与搜索的站点')} · <bdi className="search-count">{eligibleMultiSources.length} / {candidates.length}</bdi></>}
       {!initialSource && eligibleMultiSources.length > 0 && eligibleMultiSources.length <= 5 && ' · ' + eligibleMultiSources.map(sourceLabel).join('、')}
-      {streamingProgress ? ` · ${streamingProgress.done} / ${streamingProgress.total}` : ''}
+      {streamingProgress ? ` · ${t('已完成')} ${streamingProgress.done} / ${streamingProgress.total}` : ''}
     </span>
   );
 
@@ -1057,11 +1147,19 @@ export function SearchPage({
       </PageHeader>
 
       <div className="search-controls">
-        {awaitingCatalog ? scopeLabel : (
+        {emptyScope && !candidates.length ? (
+          <p role="status" id={scopeDescriptionId}>
+            {sourceCatalog.error ? t('操作未完成，请重试。') :
+              sourceCatalog.data?.some(site => site.installed !== false) ? t('当前范围没有启用的站点') : t('尚未安装')}{' '}
+            <a className="chip" href="/sources" onClick={event => navigateClick(event, navigate, '/sources')}>{t('管理站点')}</a>
+          </p>
+        ) : awaitingCatalog ? scopeLabel : (
           <SearchScope key={JSON.stringify([initialSource, initialScope, selection, excluded])}
             summary={scopeLabel} navigate={navigate} sources={candidates} excluded={excluded} empty={emptyScope} />
         )}
-        {emptyScope && <p role="status">{t('没有可参与本次聚合搜索的站点，请重新选择范围。')}</p>}
+        {emptyScope && candidates.length > 0 && (
+          <p role="status">{t('没有可参与本次聚合搜索的站点，请重新选择范围。')}</p>
+        )}
 
         {(initialSource && manifest) || filterCount || initialFilters ? (
           <div className="search-filter-summary">
@@ -1172,27 +1270,21 @@ export function SearchPage({
         <button className="chip" type="button" onClick={resultFilter.reset}>{t('清除本组')} · {t('当前结果')}</button>
       </p>}
       {cancelled ? <StatusMessage title={t('搜索已取消')}>{t('可以重新提交当前关键词。')}</StatusMessage> : null}
-      {[...searchFailures(sourceResults)].map(([source, errors]) => (
-          <StatusMessage
-            key={source}
-            tone="warning"
-            title={sourceLabel(source) + ' · ' + t('站点查询失败')}
-          >
-            {[...errors].map(message => <span key={message}>{message}</span>)}
-            <a
-              href={'/source/' + encodeURIComponent(source)}
-              onClick={(event) => navigateClick(event, navigate, '/source/' + encodeURIComponent(source))}
-            >
-              {t('查看站点')}
-            </a>
-            <button className="chip" disabled={loading} onClick={() => void retrySource(source)}>
-              {t('重新查询')}
-            </button>
-            <ReadVerification source={source} disabled={loading || cancelled}
-              error={sourceResults.find(status => status.source === source && status.status === 'error' && verificationIdOf(status))}
-              onRetry={() => void retrySource(source, true)} />
-          </StatusMessage>
-        ))}
+      {bulkSources.length > 1 && previous?.groups && (
+        <div className="action-row">
+          <span role="status">{t('已完成')} · <bdi>{successfulSites}</bdi> · {t('站点查询失败')} · <bdi>{failures.size}</bdi></span>
+          <button className="chip" disabled={loading} onClick={() => void retryFailed()}>
+            {t('重试失败的站点')} · {bulkSources.length}
+          </button>
+        </div>
+      )}
+      {failureCards}
+      {foldFailures && (
+        <details className="settings-panel">
+          <summary>{t('查看失败来源')} · {bulkSources.length}</summary>
+          {hiddenFailures}
+        </details>
+      )}
 
       {error ? (
         <button className="chip" onClick={repeatSearch}>
@@ -1210,10 +1302,10 @@ export function SearchPage({
           ? [...new Set(results.map((work) => work.source))].map((src) => {
               const groupItems = results.filter((work) => work.source === src);
               const batch = groupBatches.current.get(src);
-              const fullSourceHref = submitUrl(initialQuery, initialScope, src, '', batch ? 12 : initialLimit, defaultLayout(sourceCatalog.data?.find(item => item.source === src)?.manifest), initialFilters)
+              const fullSourceHref = submitUrl(initialQuery, initialScope, src, '', batch ? 12 : initialLimit, '', initialFilters)
                 + (initialFilters || dateParams.has('filters') ? '' : '&filters=') + groupKeywords(batch);
               return (
-                <section className="section-block result-group" key={src} aria-label={sourceLabel(src)}>
+                <div className="section-block result-group" key={src}>
                   <ContentShelf
                     local
                     heading
@@ -1229,7 +1321,7 @@ export function SearchPage({
                     navigate={navigate}
                     renderItem={(work) => <WorkCard work={work} navigate={navigate} />}
                   />
-                </section>
+                </div>
               );
             })
           : <WorkGrid items={results} view={view} navigate={navigate} />}

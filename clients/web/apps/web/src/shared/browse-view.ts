@@ -1,7 +1,8 @@
 import { useEffect, useReducer } from 'react';
 import { focusBrowseAnchor } from '../native.js';
 
-export function defaultLayout(manifest?: Record<string, unknown>): 'list' | 'grid' {
+export function defaultLayout(manifest?: Record<string, unknown>, items?: readonly {mediaKind?: string | null}[]): 'list' | 'grid' {
+  if (items?.length && items.every(item => item.mediaKind === 'novel')) return 'list';
   if (manifest?.browseLayout === 'grid' || manifest?.browseLayout === 'list') return manifest.browseLayout;
   return manifest?.type === 'novel' || manifest?.category === 'novel' ? 'list' : 'grid';
 }

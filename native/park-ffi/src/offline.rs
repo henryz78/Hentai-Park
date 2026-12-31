@@ -128,7 +128,7 @@ pub struct WorkCardStatus {
     pub progress: Option<WorkCardHistory>,
 }
 
-#[derive(uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct FavoriteUndo {
     pub source: String,
     pub work: String,
@@ -358,7 +358,11 @@ impl ProgressStore {
             let mut remove =
                 tx.prepare("DELETE FROM history WHERE source=? AND work_id=? AND time=?")?;
             for item in entries {
-                remove.execute(params![item.source, item.work, item.time_ms])?;
+                // A confirmation covers the entire snapshot. Roll back earlier
+                // rows too if any playhead changed or was removed in another window.
+                if remove.execute(params![item.source, item.work, item.time_ms])? != 1 {
+                    return Err(StorageError::Conflict);
+                }
             }
         }
         tx.commit()?;

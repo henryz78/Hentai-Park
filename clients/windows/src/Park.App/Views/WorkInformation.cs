@@ -90,19 +90,30 @@ internal static class WorkInformation
                 if (data["tags"] is JsonArray tags && tags.Count > 0)
                 {
                     var names = tags.OfType<JsonValue>().Select(tag => tag.ToString()).Distinct().ToArray();
-                    var labels = await DetailTagMenu.ReadLabelsAsync(work.Source,
-                        names.Select(name => new Park.Native.Bindings.DictionaryTerm(name, "")), request.Token);
+                    var terms = names.Select(name => new Park.Native.Bindings.DictionaryTerm(name, "")).ToArray();
+                    var labels = await DetailTagMenu.ReadLabelsAsync(work.Source, terms, request.Token);
                     request.Token.ThrowIfCancellationRequested();
                     var flow = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 };
                     flow.Children.Add(new TextBlock { Text = L.Tr("标签") });
+                    var updates = new Dictionary<string, Action<string?>>();
                     foreach (var name in names)
                     {
-                        var local = labels.GetValueOrDefault(("", name));
+                        var local = labels?.GetValueOrDefault(("", name));
                         var block = new TextBlock { Text = local ?? name, IsTextSelectionEnabled = true };
-                        titles.BindTag(block, name, "", local);
+                        updates[name] = titles.BindTag(block, name, "", local);
                         flow.Children.Add(block);
                     }
                     content.Children.Add(flow);
+                    if (names.Length > 0 && DictionarySettings.Offered(work.Source, L.CurrentLocale))
+                    {
+                        content.Children.Add(new DictionaryReminder(window, work.Source, labels != null, async token =>
+                        {
+                            var current = await DetailTagMenu.ReadLabelsAsync(work.Source, terms, token);
+                            token.ThrowIfCancellationRequested();
+                            foreach (var (name, update) in updates) update(current?.GetValueOrDefault(("", name)));
+                            return current != null;
+                        }));
+                    }
                 }
                 host.Children.Clear();
                 host.Children.Add(new ScrollViewer { Content = content });

@@ -1,11 +1,7 @@
 import { request } from './api.js';
 
-const completed = new Map<string, string>();
-
-export async function translateContent(text: string, locale: string, signal: AbortSignal, progress?: (text: string) => void) {
-  const key = JSON.stringify([locale, text]);
-  const cached = completed.get(key);
-  if (cached !== undefined) return cached;
+export async function translateContent(text: string, locale: string, signal: AbortSignal, progress?: (text: string, consumed: number) => void) {
+  signal.throwIfAborted();
   const chunks: string[] = [];
   let segment = '';
   for (const point of text) {
@@ -16,16 +12,15 @@ export async function translateContent(text: string, locale: string, signal: Abo
     segment += point;
   }
   if (segment) chunks.push(segment);
-  let output = '';
+  let output = '', consumed = 0;
   for (const chunk of chunks) {
     const result = await request<{text: string}>('/api/v1/translate', {
       method: 'POST', body: JSON.stringify({text: chunk, locale, confirmed: true}), signal,
     });
     signal.throwIfAborted();
     output += result.text;
-    progress?.(output);
+    consumed += chunk.length;
+    progress?.(output, consumed);
   }
-  if (completed.size >= 64) completed.delete(completed.keys().next().value!);
-  completed.set(key, output);
   return output;
 }

@@ -2,7 +2,7 @@ mod backup;
 mod categories;
 pub use categories::{FavoriteEdit, FavoriteIdentity, LibraryCategory};
 mod contract;
-pub use backup::{BackupScope, KeywordHistoryEdit, RestoredSource};
+pub use backup::{BackupPreview, BackupScope, BackupSections, KeywordHistoryEdit, LibraryBlockUndo, RestoredSource};
 mod comic_import;
 mod exports;
 pub use exports::ComicFormat;

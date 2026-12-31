@@ -631,7 +631,7 @@ internal class VideoGestures(
         return pill
     }
 
-    /** 还原药丸：有缩放或旋转且控件可见时淡入，与控件同进同退。 */
+    /** 有缩放或旋转时，画面还原按钮随控件淡入淡出。 */
     private fun updateResetPill() {
         val pill = resetPill ?: return
         val show = !xf.isIdentity() && controllerShown

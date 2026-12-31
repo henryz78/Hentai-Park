@@ -18,7 +18,8 @@ internal class PositionWriter(val context: Context, val key: ChapterKey, val tit
         val row = db.read(key)
         stamp = row?.positionUpdatedMs ?: 0
         saved = row?.let { it.positionSeconds to it.durationSeconds.takeIf { seconds -> seconds > 0 } }
-        (row?.positionSeconds ?: 0L) * 1000L
+        if (row != null && row.durationSeconds > 0 && row.positionSeconds >= row.durationSeconds) 0L
+        else (row?.positionSeconds ?: 0L) * 1000L
     }
     fun save(seconds: Long, duration: Long?): Deferred<Boolean> = scope.async {
         if (privateMode || saved == (seconds to duration)) return@async true

@@ -31,7 +31,7 @@ internal fun SiteFavorites(store: ProgressStore, prefs: ReaderPreferences, catal
     Column(Modifier.fillMaxSize().padding(horizontal = ParkGap.page)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = back) { Text(prefs.tr("本地收藏")) }
-            if (current != null) OutlinedButton(onClick = { selected = "" }) {
+            if (current != null) ParkSecondaryButton(onClick = { selected = "" }) {
                 Text(current.optString("name", selected) + " · " + prefs.tr("切换站点"))
             }
         }
@@ -64,9 +64,9 @@ private fun FavoritePages(store: ProgressStore, prefs: ReaderPreferences, site: 
     }
     if (folders.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(folder.isEmpty(), { folder = "" }, { Text(prefs.tr("全部收藏")) })
-        for (group in folders) FilterChip(folder == group.optString("id"), { folder = group.getString("id") },
-            { Text(group.optString("name")) })
+        ParkFilterChip(folder.isEmpty(), { folder = "" }, { Text(prefs.tr("全部收藏")) }, multi = false)
+        for (group in folders) ParkFilterChip(folder == group.optString("id"), { folder = group.getString("id") },
+            { Text(group.optString("name")) }, multi = false)
     }
     var images by remember { mutableStateOf<SourceImages?>(null) }
     LaunchedEffect(source) {

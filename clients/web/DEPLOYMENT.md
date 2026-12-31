@@ -6,7 +6,7 @@ Web 仍处于 Beta 阶段。一个实例供一人使用，知道实例凭据的�
 
 ## 选择镜像
 
-Compose 默认从 Docker Hub 拉取稳定版 `drdon1234/hentai-park:latest`。也可以把 `image` 设为 `ghcr.io/twobirdsfly/hentai-park:latest`，或通过 `WEB_IMAGE` 指定完整地址。要固定版本，可用 `drdon1234/hentai-park:0.19.1` 或 `ghcr.io/twobirdsfly/hentai-park:0.19.1`。版本标签不带 `v`。体验版不更新 `latest`。
+Compose 默认从 Docker Hub 拉取稳定版 `drdon1234/hentai-park:latest`。也可以把 `image` 设为 `ghcr.io/twobirdsfly/hentai-park:latest`，或通过 `WEB_IMAGE` 指定完整地址。要固定版本，可用 `drdon1234/hentai-park:0.20.0` 或 `ghcr.io/twobirdsfly/hentai-park:0.20.0`。版本标签不带 `v`。体验版不更新 `latest`。
 
 ## 用一份 Compose 文件启动
 
@@ -33,7 +33,9 @@ docker compose ps
 
 首次启动会安装内置插件。以后启动时，随镜像提供的插件如果版本更高且不新增权限，会自动更新并保留启用状态。用户主动回滚的版本和带有独立安装来源的包会保留。需要新增权限时，打开“站点”中的“更新前审阅”，核对版本、校验值和权限后确认。可逐项取消审阅。
 
-等容器显示 `healthy` 后，在浏览器打开表中对应的完整地址，输入 `AUTH_TOKEN` 并按提示确认成年。没有用户名。应用锁 PIN 用于解锁已有会话，不能代替 Server 登录。
+等容器显示 `healthy` 后，在浏览器打开表中对应的完整地址，输入 `AUTH_TOKEN` 并按提示确认成年。首次登录只需初始凭据。在“设置 → 隐私与安全 → 实例账号”输入当前凭据、用户名和新密码（至少 12 个字符）即可建立账号。以后在同一位置验证当前密码即可修改用户名和密码。保存会退出所有设备，应用锁 PIN 只能解锁已有会话。
+
+设置账号后，旧的 `AUTH_TOKEN` 即使仍在环境中也无法登录。确认新账号可登录后，可移除初始凭据并保留数据卷。账号和实例网络配置不会写入应用导出的备份。请用密码管理器保存账号密码，重设环境变量无法重置已保存的账号。
 
 **只使用镜像的 NAS 管理界面**也能部署。选择 `drdon1234/hentai-park:latest` 或指定已发布标签，设置环境变量 `AUTH_TOKEN`（HTTPS 另设 `WEB_ALLOWED_ORIGIN`），按表发布 TCP 端口，将持久卷挂到 `/data`，另挂独立持久卷到 `/var/lib/park-keys` 并设置 `WEB_DATA_KEY_DIR=/var/lib/park-keys`，设置停止后自动重启（除非手动停止）。镜像已默认使用 Server 模式、容器端口 `8787`、非 root 用户和健康检查。如果界面不能限定监听 IP，请先用网络规则限制端口可达范围，或使用 Compose。
 
@@ -58,9 +60,21 @@ park.example.org {
 
 如果代理也是容器，将它接入同一个 Docker 网络，删除 Web 服务的 `ports` 段，使用 `web:8787` 作为上游。只通过 HTTPS 地址访问。服务本身仅监听 HTTP，TLS 由反向代理终结；按配置的外部地址设置 Secure Cookie。若将 `WEB_ALLOWED_ORIGIN` 设为 `https://...` 后直接用 `https://` 访问未套反代的容器端口，浏览器会报 `ERR_SSL_PROTOCOL_ERROR`。
 
+### 同时使用 HTTPS 代理和局域网直连
+
+在支持多来源的版本中，用英文逗号分隔各入口的完整地址。例如，在 Server 模式的环境变量中设置以下值。
+
+```dotenv
+WEB_ALLOWED_ORIGIN=https://park.example.org,http://192.168.1.50:8787
+```
+
+在 Compose 中可将相同的值填到 `WEB_ALLOWED_ORIGIN:` 右侧。按上表把端口发布到可信局域网，并确保反向代理能连接该端口。直接运行 Server 时，`HOST` 也要监听相应的网卡。用防火墙限制直连范围，Cloudflare Access 等代理认证只保护经过代理的流量。直连 HTTP 仍会明文传输凭据。
+
+每个入口使用不同的主机名或 IP，不能只靠端口或协议区分。代理必须保留浏览器的 `Host`（含非默认端口）和 `Origin`，服务不依据转发头选择入口。两个地址共用书库，各自首次访问时用同一账号登录，未设置账号时使用初始凭据。会话有效期间可直接切换地址，无需改配置或重启。退出一个地址不会退出另一个地址。
+
 ## 配置、更新和停止
 
-可以直接在文件里改值。保留模板表达式时，原有环境变量或可选的同目录 `.env` 仍有效，包括 `WEB_IMAGE`、`WEB_BIND_IP`（宿主监听地址）、`WEB_PORT`（宿主端口）、`AUTH_TOKEN` 和 `WEB_ALLOWED_ORIGIN`。生产环境可固定镜像版本或 digest。更换凭据、地址或版本后执行 `docker compose up -d` 重建，单纯重启不会应用配置变化。
+可以直接在文件里改值。保留模板表达式时，原有环境变量或可选的同目录 `.env` 仍有效，包括 `WEB_UPDATE_AGENT`、`WEB_IMAGE`、`WEB_BIND_IP`（宿主监听地址）、`WEB_PORT`（宿主端口）、`AUTH_TOKEN` 和 `WEB_ALLOWED_ORIGIN`。生产环境可固定镜像版本或 digest。更换初始凭据、地址或版本后执行 `docker compose up -d` 重建，单纯重启不会应用配置变化。
 
 ```sh
 # 在同一项目目录更新，先备份数据
@@ -77,6 +91,17 @@ docker compose start
 **哪些插件不会随镜像更新。** 需要新增权限、手动回滚过或带有独立安装来源的插件保持原版本，可在对应站点页的“站点设置”里点“更新”，安装的是镜像自带版本。站点管理里的“检查三个官方频道更新”装的是官方版本，会覆盖本分支对插件的修改。更新会改动数据卷里的插件文件，先备份数据卷。
 
 重启会清除内存中的浏览器登录会话，需要重新输入实例凭据。更换协议、主机或端口会切换浏览器存储空间，先处理旧地址下尚未保存的草稿。
+
+### 从 Web 请求 Docker 升级
+
+「设置 → 关于」可以查询官方稳定版。启动提醒和忽略的版本只保存在当前浏览器。默认情况下由管理员按上面的命令升级。启用下述可选功能后，能登录该实例的用户可请求升级并导致服务短暂停机。请仅在受信任的单人实例启用。
+
+1. 在 Linux 宿主机使用本仓库的 [Compose 模板](compose.yaml)、官方 `latest` 镜像和默认的两个命名卷。使用支持 `--wait` 的 Docker Compose v2 和 Python 3.9 以上版本。先按下文备份配置、数据及密钥。
+2. 在同目录的 `.env` 设置 `WEB_UPDATE_AGENT=1` 并执行 `docker compose up -d`。将 [update-host.py](scripts/update-host.py) 保存到该项目目录。为当前操作系统账号创建一个仅该账号可读写的备份目录，权限设为 `0700`。
+3. 在该项目目录下，由有权运行 Docker 的账号使用系统定时器每分钟执行一次 `python3 scripts/update-host.py /受保护的备份目录`。脚本路径按实际保存位置调整。先手动运行一次，确认配置检查通过。无需将 Docker 套接字挂入容器。
+4. 在「关于」检查版本并确认升级。页面显示已请求时，宿主机可能尚未执行。脚本仅接受与新版官方镜像版本相同的请求。拉取后会停服、复制数据卷和密钥卷、保存解析后的 Compose 配置和原镜像 ID，再重建并等待健康检查。完成后刷新页面并重新登录。
+
+备份包括凭据与密钥，应限制访问并定期移至受保护的存储。磁盘空间需能容纳完整副本和新镜像。复制失败会尝试重启原容器。新版本健康检查失败时请检查定时器输出和 `docker compose ps`，按下文恢复成套快照，避免让旧程序打开已迁移的数据。若固定版本、使用其他挂载或没有配置定时任务，请保持此选项关闭。
 
 ## 先准备卷外密钥
 
@@ -96,6 +121,18 @@ docker compose start
 
 在“我的 → 存储”中，可以分别清理当前浏览器的首页或封面缓存。清除 Cookie 时需选择并确认一个站点，其他站点的登录状态会保留。清理已读下载只移除已读且下载完成的远端漫画章节，保留阅读进度、本地导入和其他媒体。
 
+## 实例网络
+
+在“设置 → 网络 → 实例网络”修改以下选项。Server 模式保存时需输入当前密码，尚未设置账号时输入初始凭据。保存后对新请求生效，无需重启容器。
+
+- **出站代理**支持 HTTP 和 HTTPS CONNECT 代理，留空直连。内网代理需开启“允许内网代理”。代理地址可以包含凭据，保存后仅显示协议、主机和端口。更换地址会清除原凭据。
+- **自定义 DoH** 使用公网 HTTPS 地址，例如 `https://dns.google/dns-query`。直连时通过 RFC 8484 查询 A 和 AAAA，失败时不回退。留空使用系统 DNS。代理请求由代理解析，指定 IP 的线路不变。使用 TUN 网关时可按需开启 Fake-IP。
+- **酒馆模型**支持独立的回环开关和可信内网模型地址。只添加自己管理的服务，每行填写一个完整来源，不带路径。允许的内网范围为 IPv4 私网和 IPv6 ULA，排除常用的 Fake-IP 网段 `fdfe:dcba:9876::/48`。HTTP 会明文传输对话，禁止密钥，需要鉴权时请使用证书受信的 HTTPS。
+
+例如 Web 和 Ollama 在同一个 Docker 网络，服务名为 `ollama`。先在“可信内网模型地址”保存 `http://ollama:11434`，再到“设置 → 模型连接设置”填写 `http://ollama:11434/v1` 并拉取模型。容器中的 `127.0.0.1` 指向容器自身。模型地址按协议、主机和端口匹配，走系统 DNS 和直连，不授权站点插件访问内网。
+
+**从旧版升级**时，如已配置 `WEB_HTTP_PROXY`、`WEB_HTTP_PROXY_ALLOW_LOCAL`、`WEB_DOH_URL`、`WEB_ALLOW_FAKE_IP` 或 `WEB_ALLOW_LOCAL_AI`，先保留原 Compose 文件和变量启动新版镜像，确认网络设置后再换用精简模板。新版读取现有配置并存入实例，已有实例配置时忽略旧变量。旧模板中的 `WEB_RES_OPTIONS` 是系统解析器参数，需要时在容器层设置 `RES_OPTIONS`。
+
 ## 排障
 
 ```sh
@@ -104,11 +141,9 @@ docker compose logs --tail 100 web
 ```
 
 - **无法拉取镜像**。检查标签、CPU 架构和镜像仓库的网络连接及访问权限，也可以切换到另一仓库的同版本镜像。开发者可按[源码构建说明](../../docs/web/DEVELOPMENT.md)构建本地镜像。
-- **启动失败**。`INVALID_AUTH_TOKEN` 表示凭据缺失、过短、超过 4096 字符或仍在使用旧示例值。`INVALID_ALLOWED_ORIGIN` 表示来源格式或网络范围不允许。`INVALID_SESSION_MODE`、`INVALID_HOST` 提示检查模式和监听地址，容器请保留镜像默认值。其他初始化错误先检查数据卷完整性、权限和空间。
+- **启动失败**。`INVALID_AUTH_TOKEN` 表示尚未设置账号且初始凭据缺失、过短、超过 4096 字符或仍在使用旧示例值。`INVALID_ALLOWED_ORIGIN` 表示来源格式或网络范围不允许。`INVALID_SESSION_MODE`、`INVALID_HOST` 提示检查模式和监听地址，容器请保留镜像默认值。其他初始化错误先检查数据卷完整性、权限和空间。
 - **健康但无法访问或登录**。`/health` 只检查内部服务。检查防火墙、端口映射、浏览器地址和端口是否正确（指定来源时需完全匹配）、代理和证书是否有效。Safari 本机 HTTP 若无法保持登录，请使用受信的 HTTPS。分享排障信息前请隐藏凭据、Cookie 和私人内容，避免贴出完整的 `docker compose config` 输出。
-- **站点反复要求 Cloudflare 验证**。数据中心或云主机的出口 IP 常被直接判为高风险，此时浏览器设置无济于事。可改在家庭网络部署，或用 `WEB_HTTP_PROXY` 指定住宅出口。
-- **自定义 DoH**。在 `environment` 设置 `WEB_DOH_URL`，例如 `https://dns.google/dns-query`。服务端直连站点和媒体时使用 RFC 8484 查询 A 与 AAAA，失败时不回退。留空使用系统 DNS。显式代理仍由代理解析，固定地址继续使用已校验的 IP。仅部署管理员可更改，修改后重建容器。
-- **网络代理或本地 AI**。在 `environment` 中设置 `WEB_HTTP_PROXY`（HTTP 或 SOCKS5）。内网代理还需 `WEB_HTTP_PROXY_ALLOW_LOCAL: 'true'`。TUN Fake-IP 可按需启用 `WEB_ALLOW_FAKE_IP: 'true'`。回环 HTTP AI 需要 `WEB_ALLOW_LOCAL_AI: 'true'`。容器里的 `127.0.0.1` 指向容器自身。
+- **站点反复要求 Cloudflare 验证**。数据中心或云主机的出口 IP 常被直接判为高风险，此时浏览器设置无济于事。可改在家庭网络部署，或在“设置 → 网络 → 实例网络”里填写住宅出口代理。
 
 ## 不用 Docker 的本机模式
 

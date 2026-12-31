@@ -80,7 +80,8 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("release
 }
 val ndkDir = androidComponents.sdkComponents.ndkDirectory
 val buildCore by tasks.registering(Exec::class) {
-    inputs.files(repo.resolve("Cargo.toml"), repo.resolve("Cargo.lock"), repo.resolve("tools/build_android_core.py"))
+    inputs.files(repo.resolve("Cargo.toml"), repo.resolve("Cargo.lock"), repo.resolve("tools/build_android_core.py"),
+        repo.resolve("tools/rust_ffi_fingerprint.py"))
     inputs.dir(repo.resolve("native/park-ffi"))
     inputs.dir(repo.resolve("native/park-storage"))
     inputs.dir(repo.resolve("native/park-media"))

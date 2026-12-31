@@ -342,9 +342,7 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = if (m.optString("role") == "user") Arrangement.End else Arrangement.Start) {
                     var messageMenu by remember { mutableStateOf(false) }
                     Box {
-                        IconButton(enabled = !busy, onClick = { messageMenu = true }) {
-                            Icon(painterResource(R.drawable.more_action), prefs.tr("更多"))
-                        }
+                        ParkTool(prefs.tr("更多"), R.drawable.more_action, enabled = !busy) { messageMenu = true }
                         DropdownMenu(messageMenu,{messageMenu=false}) {
                             for ((action,label) in listOf("editMessage" to "编辑消息","deleteMessage" to "删除","rollback" to "回滚到此处")) {
                                 if (action!="rollback" || i<messages.length()-1) DropdownMenuItem(text={Text(prefs.tr(label))},onClick={
@@ -384,7 +382,7 @@ private fun ChatPane(store:ProgressStore,prefs:ReaderPreferences,chat:TavernChat
                 maxLines = lines, enabled = !busy, label = { Text(prefs.tr("输入消息")) })
             if (job != null) TextButton(onClick = { job?.cancel() }) { Text(prefs.tr("取消")) }
             else if (!busy) {
-                Button(enabled = input.isNotBlank(), onClick = { generate("reply") }) { Text(prefs.tr("发送")) }
+                ParkButton(enabled = input.isNotBlank(), onClick = { generate("reply") }) { Text(prefs.tr("发送")) }
             }
         }
         if (!busy && !detachedActions && assistantLast) {

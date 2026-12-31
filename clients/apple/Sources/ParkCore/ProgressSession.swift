@@ -2,8 +2,20 @@ import Foundation
 #if os(macOS) || os(iOS)
 import Security
 
+// 核心在进程内保留已安装的密钥。多窗口和后台任务只需成功初始化一次，失败后允许重试。
+private actor PrivateStorage {
+    static let shared = PrivateStorage()
+    private var ready = false
+
+    func open() throws {
+        guard !ready else { return }
+        try setPrivateStorageKey(key: loadPrivateStorageKey())
+        ready = true
+    }
+}
+
 // 系统备份不可迁移本机密钥。首次解锁后允许后台订阅和下载读取站点状态。
-private func openPrivateStorage() throws {
+private func loadPrivateStorageKey() throws -> Data {
     let account: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "ParkCore") + ".site-storage",
@@ -18,19 +30,21 @@ private func openPrivateStorage() throws {
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
             throw CocoaError(.fileWriteUnknown)
         }
+        let key = Data(bytes)
         var record = account
-        record[kSecValueData as String] = Data(bytes)
+        record[kSecValueData as String] = key
         record[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         status = SecItemAdd(record as CFDictionary, nil)
-        // 并发窗口可能已抢先写入，重新读取获胜的那一份，绝不覆盖已有项。
-        if status == errSecSuccess || status == errSecDuplicateItem {
+        if status == errSecSuccess { return key }
+        // 其他进程可能已抢先写入，仅读取获胜的那一份，绝不覆盖已有项。
+        if status == errSecDuplicateItem {
             status = SecItemCopyMatching(query as CFDictionary, &item)
         }
     }
     guard status == errSecSuccess, let key = item as? Data else {
         throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
     }
-    try setPrivateStorageKey(key: key)
+    return key
 }
 #endif
 
@@ -426,7 +440,7 @@ public actor ProgressSession {
     public static func open(directory: URL) async throws -> ProgressSession {
         let store = try await Task.detached {
             #if os(macOS) || os(iOS)
-            try openPrivateStorage()
+            try await PrivateStorage.shared.open()
             return try ProgressStore.openLibraryWithBrowser(supportDirectory: directory.path, browser: SiteCookieRecovery())
             #else
             return try ProgressStore.openLibrary(supportDirectory: directory.path)
@@ -618,8 +632,15 @@ public actor ProgressSession {
             return HistoryPosition(source: work.source, work: work.workId, chapterTitle: nil, pageCount: 0,
                                    position: nil, timeMs: time)
         }
-        try await run { store, _ in try store.removeHistoryPositions(entries: entries) }
         let affected = Set(works.map(\.libraryID))
+        do {
+            guard !entries.isEmpty, entries.count == works.count else { throw StorageError.Conflict }
+            try await run { store, _ in try store.removeHistoryPositions(entries: entries) }
+        } catch StorageError.Conflict {
+            // Refresh every open shelf before asking for a new confirmation.
+            await MainActor.run { NotificationCenter.default.post(name: .parkHistoryChanged, object: affected) }
+            throw StorageError.Conflict
+        }
         await MainActor.run { NotificationCenter.default.post(name: .parkHistoryChanged, object: affected) }
     }
 
@@ -843,11 +864,11 @@ public actor ProgressSession {
         }
     }
     /// Call only after the selected comic page or novel anchor was actually displayed.
-    public func turnReaderPage(_ turn:PageTurn) async throws -> ReaderPageResult {
+    public func turnReaderPage(_ turn:PageTurn, finished: Bool? = nil) async throws -> ReaderPageResult {
         guard let store else{throw CancellationError()}
         let access=try await authorPlaylistPermission(), request=Request()
         return try await withTaskCancellationHandler {
-            try await AuthorPlaylistFiles.shared.commitReaderTurn(turn,store:store,root:directory,permission:access,request:request)
+            try await AuthorPlaylistFiles.shared.commitReaderTurn(turn,store:store,root:directory,permission:access,request:request,finished:finished)
         } onCancel:{request.cancel()}
     }
 

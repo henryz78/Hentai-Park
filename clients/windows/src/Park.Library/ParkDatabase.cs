@@ -42,12 +42,19 @@ public sealed class ParkDatabase : IAsyncDisposable, IDisposable
     public Task<string> SaveTavernAssetAsync(Park.Native.Bindings.SourceTavernResource asset,
         string? bookTitle, CancellationToken ct) => Progress.SaveAssetAsync(asset, bookTitle, ct);
 
-    public async Task<TavernSessionEditor> StartChatAsync(Park.Native.Bindings.SourceTavernResource asset,
-        uint greeting, CancellationToken ct)
+    public Task<TavernSessionEditor> StartChatAsync(Park.Native.Bindings.SourceTavernResource asset,
+        uint greeting, CancellationToken ct) =>
+        StartChatAsync((store, privateSession) => asset.StartChat(store, privateSession, greeting), ct);
+
+    public Task<TavernSessionEditor> StartChatAsync(string characterId, CancellationToken ct) =>
+        StartChatAsync((store, privateSession) => store.CreateTavernChat(characterId, privateSession), ct);
+
+    private async Task<TavernSessionEditor> StartChatAsync(
+        Func<Park.Native.Bindings.ProgressStore, bool, Park.Native.Bindings.TavernChat> create, CancellationToken ct)
     {
         var settings = AppSettings.Instance;
         var scope = settings.BeginPlaybackHistory();
-        var chat = await Progress.StartChatAsync(asset, greeting, !scope.Enabled,
+        var chat = await Progress.StartChatAsync(create, !scope.Enabled,
             commit => settings.CommitPlaybackIfAllowed(scope, commit), ct).ConfigureAwait(false);
         try
         {
@@ -122,6 +129,9 @@ public sealed class ParkDatabase : IAsyncDisposable, IDisposable
         Progress.SetSubscriptionOptionAsync(id,check,notify,ct);
     public Task RemoveSubscriptionAsync(string id, CancellationToken ct) => Progress.RemoveSubscriptionAsync(id,ct);
     public Task ReadSubscriptionEventAsync(string id, CancellationToken ct) => Progress.ReadEventAsync(id,ct);
+    public Task<ulong> StorageCacheBytesAsync(string directory, bool home, CancellationToken ct = default) =>
+        Progress.StorageCacheBytesAsync(directory, home, ct);
+
     public Task ClearStorageCacheAsync(string directory, bool home, CancellationToken ct = default) =>
         Progress.ClearStorageCacheAsync(directory, home, ct);
     private readonly string _path;

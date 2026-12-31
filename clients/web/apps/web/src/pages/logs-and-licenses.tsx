@@ -8,6 +8,7 @@ import { PageHeader, StateView, errorMessage, useAsync } from '../page-ui.js';
 export function LogsPage({ navigate }: { navigate: (to: string) => void }) {
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [clearError, setClearError] = useState('');
   const state = useAsync(() => api.diagnosticsLogs(300), [attempt]);
   const items = state.data?.items ?? [];
 
@@ -28,10 +29,13 @@ export function LogsPage({ navigate }: { navigate: (to: string) => void }) {
     });
     if (!ok) return;
     setBusy(true);
+    setClearError('');
     try {
       await api.clearDiagnosticsLogs();
       setAttempt((n) => n + 1);
       showToast(t('日志已清空'), 'success');
+    } catch (error) {
+      setClearError(errorMessage(error));
     } finally {
       setBusy(false);
     }
@@ -60,9 +64,10 @@ export function LogsPage({ navigate }: { navigate: (to: string) => void }) {
           {t('关于')}
         </a>
       </PageHeader>
-      <StateView loading={state.loading} error={state.error ? errorMessage(state.error) : undefined} empty={!items.length}>
+      {clearError && <p role="alert">{clearError}</p>}
+      <StateView loading={state.loading} error={state.error ? errorMessage(state.error) : undefined}>
         {!items.length ? (
-          <EmptyState title={t('暂无诊断记录')} detail={t('系统运行正常，白名单事件触发后将按时间记录在此。')} />
+          <EmptyState title={t('暂无诊断记录')} detail="" />
         ) : (
           <section className="settings-panel">
             <pre className="diagnostics" style={{ maxHeight: '70dvh' }} tabIndex={0}>
@@ -122,7 +127,7 @@ export function LicensesPage({ navigate }: { navigate: (to: string) => void }) {
                 <strong>{item.name}</strong>
                 <small className="chapter-state">{item.note}</small>
               </span>
-              <span className="chip">{item.license}</span>
+              <span className="status-text">{item.license}</span>
             </li>
           ))}
         </ul>

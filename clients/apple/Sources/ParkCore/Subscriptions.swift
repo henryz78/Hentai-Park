@@ -111,6 +111,7 @@ public struct SubscriptionUpdates: Decodable, Sendable {
     public let id: String
     public let label: String
     public let error: String
+    public let errorKey: String?
     public let source: String
     public let target: String
     public let dimension: String

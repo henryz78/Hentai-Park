@@ -11,6 +11,7 @@ pub fn open_host_video(
     proxy: Box<dyn crate::SystemProxyResolver>,
     system_roots: Vec<Vec<u8>>,
     site_dns_fallback: bool,
+    browser: Box<dyn SourceBrowser>,
     request: Arc<Request>,
 ) -> Result<Arc<PlaybackSession>> {
     let lines = host_lines(
@@ -21,6 +22,7 @@ pub fn open_host_video(
         proxy,
         system_roots,
         site_dns_fallback,
+        browser,
         None,
         false,
         &request,
@@ -53,6 +55,7 @@ pub fn host_episode_lines(
     proxy: Box<dyn crate::SystemProxyResolver>,
     system_roots: Vec<Vec<u8>>,
     site_dns_fallback: bool,
+    browser: Box<dyn SourceBrowser>,
     request: Arc<Request>,
 ) -> Result<Arc<VideoLines>> {
     if key.work_id.is_empty() || key.chapter_id.is_empty() {
@@ -66,6 +69,7 @@ pub fn host_episode_lines(
         proxy,
         system_roots,
         site_dns_fallback,
+        browser,
         Some((key.work_id, key.chapter_id)),
         false,
         &request,
@@ -80,6 +84,7 @@ pub(super) fn host_lines(
     proxy: Box<dyn crate::SystemProxyResolver>,
     system_roots: Vec<Vec<u8>>,
     site_dns_fallback: bool,
+    browser: Box<dyn SourceBrowser>,
     episode: Option<(String, String)>,
     require_live: bool,
     request: &Request,
@@ -101,7 +106,13 @@ pub(super) fn host_lines(
         return Err(SourceFailure::Unsupported);
     }
     let sessions = Arc::new(Sessions::new(std::path::Path::new(&cache_directory)));
-    let host = RouteHost::open(cache_directory, sessions, proxy, system_roots)?;
+    let media = (manifest["media"]["mode"] == "browser").then(|| {
+        Arc::new(BrowserMediaBridge {
+            browser: Arc::new(BrowserTransportBridge(Arc::from(browser))),
+            sessions: sessions.clone(),
+        }) as Arc<dyn park_media::BrowserFetcher>
+    });
+    let host = RouteHost::open_with_browser(cache_directory, sessions, proxy, system_roots, media)?;
     host.transport.set_site_dns_fallback(site_dns_fallback);
     host.lines(source, &manifest, &entries, live, episode, request, None)
 }

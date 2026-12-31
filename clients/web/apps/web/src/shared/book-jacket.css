@@ -71,7 +71,7 @@
     .app-shell .source-shelves .shelf-track.shelf-novel .shelf-item { flex-basis: 108px; }
     .app-shell .source-shelves .shelf-track.shelf-game .shelf-item { flex-basis: 172px; }
   }
-  .browse-cover-card.media-game .browse-card-title a { -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+  .browse-cover-card.media-game .browse-card-title a > span { -webkit-line-clamp: 3; }
   .browse-cover-card .browse-card-subtitle:has(.work-author) { -webkit-line-clamp: 2; overflow-wrap: anywhere; }
   .audio-info { display: none; }
   .app-shell .shelf-track .shelf-item:has(> .audio-summary) {

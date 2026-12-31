@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -17,7 +16,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -85,22 +83,6 @@ private val kindNames = linkedMapOf("work" to "作品榜", "actress" to "女优�
 private val sectionNames = linkedMapOf("market" to "市场排行榜", "site" to "站点排行榜")
 
 @Composable
-internal fun rankingTonalFill(): Color {
-    val colors = MaterialTheme.colorScheme
-    return if (colors.surface.luminance() < colors.onSurface.luminance()) {
-        colors.surfaceContainerHighest
-    } else colors.surfaceContainerHigh
-}
-
-@Composable
-private fun rankingElevatedFill(): Color {
-    val colors = MaterialTheme.colorScheme
-    return if (colors.surface.luminance() < colors.onSurface.luminance()) {
-        colors.surfaceContainerHigh
-    } else colors.surfaceContainerLowest
-}
-
-@Composable
 private fun RankingDropdownField(
     label: String,
     value: String,
@@ -128,7 +110,7 @@ private fun RankingDropdownField(
                     else if (enabled) expand { expanded = true; true }
                 },
             shape = shape,
-            color = if (compact) colors.surfaceContainer else rankingTonalFill(),
+            color = if (compact) colors.surfaceContainer else colors.controlFill,
             contentColor = colors.onSurface,
         ) {
             Row(
@@ -168,7 +150,7 @@ private fun RankingDropdownField(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = rankingElevatedFill(),
+            containerColor = colors.panelFill,
         ) {
             if (compact) Text(label, Modifier.padding(horizontal = ParkGap.l, vertical = ParkGap.s),
                 style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
@@ -634,7 +616,6 @@ private fun RankingOptionBar(
     onOpenAdvanced: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
-    val tonal = rankingTonalFill()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -695,39 +676,18 @@ private fun RankingOptionBar(
                             val name = choice.optString("label", raw.toString())
                             val text = if (remote) name else copy.text(name, emptyMap())
                             val checked = (0 until current.length()).any { sameOptionValue(current.opt(it), raw) }
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(CircleShape)
-                                    .toggleable(checked, role = Role.Checkbox) {
-                                        val nextList = JSONArray()
-                                        for (i in 0 until current.length()) {
-                                            if (!sameOptionValue(current.opt(i), raw)) nextList.put(current.get(i))
-                                        }
-                                        if (!checked) nextList.put(raw)
-                                        onSelect(JSONObject(selected.toString()).put(key, nextList))
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (checked) colors.secondaryContainer else tonal,
-                                    contentColor = if (checked) colors.onSecondaryContainer else colors.onSurface,
-                                ) {
-                                    Row(Modifier.padding(horizontal = ParkGap.m, vertical = ParkGap.s),
-                                        horizontalArrangement = Arrangement.spacedBy(ParkGap.xs),
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        if (checked) Icon(painterResource(R.drawable.check_action), null, Modifier.size(16.dp))
-                                        translations.Label(text) { name -> Text(
-                                            text = name,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        ) }
-                                    }
+                            ParkFilterChip(checked, onClick = {
+                                val nextList = JSONArray()
+                                for (i in 0 until current.length()) {
+                                    if (!sameOptionValue(current.opt(i), raw)) nextList.put(current.get(i))
                                 }
-                            }
+                                if (!checked) nextList.put(raw)
+                                onSelect(JSONObject(selected.toString()).put(key, nextList))
+                            }, label = {
+                                translations.Label(text) { name ->
+                                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            })
                         }
                     }
                 }

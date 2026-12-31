@@ -90,7 +90,7 @@ internal fun TavernBar(
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         ParkBackButton(prefs, enabled, back)
-        ParkBarTitle(title)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         actions()
     }
 }
@@ -183,7 +183,16 @@ internal fun TavernLibrary(store:ProgressStore,prefs:ReaderPreferences,initialSe
     }
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal=16.dp)) {
         TavernBar(prefs, prefs.tr("已保存与会话"), leave) {
-            ParkTool(prefs.tr("AI 服务设置"), R.drawable.tune) { settings = true }
+            var options by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { options = true }) {
+                    Icon(androidx.compose.ui.res.painterResource(R.drawable.more_action), prefs.tr("更多"))
+                }
+                DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
+                    DropdownMenuItem(text = { Text(prefs.tr("AI 服务设置")) },
+                        onClick = { options = false; settings = true })
+                }
+            }
         }
         if(importFailed) Text(prefs.tr("酒馆资源格式无效"))
         if(failed) { Failure("加载失败",prefs::tr) {revision++}; return@Column }
@@ -338,19 +347,35 @@ private fun TavernCardEditor(store: ProgressStore, prefs: ReaderPreferences, uid
     var discard by remember { mutableStateOf(false) }
     var versions by remember { mutableStateOf<List<TavernTextRevision>?>(null) }
     var tools by remember { mutableStateOf(false) }
+    var confirmExit by remember { mutableStateOf(false) }
+    var retryCopy by remember { mutableStateOf<Boolean?>(null) }
     fun back() {
         if (saving) return
         val previous=beforeRestore
         if (previous!=null) { content=previous; beforeRestore=null }
-        else scope.launch { if (writer.flush()) leave() }
+        else if ((private && (content != current.content || portraitChanged)) || writer.failed) confirmExit = true
+        else scope.launch { if (writer.flush()) leave() else confirmExit = true }
     }
     BackHandler { back() }
+    if (confirmExit) AlertDialog(
+        onDismissRequest = { confirmExit = false },
+        title = { Text(prefs.tr("放弃未保存的更改？")) },
+        text = { Text(prefs.tr(if (writer.failed) "保存失败，请重试" else "内容尚未保存。")) },
+        dismissButton = { TextButton(onClick = { confirmExit = false }) { Text(prefs.tr("继续编辑")) } },
+        confirmButton = { TextButton(onClick = { confirmExit = false; leave() }) {
+            Text(prefs.tr("放弃更改"), color = MaterialTheme.colorScheme.error)
+        } },
+    )
     fun update(value: String) {
         content=value
+        retryCopy = null
+        saveFailed = false
         if (beforeRestore==null) writer.change(value)
     }
     fun save(copy: Boolean) {
         if (saving) return
+        saveFailed = false
+        retryCopy = null
         saving=true
         scope.launch {
             try {
@@ -364,8 +389,8 @@ private fun TavernCardEditor(store: ProgressStore, prefs: ReaderPreferences, uid
                         else store.saveTavernCard(uid,kind,current.key,content,private)
                     }
                     leave()
-                }
-            } catch (_:StorageException) { saveFailed=true } finally { saving=false }
+                } else retryCopy = copy
+            } catch (_:StorageException) { retryCopy = copy } finally { saving=false }
         }
     }
     versions?.let { history ->
@@ -469,14 +494,14 @@ private fun TavernCardEditor(store: ProgressStore, prefs: ReaderPreferences, uid
         TavernBar(prefs, editorTitle, ::back, !saving) {
             if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f ||
                 androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360) {
-                FilledIconButton(enabled = !saving, onClick = { save(false) }) {
+                FilledIconButton(shape = MaterialTheme.shapes.small, enabled = !saving && fields.optString("name").isNotBlank(), onClick = { save(false) }) {
                     Icon(androidx.compose.ui.res.painterResource(R.drawable.check_action), prefs.tr("保存"))
                 }
-            } else Button(enabled = !saving, onClick = { save(false) }) { Text(prefs.tr("保存")) }
+            } else ParkButton(enabled = !saving && fields.optString("name").isNotBlank(), onClick = { save(false) }) { Text(prefs.tr("保存")) }
             if (uid!=null && beforeRestore==null) Box {
                 IconButton(enabled=!saving,onClick={tools=true}) {Icon(androidx.compose.ui.res.painterResource(R.drawable.more_action),prefs.tr("更多"))}
                 DropdownMenu(expanded=tools,onDismissRequest={tools=false}) {
-                    DropdownMenuItem(text={Text(prefs.tr("另存为副本"))},onClick={tools=false;save(true)})
+                    DropdownMenuItem(enabled=fields.optString("name").isNotBlank(), text={Text(prefs.tr("另存为副本"))},onClick={tools=false;save(true)})
                     if (!private) DropdownMenuItem(text={Text(prefs.tr("文本版本历史"))},onClick={
                         tools=false;saving=true
                         scope.launch {
@@ -487,6 +512,15 @@ private fun TavernCardEditor(store: ProgressStore, prefs: ReaderPreferences, uid
                 }
             }
         }
+        if (retryCopy != null || writer.failed) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(prefs.tr("保存失败，请重试"), Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                TextButton(enabled = !saving, onClick = {
+                    val copy = retryCopy
+                    if (copy != null) save(copy) else scope.launch { writer.flush() }
+                }) { Text(prefs.tr("重试")) }
+            }
+        }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(bottom = ParkGap.page), verticalArrangement = Arrangement.spacedBy(ParkGap.s)) {
             ParkTool(prefs.tr("AI 创作"), R.drawable.edit_action, enabled = !saving) { proposal = true }
@@ -494,7 +528,7 @@ private fun TavernCardEditor(store: ProgressStore, prefs: ReaderPreferences, uid
                 Text(prefs.tr("已恢复编辑草稿"))
                 TextButton(enabled=!saving,onClick={discard=true}) {Text(prefs.tr("删除"))}
             }
-            if(saveFailed || writer.failed) Text(prefs.tr("保存失败，请重试"), color = MaterialTheme.colorScheme.error)
+            if(saveFailed) Text(prefs.tr("保存失败，请重试"), color = MaterialTheme.colorScheme.error)
             if (kind == "character") {
                 val bytes = portrait
                 val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, bytes) {
@@ -512,6 +546,11 @@ private fun TavernCardEditor(store: ProgressStore, prefs: ReaderPreferences, uid
                 else listOf("name" to "名称")
             labels.forEach { (field,label)->
                 OutlinedTextField(fields.optString(field),{changed(listOf(field),JSONObject.quote(it))},Modifier.fillMaxWidth(),enabled=!saving,label={Text(prefs.tr(label))},
+                    singleLine = field == "name",
+                    isError = field == "name" && fields.optString(field).let { it.isNotEmpty() && it.isBlank() },
+                    supportingText = if (field == "name" && fields.optString(field).isBlank()) {
+                        { Text(prefs.tr("名称不能为空")) }
+                    } else null,
                     trailingIcon=if(field!="name") {{ IconButton(enabled=!saving,onClick={rewriting=listOf(field) to fields.optString(field)}) {
                         Icon(androidx.compose.ui.res.painterResource(R.drawable.edit_action),
                             prefs.tr("AI 创作") + " · " + prefs.tr(label), tint = MaterialTheme.colorScheme.onSurfaceVariant)

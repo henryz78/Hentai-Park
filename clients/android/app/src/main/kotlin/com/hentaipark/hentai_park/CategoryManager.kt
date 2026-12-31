@@ -2,6 +2,7 @@ package com.hentaipark.hentai_park
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -20,11 +21,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.platform.LocalViewConfiguration
-import androidx.compose.ui.platform.ViewConfiguration
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.FocusRequester
@@ -36,10 +33,16 @@ import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.*
 import uniffi.park_ffi.*
 
+// Keep the viewport on the same rows instead of following the moved key off screen.
+internal fun LazyListState.keepPositionOnReorder() {
+    requestScrollToItem(firstVisibleItemIndex, firstVisibleItemScrollOffset)
+}
+
 @Composable
 internal fun OrderHandle(list: LazyListState, key: Any, enabled: Boolean, label: String,
-                         moving: (Boolean) -> Unit = {}, width: Dp = 48.dp, compact: Boolean = false,
-                         move: (Any) -> Unit) {
+                         prefs: ReaderPreferences, previous: Any?, next: Any?,
+                         moving: (Boolean) -> Unit = {}, move: (Any) -> Unit) {
+    var expanded by remember(key, previous, next, enabled) { mutableStateOf(false) }
     var active by remember(key) { mutableStateOf(false) }
     var pointer by remember { mutableFloatStateOf(0f) }
     val latestMove by rememberUpdatedState(move)
@@ -63,15 +66,11 @@ internal fun OrderHandle(list: LazyListState, key: Any, enabled: Boolean, label:
             if (delta != 0f) list.scrollBy(delta)
         }
     }
-    val viewConfiguration = LocalViewConfiguration.current
-    val handleConfiguration = remember(viewConfiguration, compact) {
-        if (!compact) viewConfiguration else object : ViewConfiguration by viewConfiguration {
-            override val minimumTouchTargetSize = DpSize(24.dp, 24.dp)
-        }
-    }
-    val handleSize = if (compact) Modifier.size(24.dp) else Modifier.width(width).height(48.dp)
-    CompositionLocalProvider(LocalViewConfiguration provides handleConfiguration) {
-        Box(handleSize.pointerInput(key, enabled) {
+    Box {
+        Box(Modifier.size(48.dp).clickable(
+            enabled = enabled && (previous != null || next != null),
+            role = Role.Button, onClick = { expanded = true },
+        ).pointerInput(key, enabled) {
             if (!enabled) return@pointerInput
             try {
                 detectDragGestures(onDragStart = {
@@ -91,6 +90,15 @@ internal fun OrderHandle(list: LazyListState, key: Any, enabled: Boolean, label:
                 }
             } finally { if (active) { active = false; latestMoving(false) } }
         }, contentAlignment=Alignment.Center) { Icon(painterResource(R.drawable.drag_handle), label) }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for ((target, text) in listOf(previous to "上移", next to "下移")) {
+                if (target == null) continue
+                DropdownMenuItem(text = { Text(prefs.tr(text)) }, onClick = {
+                    expanded = false
+                    if (enabled) latestMove(target)
+                })
+            }
+        }
     }
 }
 
@@ -120,7 +128,7 @@ internal fun FavoriteCategories(store: ProgressStore, prefs: ReaderPreferences, 
         Column(Modifier.fillMaxWidth().heightIn(max = LocalConfiguration.current.screenHeightDp.dp * .7f).padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(prefs.tr(title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                OutlinedButton(enabled = rows != null && !saving, onClick = { createError = null; newName = "" }) { Text(prefs.tr("新建")) }
+                ParkSecondaryButton(enabled = rows != null && !saving, onClick = { createError = null; newName = "" }) { Text(prefs.tr("新建")) }
             }
             LazyColumn(Modifier.weight(1f, fill = false)) {
             if (rows?.isEmpty()==true) item { Text(prefs.tr("还没有分类。不选择任何分类时作品会放在\"默认\"里。")) }
@@ -135,8 +143,8 @@ internal fun FavoriteCategories(store: ProgressStore, prefs: ReaderPreferences, 
             if(failed) item { Failure(if(rows==null) "加载失败" else "保存失败，请重试",prefs::tr) { attempt++ } }
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(modifier = Modifier.weight(1f), enabled = !saving, onClick = dismiss) { Text(prefs.tr("取消")) }
-                Button(modifier = Modifier.weight(1f), enabled=rows!=null && !saving,onClick={
+                ParkSecondaryButton(modifier = Modifier.weight(1f), enabled = !saving, onClick = dismiss) { Text(prefs.tr("取消")) }
+                ParkButton(modifier = Modifier.weight(1f), enabled=rows!=null && !saving,onClick={
             saving=true
             scope.launch {
                 try {confirm(selection.toList())}
@@ -195,12 +203,13 @@ internal fun CategoryManager(store: ProgressStore, prefs: ReaderPreferences, lea
         catch (cancel: CancellationException) { throw cancel }
         catch (_: StorageException) { error="加载失败" }
     }
-    fun write(action: () -> Unit) {
+    fun write(reordering: Boolean = false, action: () -> Unit) {
         if (busy) return
         busy=true
         scope.launch {
             try {
                 rows=withContext(Dispatchers.IO) { action(); store.libraryCategories(null,null) }
+                if (reordering) list.keepPositionOnReorder()
                 edit=false; delete=null; error=null
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: StorageException.Conflict) {
@@ -219,7 +228,7 @@ internal fun CategoryManager(store: ProgressStore, prefs: ReaderPreferences, lea
         val to=ids.indexOf(destination)
         if (to<0 || !ids.remove(id)) return
         ids.add(to,id)
-        write { store.reorderCategories(ids) }
+        write(reordering = true) { store.reorderCategories(ids) }
     }
     fun begin(row: LibraryCategory?) { target=row; name=row?.name.orEmpty(); error=null; edit=true }
     fun confirmName() {
@@ -237,7 +246,7 @@ internal fun CategoryManager(store: ProgressStore, prefs: ReaderPreferences, lea
         }) { insets ->
       Column(Modifier.fillMaxSize().padding(insets)) {
         Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(horizontal = ParkGap.iconEdge), verticalAlignment = Alignment.CenterVertically) {
-            ParkBackButton(prefs, enabled = !busy, onClick = leave)
+            ParkBackButton(prefs) { if (!busy) leave() }
             ParkBarTitle(prefs.tr("分类"))
         }
         error?.takeUnless { edit || delete!=null }?.let { Failure(it,prefs::tr) { attempt++ } }
@@ -255,7 +264,7 @@ internal fun CategoryManager(store: ProgressStore, prefs: ReaderPreferences, lea
             Text(prefs.tr("分类用于整理收藏和下载；一部作品可以同时属于多个分类"),style=MaterialTheme.typography.bodyMedium,
                 color=colors.onSurfaceVariant,textAlign=TextAlign.Center)
             Spacer(Modifier.height(24.dp))
-            Button(modifier=Modifier.heightIn(min=48.dp),enabled=!busy,onClick={begin(null)}) {
+            ParkButton(modifier=Modifier.heightIn(min=48.dp),enabled=!busy,onClick={begin(null)}) {
                 Icon(painterResource(R.drawable.add_action),null,Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(prefs.tr("新建分类"))
             }
           }
@@ -277,13 +286,14 @@ internal fun CategoryManager(store: ProgressStore, prefs: ReaderPreferences, lea
                         Text(prefs.tr("{value0} 部作品", mapOf("value0" to row.count.toString())),
                             style=MaterialTheme.typography.bodyMedium,color=secondary)
                     }
-                    IconButton(enabled=!busy,onClick={begin(row)}) {
+                    IconButton(onClick={if (!busy) begin(row)}) {
                         Icon(painterResource(R.drawable.edit_action),prefs.tr("重命名"))
                     }
-                    IconButton(enabled=!busy,onClick={error=null;delete=row}) {
+                    IconButton(onClick={if (!busy) { error=null; delete=row }}) {
                         Icon(painterResource(R.drawable.delete_action),prefs.tr("删除"))
                     }
-                    OrderHandle(list,row.id,!busy,prefs.tr("排序")+" "+row.name,width=40.dp) { id -> (id as? Long)?.let { move(row.id,it) } }
+                    OrderHandle(list, row.id, !busy, prefs.tr("排序") + " " + row.name, prefs,
+                        rows?.getOrNull(index - 1)?.id, rows?.getOrNull(index + 1)?.id) { id -> (id as? Long)?.let { move(row.id,it) } }
                 }
                 HorizontalDivider()
             }

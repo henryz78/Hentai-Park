@@ -799,7 +799,7 @@ internal fun RecordingEntry(
         ) {
             for (i in 0 until parts.length()) {
                 val number = parts.getInt(i)
-                OutlinedButton(onClick = { play(id, number) }) {
+                ParkSecondaryButton(onClick = { play(id, number) }) {
                     Text("${prefs.tr("录制分卷")} ${number + 1}")
                 }
             }

@@ -70,16 +70,25 @@ async function query(url: URL, host: string, type: Kind, bootstrap: Address[], s
   });
 }
 
-// Deployment-only configuration. Explicit proxy, pinned addresses and test lookups keep their own routes.
-export async function lookupSite(host:string, lookup:typeof dns.lookup = dns.lookup): Promise<Address[]> {
-  const raw = process.env.WEB_DOH_URL?.trim();
-  if (!raw || lookup !== dns.lookup || net.isIP(host.replace(/^\[|\]$/g,''))) return lookup(host,{all:true});
-  if (!host.includes('.') || /(?:^|\.)(localhost|internal|local|home\.arpa|onion)\.?$/i.test(host)) throw bad();
+let resolver = '';
+export function configureDoh(url: string) { resolver = url; }
+
+export function validateDoh(raw: string) {
   if (!/^https:\/\/[^/]/i.test(raw) || raw.length > 1024 || /[@\\?#\s]/.test(raw)) throw bad();
   const url = new URL(raw);
   if (url.protocol !== 'https:' || url.port === '0') throw bad();
   const server = url.hostname.replace(/^\[|\]$/g,'');
-  if ((!server.includes('.') && !net.isIP(server)) || /(?:^|\.)(localhost|internal|local|home\.arpa|onion)\.?$/i.test(server)) throw bad();
+  if (net.isIP(server) ? !allowed(server) :
+      !server.includes('.') || /(?:^|\.)(localhost|internal|local|home\.arpa|onion)\.?$/i.test(server)) throw bad();
+  return {url, server};
+}
+
+// Explicit proxy, pinned addresses and test lookups keep their own routes.
+export async function lookupSite(host:string, lookup:typeof dns.lookup = dns.lookup): Promise<Address[]> {
+  const raw = resolver;
+  if (!raw || lookup !== dns.lookup || net.isIP(host.replace(/^\[|\]$/g,''))) return lookup(host,{all:true});
+  if (!host.includes('.') || /(?:^|\.)(localhost|internal|local|home\.arpa|onion)\.?$/i.test(host)) throw bad();
+  const {url, server} = validateDoh(raw);
   const signal = AbortSignal.timeout(5000);
   const resolve = async () => {
     const bootstrap = (await dns.lookup(server,{all:true})).filter(a => allowed(a.address));

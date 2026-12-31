@@ -1,3 +1,4 @@
+using Park.Core.Configuration;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -60,7 +61,9 @@ internal static class ChapterDirectory
         void UpdateSelection()
         {
             bool earlier = !download && action.SelectedIndex == 2;
-            dialog.IsPrimaryButtonEnabled = !busy && list.SelectedItems.Count > 0 &&
+            var blocked = !download && AppSettings.Instance.Incognito;
+            if (blocked) status.Text = L.Tr("无痕模式下无法更改已读状态");
+            dialog.IsPrimaryButtonEnabled = !busy && !blocked && list.SelectedItems.Count > 0 &&
                 (!earlier || list.SelectedItems.Count == 1 && ((ChapterInfo)list.SelectedItems[0]).Id != detail.EffectiveChapters[0].Id);
             var title = L.Tr(list.SelectedItems.Count == list.Items.Count ? "取消全选" : "全选");
             selectAll.Content = title;
@@ -109,9 +112,7 @@ internal static class ChapterDirectory
                 else
                 {
                     if (action.SelectedIndex == 2) chosen = detail.EffectiveChapters.TakeWhile(ch => !ids.Contains(ch.Id)).ToList();
-                    // 先处理已排队的进度，避免迟到的写入覆盖本次标记。
-                    await AppHost.Instance.Library.FlushAsync();
-                    await AppHost.Instance.Database.MarkChaptersReadAsync(detail.Item.Source, detail.Item.Id, chosen, action.SelectedIndex != 1);
+                    await AppHost.Instance.Library.MarkChaptersReadAsync(detail.Item, chosen, action.SelectedIndex != 1);
                 }
                 await refresh();
             }
@@ -119,7 +120,7 @@ internal static class ChapterDirectory
             {
                 args.Cancel = true;
                 ResetLines();
-                status.Text = L.Tr("操作失败，请重试");
+                status.Text = L.Tr(!download && AppSettings.Instance.Incognito ? "无痕模式下无法更改已读状态" : "操作失败，请重试");
             }
             finally
             {

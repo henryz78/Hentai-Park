@@ -343,7 +343,8 @@ public sealed partial class SourceManager
         int page = 1,
         string? cursor = null,
         JsonObject? options = null,
-        CancellationToken ct = default, SiteVerification? resume = null, JsonObject? common = null)
+        CancellationToken ct = default, SiteVerification? resume = null, JsonObject? common = null,
+        Action<WorkPage>? firstBatch = null)
     {
         var rec = RequireSource(sourceKey);
         var effectiveFeed = feedKey
@@ -356,7 +357,14 @@ public sealed partial class SourceManager
         if (options is not null) req["options"] = options.DeepClone();
         if (common is { Count: > 0 }) req["common"] = common.DeepClone();
 
-        var res = await InvokeRawAsync(rec, "feed", [effectiveFeed, req], ct, resume: resume, manualVerification: true);
+        void Preview(JsonArray items)
+        {
+            var prefix = ParseWorkPage(sourceKey, rec.Manifest.Type, new JsonObject { ["items"] = items });
+            if (prefix.Items.Count > 0 && prefix.Items.All(item => !string.IsNullOrWhiteSpace(item.Id)))
+                firstBatch?.Invoke(prefix);
+        }
+        var res = await InvokeRawAsync(rec, "feed", [effectiveFeed, req], ct, resume: resume, manualVerification: true,
+            firstBatch: firstBatch != null && page == 1 && string.IsNullOrEmpty(cursor) && resume == null ? Preview : null);
         return ParseWorkPage(sourceKey, rec.Manifest.Type, res as JsonObject);
     }
 
@@ -381,37 +389,35 @@ public sealed partial class SourceManager
     }
 
     public async Task<(string Kind, string Source, string Target)> ResolveContentLinkAsync(
-        string sourceKey, string address, CancellationToken token, ReviewSitePage? review)
+        string sourceKey, string address, CancellationToken token, ReviewSitePage? review, bool currentSiteOnly = false)
     {
         if (!Uri.TryCreate(address, UriKind.Absolute, out var link) || link.Scheme is not ("http" or "https") || link.UserInfo.Length != 0)
             throw new SourceError("CONFIG", "无法打开原站");
 
-        var sources = AllSources.Where(s => s.Enabled).OrderByDescending(s => s.Key == sourceKey);
+        var sources = AllSources.Where(s => s.Enabled && (!currentSiteOnly || s.Key == sourceKey))
+            .OrderByDescending(s => s.Key == sourceKey);
         foreach (var record in sources)
         {
             // 列表索引仅含启动摘要，当前详情已加载的实际插件才声明作者路由和域名。
             var manifest = record.Key == sourceKey ? await ReadPluginManifestAsync(record, token) : record.Manifest;
-            bool Owns(Uri url) => url.Scheme == "https" && url.IsDefaultPort && url.UserInfo.Length == 0 &&
-                manifest.Domains.Any(domain => !string.IsNullOrWhiteSpace(domain) &&
-                    (url.IdnHost.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
-                     url.IdnHost.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase)));
-            if (!Owns(link)) continue;
+            if (!OwnsContentUrl(manifest, link)) continue;
             if (manifest.Capabilities.ResolveContentLink)
             {
                 var result = await InvokeRawAsync(record, "resolveContentLink", [address], token, review: review) as JsonObject;
-                if (result is null) continue;
-                var type = result["type"]?.ToString();
-                if (type == "work" && result["id"]?.ToString() is { Length: > 0 and <= 8192 } id)
+                var type = result?["type"]?.ToString();
+                if (type == "work" && result?["id"]?.ToString() is { Length: > 0 and <= 8192 } id)
                     return ("work", record.Key, id);
-                if (Uri.TryCreate(result["url"]?.ToString(), UriKind.Absolute, out var target) && Owns(target))
+                if (result != null && Uri.TryCreate(result["url"]?.ToString(), UriKind.Absolute, out var target) && OwnsContentUrl(manifest, target))
                 {
                     if (type == "search" && manifest.Capabilities.SearchLink)
                         return (result["authorPlaylist"] is JsonValue flag && flag.TryGetValue<bool>(out var offered) && offered && manifest.Capabilities.Videos
                             ? "author-playlist" : "search", record.Key, target.AbsoluteUri);
                     if (type == "external") return ("external", record.Key, target.AbsoluteUri);
                 }
+                // 插件未识别的链接仍走本站静态规则，避免影响画作直达。
+                if (result != null) continue;
             }
-            else if (manifest.Capabilities.Detail)
+            if (manifest.Capabilities.Detail)
             {
                 foreach (var pattern in manifest.LinkPatterns)
                 {
@@ -424,6 +430,13 @@ public sealed partial class SourceManager
         }
         return ("external", sourceKey, link.AbsoluteUri);
     }
+
+    // 作者主页、栏目与普通内容链接都必须指向插件声明的本站 HTTPS 地址。
+    private static bool OwnsContentUrl(SourceManifest manifest, Uri url) =>
+        url.Scheme == "https" && url.IsDefaultPort && url.UserInfo.Length == 0 &&
+        manifest.Domains.Any(domain => !string.IsNullOrWhiteSpace(domain) &&
+            (url.IdnHost.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
+             url.IdnHost.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase)));
 
     public async Task<WorkItem> RandomWorkAsync(string source, CancellationToken ct, ReviewSitePage review)
     {
@@ -712,7 +725,7 @@ public sealed partial class SourceManager
 
         var closed = res["commentsAvailable"] is JsonValue flag && flag.TryGetValue<bool>(out var allowed) && !allowed;
         return new WorkDetail(item, url, desc, tagGroups, chapters, singleChId, thumbs, related, variants, blocks,
-            capabilities.Comments && !closed, capabilities.Related, capabilities.Thumbnails,
+            capabilities.Comments && !closed, capabilities.Related && res["relatedAvailable"]?.GetValue<bool>() != false, capabilities.Thumbnails,
             res["thumbnailsTotal"] is JsonValue total && total.TryGetValue<int>(out var count) && count >= 0 ? count : null,
             manifest.OffersSubscription("filter"),manifest.OffersSubscription("work"))
         {
@@ -937,9 +950,9 @@ public sealed partial class SourceManager
         SiteVerification? resume = null, bool manualVerification = false)
     {
         var result = await VideoEntriesAsync(source, work, episode, ct, resume, manualVerification).ConfigureAwait(false);
-        if(GetSource(source)?.Manifest is { Category:"live", Capabilities.Videos:true })return await Park.Native.VideoPlayback.OpenLiveAsync(source,work,result.Manifest,result.Entries,AppPaths.CacheDir,HttpProxy.Instance,AppSettings.Instance.SiteDnsFallback,ct).ConfigureAwait(false);
+        if(GetSource(source)?.Manifest is { Category:"live", Capabilities.Videos:true })return await Park.Native.VideoPlayback.OpenLiveAsync(source,work,result.Manifest,result.Entries,AppPaths.CacheDir,HttpProxy.Instance,AppSettings.Instance.SiteDnsFallback,_js,ct).ConfigureAwait(false);
         return await Park.Native.VideoPlayback.OpenAsync(source, result.Manifest, result.Entries,
-            AppPaths.CacheDir, HttpProxy.Instance, AppSettings.Instance.SiteDnsFallback, ct).ConfigureAwait(false);
+            AppPaths.CacheDir, HttpProxy.Instance, AppSettings.Instance.SiteDnsFallback, _js, ct).ConfigureAwait(false);
     }
 
     public async Task<Park.Native.Bindings.HostLiveRecording> RenewLiveCaptureAsync(WorkItem work,string directory,CancellationToken ct)
@@ -948,7 +961,7 @@ public sealed partial class SourceManager
         var r=await VideoEntriesAsync(work.Source,work.Id,"_",ct).ConfigureAwait(false);
         return await Task.Run(()=>{
             using var request=new Park.Native.Bindings.Request();using var hook=ct.Register(request.Cancel);ct.ThrowIfCancellationRequested();
-            using var grant=Park.Native.Bindings.ParkFfiMethods.HostLiveLines(new(work.Source,work.Id,"_"),r.Manifest,r.Entries,AppPaths.CacheDir,HttpProxy.Instance,Park.Native.WindowsTrust.Roots(),AppSettings.Instance.SiteDnsFallback,request);
+            using var grant=Park.Native.Bindings.ParkFfiMethods.HostLiveLines(new(work.Source,work.Id,"_"),r.Manifest,r.Entries,AppPaths.CacheDir,HttpProxy.Instance,Park.Native.WindowsTrust.Roots(),AppSettings.Instance.SiteDnsFallback,_js,request);
             using var store=Park.Native.Bindings.ProgressStore.OpenWindowsDatabase(AppPaths.DatabaseFile);
             return grant.CreateHostRecording(store,grant.PreferredIndex(),work.Title,directory,request);
         },ct).ConfigureAwait(false);
@@ -963,7 +976,7 @@ public sealed partial class SourceManager
             using var registration = ct.Register(request.Cancel);
             ct.ThrowIfCancellationRequested();
             return Park.Native.Bindings.ParkFfiMethods.HostEpisodeLines(new(work.Source, work.Id, episode.Id),
-                result.Manifest, result.Entries, AppPaths.CacheDir, HttpProxy.Instance, Park.Native.WindowsTrust.Roots(), AppSettings.Instance.SiteDnsFallback, request);
+                result.Manifest, result.Entries, AppPaths.CacheDir, HttpProxy.Instance, Park.Native.WindowsTrust.Roots(), AppSettings.Instance.SiteDnsFallback, _js, request);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1122,6 +1135,7 @@ public sealed partial class SourceManager
                 ?? throw new SourceError("CONFIG", "站点设置无效");
             var values = SiteRequests.Cookies(cookie);
             await _cookies.ImportCookiesAsync(source.Key, homepage, values);
+            AccountChanged?.Invoke(source.Key);
         }
         var saved = (JsonObject)changes.DeepClone();
         saved.Remove("siteCookieImport");
@@ -1237,7 +1251,7 @@ public sealed partial class SourceManager
     }
 
     private async Task<JsonNode?> InvokeRawAsync(InstalledSourceRecord rec, string method, object?[] args, CancellationToken ct, Action<SourceManifest>? loaded = null, ReviewSitePage? review = null, string? expectedScript = null,
-        SiteVerification? resume = null, bool manualVerification = false)
+        SiteVerification? resume = null, bool manualVerification = false, Action<JsonArray>? firstBatch = null)
     {
         if (HostWindowHandle == 0)
             throw new SourceError("CONFIG", "浏览器宿主窗口尚未就绪");
@@ -1277,7 +1291,7 @@ public sealed partial class SourceManager
         try
         {
             return await _js.InvokeAsync(rec.Key, code, state, method, args, HostWindowHandle, ct, OnLoaded, expectedScript is not null,
-                resume, manualVerification || review != null);
+                resume, manualVerification || review != null, firstBatch);
         }
         catch (SourceError error) when (!manualVerification && review != null && resume == null &&
             error.Verification is { } verification)

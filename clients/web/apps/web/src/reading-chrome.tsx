@@ -52,14 +52,12 @@ export function ReadingChrome({active, children}: {active: boolean; children: Re
     if (!root || !mobile || !open) return;
     const top = root.querySelector<HTMLElement>(':scope > .reader-top');
     const navigation = root.querySelector<HTMLElement>(':scope > nav.reader-controls:not(.chapter-footer)');
-    const pagination = root.querySelector<HTMLElement>('.image-reader-pagination');
     const measure = () => {
       root.style.setProperty('--reader-top-height', (top?.offsetHeight ?? 0) + 'px');
       root.style.setProperty('--reader-nav-height', (navigation?.offsetHeight ?? 0) + 'px');
-      root.style.setProperty('--reader-bottom-height', Math.max(44, pagination?.offsetHeight ?? 0) + 'px');
     };
     const resize = new ResizeObserver(measure);
-    for (const el of [top, navigation, pagination]) if (el) resize.observe(el);
+    for (const el of [top, navigation]) if (el) resize.observe(el);
     measure();
     return () => resize.disconnect();
   }, [mobile, open, children]);
@@ -72,7 +70,7 @@ export function ReadingChrome({active, children}: {active: boolean; children: Re
           <button ref={trigger} type="button" className="mobile-reading-trigger" aria-expanded={open}
             onClick={toggle} aria-label={t(open ? '收起阅读工具' : '打开阅读工具')} title={t('阅读工具')}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-              <path d="M4 6h16M4 12h16M4 18h16"/>
+              <path d={open ? "M6 6l12 12M6 18 18 6" : "M4 6h16M4 12h16M4 18h16"}/>
             </svg>
           </button>
         )}

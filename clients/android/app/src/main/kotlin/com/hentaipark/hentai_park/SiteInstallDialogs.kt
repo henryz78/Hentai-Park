@@ -1,11 +1,16 @@
 package com.hentaipark.hentai_park
 
+import android.net.Uri
+import androidx.activity.compose.ManagedActivityResultLauncher
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -17,14 +22,40 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.park_ffi.PluginChange
 import uniffi.park_ffi.PluginOffer
+import java.io.ByteArrayOutputStream
 
-// 添加站点流程：地址输入 → 源仓库列表（可勾选多个）→ 逐个确认安装。页面和弹窗共用同一套状态，
-// 避免为了加一个站点跳转到其它页面。
+@Composable
+internal fun rememberPluginFilePicker(
+    version: String, onPicked: (suspend () -> PluginOffer) -> Unit,
+): ManagedActivityResultLauncher<Array<String>, Uri?> {
+    val context = LocalContext.current
+    return rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) onPicked {
+            sourceCall(context) { service, request ->
+                val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        require(out.size() + count <= 4 * 1024 * 1024)
+                        out.write(buffer, 0, count)
+                    }
+                    out.toByteArray()
+                }
+                service.previewPluginFile(bytes, version, request)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun SiteInstallFlow(
     prefs: ReaderPreferences,
@@ -44,58 +75,134 @@ internal fun SiteInstallFlow(
     var selected by remember { mutableStateOf(emptySet<Int>()) }
     var offer by remember { mutableStateOf<PluginOffer?>(null) }
     var changed by remember { mutableStateOf(false) }
-    // 仓库可能有重复 key 或无 key 条目。只保留当前脚本，按列表位置逐个校验和确认。
-    var batch by remember { mutableStateOf(emptyList<Int>()) }
-    var position by remember { mutableIntStateOf(0) }
+    var checkNotice by remember { mutableStateOf<String?>(null) }
+    var reviewing by remember { mutableStateOf<BatchReview?>(null) }
+    var operation by remember { mutableStateOf<Job?>(null) }
+    var stopping by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    var progress by remember { mutableStateOf<String?>(null) }
+    var progress by remember { mutableStateOf<BatchProgress?>(null) }
     DisposableEffect(offer) { val saved = offer; onDispose { saved?.close() } }
-    suspend fun previewNext() {
-        val entries = repository ?: return
-        while (position < batch.size) {
-            val entry = entries[batch[position]]
-            if (batch[position] !in selected) { position++; continue }
-            progress = "${prefs.tr("正在下载并检查站点脚本…")} ${position + 1} / ${batch.size}"
-            try {
-                offer = sourceCall(context) { s, r ->
-                    s.previewRepositoryPlugin(entry.getString("url"), entry.optText("sha256"),
-                        entry.getString("repositoryUrl"), entry.optText("key"), version, r)
-                }
-                return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                position++
-            }
-        }
-        if (selected.isEmpty()) {
-            onInstalled(emptyList(), null)
-        } else {
-            val failed = selected.map { entries[it].optText("name") ?: entries[it].optString("key") }
-            message = prefs.tr("未完成：{items}", mapOf("items" to failed.joinToString("、")))
-        }
-    }
     fun work(action: suspend () -> Unit) {
         if (busy) return
         busy = true
         message = null
-        progress = null
-        scope.launch {
+        stopping = false
+        operation = scope.launch {
             try { action() }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { message = "站点加载失败，请重试" }
-            finally { busy = false; progress = null }
+            finally { busy = false; progress = null; reviewing = null }
+        }
+    }
+    val file = rememberPluginFilePicker(version) { preview -> work { offer = preview() } }
+    suspend fun checkInstalled(installed: Collection<String>) {
+        checkNotice = if (stopping) prefs.tr("未检测") else try {
+            progress = BatchProgress(0, installed.size, installing = false, checking = true)
+            checkSiteAvailability(context, prefs, installed) { done, total ->
+                progress = BatchProgress(done, total, installing = false, checking = true)
+            }
+        } catch (e: CancellationException) {
+            if (!stopping) throw e
+            prefs.tr("检测可用性") + " · " + prefs.tr("已取消")
+        } catch (_: Exception) {
+            prefs.tr("未完成：{items}", mapOf("items" to prefs.tr("检测可用性")))
+        }
+    }
+    suspend fun installSelection(entries: List<JSONObject>) {
+        val ids = selected.sorted()
+        fun unfinished(ids: Collection<Int>): String {
+            val names = ids.map { entries[it].optText("name") ?: entries[it].optString("key") }
+            return prefs.tr("未完成：{items}", mapOf("items" to names.joinToString("、")))
+        }
+        RepositoryBatch().use { batch ->
+            val failed = mutableListOf<Int>()
+            for ((index, id) in ids.withIndex()) {
+                progress = BatchProgress(index, ids.size, installing = false)
+                val entry = entries[id]
+                val replacing = entry.optText("key") in installedOrigins
+                try {
+                    val key = sourceCall(context) { s, r ->
+                        batch.inspect(id, entry, replacing) { s.previewEntry(entry, version, r) }
+                    }
+                    // 补齐仓库未声明的标识，让同站别名、全选和重试沿用本次校验结果。
+                    if (entry.optText("key") == null) entry.put("key", key)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { failed.add(id) }
+            }
+            if (batch.sites.isEmpty()) {
+                message = unfinished(failed)
+                return
+            }
+            val reviewedKeys = batch.sites.values.mapTo(mutableSetOf()) { it.key }
+            val rejected = failed.filterNot { entries[it].optText("key") in reviewedKeys }
+            val review = BatchReview(batch.sites, rejected.takeIf { it.isNotEmpty() }?.let(::unfinished))
+            reviewing = review
+            if (!review.confirmed.await()) return
+            reviewing = null
+            val installed = mutableSetOf<String>()
+            for ((index, item) in batch.sites.entries.withIndex()) {
+                if (stopping) break
+                progress = BatchProgress(index, batch.sites.size, installing = true)
+                try {
+                    sourceCall(context) { s, r ->
+                        batch.install(context, s, r, entries[item.key], version, item.value)
+                    }
+                    installed.add(item.value.key)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* 保留失败项，继续安装其余已确认的站点。 */ }
+            }
+            if (installed.isNotEmpty()) {
+                changed = true
+                prefs.displayOrder.clear()
+                installedOrigins = installedOrigins + installed.associateWith { "url" }
+                val completed = batch.sites.filterValues { it.key in installed }
+                val urls = completed.keys.mapTo(mutableSetOf()) { entries[it].getString("url") }
+                val digests = completed.values.mapTo(mutableSetOf()) { it.digest.lowercase() }
+                selected = ids.filterNot { id ->
+                    val entry = entries[id]
+                    entry.optText("key") in installed || entry.optText("url")?.let(urls::contains) == true ||
+                        entry.optText("sha256")?.lowercase() in digests
+                }.toSet()
+                checkInstalled(installed)
+            }
+            if (selected.isEmpty()) onInstalled(emptyList(), checkNotice) else message = unfinished(selected)
         }
     }
     fun close() {
         if (busy) return
-        if (changed) onInstalled(emptyList(), null) else onDismiss()
+        if (changed) onInstalled(emptyList(), checkNotice) else onDismiss()
+    }
+    val status = progress
+    if (status != null && reviewing == null) {
+        fun stop() {
+            // 校验可直接取消，安装时先等当前站点提交或回滚。
+            stopping = true
+            if (!status.installing) operation?.cancel()
+        }
+        AlertDialog(onDismissRequest = ::stop, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(ParkGap.m)) {
+                val action = when {
+                    status.checking -> prefs.tr("检测可用性")
+                    status.installing -> prefs.tr("正在安装…")
+                    else -> prefs.tr("正在下载并检查站点脚本…")
+                }
+                Text("$action ${status.done} / ${status.total}")
+                LinearProgressIndicator(progress = { status.done.toFloat() / status.total.coerceAtLeast(1) },
+                    modifier = Modifier.fillMaxWidth())
+            }
+        }, confirmButton = {
+            TextButton(enabled = !stopping, onClick = ::stop) { Text(prefs.tr("停止")) }
+        })
+        return
     }
     if (offer == null && repository == null) {
         var pasteFailed by remember { mutableStateOf(false) }
         AlertDialog(onDismissRequest = ::close, title = { Text(prefs.tr("添加站点")) }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ParkTool(prefs.tr("文件") + " (.js)", R.drawable.folder_action, !busy) {
+                    file.launch(arrayOf("*/*"))
+                }
                 OutlinedTextField(value = address, onValueChange = { address = it; pasteFailed = false; message = null },
                     enabled = !busy, singleLine = true, placeholder = { Text("https://") },
                     supportingText = { Text(prefs.tr("输入站点脚本（.js）或站点仓库（index.json）的地址。")) },
@@ -113,11 +220,13 @@ internal fun SiteInstallFlow(
                 if (pasteFailed) Text(prefs.tr("无法读取剪贴板，请重试"), color = MaterialTheme.colorScheme.error)
                 message?.let { Text(prefs.tr(it), color = MaterialTheme.colorScheme.error) }
             }
-        }, dismissButton = { TextButton(enabled = !busy, onClick = ::close) { Text(prefs.tr("取消")) } }, confirmButton = {
+        }, dismissButton = {
+            TextButton(onClick = { if (busy) operation?.cancel() else close() }) { Text(prefs.tr("取消")) }
+        }, confirmButton = {
             TextButton(enabled = address.isNotBlank() && !busy, onClick = {
                 val target = address.trim()
                 work {
-                    if (android.net.Uri.parse(target).lastPathSegment?.endsWith(".json", true) == true) {
+                    if (Uri.parse(target).lastPathSegment?.endsWith(".json", true) == true) {
                         val entries = JSONArray(sourceCall(context) { s, r -> s.pluginRepository(target, r) }).objects()
                         installedOrigins = JSONObject(sourceCall(context) { s, r -> s.pluginRegistry(r) })
                             .getJSONArray("sources").objects().associate { it.getString("key") to it.optString("origin") }
@@ -129,6 +238,11 @@ internal fun SiteInstallFlow(
         })
     }
     if (offer == null) repository?.let { entries ->
+        val review = reviewing
+        if (review != null) {
+            RepositoryReviewDialog(prefs, entries, review)
+            return@let
+        }
         val linked = entries.filterNot { it.isNull("linkVersion") }.mapNotNull { it.optText("key") }
         val available = entries.indices.filter { entries[it].optText("key") !in installedOrigins }
         val allSelected = if (available.isEmpty()) selected.isNotEmpty() else available.all { it in selected }
@@ -164,16 +278,13 @@ internal fun SiteInstallFlow(
                 }
                 if (busy || message != null) item {
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    progress?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    checkNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     message?.let { Text(prefs.tr(it), color = MaterialTheme.colorScheme.error,
                         maxLines = 3, overflow = TextOverflow.Ellipsis) }
                 }
                 if (linked.isNotEmpty() && category == null && query.isBlank()) item {
                     Text(linked.joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Button(enabled = !busy, onClick = {
+                    ParkButton(enabled = !busy, onClick = {
                         work {
                             sourceCall(context) { service, request ->
                                 service.linkPluginRepository(entries.first().getString("repositoryUrl"), linked, request)
@@ -211,43 +322,69 @@ internal fun SiteInstallFlow(
                 }
             }
         }, dismissButton = {
-            TextButton(enabled = !busy, onClick = ::close) { Text(prefs.tr("取消")) }
+            TextButton(enabled = !busy, onClick = ::close) { Text(prefs.tr(if (changed) "完成" else "取消")) }
         }, confirmButton = {
-            Button(enabled = !busy && selected.isNotEmpty(), onClick = {
-                work {
-                    batch = selected.sorted()
-                    position = 0
-                    previewNext()
-                }
-            }) { Text(prefs.tr("安装")) }
+            ParkButton(enabled = !busy && selected.isNotEmpty(), onClick = {
+                work { installSelection(entries) }
+            }) { Text(prefs.tr("安装并检测")) }
         })
     }
     offer?.let { candidate ->
         key(candidate) {
-            PluginReview(prefs, candidate, busy, message, cancel = {
+            PluginReview(prefs, candidate, busy, message, checkAfterInstall = true, cancel = {
                 offer = null
                 message = null
-                batch = emptyList()
             }) {
                 work {
-                    val pluginKey = JSONObject(candidate.description()).getJSONObject("manifest").getString("key")
+                    val key = JSONObject(candidate.description()).getJSONObject("manifest").getString("key")
                     sourceCall(context) { s, r -> s.applyPluginChange(context, candidate, r) }
                     prefs.displayOrder.clear()
                     changed = true
                     offer = null
-                    if (repository == null) {
-                        onInstalled(emptyList(), null)
-                    } else {
-                        installedOrigins = installedOrigins + (pluginKey to "url")
-                        val installed = batch[position]
-                        selected = selected.filterNot { it == installed || repository?.get(it)?.optText("key") == pluginKey }.toSet()
-                        position++
-                        previewNext()
-                    }
+                    checkInstalled(listOf(key))
+                    onInstalled(emptyList(), checkNotice)
                 }
             }
         }
     }
+}
+
+private data class BatchProgress(val done: Int, val total: Int, val installing: Boolean, val checking: Boolean = false)
+
+private class BatchReview(val sites: Map<Int, ReviewedSite>, val failure: String?) {
+    val confirmed = CompletableDeferred<Boolean>()
+}
+
+@Composable
+private fun RepositoryReviewDialog(prefs: ReaderPreferences, entries: List<JSONObject>, review: BatchReview) {
+    val sites = remember(review) { review.sites.toList() }
+    fun cancel() { review.confirmed.complete(false) }
+    AlertDialog(onDismissRequest = ::cancel, title = {
+        Text(prefs.tr("安装") + " (${sites.size})")
+    }, text = {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(ParkGap.m)) {
+            item {
+                Text(prefs.tr("只安装你信任的站点：站点脚本可以访问网络，并读取它所属站点的登录信息。"))
+                Text(prefs.tr("仅检测已启用站点的默认列表。检测不会更改站点的启用状态。"))
+                review.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+            items(sites, key = { it.first }) { (id, site) ->
+                Column(verticalArrangement = Arrangement.spacedBy(ParkGap.xs)) {
+                    HorizontalDivider()
+                    Text(site.name, style = MaterialTheme.typography.titleSmall)
+                    val versions = listOfNotNull(site.previous, site.version).joinToString(" → ")
+                    Text("${site.key} · $versions")
+                    if (site.domains.isNotEmpty()) Text(prefs.tr("所属站点") + "\n" + site.domains.joinToString(", "))
+                    ReviewField(entries[id].getString("url"))
+                    ReviewField("SHA-256 " + site.digest)
+                }
+            }
+        }
+    }, dismissButton = {
+        TextButton(onClick = ::cancel) { Text(prefs.tr("取消")) }
+    }, confirmButton = {
+        ParkButton(onClick = { review.confirmed.complete(true) }) { Text(prefs.tr("信任并安装")) }
+    })
 }
 
 @Composable

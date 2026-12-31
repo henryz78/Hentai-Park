@@ -11,6 +11,8 @@ use std::time::Instant;
 pub struct SubscriptionDimension {
     pub key: String,
     pub label: String,
+    pub hint: Option<String>,
+    pub tag_only: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -275,6 +277,12 @@ impl SourceService {
                     Some(SubscriptionDimension {
                         key: key.to_owned(),
                         label: copy.text(row["label"].as_str().unwrap_or(key), &Default::default()),
+                        tag_only: key == "filter" && row["hint"] == "从详情页标签菜单添加",
+                        hint: row["hint"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|hint| !hint.is_empty())
+                            .map(|hint| copy.text(hint, &Default::default())),
                     })
                 })
                 .collect();
@@ -472,6 +480,27 @@ pub trait SubscriptionReader: Send + Sync {
     fn page(&self, dimension: String, target: String, cursor: Option<String>) -> String;
 }
 
+// Retain the original code for compatibility. UI clients translate this key
+// through their existing locale catalog instead of displaying a protocol code.
+fn describe_failures(targets: &mut Value) {
+    for target in targets.as_array_mut().into_iter().flatten() {
+        let message = match target["error"].as_str().unwrap_or_default() {
+            "" => continue,
+            "LOGIN_REQUIRED" => "这个站点需要登录后才能浏览",
+            "CLOUDFLARE" => "站点需要在浏览器中确认后访问",
+            "BLOCKED" => "访问受限，请在原站检查权限",
+            "NETWORK" => "网络连接失败",
+            "NOT_FOUND" => "内容不存在或已被删除",
+            "CONFIG" => "订阅目标无效",
+            "UNSUPPORTED" => "不支持此订阅维度",
+            "CANCELLED" => "已取消",
+            "PARSE" => "站点返回了无效结果",
+            _ => "站点加载失败，请重试",
+        };
+        target["errorKey"] = Value::String(message.to_owned());
+    }
+}
+
 #[uniffi::export]
 impl ProgressStore {
     pub fn save_host_subscription(
@@ -610,7 +639,9 @@ impl ProgressStore {
     pub fn subscription_updates(&self) -> Result<String> {
         let mut db = self.lock().map_err(storage)?;
         sub::migrate(&mut db, &self.root).map_err(storage)?;
-        Ok(sub::view(&db).map_err(storage)?.to_string())
+        let mut result = sub::view(&db).map_err(storage)?;
+        describe_failures(&mut result["targets"]);
+        Ok(result.to_string())
     }
 
     pub fn due_host_subscriptions(&self) -> Result<String> {
@@ -678,7 +709,9 @@ impl ProgressStore {
     pub fn subscription_targets(&self) -> Result<String> {
         let mut db = self.lock().map_err(storage)?;
         sub::migrate(&mut db, &self.root).map_err(storage)?;
-        Ok(Value::Array(sub::target_view(&db).map_err(storage)?).to_string())
+        let mut targets = Value::Array(sub::target_view(&db).map_err(storage)?);
+        describe_failures(&mut targets);
+        Ok(targets.to_string())
     }
 
     pub fn subscription_post_target(&self, key: String, source: String) -> Result<Option<String>> {

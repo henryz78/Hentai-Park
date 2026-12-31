@@ -14,6 +14,7 @@ pub(super) fn show(shell: Rc<Shell>, page: Page, manifest: Rc<Value>, item: &Val
             grid: card_grid(&shell.app, false),
             actions: actions.downgrade(),
             seen: RefCell::new(HashSet::new()),
+            clips: is_short_list(&manifest).then(ShortList::default),
             size: Cell::new(None),
         });
         let visible = section.append(items);
@@ -21,7 +22,7 @@ pub(super) fn show(shell: Rc<Shell>, page: Page, manifest: Rc<Value>, item: &Val
             return;
         }
         page.body.append(&section_heading(heading));
-        short_video_button(&shell, &page.body, &manifest, &visible, None);
+        short_video_button(&shell, &page.body, &manifest, &visible, None, section.clips.as_ref());
         page.body.append(&section.grid);
         if remote {
             page.body.append(&actions);
@@ -32,12 +33,13 @@ pub(super) fn show(shell: Rc<Shell>, page: Page, manifest: Rc<Value>, item: &Val
     let related = shell.tr("相关作品");
     for section in rows(&item["relatedSections"]) {
         let name = section["title"].as_str().filter(|s| !s.trim().is_empty());
-        group(name.unwrap_or(&related), rows(&section["items"]), false);
+        let heading = name.map(|title| shell.tr(title));
+        group(heading.as_deref().unwrap_or(&related), rows(&section["items"]), false);
     }
     group(
         &related,
         rows(&item["related"]),
-        manifest["capabilities"]["related"] == true,
+        manifest["capabilities"]["related"] == true && item["relatedAvailable"] != false,
     );
 }
 
@@ -49,6 +51,7 @@ struct Section {
     grid: gtk::FlowBox,
     actions: glib::WeakRef<gtk::Box>,
     seen: RefCell<HashSet<String>>,
+    clips: Option<ShortList>,
     size: Cell<Option<(i32, i32)>>,
 }
 
@@ -73,8 +76,11 @@ impl Section {
             .unwrap_or_else(|| card_dimensions(&self.manifest, &works));
         self.size.set(Some((w, h)));
         let covers = Covers::default();
+        if let Some(clips) = &self.clips {
+            clips.borrow_mut().0.extend(works.iter().cloned());
+        }
         for work in &works {
-            let card = build_work_card(&self.shell, &self.manifest, work, w, h, false, &covers);
+            let card = browse_card(&self.shell, &self.manifest, work, w, h, false, &covers, self.clips.as_ref());
             self.grid.insert(&card, -1);
         }
         load_source_covers(

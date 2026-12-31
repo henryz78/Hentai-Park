@@ -161,6 +161,8 @@ Elige `defaultFeed` en el orden **recomendados > clasificaciones > populares**; 
 
 Las fuentes que permiten acceso anónimo pero requieren iniciar sesión para las recomendaciones declaran `anonymousDefaultFeed: 'ranking'`. Debe apuntar a una entrada de `feeds` cuyo acceso anónimo se haya verificado, preferiblemente una clasificación. El inicio y la página de la fuente usan esta entrada sin sesión y `defaultFeed` con sesión; se conserva la pestaña elegida explícitamente. No interpretes toda lista vacía o error de red como una sesión anónima.
 
+En la primera página de `feed(key, req)`, el cliente puede ofrecer `req.onFirstBatch`. El complemento puede llamar una vez a `req.onFirstBatch?.(items)` con las primeras obras filtradas en el orden final. Debe devolver la página completa con esas obras. Solo el resultado final determina la paginación y la caché. Propaga los errores de los lotes posteriores como de costumbre.
+
 ### Opciones
 
 El cliente reserva `siteUserAgent`, `siteRequestHeaders` y `siteCookieImport`. Los complementos no declaran estos ajustes ni pueden leerlos mediante `this.config`.
@@ -267,6 +269,7 @@ media: { mode: 'native', scope: 'session', origin: 'https://example.com' },
 ```
 
 - `media.mode` es `'native'` o `'browser'`. `media.origin` debe pertenecer a los sitios del plugin, usar HTTPS en el puerto 443 y no llevar credenciales, consulta ni fragmento.
+- En modo navegador, `videos()` puede indicar en `headers.Origin` el origen de inicio de la sesión HLS. Solo se admite un origen HTTPS sin ruta incluido en `domains`. Si se omite, se usa `media.origin`.
 - `'native'`: Usa un cliente independiente sin cookies, Authorization ni autenticación de proxy; comprueba cada redirección antes de conectar. Permite `Referer`, `Origin`, `Accept`, `Accept-Language`; las dos primeras pertenecen a dominios declarados del sitio, incluidos subdominios de idioma. `Origin` contiene solo el origen.
 - `media.referrerDomains` es opcional, solo para medios de vídeo nativos y con un máximo de 16 dominios públicos válidos (incluidos subdominios). Amplía únicamente los orígenes permitidos de `Referer`, como excepción explícita a los dominios del sitio anteriores. No concede permisos adicionales de `Origin`, URL multimedia, navegación de documentos ni cookies, y no es válido para `imageNetwork` o medios de navegador.
 - Las respuestas se limitan en tamaño mientras llegan y se vuelve a comprobar su dirección final: listas de hasta 2 MiB, segmentos de hasta 32 MiB y claves AES-128 de exactamente 16 bytes. Se rechazan respuestas demasiado grandes o vacías y direcciones no permitidas.
@@ -437,6 +440,8 @@ Devuelve `[{ quality: 1080, label: '1080P', url, headers?, format?, preferred?, 
 - La reproducción usa un puerto aleatorio ligado a `127.0.0.1` y un token aleatorio, y sirve bajo demanda segmentos verificados desde un registro limitado de URL; cerrar la sesión cancela las solicitudes. Las descargas nativas sin conexión verifican cada segmento, guardan su SHA-256, admiten reanudación y cancelación y empaquetan MPEG-TS de una sola pista en fMP4 con índice `sidx` para permitir búsquedas; si `#EXT-X-DISCONTINUITY` cambia la inicialización de forma incompatible, guardan una lista `.m3u8` local descifrada con segmentos TS. fMP4 conserva la inicialización y los medios en orden, y solo los archivos completos llegan a la biblioteca sin conexión.
 
 ### Novelas: `textChapter`
+
+En Web, macOS, Linux y Windows, las fuentes mixtas pueden conservar su tipo y ofrecer novelas con `mediaKind: 'novel'` y `textChapter`. Los ID deben ser únicos entre medios. El campo opcional `characterCount` indica el número de caracteres como entero no negativo. Una obra puede desactivar las interacciones con `interactionAvailable: false` y las recomendaciones remotas con `relatedAvailable: false` sin perder los grupos estáticos. Una sección u opción de búsqueda puede desactivar el álbum con `albumAvailable: false`. Si se omiten estos campos se usan las capacidades de la fuente. Pixiv solo habilita las listas, los filtros, los enlaces y la lectura de novelas cuando el cliente declara `Park.__native.mixedNovel === true`.
 
 Los plugins de novelas declaran `type: 'novel', category: 'novel'`; implementar `textChapter` exporta `capabilities.textChapter: true`. Listas y detalles indican `mediaKind: 'novel'` y `language: 'zh'` o `'en'`. Sin portada real, devuelve `cover: ''` y la app mostrará una portada de texto en lugar de pedir una imagen inventada.
 
@@ -730,6 +735,10 @@ comments(workId, {page = 1, cursor = null, parentId = null, sort = 'default', co
 resolveContentLink(url) // null | {type: 'work', id} | {type: 'search', url} | {type: 'external', url}
 searchLink(url, request) // WorkPage
 ```
+
+Pixiv registra `searchAuthors` y `searchLink` y activa los enlaces de autor solo si el entorno (Web, macOS, Linux o Windows) ofrece `Park.__native.authorSearch === true`. Usa `{keyword, page}` para obtener candidatos o `{url}` para un autor y sus pestañas. Los autores se identifican por su ID en el sitio y se gestionan aparte de las obras. Los avatares usan la autorización de sesión.
+
+`searchAuthors({keyword, page} | {url}) → {items: [{id, name, url, avatar?}], hasNext, total?, tabs?: [{label, url}], selected?}`
 
 - El campo opcional de nivel superior `commentsAvailable?: boolean` de `WorkItem`, `WorkDetail` y `SubscriptionPost` indica si la obra tiene comentarios habilitados. El booleano estricto `false` oculta la entrada; `true` sigue requiriendo `capabilities.comments` de la fuente. Un valor omitido o no booleano indica un estado desconocido, por lo que la capacidad de la fuente determina su visibilidad. Un recuento de 0 no significa que estén desactivados. Si durante la lectura se descubre que la publicación original desactivó los comentarios, lanza `UNSUPPORTED` en lugar de ocultar ese estado con una lista vacía.
 - `workId` identifica la obra en la fuente; `context` conserva la página original, el episodio o la clasificación. Separe los comentarios por obra y episodio.

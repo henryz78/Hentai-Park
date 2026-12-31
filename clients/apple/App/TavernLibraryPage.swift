@@ -54,12 +54,12 @@ private struct TavernTarget: Identifiable {
             do { entries = try await session.localTavernEntries() }
             catch { if !Task.isCancelled { failed = true } }
         }
-        .sheet(item: $target, onDismiss: { revision += 1 }) { selected in
+        .parkSheet(item: $target, onDismiss: { revision += 1 }) { selected in
             TavernEditorSheet(session: session, target: selected, incognito: incognito, tr: tr,
                               close: { target = nil }).id(selected.id + String(incognito))
         }
-        .sheet(isPresented:$serviceSettings) {TavernServicePage(session:session,library:InstalledSources.library,tr:tr)}
-        .sheet(isPresented: $sessions, onDismiss: { revision += 1 }) {
+        .parkSheet(isPresented:$serviceSettings) {TavernServicePage(session:session,library:InstalledSources.library,tr:tr)}
+        .parkSheet(isPresented: $sessions, onDismiss: { revision += 1 }) {
             TavernSessionsPage(session:session,incognito:incognito,tr:tr,close:{ sessions=false }).id(incognito)
         }
     }
@@ -302,12 +302,12 @@ private struct TavernTarget: Identifiable {
         .navigationViewStyle(.stack)
         #endif
         .interactiveDismissDisabled(busy || draft.pending || draft.previewBase != nil || draft.failure != nil)
-        .sheet(item:$fieldTarget){ target in
+        .parkSheet(item:$fieldTarget){ target in
             TavernFieldPanel(session:draft.session,original:target.value,tr:tr){ generated in
                 draft.applyGenerated(generated,path:target.path,baseline:target.baseline)
             }
         }
-        .sheet(item:$proposal){snapshot in
+        .parkSheet(item:$proposal){snapshot in
             TavernProposalPanel(session:draft.session,kind:draft.target.kind,original:snapshot.baseline,tr:tr){result,omitted in
                 do {
                     let accepted=try result.apply(omitting:omitted,current:draft.content)
@@ -323,7 +323,7 @@ private struct TavernTarget: Identifiable {
                 reload()
             } }
         }
-        .sheet(isPresented: Binding(get: { versions != nil }, set: { if !$0 { versions = nil } })) {
+        .parkSheet(isPresented: Binding(get: { versions != nil }, set: { if !$0 { versions = nil } })) {
             VStack(alignment: .leading) {
                 Text(tr("文本版本历史")).font(.headline)
                 if versions?.isEmpty == true { Text(tr("没有找到")) }

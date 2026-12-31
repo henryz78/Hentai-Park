@@ -13,7 +13,7 @@ pub(super) fn detail(shell: Rc<Shell>, page: &Page, manifest: Rc<Value>, item: R
         string(&manifest, "key"),
         item.clone(),
     );
-    if manifest["capabilities"]["interaction"] == true {
+    if manifest["capabilities"]["interaction"] == true && item["interactionAvailable"] != false {
         let (s, site, id) = (shell.clone(), string(&manifest, "key"), string(&item, "id"));
         let label = if manifest["capabilities"]["favorites"] == true { "原站收藏" } else { "原站喜好" };
         let heading = format!("{} · {} · {}", shell.tr(label), string(&manifest, "name"), title);

@@ -44,7 +44,7 @@ impl ComicInfo {
         xml
     }
 }
-pub fn filename(value: &str) -> String {
+fn filename(value: &str) -> String {
     let clean: String = value
         .chars()
         .map(|c| {
@@ -62,7 +62,7 @@ pub fn filename(value: &str) -> String {
         .chars()
         .take(80)
         .collect();
-    let name = short.trim_end_matches(['.', ' ']);
+    let name = short.trim_matches(['.', ' ']);
     if name.is_empty() {
         return String::from("untitled");
     }
@@ -78,16 +78,61 @@ pub fn filename(value: &str) -> String {
         name.to_owned()
     }
 }
+/// Reserve space for the volume, collision counter and extension before shortening either title.
+/// Keep both parts recognizable, including when the series alone would exceed NAME_MAX.
+#[derive(Clone)]
+pub struct ComicName {
+    series: String,
+    chapter: Option<String>,
+}
+
+impl ComicName {
+    pub fn new(series: &str, chapter: Option<&str>) -> Self {
+        Self {
+            series: filename(series),
+            chapter: chapter.map(filename),
+        }
+    }
+
+    fn output(&self, volume: &str, suffix: &str, extension: &str) -> Result<String, Error> {
+        fn fit(s: &str, bytes: usize) -> &str {
+            s[..s.floor_char_boundary(bytes.min(s.len()))].trim_end_matches([' ', '.'])
+        }
+        let tail = format!("{volume}{suffix}.{extension}");
+        let budget = 240usize
+            .checked_sub(tail.len())
+            .filter(|&n| n >= 32)
+            .ok_or(Error::Limit)?;
+        let stem = if let Some(chapter) = &self.chapter {
+            let available = budget - 3;
+            let title = fit(&self.series, available - chapter.len().min(available / 2));
+            format!("{title} - {}", fit(chapter, available - title.len()))
+        } else {
+            fit(&self.series, budget).to_owned()
+        };
+        Ok(format!("{stem}{tail}"))
+    }
+}
+
 pub struct Staged {
-    file: NamedTempFile,
-    name: String,
+    file: tempfile::TempPath,
+    name: ComicName,
+    volume: String,
     extension: &'static str,
 }
 impl Staged {
-    fn new(dir: &Path, name: String, ext: &'static str) -> Result<Self, Error> {
+    fn finish(
+        file: NamedTempFile,
+        name: &ComicName,
+        volume: String,
+        ext: &'static str,
+    ) -> Result<Self, Error> {
+        file.as_file().sync_all().map_err(|_| Error::Storage)?;
+        // Large batches must not keep one open file descriptor per chapter or volume.
         Ok(Self {
-            file: NamedTempFile::new_in(dir).map_err(|_| Error::Storage)?,
-            name,
+            file: file.into_temp_path(),
+            name: name.clone(),
+            volume,
             extension: ext,
         })
     }
@@ -102,7 +147,6 @@ pub fn publish(
     let outcome = (|| {
         for staged in files {
             let mut temp = staged.file;
-            temp.as_file().sync_all().map_err(|_| Error::Storage)?;
             for n in 0u64.. {
                 check()?;
                 let suffix = if n == 0 {
@@ -110,13 +154,54 @@ pub fn publish(
                 } else {
                     format!(" ({})", n + 1)
                 };
-                let target = dir.join(format!("{}{suffix}.{}", staged.name, staged.extension));
+                let target = dir.join(staged.name.output(
+                    &staged.volume,
+                    &suffix,
+                    staged.extension,
+                )?);
                 match temp.persist_noclobber(&target) {
                     Ok(_) => {
                         published.push(target);
                         break;
                     }
-                    Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.file,
+                    Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.path,
+                    // Some FUSE volumes support neither RENAME_NOREPLACE nor hard links.
+                    // Reserve the final name exclusively. Never replace a path after checking it.
+                    Err(e)
+                        if matches!(
+                            e.error.kind(),
+                            std::io::ErrorKind::PermissionDenied
+                                | std::io::ErrorKind::Unsupported
+                                | std::io::ErrorKind::InvalidInput
+                        ) =>
+                    {
+                        temp = e.path;
+                        let mut options = File::options();
+                        options.write(true).create_new(true);
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::OpenOptionsExt;
+                            options.mode(0o600);
+                        }
+                        let mut out = match options.open(&target) {
+                            Ok(out) => out,
+                            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                            Err(_) => return Err(Error::Storage),
+                        };
+                        published.push(target);
+                        let mut input = File::open(&temp).map_err(|_| Error::Storage)?;
+                        let mut buf = [0; 65536];
+                        loop {
+                            check()?;
+                            let n = input.read(&mut buf).map_err(|_| Error::Storage)?;
+                            if n == 0 {
+                                break;
+                            }
+                            out.write_all(&buf[..n]).map_err(|_| Error::Storage)?;
+                        }
+                        out.sync_all().map_err(|_| Error::Storage)?;
+                        break;
+                    }
                     Err(_) => return Err(Error::Storage),
                 }
             }
@@ -124,23 +209,26 @@ pub fn publish(
         Ok(())
     })();
     if let Err(error) = outcome {
+        let mut failure = error;
         for path in published.iter().rev() {
-            std::fs::remove_file(path).map_err(|_| Error::Storage)?;
+            if std::fs::remove_file(path).is_err() {
+                failure = Error::Storage;
+            }
         }
-        return Err(error);
+        return Err(failure);
     }
     Ok(published)
 }
 
 pub fn cbz(
     dir: &Path,
-    basename: &str,
+    basename: &ComicName,
     info: &ComicInfo,
     pages: &[Arc<ImageAsset>],
     check: &impl Fn() -> Result<(), Error>,
 ) -> Result<Staged, Error> {
-    let mut staged = Staged::new(dir, basename.to_owned(), "cbz")?;
-    let mut archive = ZipWriter::new(staged.file.as_file_mut());
+    let file = NamedTempFile::new_in(dir).map_err(|_| Error::Storage)?;
+    let mut archive = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for (i, page) in pages.iter().enumerate() {
         check()?;
@@ -174,8 +262,8 @@ pub fn cbz(
     archive
         .write_all(info.xml(pages.len()).as_bytes())
         .map_err(|_| Error::Storage)?;
-    archive.finish().map_err(|_| Error::Storage)?;
-    Ok(staged)
+    let file = archive.finish().map_err(|_| Error::Storage)?;
+    Staged::finish(file, basename, String::new(), "cbz")
 }
 
 fn zlib(data: &[u8]) -> Result<Vec<u8>, Error> {
@@ -303,56 +391,58 @@ fn embed(pdf: &mut Pdf, base: i32, asset: &ImageAsset) -> Result<(), Error> {
 }
 pub fn pdf_volumes(
     dir: &Path,
-    basename: &str,
+    basename: &ComicName,
     title: &str,
     pages: &[Arc<ImageAsset>],
     max_pages: usize,
     part: impl Fn(usize) -> String,
     check: &impl Fn() -> Result<(), Error>,
 ) -> Result<Vec<Staged>, Error> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    let mut size = 0;
-    for (i, page) in pages.iter().enumerate() {
-        let bytes = std::fs::metadata(page.file.path())
-            .map_err(|_| Error::Unavailable)?
-            .len();
-        if i > start
-            && ((max_pages > 0 && i - start >= max_pages) || size + bytes > 160 * 1024 * 1024)
-        {
-            ranges.push(start..i);
-            start = i;
-            size = 0;
-        }
-        size += bytes;
+    if pages.is_empty() {
+        return Err(Error::InvalidImage);
     }
-    ranges.push(start..pages.len());
+    const BUDGET: u64 = 160 * 1024 * 1024;
     let mut files = Vec::new();
-    for (volume, range) in ranges.iter().enumerate() {
-        let suffix = if ranges.len() > 1 {
-            format!(" ({})", part(volume + 1))
+    let mut start = 0;
+    while start < pages.len() {
+        let mut pdf = Pdf::new();
+        let mut count = 0;
+        let mut size = 0;
+        pdf.catalog(Ref::new(1)).pages(Ref::new(2));
+        for page in &pages[start..] {
+            check()?;
+            let bytes = std::fs::metadata(page.file.path())
+                .map_err(|_| Error::Unavailable)?
+                .len();
+            // A WebP page can expand many times over when embedded losslessly. Bound
+            // both the source bytes and the accumulated PDF before adding another page.
+            if count > 0
+                && ((max_pages > 0 && count >= max_pages)
+                    || size + bytes > BUDGET
+                    || pdf.len() as u64 >= BUDGET)
+            {
+                break;
+            }
+            embed(&mut pdf, 4 + 4 * count as i32, page)?;
+            size += bytes;
+            count += 1;
+        }
+        start += count;
+        let suffix = if !files.is_empty() || start < pages.len() {
+            format!(" ({})", part(files.len() + 1))
         } else {
             String::new()
         };
-        let mut pdf = Pdf::new();
-        let count = range.len();
-        pdf.catalog(Ref::new(1)).pages(Ref::new(2));
         pdf.pages(Ref::new(2))
             .kids((0..count).map(|i| Ref::new(4 + 4 * i as i32)))
             .count(count as i32);
         pdf.document_info(Ref::new(3))
             .title(TextStr(&format!("{title}{suffix}")))
             .creator(TextStr("HentaiPark"));
-        for (i, page) in pages[range.clone()].iter().enumerate() {
-            check()?;
-            embed(&mut pdf, 4 + 4 * i as i32, page)?;
-        }
-        let mut staged = Staged::new(dir, format!("{basename}{suffix}"), "pdf")?;
-        staged
-            .file
-            .write_all(&pdf.finish())
-            .map_err(|_| Error::Storage)?;
-        files.push(staged);
+        check()?;
+        let mut file = NamedTempFile::new_in(dir).map_err(|_| Error::Storage)?;
+        file.write_all(&pdf.finish()).map_err(|_| Error::Storage)?;
+        files.push(Staged::finish(file, basename, suffix, "pdf")?);
     }
     Ok(files)
 }

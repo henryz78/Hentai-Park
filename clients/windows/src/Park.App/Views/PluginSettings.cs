@@ -52,7 +52,14 @@ internal static class PluginSettings
         {
             var deferral = args.GetDeferral();
             dialog.IsPrimaryButtonEnabled = false;
-            try { if (changes.Count > 0) await manager.SavePluginSettingsAsync(source, fingerprint, changes); }
+            try
+            {
+                if (changes.Count > 0)
+                {
+                    await manager.SavePluginSettingsAsync(source, fingerprint, changes);
+                    DiscoveryFeed.InvalidateSource(source.Key);
+                }
+            }
             catch { args.Cancel = true; error.Text = L.Tr("保存失败，请重试"); }
             finally { dialog.IsPrimaryButtonEnabled = true; deferral.Complete(); }
         };

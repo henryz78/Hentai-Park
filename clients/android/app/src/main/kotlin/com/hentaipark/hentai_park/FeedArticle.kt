@@ -1,7 +1,5 @@
 package com.hentaipark.hentai_park
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
@@ -23,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -74,7 +71,6 @@ internal fun FeedArticle(
     visibilityAction: (@Composable () -> Unit)? = null,
     retry: () -> Unit,
 ) {
-    val context = LocalContext.current
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val siteReader = rememberSiteReader(prefs)
     val list = rememberLazyListState()
@@ -132,7 +128,6 @@ internal fun FeedArticle(
         source, id, title, "article", site.optString("category"),
         summary?.optString("cover")?.takeIf(String::isNotBlank), null,
     )
-    val address = webAddress(detail?.optString("url").orEmpty())?.takeIf { it.scheme == "https" }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(
             Modifier
@@ -144,17 +139,6 @@ internal fun FeedArticle(
             ParkBackButton(prefs) { dispatcher?.onBackPressed() }
             ParkBarTitle(site.optString("name", source))
             visibilityAction?.invoke()
-            if (address != null) {
-                IconButton(onClick = {
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, address))
-                    } catch (_: ActivityNotFoundException) {
-                        showParkToast(context, prefs.tr("无法打开原站，请稍后重试"))
-                    } catch (_: SecurityException) {
-                        showParkToast(context, prefs.tr("无法打开原站，请稍后重试"))
-                    }
-                }) { Icon(painterResource(R.drawable.open_external), prefs.tr("打开原站")) }
-            }
             PageTranslationAction(prefs, translation, true) { translation = it }
             if (detail != null) BundleDownload(store, prefs, book)
             else IconButton(enabled = false, onClick = {}) { Icon(painterResource(R.drawable.nav_downloads), prefs.tr("下载")) }
@@ -172,7 +156,11 @@ internal fun FeedArticle(
                     Icon(painterResource(R.drawable.nav_favorites), prefs.tr("应用内收藏"))
                 }
             }
-            Spacer(Modifier.width(8.dp))
+            if (detail != null) DetailMoreActions(
+                source, id, detail, prefs,
+                if (site.optJSONObject("capabilities")?.optBoolean("interaction") == true) prefs.tr("原站互动") else null,
+                search = { navigate(JSONObject().put("type", "allSites").put("keyword", it)) }, article = true,
+            )
         }
 
         if (failure != null) {
@@ -201,6 +189,7 @@ internal fun FeedArticle(
                 contentPadding = PaddingValues(ParkGap.page),
             ) {
                 item(key = "title") {
+                    DetailPreviewNotice(detail, preview, prefs)
                     SelectionContainer {
                         Column {
                             RemoteText(
@@ -223,14 +212,14 @@ internal fun FeedArticle(
                                 DisableSelection {
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         for ((label, url) in shown) {
-                                            Surface(modifier = Modifier.clip(CircleShape).combinedClickable(
+                                            Surface(modifier = Modifier.clip(MaterialTheme.shapes.extraSmall).combinedClickable(
                                                 role = Role.Button,
                                                 onClick = { navigate(JSONObject().put("type", "searchLink").put("source", source).put("url", url)) },
                                                 onLongClick = {
                                                     tagMenu = DetailTag(label, label, JSONObject().put("tag", url), "", url)
                                                 },
                                             ),
-                                                shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                shape = MaterialTheme.shapes.extraSmall, color = MaterialTheme.colorScheme.surfaceContainer,
                                                 contentColor = MaterialTheme.colorScheme.onSurface) {
                                                 Box(Modifier.heightIn(min = 32.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                                                     Text(translatedTagName(source, label, "", true, translation.pageOverride, prefs),

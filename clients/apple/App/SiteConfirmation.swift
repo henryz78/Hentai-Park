@@ -2,7 +2,17 @@ import ParkCore
 import SwiftUI
 import WebKit
 
-private enum VerificationState: Error { case pending }
+private enum VerificationState: Error {
+  case pending, commitFailed, expired
+
+  var message: String {
+    switch self {
+    case .pending: return "站点验证暂未完成"
+    case .commitFailed: return "未能保存验证结果。请再次确认，或重新加载验证页。"
+    case .expired: return "验证请求已失效。请返回原页面重试。"
+    }
+  }
+}
 private enum VisitResult: Error { case dismissed, reviewed }
 func siteMessage(_ error: Error) -> String {
   switch error {
@@ -30,24 +40,29 @@ func siteMessage(_ error: Error) -> String {
   struct Visit: Identifiable {
     let id: UUID
     let read: ManualRead
+    let expectsReplay: Bool
   }
   private struct Pending {
     let id: UUID
     let read: ManualRead
     let origin: String?
+    let expectsReplay: Bool
     let startedAt: Date
     let response: CheckedContinuation<ManualRead, Error>
   }
   @Published var visit: Visit?
   private var active: Pending?
   private var queue: [Pending] = []
+  private var obscured = false
   private var verifiedAtByOrigin: [String: Date] = [:]
   private var dismissedAtByOrigin: [String: Date] = [:]
 
   private func originKey(_ raw: String) -> String? {
     guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
           let host = url.host?.lowercased() else { return nil }
-    return "\(scheme)://\(host)"
+    let standardPort = scheme == "https" ? 443 : (scheme == "http" ? 80 : nil)
+    let suffix = url.port.flatMap { $0 == standardPort ? nil : ":\($0)" } ?? ""
+    return "\(scheme)://\(host)\(suffix)"
   }
 
   func perform<T>(_ call: (ManualRead?) async throws -> T) async throws -> T {
@@ -58,19 +73,32 @@ func siteMessage(_ error: Error) -> String {
       let choice: ManualRead = try await withTaskCancellationHandler {
         try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { response in
-          let item = Pending(id: id, read: read, origin: origin, startedAt: startedAt, response: response)
+          let item = Pending(id: id, read: read, origin: origin,
+                             expectsReplay: read.canReadAgain(), startedAt: startedAt, response: response)
           enqueue(item)
         }
       } onCancel: {
         Task { @MainActor in self.cancel(id) }
       }
       try Task.checkCancellation()
+      guard !obscured else { throw CancellationError() }
       return try await call(choice)
     }
   }
 
+  func setObscured(_ hidden: Bool) {
+    guard obscured != hidden else { return }
+    obscured = hidden
+    if hidden {
+      // 仅取消已打开的确认。遮蔽窗口不是用户拒绝了同站其余请求。
+      if let current = active { cancel(current.id) }
+    } else {
+      advance()
+    }
+  }
+
   private func enqueue(_ item: Pending) {
-    if active != nil {
+    if obscured || active != nil {
       queue.append(item)
       return
     }
@@ -91,11 +119,11 @@ func siteMessage(_ error: Error) -> String {
       }
     }
     active = item
-    visit = Visit(id: item.id, read: item.read)
+    visit = Visit(id: item.id, read: item.read, expectsReplay: item.expectsReplay)
   }
 
   private func advance() {
-    guard active == nil, !queue.isEmpty else { return }
+    guard !obscured, active == nil, !queue.isEmpty else { return }
     let next = queue.removeFirst()
     presentOrResolve(next)
   }
@@ -103,10 +131,16 @@ func siteMessage(_ error: Error) -> String {
   private func cancel(_ id: UUID) {
     if let idx = queue.firstIndex(where: { $0.id == id }) {
       let removed = queue.remove(at: idx)
-      removed.response.resume(throwing: VisitResult.dismissed)
+      removed.response.resume(throwing: CancellationError())
       return
     }
-    finish(id, replay: false)
+    // A view going away only cancels its own work. Explicit dismissal is
+    // the user's decision for other pending reads from the same origin.
+    guard let current = active, current.id == id else { return }
+    active = nil
+    visit = nil
+    current.response.resume(throwing: CancellationError())
+    advance()
   }
 
   func finish(_ id: UUID, replay: Bool, reviewed: Bool = false) {
@@ -117,7 +151,9 @@ func siteMessage(_ error: Error) -> String {
     if let origin = current.origin {
       if replay && current.read.canReadAgain() {
         verifiedAtByOrigin[origin] = now
+        dismissedAtByOrigin[origin] = nil
       } else if !reviewed {
+        verifiedAtByOrigin[origin] = nil
         dismissedAtByOrigin[origin] = now
       }
     }
@@ -143,21 +179,24 @@ extension View {
   let tr: (String) -> String
   @Environment(\.privacyObscured) var obscured
   func body(content: Content) -> some View {
-    content.sheet(
+    let presented = obscured ? nil : prompt.visit
+    return content.parkSheet(
       item: Binding(
-        get: { prompt.visit },
+        get: { presented },
         set: { value in
-          if value == nil, let visit = prompt.visit { prompt.finish(visit.id, replay: false) }
+          if value == nil, let presented { prompt.finish(presented.id, replay: false) }
         })
     ) { visit in
       SiteVisit(
         visit: visit, tr: tr,
+        isCurrent: { [weak prompt] in prompt?.visit?.id == visit.id },
         finish: { replay, reviewed in prompt.finish(visit.id, replay: replay, reviewed: reviewed) }
       )
+      .id(visit.id)
       .opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
-    }.onChange(of: obscured) { hidden in
-      if hidden, let visit = prompt.visit { prompt.finish(visit.id, replay: false) }
     }
+    .onAppear { prompt.setObscured(obscured) }
+    .onChange(of: obscured) { prompt.setObscured($0) }
   }
 }
 
@@ -165,20 +204,35 @@ extension View {
 @MainActor final class VerificationWindow: ObservableObject {
   private let read: ManualRead?
   private let playback: PlaybackConfirmation?
+  private let isCurrent: @MainActor () -> Bool
   private var session: SiteDocumentSession?
   private weak var view: WKWebView?
   private(set) var generation = 0
   func navigationStarted() { generation += 1 }
 
-  init(_ read: ManualRead) { self.read = read; playback = nil }
-  init(playback: PlaybackConfirmation) { read = nil; self.playback = playback }
+  let expectsReplay: Bool
+
+  init(_ read: ManualRead, expectsReplay: Bool, isCurrent: @escaping @MainActor () -> Bool) {
+    self.read = read
+    self.isCurrent = isCurrent
+    self.expectsReplay = expectsReplay
+    playback = nil
+  }
+  init(playback: PlaybackConfirmation, isCurrent: @escaping @MainActor () -> Bool) {
+    self.isCurrent = isCurrent
+    read = nil
+    self.playback = playback
+    expectsReplay = true
+  }
   var address: String { read?.url() ?? playback?.url ?? "" }
-  var canResume: Bool { read?.canReadAgain() ?? playback?.session.active() ?? false }
+  var canResume: Bool { isCurrent() && (read?.canReadAgain() ?? playback?.session.active() ?? false) }
 
   func prepare(_ view: WKWebView, url: URL) async throws -> URLRequest {
+    guard isCurrent() else { throw CancellationError() }
     self.view = view
+    session = nil
     // 无重读授权的原站提示只允许匿名查看，不导入分区或恢复原操作。
-    if let read, !read.canReadAgain() {
+    if let read, !expectsReplay {
       guard url.absoluteString == read.url() else { throw SiteReadError.malformed }
       return URLRequest(url: url)
     }
@@ -201,12 +255,15 @@ extension View {
     return request
   }
 
-  func close() {
+  func close(_ closing: WKWebView) {
+    guard view === closing else { return }
     view = nil
     session = nil
   }
 
   func commit() async throws {
+    try Task.checkCancellation()
+    guard canResume else { throw VerificationState.expired }
     guard let view, !view.isLoading, let url = view.url, let session,
           session.allows(address: url.absoluteString), let host = url.host?.lowercased()
     else { throw SiteReadError.malformed }
@@ -221,8 +278,12 @@ extension View {
       try Task.checkCancellation()
       guard self.view === view, !view.isLoading, view.url == url, document == generation,
             session.active(), canResume else { throw CancellationError() }
-      let ready = try await view.evaluateJavaScript(script, in: nil, in: .defaultClient)
-      guard ready as? Bool == true else { throw VerificationState.pending }
+      let ready: Bool = try await withCheckedThrowingContinuation { done in
+        view.evaluateJavaScript(script, in: nil, in: .defaultClient) { result in
+          done.resume(with: result.map { $0 as? Bool == true })
+        }
+      }
+      guard ready else { throw VerificationState.pending }
       let cookies: [HTTPCookie] = await withCheckedContinuation { done in
         jar.getAllCookies { done.resume(returning: $0) }
       }
@@ -233,8 +294,12 @@ extension View {
       stable = available
       if !stable { try await Task.sleep(nanoseconds: 200_000_000) }
     }
-    let userAgent = try await view.evaluateJavaScript("navigator.userAgent", in: nil, in: .defaultClient)
-    guard let userAgent = userAgent as? String, self.view === view, !view.isLoading, view.url == url,
+    let userAgent: String? = try await withCheckedThrowingContinuation { done in
+      view.evaluateJavaScript("navigator.userAgent", in: nil, in: .defaultClient) { result in
+        done.resume(with: result.map { $0 as? String })
+      }
+    }
+    guard let userAgent, self.view === view, !view.isLoading, view.url == url,
           document == generation, session.active(), canResume
     else { throw SiteReadError.malformed }
     try Task.checkCancellation()
@@ -246,46 +311,102 @@ extension View {
   let tr: (String) -> String
   let finish: (Bool, Bool) -> Void
   @StateObject private var window: VerificationWindow
-  @State private var committing = false
-  @State private var message: String?
-  init(visit: SitePrompt.Visit, tr: @escaping (String) -> String, finish: @escaping (Bool, Bool) -> Void) {
+  @State private var commitTask: Task<Void, Never>?
+  private var committing: Bool { commitTask != nil }
+  @State private var issue: VerificationState?
+  init(visit: SitePrompt.Visit, tr: @escaping (String) -> String, isCurrent: @escaping @MainActor () -> Bool,
+       finish: @escaping (Bool, Bool) -> Void) {
     self.tr = tr
     self.finish = finish
-    _window = StateObject(wrappedValue: VerificationWindow(visit.read))
+    _window = StateObject(wrappedValue: VerificationWindow(visit.read, expectsReplay: visit.expectsReplay, isCurrent: isCurrent))
   }
-  init(playback: PlaybackConfirmation, tr: @escaping (String) -> String, finish: @escaping (Bool) -> Void) {
+  init(playback: PlaybackConfirmation, tr: @escaping (String) -> String, isCurrent: @escaping @MainActor () -> Bool,
+       finish: @escaping (Bool) -> Void) {
     self.tr = tr
     self.finish = { resume, _ in finish(resume) }
-    _window = StateObject(wrappedValue: VerificationWindow(playback: playback))
+    _window = StateObject(wrappedValue: VerificationWindow(playback: playback, isCurrent: isCurrent))
     _opened = State(initialValue: true)
   }
+  @State private var reload = 0
   @State private var opened = false
   @State private var ready = false
   @State private var failed = false
+  private var expired: Bool { window.expectsReplay && !window.canResume }
+
+  private func retry() {
+    guard !committing else { return }
+    guard !expired else { issue = .expired; return }
+    ready = false
+    failed = false
+    issue = nil
+    reload += 1
+  }
+
+  private func confirm() {
+    guard ready, !failed, !committing else { return }
+    guard window.expectsReplay else { finish(false, true); return }
+    guard !expired else { issue = .expired; return }
+    issue = nil
+    let document = window.generation
+    commitTask = Task {
+      defer { commitTask = nil }
+      guard document == window.generation else { return }
+      do {
+        try await window.commit()
+        if !Task.isCancelled { finish(true, true) }
+      } catch {
+        guard !Task.isCancelled, document == window.generation else { return }
+        issue = expired ? .expired : (error as? VerificationState ?? .commitFailed)
+      }
+    }
+  }
+
+  private func cancel() {
+    commitTask?.cancel()
+    finish(false, false)
+  }
+
   var body: some View {
-    VStack {
+    VStack(spacing: 12) {
       if let url = URL(string: window.address), let host = url.host {
-        Text(host).font(.headline)
-        if opened {
+        Text(host).font(.headline).textSelection(.enabled)
+        if expired || issue == .expired {
+          Text(tr(VerificationState.expired.message))
+        } else if opened {
           IsolatedSitePage(policy: .verification(url), verification: window, ready: $ready, failed: $failed)
-          if failed { Text(tr("站点加载失败，请重试")) }
-          if let message { Text(tr(message)) }
-          let replay = window.canResume
-          Button(tr(replay ? "重新读取原内容" : "完成")) {
-            guard replay else { finish(false, true); return }
-            committing = true
-            Task {
-              defer { committing = false }
-              do { try await window.commit(); finish(true, true) }
-              catch VerificationState.pending { message = "站点验证暂未完成" }
-              catch { message = "站点加载失败，请重试" }
+            .id(reload)
+            .onChange(of: ready) { loaded in
+              if !loaded { issue = nil }
             }
-          }.disabled(!ready || failed || committing)
+          if failed {
+            Text(tr("站点加载失败，请重试"))
+          } else if committing {
+            ProgressView(tr("正在处理站点确认"))
+          } else if !ready {
+            ProgressView(tr("加载中…"))
+          } else if let issue {
+            Text(tr(issue.message))
+          }
+          ParkFlowLayout {
+            if failed || issue == .commitFailed || issue == .pending {
+              Button(tr("重新加载验证页"), action: retry).disabled(committing)
+            }
+            if !failed {
+              Button(tr(window.expectsReplay ? "重新读取原内容" : "完成"), action: confirm)
+                .parkProminentAction().disabled(!ready || committing)
+            }
+          }
         } else {
           Button(tr("打开原站")) { opened = true }
         }
+      } else {
+        Text(tr("验证请求已失效。请返回原页面重试。"))
       }
-      Button(tr("取消")) { finish(false, false) }
+      Button(tr("取消"), action: cancel).keyboardShortcut(.cancelAction)
     }.padding()
+    #if os(macOS)
+    .frame(minWidth: 340, idealWidth: 520, minHeight: 320, idealHeight: 580)
+    #endif
+    .onDisappear { commitTask?.cancel() }
   }
 }

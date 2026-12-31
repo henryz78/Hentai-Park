@@ -220,13 +220,45 @@ impl SourceCatalog {
             .into_iter()
             .find(|s| s.key == key)
             .ok_or(Error::Config)?;
-        let script = read_script(&self.root, key, &entry.sha256)?;
-        let mut manifest = self.inspect_script_cached(&entry, &script, call)?.0;
+        self.management_entry(&entry, call)
+    }
+    fn management_entry(&self, entry: &Installed, call: Invocation) -> Result<Value, Error> {
+        let script = read_script(&self.root, &entry.key, &entry.sha256)?;
+        let mut manifest = self.inspect_script_cached(entry, &script, call)?.0;
         self.ensure_compatible(&manifest)?;
-        if let Some(category) = entry.category_override {
-            manifest["category"] = Value::String(category);
+        if let Some(category) = &entry.category_override {
+            manifest["category"] = Value::String(category.clone());
         }
         Ok(manifest)
+    }
+    pub fn management_descriptions(
+        &self,
+        keys: &[String],
+        budget: impl Fn() -> Invocation,
+    ) -> Result<Value, Error> {
+        let _gate = self.lock(false, &budget())?;
+        let wanted: std::collections::HashSet<_> = keys.iter().collect();
+        let mut descriptions = serde_json::json!({});
+        for entry in self.registered()? {
+            if !wanted.contains(&entry.key) {
+                continue;
+            }
+            // Keep the per-script time budget. A bad script must not hide the other sites.
+            let call = budget();
+            call.check()?;
+            let manifest = match self.management_entry(&entry, call) {
+                Ok(manifest) => manifest,
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(_) => continue,
+            };
+            descriptions[&entry.key] = serde_json::json!({
+                "sha256":entry.sha256, "installGeneration":entry.install_generation,
+                "categoryOverride":entry.category_override, "name":manifest["name"].as_str(),
+                "category":manifest["category"].as_str(), "description":manifest["description"].as_str()
+            });
+        }
+        budget().check()?;
+        Ok(descriptions)
     }
     pub fn library_source_kinds(
         &self,

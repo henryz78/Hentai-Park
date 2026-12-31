@@ -90,19 +90,22 @@ internal class LibraryFilters {
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun DownloadFilters(filters: LibraryFilters, prefs: ReaderPreferences) {
-    ModalBottomSheet(onDismissRequest = { filters.advanced = false }) {
+    ModalBottomSheet(
+        onDismissRequest = { filters.advanced = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
             val media = listOf("" to "全部", "comic" to "漫画", "video" to "视频", "voice" to "音声",
                 "novel" to "小说", "tavern" to "酒馆", "game" to "游戏", "article" to "吃瓜", "mixed" to "混合", "unknown" to "未知")
             val states = listOf("" to "全部", "0" to "等待中", "1" to "正在下载", "2" to "已暂停", "3" to "已完成", "4" to "下载失败")
             Text(prefs.tr("类型"), style = MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((kind, label) in media) ParkFilterChip(filters.media == kind, { filters.media = kind }, { Text(prefs.tr(label)) })
+                for ((kind, label) in media) ParkFilterChip(filters.media == kind, { filters.media = kind }, { Text(prefs.tr(label)) }, multi = false)
             }
             Spacer(Modifier.height(16.dp))
             Text(prefs.tr("下载状态"), style = MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((status, label) in states) ParkFilterChip(filters.status == status, { filters.status = status }, { Text(prefs.tr(label)) })
+                for ((status, label) in states) ParkFilterChip(filters.status == status, { filters.status = status }, { Text(prefs.tr(label)) }, multi = false)
             }
         }
     }
@@ -178,12 +181,13 @@ internal fun LibraryHeader(title: String, prefs: ReaderPreferences, filters: Lib
                           toggleGrid: () -> Unit, actions: List<Pair<String, () -> Unit>>, onUpdates: (() -> Unit)? = null,
                           select: (() -> Unit)? = null, showTools: Boolean = true) {
     var menu by remember { mutableStateOf(false) }
+    var translating by remember { mutableStateOf(false) }
+    if (translating) PageTranslationSheet(prefs, filters.translation, { translating = false }) { filters.translation = it }
     Column(Modifier.fillMaxWidth()) {
         if (!compactSearchIme()) Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=16.dp, end=4.dp), verticalAlignment=Alignment.CenterVertically) {
             if (onUpdates != null) ShelfSegments(prefs, false, onUpdates, Modifier.weight(1f))
             else ParkBarTitle(prefs.tr(title))
             if (showTools) {
-                PageTranslationAction(prefs, filters.translation, true) { filters.translation=it }
                 IconButton(enabled=enabled, onClick=toggleGrid) {
                     Icon(painterResource(if (grid) R.drawable.list_action else R.drawable.grid_action), prefs.tr(if (grid) "切换为列表" else "切换为网格"))
                 }
@@ -194,6 +198,9 @@ internal fun LibraryHeader(title: String, prefs: ReaderPreferences, filters: Lib
             Box {
                 IconButton(enabled=enabled, onClick={ menu=true }) { Icon(painterResource(R.drawable.more_action), prefs.tr("更多")) }
                 DropdownMenu(expanded=menu, onDismissRequest={menu=false}) {
+                    if (showTools) DropdownMenuItem(text = { Text(prefs.tr("内容翻译")) },
+                        leadingIcon = { Icon(painterResource(R.drawable.translate_action), null) },
+                        onClick = { menu = false; translating = true })
                     for ((key, action) in actions) DropdownMenuItem(text={Text(prefs.tr(key))},onClick={menu=false;action()})
                 }
             }
@@ -203,8 +210,8 @@ internal fun LibraryHeader(title: String, prefs: ReaderPreferences, filters: Lib
             verticalAlignment = Alignment.CenterVertically) {
             ParkSearchInput(filters.query, { filters.query = it }, prefs.tr(if (onUpdates != null) "搜索书架" else "搜索书库"),
                 Modifier.weight(1f))
-            IconButton(enabled = enabled && select != null, onClick = { select?.invoke() }) {
-                Icon(painterResource(R.drawable.select_action), prefs.tr("批量选择"))
+            if (select != null) TextButton(enabled = enabled, onClick = select, modifier = Modifier.widthIn(max = 124.dp)) {
+                Text(prefs.tr("批量选择"))
             }
         }
     }

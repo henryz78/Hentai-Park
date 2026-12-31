@@ -17,9 +17,17 @@ struct Tile {
     status: gtk::Box,
     scope: Scope,
     state: Cell<LoadState>,
+    aspect: Cell<f64>,
 }
 
 impl Tile {
+    fn resize(&self, width: i32) {
+        let height = (f64::from(width) / self.aspect.get()).round() as i32;
+        if self.picture.width_request() != width || self.picture.height_request() != height {
+            self.picture.set_size_request(width, height.max(1));
+        }
+    }
+
     fn unload(&self) {
         self.scope.cancel();
         self.picture.set_paintable(gdk::Paintable::NONE);
@@ -66,11 +74,8 @@ impl Tile {
                         let (w, h) = (pixels.width, pixels.height);
                         tile.picture.set_paintable(Some(&pixels.texture()));
                         // Preserve the allocation after eviction so the scrollbar does not jump.
-                        let width = tile.body.width().max(1) as i64;
-                        tile.picture.set_height_request(
-                            (width * i64::from(h) / i64::from(w)).clamp(1, i64::from(i32::MAX))
-                                as i32,
-                        );
+                        tile.aspect.set(f64::from(w) / f64::from(h));
+                        tile.resize(tile.picture.width_request().max(1));
                     }
                     Err(key) => {
                         tile.state.set(LoadState::Failed);
@@ -145,7 +150,7 @@ pub(super) fn show(
         let position = item.position() as i32;
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
-        picture.set_hexpand(true);
+        picture.set_halign(gtk::Align::Center);
         picture.set_height_request(640);
         // The error action belongs inside the page, including on short windows.
         let body = gtk::Overlay::new();
@@ -163,6 +168,7 @@ pub(super) fn show(
                 status,
                 scope: Scope::default(),
                 state: Cell::new(LoadState::Idle),
+                aspect: Cell::new(0.7),
             }),
         );
     });
@@ -178,8 +184,48 @@ pub(super) fn show(
     let scroll = gtk::ScrolledWindow::builder()
         .vexpand(true)
         .child(&list)
-        .hscrollbar_policy(gtk::PolicyType::Never)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
         .build();
+    let zoom = Rc::new(Cell::new(1.0_f64));
+    let reset = gtk::Button::with_label("100%");
+    let scale = zoom.clone();
+    let display = reset.downgrade();
+    let view = scroll.downgrade();
+    let tiles = bound.clone();
+    let change = move |step: f64| {
+        let value = if step == 0. {
+            1.
+        } else {
+            (scale.get() + step).clamp(0.5, 3.)
+        };
+        scale.set(value);
+        if let Some(view) = view.upgrade() {
+            let width = (f64::from(view.width()) * value).round() as i32;
+            for tile in tiles.borrow().values() {
+                tile.resize(width);
+            }
+        }
+        if let Some(display) = display.upgrade() {
+            display.set_label(&format!("{:.0}%", value * 100.));
+        }
+    };
+    for (control, name, step) in [
+        (gtk::Button::with_label("−"), "缩小", -0.1),
+        (reset, "重置缩放", 0.),
+        (gtk::Button::with_label("+"), "放大", 0.1),
+    ] {
+        let name = app.tr(name);
+        control.set_tooltip_text(Some(&name));
+        control.update_property(&[gtk::accessible::Property::Label(&name)]);
+        let change = change.clone();
+        control.connect_clicked(move |_| change(step));
+        toolbar.append(&control);
+    }
+    super::attach_zoom(&scroll, move |step| {
+        if step != 0. {
+            change(step);
+        }
+    });
     let chrome = super::mount_canvas(&content, &scroll, &toolbar);
     let scroll_target = scroll.downgrade();
     super::attach_taps(&scroll, &chrome, &app, 0, move |step| {
@@ -191,6 +237,7 @@ pub(super) fn show(
     let weak_list = list.downgrade();
     let entries = bound.clone();
     let mut last = -1;
+    let mut saved = -1;
     let mut restoring = start > 0;
     let mut aligned_at: Option<f64> = None;
     let mut backward = false;
@@ -200,7 +247,17 @@ pub(super) fn show(
     let ahead = preload.clone();
     let update = Rc::new(RefCell::new(move |scroll: &gtk::ScrolledWindow| {
         let height = scroll.height() as f32;
-        let cursor = height * 0.45;
+        if scroll.width() <= 0 || height <= 0. {
+            return;
+        }
+        let width = (f64::from(scroll.width()) * zoom.get()).round() as i32;
+        for tile in entries.borrow().values() {
+            tile.resize(width);
+        }
+        let adjustment = scroll.vadjustment();
+        let at_end = adjustment.value() > 0.
+            && adjustment.value() + adjustment.page_size() >= adjustment.upper() - 1.;
+        let cursor = if at_end { height - 1. } else { height * 0.45 };
         // Position the saved page once. A slow or failed decode must never pull
         // the user back after a wheel, key or scrollbar gesture.
         if restoring {
@@ -246,15 +303,24 @@ pub(super) fn show(
             first = first.min(tile.position);
             end = end.max(tile.position);
             tile.load(images.clone(), app.clone());
-            if y <= cursor
-                && bottom > cursor
-                && tile.state.get() == LoadState::Ready
-                && last != tile.position
-            {
-                backward = tile.position < last;
-                last = tile.position;
-                index_label.set_text(&format!("{} / {count}", last + 1));
-                save_position(&app, &key, &title, last.into(), count.into(), &status);
+            if (y <= cursor && bottom > cursor) || (at_end && tile.position == count - 1) {
+                if last != tile.position {
+                    backward = tile.position < last;
+                    last = tile.position;
+                    index_label.set_text(&format!("{} / {count}", last + 1));
+                }
+                if tile.state.get() == LoadState::Ready && saved != last {
+                    saved = last;
+                    save_position(
+                        &app,
+                        &key,
+                        &title,
+                        last.into(),
+                        count.into(),
+                        last == count - 1,
+                        &status,
+                    );
+                }
             }
         }
         let edge = if backward { first } else { end };
@@ -270,6 +336,24 @@ pub(super) fn show(
             }
         }
     }));
+    // Coalesce wheel, touchpad and scrollbar changes at the next frame, after GTK layout.
+    let queued = Rc::new(Cell::new(false));
+    let weak = scroll.downgrade();
+    let refresh = update.clone();
+    scroll.vadjustment().connect_value_changed(move |_| {
+        if let Some(view) = weak.upgrade().filter(|v| v.is_mapped()) {
+            if queued.replace(true) {
+                return;
+            }
+            let queued = queued.clone();
+            let refresh = refresh.clone();
+            view.add_tick_callback(move |scroll, _| {
+                queued.set(false);
+                refresh.borrow_mut()(scroll);
+                glib::ControlFlow::Break
+            });
+        }
+    });
     let timer = Rc::new(RefCell::new(None));
     let source = timer.clone();
     let start_timer = move |scroll: &gtk::ScrolledWindow| {

@@ -88,6 +88,7 @@ import SwiftUI
                 Form {
                     Text(tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。"))
                     TextField(tr("接口地址"),text:$form.endpoint)
+                    Text(tr("HTTP 仅限本机或可信内网，会明文传输内容，不能使用 API 密钥。")).font(.caption)
                     TextField(tr("模型名称"),text:$form.model)
                     SecureField(tr("API 密钥"),text:$key)
                     Text(tr("留空保留已保存的密钥；更换服务地址时需重新填写。")).font(.caption)
@@ -116,7 +117,7 @@ import SwiftUI
             Button(tr("放弃更改"), role: .destructive) { close() }
         }
         .onChange(of: changed) { if $0 { notice = nil } }
-        .onChange(of:form.endpoint) {_ in choices=[]}
+        .onChange(of:form.endpoint) {_ in key="";choices=[]}
         .onChange(of:key) {_ in choices=[]}
         .onChange(of:clear) {_ in choices=[]}
         #if os(macOS)

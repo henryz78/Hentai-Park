@@ -5,8 +5,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Park.Core.Models;
-using Park.Core.Localization;
-using Park.App.Theme;
 using Park.Core.Configuration;
 
 namespace Park.App.Controls;
@@ -14,35 +12,37 @@ namespace Park.App.Controls;
 internal sealed class ComicStrip : ListView
 {
     private readonly IReadOnlyList<ChapterPage> pages;
-    private readonly Action<int> pageChanged;
-    private readonly Func<ChapterPage,Image,TextBlock,Task> show;
-    private readonly Func<ChapterPage, MenuFlyout> pageMenu;
+    private readonly Action<int, bool> pageChanged;
+    private readonly Func<ChapterPage, ComicPageView> createPage;
+    private readonly Dictionary<int, double> pageHeights = [];
     private ScrollViewer? scroller;
-    private double? wheelTarget;
+    private double? scrollTarget;
     private readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
     private int requested;
     private bool reachedRequested;
     private double lastExtent = -1;
     private bool repositionQueued;
+    private int scrollRevision;
 
-    internal ComicStrip(IReadOnlyList<ChapterPage> pages,int page,Func<ChapterPage,Image,TextBlock,Task> show,Action<int> pageChanged,Func<ChapterPage,MenuFlyout> pageMenu)
+    internal ComicStrip(IReadOnlyList<ChapterPage> pages, int page, Func<ChapterPage, ComicPageView> createPage,
+        Action<int, bool> pageChanged, ComicZoom zoom)
     {
-        this.pages=pages;
-        this.show=show;
-        this.pageChanged=pageChanged;
-        this.pageMenu=pageMenu;
+        this.pages = pages;
+        this.createPage = createPage;
+        this.pageChanged = pageChanged;
         requested=page;
         SelectionMode=ListViewSelectionMode.None;
         HorizontalContentAlignment=HorizontalAlignment.Stretch;
         ItemTemplate=(DataTemplate)XamlReader.Load("""
             <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-                <Grid MinHeight="320" MaxWidth="980"><Image Stretch="Uniform" HorizontalAlignment="Stretch" />
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" />
-                </Grid>
+                <Grid MinHeight="320" MaxWidth="980" />
             </DataTemplate>
             """);
         ContainerContentChanging+=BindPage;
-        AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, _) => requested = -1), true);
+        AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, args) =>
+        {
+            if (args.KeyModifiers == Windows.System.VirtualKeyModifiers.None) requested = -1;
+        }), true);
         AddHandler(PointerPressedEvent, new PointerEventHandler((_, args) =>
         {
             for (var element = args.OriginalSource as DependencyObject; element != null && element != this; element = VisualTreeHelper.GetParent(element))
@@ -56,6 +56,9 @@ internal sealed class ComicStrip : ListView
             // Handle the wheel on the items panel before it bubbles to the ListView's ScrollViewer.
             if (ItemsPanelRoot is { } panel) panel.PointerWheelChanged += OnWheel;
             if(scroller!=null) {
+                if (scroller.Content is FrameworkElement presenter)
+                    presenter.HorizontalAlignment = HorizontalAlignment.Center;
+                zoom.Attach(scroller);
                 scroller.ViewChanged+=OnScrolled;
                 scroller.DirectManipulationStarted+=OnManipulationStarted;
             }
@@ -67,7 +70,7 @@ internal sealed class ComicStrip : ListView
                 scroller.DirectManipulationStarted-=OnManipulationStarted;
             }
             if (ItemsPanelRoot is { } panel) panel.PointerWheelChanged -= OnWheel;
-            wheelTarget = null;
+            scrollTarget = null;
             scroller=null;
         };
     }
@@ -88,65 +91,90 @@ internal sealed class ComicStrip : ListView
             if(!args.InRecycleQueue && args.Phase==0)args.RegisterUpdateCallback(BindPage);
             return;
         }
-        var img=(Image)panel.Children[0];
+        if (panel.Children.FirstOrDefault() is ComicPageView previous)
+        {
+            previous.ContextFlyout?.Hide();
+            previous.Cancel();
+            panel.Children.Clear();
+        }
+        if (args.InRecycleQueue || args.Item is not ChapterPage page) return;
         panel.Margin = new Thickness(0, 0, 0, AppSettings.Instance.ReaderGap);
-        var status=(StackPanel)panel.Children[1];
-        status.Children.Clear();
-        img.Source=null;
-        img.Tag=args.InRecycleQueue ? null : args.Item;
-        panel.ContextFlyout?.Hide();
-        panel.ContextFlyout=null;
-        if(args.InRecycleQueue || args.Item is not ChapterPage page)return;
-        panel.ContextFlyout=pageMenu(page);
-        // 解码请求拥有独立的 Image。复用容器后，晚到的页面不能替换新图片。
-        _=LoadPage(page,img,status);
-        args.Handled=true;
+        var view = createPage(page);
+        // 回收后先沿用已测得的高度，避免前面的长图反复缩回占位高度，把目标页挤出视口。
+        view.MinHeight = pageHeights.GetValueOrDefault(page.Index);
+        view.SizeChanged += (_, e) =>
+        {
+            if (view.Ready) pageHeights[page.Index] = e.NewSize.Height;
+            if (requested >= 0) QueueReposition();
+        };
+        panel.Children.Add(view);
+        args.Handled = true;
     }
 
-    private async Task LoadPage(ChapterPage page,Image target,StackPanel status)
+    private Grid? PanelAt(int index) =>
+        (ContainerFromIndex(index) as ListViewItem)?.ContentTemplateRoot as Grid;
+
+    internal bool IsReady(int index) =>
+        ItemsPanelRoot is ItemsStackPanel panel && panel.FirstVisibleIndex >= 0 &&
+        index >= panel.FirstVisibleIndex && index <= panel.LastVisibleIndex &&
+        PanelAt(index)?.Children.FirstOrDefault() is ComicPageView { Ready: true, IsLoaded: true };
+
+    internal void RefreshPages(bool gapOnly)
     {
-        var buffer=new Image();
-        var message=new TextBlock();
-        await show(page,buffer,message);
-        if(ReferenceEquals(target.Tag,page)) {
-            target.Source=buffer.Source;
-            if (!string.IsNullOrEmpty(message.Text))
-            {
-                message.TextWrapping = TextWrapping.Wrap;
-                status.Children.Add(message);
-                var retry = ParkKit.TonalButton(L.Tr("重试"), onClick: () =>
-                {
-                    if (!ReferenceEquals(target.Tag, page)) return;
-                    status.Children.Clear();
-                    _ = LoadPage(page, target, status);
-                });
-                retry.HorizontalAlignment = HorizontalAlignment.Center;
-                status.Children.Add(retry);
-            }
+        if (ItemsPanelRoot is not ItemsStackPanel items) return;
+        for (int i = Math.Max(0, items.FirstCacheIndex); i <= items.LastCacheIndex; i++)
+        {
+            if (PanelAt(i) is not { } panel) continue;
+            if (gapOnly) panel.Margin = new Thickness(0, 0, 0, AppSettings.Instance.ReaderGap);
+            else if (panel.Children.FirstOrDefault() is ComicPageView page) page.Reload();
         }
     }
 
     internal void MoveTo(int page)
     {
-        wheelTarget = null;
+        scrollTarget = null;
         requested=page;
         reachedRequested=false;
         ScrollIntoView(pages[page],ScrollIntoViewAlignment.Leading);
     }
 
+    private void QueueReposition()
+    {
+        if (repositionQueued) return;
+        repositionQueued = true;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            repositionQueued = false;
+            if (requested < 0 || !IsLoaded || ItemsPanelRoot is not ItemsStackPanel panel) return;
+            if (panel.FirstVisibleIndex <= requested && requested <= panel.LastVisibleIndex) return;
+            ScrollIntoView(pages[requested], ScrollIntoViewAlignment.Leading);
+        });
+    }
+
     internal void ScrollViewport(int direction)
     {
         if (scroller is null || scroller.ViewportHeight <= 0) return;
-        CancelAnchor();
-        var offset = scroller.VerticalOffset + direction * scroller.ViewportHeight * 0.8;
+        ScrollBy(direction * scroller.ViewportHeight * 0.8);
+    }
+
+    private void ScrollBy(double delta)
+    {
+        if (scroller is null) return;
+        requested = -1;
+        var offset = scroller.VerticalOffset;
+        var target = scrollTarget ?? offset;
+        // 同方向的连续翻页从目标位置累加，反向时立即从当前位置回滚。
+        if ((target - offset) * delta < 0) target = offset;
+        target = Math.Clamp(target + delta, 0, scroller.ScrollableHeight);
         var animate = AppSettings.Instance.ReaderAnimate && uiSettings.AnimationsEnabled;
-        scroller.ChangeView(null, Math.Clamp(offset, 0, scroller.ScrollableHeight), null, !animate);
+        scrollTarget = target;
+        if (!scroller.ChangeView(null, target, null, !animate)) scrollTarget = null;
     }
 
     private void CancelAnchor()
     {
         requested = -1;
-        wheelTarget = null;
+        scrollTarget = null;
     }
 
     private void OnManipulationStarted(object? sender, object args) => CancelAnchor();
@@ -157,22 +185,34 @@ internal sealed class ComicStrip : ListView
             args.KeyModifiers != Windows.System.VirtualKeyModifiers.None) return;
         var wheel = args.GetCurrentPoint(this).Properties;
         if (wheel.IsHorizontalMouseWheel || wheel.MouseWheelDelta == 0) return;
-        requested = -1;
-        var step = Math.Min(96, scroller.ViewportHeight * 0.16) * wheel.MouseWheelDelta / 120.0;
-        var offset = scroller.VerticalOffset;
-        var target = wheelTarget ?? offset;
-        if ((target - offset) * step > 0) target = offset;
-        target = Math.Clamp(target - step, 0, scroller.ScrollableHeight);
         args.Handled = true;
-        var animate = AppSettings.Instance.ReaderAnimate && uiSettings.AnimationsEnabled;
-        wheelTarget = animate ? target : null;
-        if (!scroller.ChangeView(null, target, null, !animate)) wheelTarget = null;
+        ScrollBy(-Math.Min(96, scroller.ViewportHeight * 0.16) * wheel.MouseWheelDelta / 120.0);
     }
 
     private void OnScrolled(object? sender,ScrollViewerViewChangedEventArgs args)
     {
-        if (!args.IsIntermediate) wheelTarget = null;
-        if(args.IsIntermediate || ItemsPanelRoot is not ItemsStackPanel panel || panel.FirstVisibleIndex<0)return;
+        scrollRevision++;
+        if (!args.IsIntermediate) scrollTarget = null;
+        // 跳页和续读定位期间保留目标页，手动滚动则实时跟随可见页。
+        if (args.IsIntermediate && requested >= 0) return;
+        if (!args.IsIntermediate && requested < 0)
+        {
+            // 连续跳动时列表可能仍报告旧页或 -1，等布局完成再保存最后一次滚动的位置。
+            var revision = scrollRevision;
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (revision == scrollRevision && IsLoaded && requested < 0 &&
+                    ItemsPanelRoot is ItemsStackPanel { FirstVisibleIndex: >= 0 } current)
+                    UpdateVisiblePage(current, isIntermediate: false);
+            });
+            return;
+        }
+        if (ItemsPanelRoot is ItemsStackPanel { FirstVisibleIndex: >= 0 } panel)
+            UpdateVisiblePage(panel, args.IsIntermediate);
+    }
+
+    private void UpdateVisiblePage(ItemsStackPanel panel, bool isIntermediate)
+    {
         int index=panel.FirstVisibleIndex;
         double extent = scroller?.ScrollableHeight ?? 0;
         bool layoutChanged = Math.Abs(extent - lastExtent) > 0.5;
@@ -184,13 +224,7 @@ internal sealed class ComicStrip : ListView
                 index=requested;
             } else if(layoutChanged || !reachedRequested) {
                 reachedRequested = false;
-                if (!repositionQueued) {
-                    repositionQueued = true;
-                    DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => {
-                        repositionQueued = false;
-                        if (requested >= 0 && IsLoaded) ScrollIntoView(pages[requested], ScrollIntoViewAlignment.Leading);
-                    });
-                }
+                QueueReposition();
                 return;
             } else {
                 requested=-1;
@@ -198,6 +232,6 @@ internal sealed class ComicStrip : ListView
         }
         else if(scroller is { ScrollableHeight: > 0 } && scroller.VerticalOffset >= scroller.ScrollableHeight - 1)
             index=pages.Count-1;
-        pageChanged(index);
+        pageChanged(index, isIntermediate);
     }
 }

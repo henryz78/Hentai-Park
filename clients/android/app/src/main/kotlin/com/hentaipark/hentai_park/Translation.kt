@@ -38,7 +38,7 @@ internal fun TranslationTargets(prefs: ReaderPreferences, selected: Set<String>,
 }
 
 @Composable
-internal fun KeywordTranslationButton(original: String, prefs: ReaderPreferences,
+internal fun KeywordTranslationButton(original: String, prefs: ReaderPreferences, paste: (() -> Unit)?,
                                       submit: (List<String>) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -48,9 +48,19 @@ internal fun KeywordTranslationButton(original: String, prefs: ReaderPreferences
     var failed by remember(open) { mutableStateOf(false) }
     var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     DisposableEffect(original, open) { onDispose { job?.cancel() } }
-    IconButton(onClick = { open = true }) {
-        Icon(painterResource(R.drawable.translate_action), prefs.tr("多语言搜索"),
-            Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { menu = true }) {
+            Icon(painterResource(R.drawable.more_action), prefs.tr("更多"), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (paste != null) DropdownMenuItem(text = { Text(prefs.tr("粘贴")) },
+                leadingIcon = { Icon(painterResource(R.drawable.paste_action), null) },
+                onClick = { menu = false; paste() })
+            DropdownMenuItem(text = { Text(prefs.tr("多语言搜索")) },
+                leadingIcon = { Icon(painterResource(R.drawable.translate_action), null) },
+                onClick = { menu = false; open = true })
+        }
     }
     if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text(prefs.tr("多语言搜索")) },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -84,7 +94,7 @@ internal fun KeywordTranslationButton(original: String, prefs: ReaderPreferences
         }) { Text(prefs.tr("翻译并搜索")) } })
 }
 
-internal suspend fun translate(context: Context, original: String, target: String): String {
+internal suspend fun translate(context: Context, original: String, target: String, novelPassage: Boolean = false): String {
     return translationSlots.withPermit {
         sourceCall(context) { service, request ->
             buildString {
@@ -102,7 +112,10 @@ internal suspend fun translate(context: Context, original: String, target: Strin
                     val content = segment.trim()
                     if (content.isEmpty()) append(segment) else {
                         append(segment.takeWhile(Char::isWhitespace))
-                        val value = try { service.translateText(content, target, request) }
+                        val value = try {
+                            if (novelPassage) service.translateNovelPassage(content, target, request)
+                            else service.translateText(content, target, request)
+                        }
                         catch (e: Exception) { RuntimeJournal.sourceFailure(RuntimeJournal.Event.Translation,e); throw e }
                         append(value)
                         append(segment.takeLastWhile(Char::isWhitespace))

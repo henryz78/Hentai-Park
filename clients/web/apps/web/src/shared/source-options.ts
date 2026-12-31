@@ -13,13 +13,14 @@ export type SourceFilterDeclaration = {
   dependsOn?: string[];
   keywordDependent?: boolean;
   default?: unknown;
-  values?: Array<{ value: string | number | boolean; label: string }>;
+  values?: Array<{ value: string | number | boolean; label: string; albumAvailable?: boolean }>;
   options?: Array<{ value: string | number | boolean; label: string }>;
 };
 
 export type DirectoryFeed = {
   key: string;
   label: string;
+  albumAvailable?: boolean;
   options?: SourceFilterDeclaration[];
   commonFilters?: Record<string, { range?: true | string[]; sort?: true | string[] }>;
   directory?: { option: string; mode: 'page' | 'shortcut' };

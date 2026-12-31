@@ -606,6 +606,9 @@
       return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     },
     sleep(ms) {
+      // Hidden WebViews can coalesce short JS timers into one-second ticks.
+      if (Park.__native?.sleep && Number.isFinite(ms) && ms > 0 && ms <= 60000)
+        return Park.__native.sleep(Math.ceil(ms));
       return new Promise((resolve) => setTimeout(resolve, ms));
     },
     /** Serialises calls so that consecutive starts are at least `interval` ms apart. */
@@ -846,6 +849,8 @@
         danmaku: typeof def.danmaku === 'function',
         resolveContentLink: typeof def.resolveContentLink === 'function',
         searchLink: typeof def.searchLink === 'function',
+        ...(Park.__native?.authorSearch === true && typeof def.searchAuthors === 'function'
+          ? { searchAuthors: true } : {}),
         liveChat: typeof def.liveChat === 'function' && typeof def.liveChatEvent === 'function',
         reverseSearch: typeof def.reverseSearch === 'function',
         interaction: typeof def.interaction === 'function',
@@ -1270,7 +1275,7 @@
 
     // Internal bridges can move a detached JSON snapshot to the host without
     // materializing a second object graph inside the plugin runtime.
-    async __invokeEncoded(key, path, args, invocation) {
+    async __invokeEncoded(key, path, args, invocation, onFirstBatch) {
       if (invocation === null) invocation = undefined;
       const entry = sources[key];
       if (!entry) return { ok: false, error: { code: ErrorCode.CONFIG, message: '站点未加载' } };
@@ -1429,6 +1434,15 @@
           if (!feed) throw new ParkError(ErrorCode.CONFIG, '未知列表');
           const request = args?.[1] || {};
           args = [args[0], {...request, common: normalizeCommonFilters(request.common, feed.commonFilters || {})}];
+          if (typeof onFirstBatch === 'function' && request.page === 1 && !request.cursor) {
+            // Keep the callback out of queries, copied options and persisted state.
+            Object.defineProperty(args[1], 'onFirstBatch', {value(items) {
+              if (!onFirstBatch || !Array.isArray(items) || !items.length) return;
+              const send = onFirstBatch;
+              onFirstBatch = null;
+              send(items);
+            }});
+          }
         } else if (path === 'search') {
           const request = args?.[0] || {};
           args = [{...request, common: normalizeCommonFilters(request.common, entry.def.searchCommonFilters || {})}];

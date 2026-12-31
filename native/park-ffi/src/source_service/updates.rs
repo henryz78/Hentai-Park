@@ -137,7 +137,7 @@ impl SourceService {
 }
 
 // 同一时间只有一个下载者操作更新缓存，取消等待时不碰已有文件。
-static APK_DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static PACKAGE_DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn prune_stale_updates(directory: &Path, keep: &str) {
     let Ok(entries) = fs::read_dir(directory) else {
@@ -153,13 +153,16 @@ fn prune_stale_updates(directory: &Path, keep: &str) {
         let Some(id) = name.strip_prefix("update-") else {
             continue;
         };
-        let apk = id
-            .strip_suffix(".apk")
-            .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let package = [".apk", ".ipa", ".deb", ".zip", ".exe", ".pkg"]
+            .iter()
+            .any(|suffix| {
+                id.strip_suffix(suffix)
+                    .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+            });
         let part = id
             .strip_suffix(".part")
             .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
-        if !(apk || part) {
+        if !(package || part) {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
@@ -216,7 +219,7 @@ fn valid_range(headers: &http::HeaderMap, offset: u64, size: u64) -> bool {
         && valid_length(headers, size - offset)
 }
 
-struct ApkDownload<'a> {
+struct PackageDownload<'a> {
     file: fs::File,
     written: u64,
     size: u64,
@@ -224,7 +227,7 @@ struct ApkDownload<'a> {
     reported: Instant,
 }
 
-impl ApkDownload<'_> {
+impl PackageDownload<'_> {
     fn reset(&mut self) -> Result<()> {
         self.file.set_len(0).map_err(|_| SourceFailure::Storage)?;
         self.file.rewind().map_err(|_| SourceFailure::Storage)?;
@@ -395,6 +398,44 @@ impl AppRelease {
         call: Arc<Request>,
     ) -> Result<String> {
         let apk = self.release.apk(&abis).ok_or(SourceFailure::Unsupported)?;
+        self.download_package(apk, ".apk", progress, call)
+    }
+
+    pub fn package_name(&self, platform: String) -> Option<String> {
+        self.release.package(&platform).map(|a| a.name.clone())
+    }
+
+    pub fn prepare_package(
+        &self,
+        platform: String,
+        progress: Box<dyn UpdateProgress>,
+        call: Arc<Request>,
+    ) -> Result<String> {
+        let asset = self
+            .release
+            .package(&platform)
+            .ok_or(SourceFailure::Unsupported)?;
+        let suffix = match platform.as_str() {
+            "ios" => ".ipa",
+            "macos" => ".zip",
+            "macos-installer" => ".pkg",
+            "linux-amd64" => ".deb",
+            "windows-arm64-setup" | "windows-x64-setup" => ".exe",
+            "windows-arm64-portable" | "windows-x64-portable" => ".zip",
+            _ => return Err(SourceFailure::Unsupported),
+        };
+        self.download_package(asset, suffix, progress, call)
+    }
+}
+
+impl AppRelease {
+    fn download_package(
+        &self,
+        asset: &park_domain::updates::ReleaseAsset,
+        suffix: &str,
+        progress: Box<dyn UpdateProgress>,
+        call: Arc<Request>,
+    ) -> Result<String> {
         let session = self
             .host
             .sessions
@@ -411,11 +452,11 @@ impl AppRelease {
         let _guard = self.host.runtime.block_on(async {
             tokio::select! {
                 _ = call.cancelled.cancelled() => Err(SourceFailure::Cancelled),
-                guard = APK_DOWNLOAD.lock() => Ok(guard),
+                guard = PACKAGE_DOWNLOAD.lock() => Ok(guard),
             }
         })?;
         check_cancelled(&call)?;
-        let name = format!("update-{}.part", apk.sha256);
+        let name = format!("update-{}.part", asset.sha256);
         prune_stale_updates(&directory, &name);
         let path = directory.join(name);
         let mut options = fs::OpenOptions::new();
@@ -431,24 +472,24 @@ impl AppRelease {
         let written = file
             .seek(std::io::SeekFrom::End(0))
             .map_err(|_| SourceFailure::Storage)?;
-        let mut download = ApkDownload {
+        let mut download = PackageDownload {
             file,
             written,
-            size: apk.size,
+            size: asset.size,
             progress: progress.as_ref(),
             reported: Instant::now(),
         };
-        if written > apk.size {
+        if written > asset.size {
             download.reset()?;
         } else {
-            progress.received(written, apk.size);
+            progress.received(written, asset.size);
         }
-        let url = Url::parse(&apk.url).map_err(|_| SourceFailure::Unsupported)?;
+        let url = Url::parse(&asset.url).map_err(|_| SourceFailure::Unsupported)?;
         let result = self
             .host
             .runtime
             .block_on(download.transfer(&self.host, &session, url, &call))
-            .and_then(|()| download.verify(&apk.sha256, &call));
+            .and_then(|()| download.verify(&asset.sha256, &call));
         drop(download);
         if matches!(result, Err(SourceFailure::Unsupported)) {
             let _ = fs::remove_file(&path);
@@ -458,7 +499,7 @@ impl AppRelease {
         // 安装器可能仍在读取上一次的文件，沿用原有的独立文件名。
         let target = tempfile::Builder::new()
             .prefix("update-")
-            .suffix(".apk")
+            .suffix(suffix)
             .tempfile_in(&directory)
             .map_err(|_| SourceFailure::Storage)?
             .into_temp_path();

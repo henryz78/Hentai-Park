@@ -31,7 +31,13 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.roundToInt
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -135,6 +141,29 @@ internal class ComicPageCache(private val maxEntries: Int = 24) {
     @Synchronized fun evict(index: Int, crop: Boolean) { map.remove(index to crop) }
 }
 
+internal class ComicZoomActions {
+    var scale by mutableFloatStateOf(1f)
+    var change by mutableStateOf<((Float) -> Unit)?>(null)
+}
+
+@Composable
+internal fun ComicZoomButtons(actions: ComicZoomActions, maxScale: Float, prefs: ReaderPreferences) {
+    val change = actions.change ?: return
+    val reset = prefs.tr("重置缩放")
+    val color = LocalContentColor.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { change(-0.25f) }, enabled = actions.scale > 1f) {
+            Text("−", Modifier.semantics { contentDescription = prefs.tr("缩小") })
+        }
+        TextButton(onClick = { change(0f) }, modifier = Modifier.semantics { contentDescription = reset }) {
+            Text("${(actions.scale * 100).roundToInt()}%", color = color)
+        }
+        IconButton(onClick = { change(0.25f) }, enabled = actions.scale < maxScale) {
+            Text("+", Modifier.semantics { contentDescription = prefs.tr("放大") })
+        }
+    }
+}
+
 /**
  * Direct Compose port of v0.15.6 `ReaderImage` (`lib/ui/reader/reader_image.dart`):
  * - Loading placeholder: 26dp spinner + 10dp + titleLarge page number
@@ -157,6 +186,7 @@ internal fun ReaderPageImage(
     alignment: Alignment = Alignment.Center,
     half: Int = 0,
     retrySeed: Int = 0,
+    rendered: MutableMap<Pair<Int, Int>, Double>,
     onAspect: (Double) -> Unit = {},
 ) {
     val cached = remember(pages, index, crop, retrySeed) { cache.get(index, crop) }
@@ -197,6 +227,13 @@ internal fun ReaderPageImage(
     }
 
     val current = decoded
+    if (current != null) {
+        DisposableEffect(rendered, index, half, current) {
+            val key = index to half
+            rendered[key] = current.aspect
+            onDispose { rendered.remove(key) }
+        }
+    }
     val aspectFallback = knownAspect.takeIf { it > 0.0 }?.toFloat() ?: 0.7f
     val containerMod = if (fillHeight) modifier.fillMaxSize() else {
         modifier.fillMaxWidth().aspectRatio(current?.aspect?.toFloat() ?: aspectFallback)
@@ -279,7 +316,7 @@ internal fun ReaderPageImage(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(ParkGap.m))
-                    FilledTonalButton(onClick = { retries++ }) {
+                    ParkSecondaryButton(onClick = { retries++ }) {
                         Icon(painterResource(R.drawable.refresh_action), null, Modifier.size(18.dp))
                         Spacer(Modifier.width(ParkGap.s))
                         Text(prefs.tr(if (retries > 0) "再试一次" else "重试"))
@@ -319,6 +356,7 @@ internal fun ReaderPageImage(
 @Composable
 internal fun ComicZoomContainer(
     maxScale: Float,
+    actions: ComicZoomActions?,
     enableDoubleTap: Boolean,
     resetKey: Any?,
     onZoomedChanged: (Boolean) -> Unit,
@@ -333,7 +371,7 @@ internal fun ComicZoomContainer(
     var pan by remember(resetKey) { mutableStateOf(Offset.Zero) }
 
     val zoomed by remember(scaleAnim) { derivedStateOf { scaleAnim.value > 1.01f } }
-    LaunchedEffect(zoomed) { onZoomedChanged(zoomed) }
+    LaunchedEffect(zoomed, resetKey) { onZoomedChanged(zoomed) }
 
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnLongPress by rememberUpdatedState(onLongPress)
@@ -346,11 +384,40 @@ internal fun ComicZoomContainer(
         )
     }
 
+    fun changeZoom(step: Float, focus: Offset) {
+        val before = scaleAnim.value
+        val after = if (step == 0f) 1f else (before + step).coerceIn(1f, maxScale)
+        pan = clampPan((pan - focus) * (after / before) + focus, after)
+        scope.launch { scaleAnim.snapTo(after) }
+    }
+    if (actions != null) {
+        DisposableEffect(actions, resetKey) {
+            actions.change = { step -> changeZoom(step, Offset(viewport.width / 2f, viewport.height / 2f)) }
+            onDispose { actions.change = null }
+        }
+        LaunchedEffect(actions, resetKey) {
+            snapshotFlow { scaleAnim.value }.collect { actions.scale = it }
+        }
+    }
+
     Box(
         modifier
             .fillMaxSize()
             .clipToBounds()
             .onSizeChanged { viewport = it }
+            .pointerInput(resetKey) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type != PointerEventType.Scroll || !event.keyboardModifiers.isCtrlPressed) continue
+                        val change = event.changes.firstOrNull() ?: continue
+                        if (change.scrollDelta.y != 0f) {
+                            changeZoom(if (change.scrollDelta.y < 0) 0.1f else -0.1f, change.position)
+                            event.changes.forEach { it.consume() }
+                        }
+                    }
+                }
+            }
             // Tap / double-tap / long-press
             .pointerInput(resetKey, enableDoubleTap) {
                 if (enableDoubleTap) {
@@ -458,6 +525,7 @@ internal fun ComicStrip(
     scroll: LazyListState,
     canScroll: Boolean,
     retry: Int,
+    rendered: MutableMap<Pair<Int, Int>, Double>,
     onAspect: (Int, Double) -> Unit,
     onVisiblePage: (Int) -> Unit,
     end: @Composable () -> Unit,
@@ -467,6 +535,10 @@ internal fun ComicStrip(
         snapshotFlow {
             val layout = scroll.layoutInfo
             val height = layout.viewportEndOffset - layout.viewportStartOffset
+            val last = layout.visibleItemsInfo.lastOrNull { it.index < aspects.size }
+            if (!scroll.canScrollForward && scroll.canScrollBackward && last?.index == aspects.lastIndex) {
+                return@snapshotFlow last.index
+            }
             layout.visibleItemsInfo.firstOrNull {
                 it.index < aspects.size &&
                     it.offset + it.size > layout.viewportStartOffset + height * 0.1f &&
@@ -496,6 +568,7 @@ internal fun ComicStrip(
                     foreground = foreground,
                     fillHeight = false,
                     retrySeed = retry,
+                    rendered = rendered,
                     onAspect = { onAspect(index, it) },
                 )
             }
@@ -519,6 +592,7 @@ internal fun ComicSpreadView(
     filter: ColorFilter?,
     foreground: Color,
     retry: Int,
+    rendered: MutableMap<Pair<Int, Int>, Double>,
     onAspect: (Int, Double) -> Unit,
 ) {
     if (spread.first != spread.last) {
@@ -540,6 +614,7 @@ internal fun ComicSpreadView(
                         fillHeight = true,
                         alignment = Alignment.CenterEnd,
                         retrySeed = retry,
+                        rendered = rendered,
                         onAspect = { onAspect(leftIndex, it) },
                     )
                 }
@@ -557,6 +632,7 @@ internal fun ComicSpreadView(
                         fillHeight = true,
                         alignment = Alignment.CenterStart,
                         retrySeed = retry,
+                        rendered = rendered,
                         onAspect = { onAspect(rightIndex, it) },
                     )
                 }
@@ -576,6 +652,7 @@ internal fun ComicSpreadView(
             fillHeight = true,
             half = spread.half,
             retrySeed = retry,
+            rendered = rendered,
             onAspect = { onAspect(spread.first, it) },
         )
     }

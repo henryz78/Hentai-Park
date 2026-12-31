@@ -169,7 +169,7 @@ internal fun SiteDirectoryPage(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(ParkGap.xs)) {
                 ParkTool(prefs.tr("清除本组"), enabled = selected.isNotEmpty()) { change(fieldKey, JSONArray()) }
-                Button(
+                ParkButton(
                     onClick = {
                         val text = choices.filter { choice -> selected.any { sameChoice(it, choice.first) } }
                             .joinToString(" · ") { translations.display(it.second) }

@@ -69,14 +69,15 @@ export function GameDownloadList({active, onEmpty}: {active:boolean; onEmpty: (e
         {task.archivePassword && <p>{t('解压密码')} · {task.archivePassword}</p>}
         <div className="action-row">
           {task.fileUrl && <>
-            <a className="chip" href={task.fileUrl} download={task.filename}>{t('保存')}</a>
-            {task.bytes<=32*1024*1024 ? <button className="chip" onClick={()=>setSharing(task)}>{t('导出游戏文件')}</button> : <span>{t('保存文件后，可从系统下载列表分享。')}</span>}
-            <button className="chip" onClick={()=>void copy(task.fileUrl!)}>{t('复制文件路径')}</button>
+            <a className="primary-link" href={task.fileUrl} download={task.filename}>{t('保存')}</a>
+            {task.bytes<=32*1024*1024 ? <button className="plain-tool" onClick={()=>setSharing(task)}>{t('导出游戏文件')}</button> : <span>{t('保存文件后，可从系统下载列表分享。')}</span>}
+            <button className="plain-tool" onClick={()=>void copy(task.fileUrl!)}>{t('复制文件路径')}</button>
           </>}
-          {task.status==='running' ? <button className="chip" disabled={!!busy} onClick={()=>void act(task,false)}>{t('取消下载')}</button> : <>
-            <a className="chip" href={work+'?'+params} onClick={(e)=>navigateClick(e,navigate,work+'?'+params)}>{t('重新下载')}</a>
-            <button className="chip" disabled={!!busy} onClick={()=>void act(task,true)}>{t('移除任务（保留文件）')}</button>
-          </>}
+          {task.status==='running' ? <button className="chip" disabled={!!busy} onClick={()=>void act(task,false)}>{t('取消下载')}</button> : <details>
+            <summary>{t('更多')}</summary>
+            <a className="plain-tool" href={work+'?'+params} onClick={(e)=>navigateClick(e,navigate,work+'?'+params)}>{t('重新下载')}</a>
+            <button className="chip danger-action" disabled={!!busy} onClick={()=>void act(task,true)}>{t('移除任务（保留文件）')}</button>
+          </details>}
         </div>
       </article>;
     })}

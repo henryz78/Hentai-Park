@@ -231,7 +231,7 @@ private fun ReleaseDialog(release:AppRelease,current:String,prefs:ReaderPreferen
             }
         }
     },dismissButton={TextButton(enabled=!savingReminder,onClick={close()}){Text(prefs.tr(if(job==null)"稍后" else "取消"))}},
-        confirmButton={Button(enabled=job==null && !savingReminder,onClick={
+        confirmButton={ParkButton(enabled=job==null && !savingReminder,onClick={
             if(info.isNull("size")){
                 openRelease()
             }else if(prepared!=null)install(prepared!!)

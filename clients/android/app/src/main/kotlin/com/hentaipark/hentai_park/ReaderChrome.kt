@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,10 +25,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.hideFromAccessibility
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -383,17 +381,12 @@ internal fun ReaderProgress(
         fontFeatureSettings = "tnum",
         textDirection = TextDirection.Ltr,
     )
-    val trailingStyle = numStyle.copy(color = foreground.copy(alpha = 0.6f))
-    val fontScale = LocalDensity.current.fontScale
-
-    val sliderColors = SliderDefaults.colors(
-        thumbColor = foreground,
-        activeTrackColor = foreground,
-        inactiveTrackColor = foreground.copy(alpha = 0.20f),
-        disabledThumbColor = foreground.copy(alpha = 0.35f),
-        disabledActiveTrackColor = foreground.copy(alpha = 0.35f),
-        disabledInactiveTrackColor = foreground.copy(alpha = 0.12f),
-    )
+    val readout = if (trailingLabel != null) "${label(shown)} / $trailingLabel" else label(shown)
+    val longest = if (trailingLabel != null) "$trailingLabel / $trailingLabel" else label(safeMax)
+    val measure = androidx.compose.ui.text.rememberTextMeasurer()
+    val labelWidth = with(LocalDensity.current) { measure.measure(longest, numStyle).size.width.toDp() + 4.dp }
+    val chapters = onPrevious != null || onNext != null
+    val progressLabel = prefs.tr("阅读进度")
 
     val prevBtn: @Composable () -> Unit = {
         IconButton(
@@ -420,7 +413,7 @@ internal fun ReaderProgress(
         }
     }
     val slider: @Composable RowScope.() -> Unit = {
-        Slider(
+        ParkSlider(
             value = if (safeMax <= 0f) 0f else shown,
             onValueChange = { if (safeMax > 0f) drag = it },
             onValueChangeFinished = {
@@ -430,34 +423,25 @@ internal fun ReaderProgress(
             },
             valueRange = 0f..(if (safeMax <= 0f) 1f else safeMax),
             enabled = enabled && safeMax > 0f,
-            colors = sliderColors,
-            modifier = Modifier.weight(1f),
+            color = foreground,
+            modifier = Modifier.weight(1f).semantics {
+                contentDescription = progressLabel
+                stateDescription = readout
+            },
         )
     }
 
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val compact = maxWidth.value / fontScale.coerceAtLeast(1f) < 360f
-        if (compact) {
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(horizontalArrangement = Arrangement.spacedBy(ParkGap.m)) {
-                    Text(label(shown), style = numStyle)
-                    if (trailingLabel != null) Text(trailingLabel, style = trailingStyle)
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    prevBtn()
-                    slider()
-                    nextBtn()
-                }
-            }
-        } else {
+        val available = maxWidth - labelWidth - (if (chapters) 96.dp else 0.dp)
+        val stacked = available < 172.dp || LocalDensity.current.fontScale >= 1.4f
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (stacked) Text(readout, style = numStyle)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                prevBtn()
-                Text(label(shown), style = numStyle, modifier = Modifier.padding(end = ParkGap.xs))
+                if (chapters) prevBtn()
                 slider()
-                if (trailingLabel != null) {
-                    Text(trailingLabel, style = trailingStyle, modifier = Modifier.padding(start = ParkGap.xs))
-                }
-                nextBtn()
+                if (!stacked) Text(readout, style = numStyle, textAlign = TextAlign.End,
+                    modifier = Modifier.padding(start = ParkGap.s).width(labelWidth))
+                if (chapters) nextBtn()
             }
         }
     }
@@ -470,7 +454,7 @@ internal fun ReaderProgress(
 internal fun ReaderBadge(label: String, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
-        shape = CircleShape,
+        shape = MaterialTheme.shapes.extraSmall,
         color = ParkScrims.medium,
         contentColor = ParkScrims.onScrim,
     ) {
@@ -525,16 +509,15 @@ internal fun ReaderChapterEnd(
             )
             Spacer(Modifier.height(ParkGap.l))
             if (hasNext) {
-                Button(onClick = onNext) {
+                ParkButton(onClick = onNext) {
                     Icon(painterResource(R.drawable.next_chapter), null, Modifier.size(18.dp))
                     Spacer(Modifier.width(ParkGap.s))
                     Text(prefs.tr("下一章"))
                 }
             } else {
-                OutlinedButton(
+                ParkSecondaryButton(
                     onClick = onBack,
-                    border = BorderStroke(0.dp, Color.Transparent),
-                    colors = ButtonDefaults.outlinedButtonColors(
+                    colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = foreground.copy(alpha = 0.10f),
                         contentColor = foreground,
                     ),
@@ -546,10 +529,6 @@ internal fun ReaderChapterEnd(
     }
 }
 
-/**
- * Direct Compose port of v0.15.6 `SelectionChip` (`lib/ui/kit/selection_chip.dart`).
- * Capsule shape, NO checkmark, centered text, emphasized secondaryContainer fill when selected.
- */
 @Composable
 internal fun ReaderSelectionChip(
     label: String,
@@ -558,36 +537,7 @@ internal fun ReaderSelectionChip(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val container = if (selected) colors.secondaryContainer else colors.surfaceContainerHighest
-    val content = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant
-    Box(
-        modifier = modifier
-            .heightIn(min = 44.dp)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .semantics {
-                this.selected = selected
-                role = Role.RadioButton
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = container.copy(alpha = if (enabled) 1f else 0.45f),
-            contentColor = content.copy(alpha = if (enabled) 1f else 0.45f),
-        ) {
-            Text(
-                text = label,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
+    ParkFilterChip(selected, onClick, { Text(label) }, enabled, multi = false, modifier = modifier)
 }
 
 /**

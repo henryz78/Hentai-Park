@@ -1,6 +1,5 @@
 package com.hentaipark.hentai_park
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -9,7 +8,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -17,19 +15,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
-import uniffi.park_ffi.StorageException
 
 internal val dimensionLabels = mapOf("all" to "全部", "twoD" to "二次元", "threeD" to "三次元")
 internal val mediaLabels = mapOf("all" to "全部", "image" to "图片", "video" to "视频", "voice" to "音声", "other" to "其他")
@@ -54,6 +50,7 @@ internal fun HomeBar(
     showBlocked: Boolean,
     onToggleBlocked: () -> Unit,
     onTavern: () -> Unit,
+    onManageSites: () -> Unit,
     tabs: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -107,7 +104,7 @@ internal fun HomeBar(
             if (showShortcuts) IconButton(onClick = onRankings) {
                 Icon(
                     painterResource(R.drawable.ranking_action),
-                    contentDescription = prefs.tr("排行"),
+                    contentDescription = prefs.tr("排行榜"),
                     modifier = Modifier.size(20.dp),
                     tint = colors.onSurfaceVariant,
                 )
@@ -115,7 +112,7 @@ internal fun HomeBar(
             if (showShortcuts) IconButton(onClick = onReverseSearch) {
                 Icon(
                     painterResource(R.drawable.image_search_action),
-                    contentDescription = prefs.tr("搜图"),
+                    contentDescription = prefs.tr("图片反搜"),
                     modifier = Modifier.size(20.dp),
                     tint = colors.onSurfaceVariant,
                 )
@@ -143,12 +140,12 @@ internal fun HomeBar(
                 ) {
                     if (!showShortcuts) {
                         DropdownMenuItem(
-                            text = { Text(prefs.tr("排行")) },
+                            text = { Text(prefs.tr("排行榜")) },
                             leadingIcon = { Icon(painterResource(R.drawable.ranking_action), null) },
                             onClick = { menuExpanded = false; onRankings() },
                         )
                         DropdownMenuItem(
-                            text = { Text(prefs.tr("搜图")) },
+                            text = { Text(prefs.tr("图片反搜")) },
                             leadingIcon = { Icon(painterResource(R.drawable.image_search_action), null) },
                             onClick = { menuExpanded = false; onReverseSearch() },
                         )
@@ -189,6 +186,11 @@ internal fun HomeBar(
                             )
                         },
                         onClick = { menuExpanded = false; onToggleBlocked() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(prefs.tr("站点管理")) },
+                        leadingIcon = { Icon(painterResource(R.drawable.grid_action), null) },
+                        onClick = { menuExpanded = false; onManageSites() },
                     )
                     DropdownMenuItem(
                         text = { Text(prefs.tr("酒馆")) },
@@ -260,9 +262,24 @@ private fun DomainTabs(
             row.scrollToItem(index)
         }
     }
+    val surface = MaterialTheme.colorScheme.surface
     LazyRow(
         state = row,
-        modifier = modifier.selectableGroup().padding(end = if (current.isEmpty()) ParkGap.s else 0.dp),
+        modifier = modifier.selectableGroup().padding(end = if (current.isEmpty()) ParkGap.s else 0.dp)
+            .drawWithContent {
+                drawContent()
+                if (row.canScrollForward) {
+                    val fade = 16.dp.toPx().coerceAtMost(size.width)
+                    val ltr = layoutDirection == LayoutDirection.Ltr
+                    val start = if (ltr) size.width - fade else 0f
+                    val colors = listOf(surface.copy(alpha = 0f), surface)
+                    drawRect(
+                        Brush.horizontalGradient(if (ltr) colors else colors.reversed(), start, start + fade),
+                        topLeft = androidx.compose.ui.geometry.Offset(start, 0f),
+                        size = androidx.compose.ui.geometry.Size(fade, size.height),
+                    )
+                }
+            },
         horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -294,20 +311,18 @@ internal fun ActiveScopeBar(
 ) {
     val text = activeScopeFilterText(prefs)
     if (text.isEmpty()) return
-    val scope = rememberCoroutineScope()
-    var saving by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
+    val writes = rememberPreferenceWrites()
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(horizontal = ParkGap.page, vertical = 2.dp)) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = MaterialTheme.shapes.small,
             color = colors.secondaryContainer,
             contentColor = colors.onSecondaryContainer,
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = !saving, onClick = openSheet)
+                    .clickable { if (!writes.busy) openSheet() }
                     .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -322,19 +337,10 @@ internal fun ActiveScopeBar(
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
-                    enabled = !saving,
                     onClick = {
-                        saving = true
-                        scope.launch {
-                            try {
-                                prefs.setHomeScope("all", "all")
-                                if (current.isNotEmpty() && current !in prefs.homeDomains) select("")
-                                failed = false
-                            } catch (_: StorageException) {
-                                failed = true
-                            } finally {
-                                saving = false
-                            }
+                        if (!writes.busy) writes.save {
+                            prefs.setHomeScope("all", "all")
+                            if (current.isNotEmpty() && current !in prefs.homeDomains) select("")
                         }
                     },
                 ) {
@@ -346,7 +352,7 @@ internal fun ActiveScopeBar(
                 }
             }
         }
-        if (failed) {
+        if (writes.failed) {
             Text(
                 prefs.tr("保存失败，请重试"),
                 style = MaterialTheme.typography.bodySmall,
@@ -365,29 +371,18 @@ internal fun HomeScopeSheet(
     select: (String) -> Unit,
     dismiss: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    var saving by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    fun apply(dimension: String, media: String) {
-        if (saving) return
-        saving = true
-        scope.launch {
-            try {
-                prefs.setHomeScope(dimension, media)
-                if (current.isNotEmpty() && current !in prefs.homeDomains) select("")
-                failed = false
-            } catch (_: StorageException) {
-                failed = true
-            } finally {
-                saving = false
-            }
+    val writes = rememberPreferenceWrites()
+    fun apply(dimension: String? = null, media: String? = null) {
+        writes.save {
+            prefs.setHomeScope(dimension ?: prefs.homeDimension, media ?: prefs.homeMedia)
+            if (current.isNotEmpty() && current !in prefs.homeDomains) select("")
         }
     }
     val colors = MaterialTheme.colorScheme
     ModalBottomSheet(
-        onDismissRequest = { if (!saving) dismiss() },
+        onDismissRequest = { writes.leave(dismiss) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surfaceContainerHigh,
+        containerColor = colors.panelFill,
     ) {
         Column(
             modifier = Modifier
@@ -410,7 +405,6 @@ internal fun HomeScopeSheet(
                 )
                 if (prefs.homeDimension != "all" || prefs.homeMedia != "all") {
                     TextButton(
-                        enabled = !saving,
                         onClick = { apply("all", "all") },
                     ) {
                         Text(prefs.tr("重置"))
@@ -422,40 +416,26 @@ internal fun HomeScopeSheet(
                 style = MaterialTheme.typography.titleSmall,
                 color = colors.onSurfaceVariant,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
-                verticalArrangement = Arrangement.spacedBy(ParkGap.s),
-            ) {
-                dimensionLabels.forEach { (id, label) ->
-                    val chosen = prefs.homeDimension == id
-                    ScopeFilterChip(
-                        label = prefs.tr(label),
-                        selected = chosen,
-                        enabled = !saving,
-                        onClick = { apply(id, prefs.homeMedia) },
-                    )
-                }
+            ParkSegments(
+                dimensionLabels.values.map { prefs.tr(it) },
+                dimensionLabels.keys.indexOf(prefs.homeDimension), true,
+            ) { index ->
+                val id = dimensionLabels.keys.elementAt(index)
+                apply(dimension = id)
             }
             Text(
                 prefs.tr("媒体类型"),
                 style = MaterialTheme.typography.titleSmall,
                 color = colors.onSurfaceVariant,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
-                verticalArrangement = Arrangement.spacedBy(ParkGap.s),
-            ) {
-                mediaLabels.forEach { (id, label) ->
-                    val chosen = prefs.homeMedia == id
-                    ScopeFilterChip(
-                        label = prefs.tr(label),
-                        selected = chosen,
-                        enabled = !saving,
-                        onClick = { apply(prefs.homeDimension, id) },
-                    )
-                }
+            ParkSegments(
+                mediaLabels.values.map { prefs.tr(it) },
+                mediaLabels.keys.indexOf(prefs.homeMedia), true,
+            ) { index ->
+                val id = mediaLabels.keys.elementAt(index)
+                apply(media = id)
             }
-            if (failed) {
+            if (writes.failed) {
                 Text(
                     prefs.tr("保存失败，请重试"),
                     style = MaterialTheme.typography.bodySmall,
@@ -463,48 +443,6 @@ internal fun HomeScopeSheet(
                 )
             }
             Spacer(Modifier.height(ParkGap.s))
-        }
-    }
-}
-
-@Composable
-private fun ScopeFilterChip(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .semantics {
-                contentDescription = label
-                this.selected = selected
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = if (selected) colors.secondaryContainer else colors.surfaceContainerHighest,
-            contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
-            border = if (selected) BorderStroke(1.dp, colors.primary) else null,
-        ) {
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 36.dp)
-                    .padding(horizontal = 16.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                )
-            }
         }
     }
 }

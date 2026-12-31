@@ -87,7 +87,7 @@ internal fun TextTranslationSheet(
                         verticalArrangement = Arrangement.spacedBy(ParkGap.s),
                     ) {
                         Text(prefs.tr("翻译失败，请重试"), color = MaterialTheme.colorScheme.error)
-                        OutlinedButton(onClick = { attempt++ }) { Text(prefs.tr("重试")) }
+                        ParkSecondaryButton(onClick = { attempt++ }) { Text(prefs.tr("重试")) }
                     }
 
                     result == null -> LinearProgressIndicator(Modifier.fillMaxWidth())

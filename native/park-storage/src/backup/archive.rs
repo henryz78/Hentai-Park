@@ -185,30 +185,50 @@ pub fn update_work_block(
     expected: Option<&str>,
     title: Option<&str>,
 ) -> Result<()> {
+    let before = expected.map(Value::from);
+    let after = title.map(Value::from);
+    if update_block_rule(root, "blockedWorks", uid, before.as_ref(), after.as_ref())? {
+        Ok(())
+    } else {
+        Err(Error::Invalid)
+    }
+}
+
+/// Compare the entire entry, including an author's linked works. An expected
+/// value mismatch is a stale command, distinct from a retryable storage error.
+pub fn update_block_rule(
+    root: &Path,
+    field: &str,
+    uid: &str,
+    expected: Option<&Value>,
+    value: Option<&Value>,
+) -> Result<bool> {
+    if !matches!(field, "blockedWorks" | "blockedAuthors") || uid.is_empty() {
+        return Err(Error::Invalid);
+    }
     ready(root)?;
     let mut current = object(read_json(&root.join("settings.json"))?)?;
-    let rules = current
-        .entry("blockedWorks")
-        .or_insert_with(|| serde_json::json!({}));
-    if !park_domain::settings::valid("blockedWorks", rules) {
+    let rules = current.entry(field).or_insert_with(|| serde_json::json!({}));
+    if !park_domain::settings::valid(field, rules) {
         return Err(Error::Invalid);
     }
     let entries = rules.as_object_mut().ok_or(Error::Invalid)?;
-    if entries.get(uid).and_then(|v| v.as_str()) != expected {
-        return Err(Error::Invalid);
+    if entries.get(uid) != expected {
+        return Ok(false);
     }
-    match title {
+    match value {
         Some(value) => {
-            entries.insert(uid.to_owned(), value.into());
+            entries.insert(uid.to_owned(), value.clone());
         }
         None => {
             entries.remove(uid);
         }
     }
-    if !park_domain::settings::valid("blockedWorks", rules) {
+    if !park_domain::settings::valid(field, rules) {
         return Err(Error::Invalid);
     }
-    store_json(root, "settings.json", &current.into())
+    store_json(root, "settings.json", &current.into())?;
+    Ok(true)
 }
 
 pub fn block_library_item(
@@ -218,6 +238,24 @@ pub fn block_library_item(
     title: &str,
     author: Option<&str>,
 ) -> Result<()> {
+    block_library_item_with_undo(root, source, work, title, author).map(|_| ())
+}
+
+/// A receipt for one entry. Do not snapshot unrelated rules or other settings.
+pub struct LibraryBlockChange {
+    pub id: String,
+    pub author: bool,
+    pub before: Option<Value>,
+    pub after: Value,
+}
+
+pub fn block_library_item_with_undo(
+    root: &Path,
+    source: &str,
+    work: &str,
+    title: &str,
+    author: Option<&str>,
+) -> Result<Option<LibraryBlockChange>> {
     if source.is_empty() || work.is_empty() {
         return Err(Error::Invalid);
     }
@@ -236,22 +274,33 @@ pub fn block_library_item(
         return Err(Error::Invalid);
     }
     let entries = rules.as_object_mut().ok_or(Error::Invalid)?;
-    if let Some(name) = author {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(Error::Invalid);
-        }
-        let rule = entries
-            .entry(format!("{source}:{}", name.to_lowercase()))
-            .or_insert_with(|| serde_json::json!({"name":name,"works":[]}));
+    let name = author.map(str::trim);
+    let id = match name {
+        Some("") => return Err(Error::Invalid),
+        Some(name) => format!("{source}:{}", name.to_lowercase()),
+        None => uid.clone(),
+    };
+    let before = entries.get(&id).cloned();
+    let after = if let Some(name) = name {
+        let mut rule = before.clone().unwrap_or_else(|| serde_json::json!({"name":name,"works":[]}));
         let works = rule["works"].as_array_mut().ok_or(Error::Invalid)?;
-        if !works.iter().any(|value| value.as_str() == Some(&uid)) {
-            works.push(uid.into());
+        if works.iter().any(|value| value.as_str() == Some(&uid)) {
+            return Ok(None);
         }
+        works.push(uid.into());
+        rule
     } else {
-        entries.insert(uid, title.into());
+        if before.as_ref().and_then(Value::as_str) == Some(title) {
+            return Ok(None);
+        }
+        Value::from(title)
+    };
+    entries.insert(id.clone(), after.clone());
+    if !park_domain::settings::valid(field, rules) {
+        return Err(Error::Invalid);
     }
-    store_json(root, "settings.json", &current.into())
+    store_json(root, "settings.json", &current.into())?;
+    Ok(Some(LibraryBlockChange { id, author: name.is_some(), before, after }))
 }
 
 fn set_membership(root: &Path, name: &str, entry: String, enabled: bool) -> Result<Vec<String>> {

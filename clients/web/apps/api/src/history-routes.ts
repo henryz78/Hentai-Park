@@ -28,11 +28,13 @@ export function registerHistoryRoutes(
       const work = ensureWork(db, source, workId);
       if (work.category === 'live') return {saved:false,reason:'LIVE',requestId:request.id};
       const chapter = params.chapterId ?? body.chapterId;
+      if (body.comicFinished !== undefined && typeof body.comicFinished !== 'boolean') throw bad('comicFinished is invalid');
       const input = {
           source, workId,
           chapterId: chapter == null ? null : stringValue(chapter, 'chapterId',512),
           chapterTitle: body.chapterTitle == null ? null : stringValue(body.chapterTitle, 'chapterTitle',512),
           page: body.page == null ? null : integer(body.page,'page'),
+          ...(body.comicFinished === undefined ? {} : {comicFinished: body.comicFinished}),
           pageCount: body.pageCount == null ? null : integer(body.pageCount,'pageCount',1),
           position: body.position == null ? null : finiteNumber(body.position,'position'),
           duration: body.duration === undefined ? null : finiteNumber(body.duration,'duration',0,31536000),
@@ -59,7 +61,7 @@ export function registerHistoryRoutes(
     const sql=uniqueWorks?'SELECT * FROM (SELECT '+columns+',ROW_NUMBER() OVER (PARTITION BY h.source,h.work_id ORDER BY h.updated_at DESC,h.rowid DESC) AS work_rank'+from+') WHERE work_rank=1 ORDER BY updated_at DESC LIMIT ? OFFSET ?':'SELECT '+columns+from+' ORDER BY h.updated_at DESC LIMIT ? OFFSET ?';
     const rows=db.db.prepare(sql).all(...(resume?[source!,workId!]:categories??[]),limit,offset) as unknown as Row[];
     const sid=sessionId(request);
-    return {items:rows.map(row=>{const wMeta=row.work_metadata_json?JSON.parse(String(row.work_metadata_json)) as Row:{};const presented=catalog&&row.work_title?catalog.presentWork({source:row.source,workId:row.work_id,cover:row.work_cover,coverAvailable:wMeta.coverAvailable,presentation:wMeta.presentation},sid):{};return {source:row.source,workId:row.work_id,workTitle:row.work_title??null,mediaKind:row.work_media_kind??null,category:row.work_category??null,coverAuthorization:(presented as Row).coverAuthorization,chapterId:row.chapter_id??null,chapterTitle:row.resolved_chapter_title??null,nodeType:row.node_type??null,page:row.page??null,pageCount:row.page_count??null,position:row.position??null,duration:row.duration??null,readState:row.read_state??null,updatedAt:row.updated_at};}),page:{limit,nextCursor:nextCursor(offset,rows.length,limit)},requestId:request.id};
+    return {items:rows.map(row=>{const wMeta=row.work_metadata_json?JSON.parse(String(row.work_metadata_json)) as Row:{};const presented=catalog&&row.work_title?catalog.presentWork({source:row.source,workId:row.work_id,cover:row.work_cover,coverAvailable:wMeta.coverAvailable,presentation:wMeta.presentation},sid):{};return {source:row.source,workId:row.work_id,workTitle:row.work_title??null,interactionAvailable:wMeta.interactionAvailable,mediaKind:row.work_media_kind??null,category:row.work_category??null,coverAuthorization:(presented as Row).coverAuthorization,coverBlurred:wMeta.coverBlurred===true,chapterId:row.chapter_id??null,chapterTitle:row.resolved_chapter_title??null,nodeType:row.node_type??null,page:row.page??null,pageCount:row.page_count??null,position:row.position??null,duration:row.duration??null,readState:row.read_state??null,updatedAt:row.updated_at};}),page:{limit,nextCursor:nextCursor(offset,rows.length,limit)},requestId:request.id};
   });
   router.patch('/history/:source/:workId/:chapterId', saveHistory);
   router.post('/history', saveHistory);

@@ -286,7 +286,27 @@ impl Notes {
                                 note: edit.text().to_string(),
                                 time: now().max(entry.time.saturating_add(1)),
                             };
-                            n.save(note, Some(entry.time), del);
+                            if del {
+                                let Some(parent) = edit.root().and_downcast::<gtk::Window>() else { return };
+                                let excerpt = [note.quote.trim(), note.note.trim()]
+                                    .into_iter().filter(|text| !text.is_empty())
+                                    .map(|text| text.chars().take(160).collect::<String>())
+                                    .collect::<Vec<_>>().join("\n");
+                                let confirm = gtk::AlertDialog::builder()
+                                    .message(n.app.tr("删除这条标注？"))
+                                    .detail(excerpt)
+                                    .buttons([n.app.tr("取消"), n.app.tr("删除")])
+                                    .default_button(0).cancel_button(0).modal(true).build();
+                                let notes = n.clone();
+                                let time = entry.time;
+                                glib::spawn_future_local(async move {
+                                    if confirm.choose_future(Some(&parent)).await == Ok(1) {
+                                        notes.save(note, Some(time), true);
+                                    }
+                                });
+                            } else {
+                                n.save(note, Some(entry.time), false);
+                            }
                         }));
                     }
                 }

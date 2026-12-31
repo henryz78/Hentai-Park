@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ChangeEvent, type PointerEvent } from 'react';
 
 /** Only pointer drags preview. Keyboard and assistive inputs commit each change. */
 export function useSeekPreview(owner: unknown, commit: (value: number) => void) {
@@ -45,4 +45,17 @@ export function useSeekPreview(owner: unknown, commit: (value: number) => void) 
       onBlur: cancel,
     },
   };
+}
+
+export function timelineStyle(position: number, duration: number): CSSProperties {
+  const fraction = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
+  return { '--played': fraction * 100 + '%' } as CSSProperties;
+}
+
+export function playbackTime(value: number): string {
+  const seconds = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  const minutes = Math.floor(seconds / 60);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const prefix = minutes >= 60 ? Math.floor(minutes / 60) + ':' + pad(minutes % 60) : String(minutes);
+  return prefix + ':' + pad(seconds % 60);
 }

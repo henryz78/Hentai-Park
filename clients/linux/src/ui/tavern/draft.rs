@@ -11,7 +11,7 @@ pub(super) struct Draft {
 }
 
 impl Draft {
-    pub(super) fn attach(shell: &Rc<Shell>, entry: &gtk::Entry, chat: &Arc<TavernChat>) -> Self {
+    pub(super) fn attach(shell: &Rc<Shell>, entry: &gtk::TextView, chat: &Arc<TavernChat>) -> Self {
         let draft = Self {
             chat: chat.clone(),
             epoch: Default::default(),
@@ -20,7 +20,9 @@ impl Draft {
             owner: Rc::downgrade(shell),
         };
         let d = draft.clone();
-        entry.connect_changed(move |entry| {
+        let editor = entry.downgrade();
+        entry.buffer().connect_changed(move |_| {
+            let Some(entry) = editor.upgrade() else { return; };
             if !entry.is_editable() {
                 return;
             }
@@ -69,11 +71,11 @@ impl Draft {
         Ok(())
     }
 
-    fn save(&self, entry: &gtk::Entry) {
+    fn save(&self, entry: &gtk::TextView) {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
-        let text = entry.text().to_string();
+        let text = message_text(entry);
         let (epoch, chat, barrier) = (self.epoch.clone(), self.chat.clone(), self.barrier.clone());
         let serial = epoch.load(Ordering::SeqCst);
         // Leaving a tab invalidates page requests, but must not cancel an accepted draft.

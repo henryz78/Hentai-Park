@@ -76,7 +76,7 @@ internal class ReaderPageWrites(
     private val scope: CoroutineScope,
     private val app: Context,
 ) {
-    private data class Target(val position: Int, val count: Long, val cleanup: Boolean)
+    private data class Target(val position: Int, val count: Long, val cleanup: Boolean, val finished: Boolean)
     private val cleanupNotice = prefs.tr("进度已保存，清理失败，请在下载中重试")
     private val failureNotice = prefs.tr("阅读进度尚未保存")
     private var target: Target? = null
@@ -87,6 +87,7 @@ internal class ReaderPageWrites(
     private var disposed = false
     private var started = false
     private var saved = -1
+    private var completed = false
     private var stamp = 0L
     var failed by mutableStateOf(false)
         private set
@@ -101,11 +102,11 @@ internal class ReaderPageWrites(
         started = true
     }
 
-    fun note(position: Int, count: Long, delayMs: Long) {
+    fun note(position: Int, count: Long, delayMs: Long, finished: Boolean = position.toLong() == count - 1) {
         if (disposed || !started || count <= 0) return
         debounce?.cancel()
         // Capture privacy and cleanup at the action, not when a delayed job runs.
-        target = if (prefs.incognito) null else Target(position, count, prefs.deleteAfterRead)
+        target = if (prefs.incognito) null else Target(position, count, prefs.deleteAfterRead, finished)
         if (target == null) return
         if (delayMs == 0L) flush() else debounce = scope.launch { delay(delayMs); flush() }
     }
@@ -115,18 +116,19 @@ internal class ReaderPageWrites(
             if (current == prior && !pending.isCompleted) return pending
         }
         val result = ReaderPageQueue.append(key) {
-            if (saved != current.position) {
+            if (saved != current.position || (current.finished && !completed && folder == null)) {
                 val next = maxOf(stamp + 1, System.currentTimeMillis())
                 if (folder != null) {
                     folder.savePosition(current.position)
                 } else {
                     val turn = PageTurn(key, chapter.id, chapter.title, current.position.toLong(), current.count, next)
                     Request().use { request ->
-                        val outcome = store.turnReaderPage(turn, current.cleanup, request)
+                        val outcome = store.commitReaderPage(turn, current.finished, current.cleanup, request)
                         if (outcome.cleanupPending) notice(cleanupNotice)
                     }
                 }
                 saved = current.position
+                completed = completed || current.finished
                 stamp = next
             }
             true

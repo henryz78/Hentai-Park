@@ -21,7 +21,7 @@ internal sealed class GameDownloadRows : StackPanel
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly TextBlock feedback = new() { TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel rows = new() { Spacing = 10 };
-    private sealed record RowView(string Signature, StackPanel Panel, TextBlock Progress);
+    private sealed record RowView(string Signature, StackPanel Panel, TextBlock Progress, ProgressBar Bar);
     private readonly Dictionary<GameKey, RowView> views = [];
     private readonly TextBlock heading = ParkKit.SerifHeader(L.Tr("游戏资源"), 20);
     private bool showingError;
@@ -91,7 +91,10 @@ internal sealed class GameDownloadRows : StackPanel
         for (var i = 0; i < ordered.Length; i++)
         {
             var (key, row) = ordered[i];
-            var status = ProgressLabel(row);
+            long.TryParse(row["bytes"]?.ToString(), out var bytes);
+            long.TryParse(row["total"]?.ToString(), out var total);
+            var state = Status(row);
+            var status = ProgressLabel(row, bytes, total);
             row.Remove("bytes");
             row.Remove("total");
             var signature = row.ToJsonString();
@@ -100,20 +103,32 @@ internal sealed class GameDownloadRows : StackPanel
                 if (view is not null) rows.Children.Remove(view.Panel);
                 views[key] = view = CreateRow(key, row, signature);
             }
+            view.Bar.IsIndeterminate = total <= 0 && state == DownloadStatus.Running;
+            view.Bar.Visibility = view.Bar.IsIndeterminate || total > 0 && state is DownloadStatus.Running or DownloadStatus.Paused
+                ? Visibility.Visible : Visibility.Collapsed;
+            view.Bar.Value = total > 0 ? Math.Clamp((double)bytes / total, 0, 1) : 0;
             if (view.Progress.Text != status) view.Progress.Text = status;
             if (i < rows.Children.Count && rows.Children[i] == view.Panel) continue;
             if (view.Panel.Parent == rows) rows.Children.Remove(view.Panel);
             rows.Children.Insert(i, view.Panel);
         }
     }
-    private static string ProgressLabel(JsonObject row)
+    private static string Bytes(long value) => value switch
+    {
+        >= 1L << 30 => $"{value / (double)(1L << 30):0.##} GiB",
+        >= 1L << 20 => $"{value / (double)(1L << 20):0.##} MiB",
+        >= 1024 => $"{value / 1024d:0.#} KiB",
+        _ => $"{value} B"
+    };
+
+    private static string ProgressLabel(JsonObject row, long bytes, long total)
     {
         var label = row["missing"]?.GetValue<bool>() == true ? "本地文件已被删除" : Status(row) switch
         {
             DownloadStatus.Completed => "下载完成", DownloadStatus.Running => "下载中",
             DownloadStatus.Queued => "等待下载", DownloadStatus.Paused => "已暂停", _ => "下载失败"
         };
-        return L.Tr(label) + " · " + (row["bytes"]?.ToString() ?? "0") + " / " + (row["total"]?.ToString() ?? "0");
+        return L.Tr(label) + " · " + Bytes(bytes) + (total > 0 ? " / " + Bytes(total) : "");
     }
     private RowView CreateRow(GameKey key, JsonObject row, string signature)
     {
@@ -123,11 +138,18 @@ internal sealed class GameDownloadRows : StackPanel
         var state=Status(row);
         var progress = new TextBlock();
         panel.Children.Add(progress);
+        var bar = new ProgressBar { Maximum = 1 };
+        panel.Children.Add(bar);
         foreach(var (field,name) in new[]{("extractionCode","提取码"),("archivePassword","解压密码")})
             if(row[field]?.ToString() is {Length:>0} text) panel.Children.Add(new TextBlock{Text=L.Tr(name)+" · "+text,IsTextSelectionEnabled=true});
         void Action(string name,Func<Task> invoke)
         {
-            var button=ParkKit.TonalButton(L.Tr(name));
+            var button = name switch
+            {
+                "导出游戏文件" or "重试" => ParkKit.PrimaryButton(L.Tr(name)),
+                "移除任务（保留文件）" => ParkKit.DangerButton(L.Tr(name)),
+                _ => ParkKit.TonalButton(L.Tr(name))
+            };
             button.Click+=async (_,_)=>{
                 if(busy)return;
                 busy=true;feedback.Text="";button.IsEnabled=false;
@@ -161,7 +183,7 @@ internal sealed class GameDownloadRows : StackPanel
             else Action("重试",()=>AppHost.Instance.Downloads.ChangeGameAsync(key,"resume"));
             Action("移除任务（保留文件）",()=>AppHost.Instance.Downloads.ChangeGameAsync(key,"remove"));
         }
-        return new RowView(signature, panel, progress);
+        return new RowView(signature, panel, progress, bar);
     }
     internal static void Copy(string text)
     {

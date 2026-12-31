@@ -26,6 +26,16 @@ export function registerContentRoutes(app:FastifyInstance,catalog:SourceCatalog,
      query.aggregate === 'true', s(request)), requestId: request.id};
  });
  app.post('/api/v1/sources/:source/random',async request=>({...await catalog.random(source(request),contentObject(payload(request).filters??{}),options.sessionId(request),s(request)),requestId:request.id}));
+ // 只接收明确提交的昵称、UID 或作者链接，不把查询放进请求路径或聚合联想。
+ app.post('/api/v1/sources/:source/authors', async request => {
+   const body = payload(request);
+   if ((body.url === undefined) === (body.keyword === undefined)) throw contentError('BAD_REQUEST', 400);
+   const input = body.url !== undefined
+     ? {url: contentText(body.url, 4096), page: 1}
+     : {keyword: contentText(body.keyword, 512).trim(), page: page(body.page)};
+   if (input.keyword === '') throw contentError('BAD_REQUEST', 400);
+   return {...await catalog.searchAuthors(source(request), input, options.sessionId(request), s(request)), requestId: request.id};
+ });
  app.post('/api/v1/search/resolve', async request => {
    const body = payload(request);
    const site = body.source === undefined ? undefined : contentText(body.source, 100);
@@ -37,7 +47,7 @@ export function registerContentRoutes(app:FastifyInstance,catalog:SourceCatalog,
  });
  if(options.media)app.post('/api/v1/media/:token/renew',async request=>({...await options.media!.renew(contentText(p(request).token,128),options.sessionId(request),s(request)),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/content',async request=>({...catalog.contentDetails(source(request),id(request),options.sessionId(request)),requestId:request.id}));
- app.get('/api/v1/works/:source/:workId/navigation/:chapterId',async request=>({...catalog.readingNavigation(source(request),id(request),contentText(p(request).chapterId,512),q(request).cursor===undefined?undefined:contentText(q(request).cursor,16)),requestId:request.id}));
+ app.get('/api/v1/works/:source/:workId/navigation/:chapterId',async request=>({...catalog.readingNavigation(source(request),id(request),contentText(p(request).chapterId,512),q(request).cursor===undefined?undefined:contentText(q(request).cursor,16),q(request).offline==='true'),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/comments',async request=>({...await catalog.comments(source(request),id(request),params(request),options.sessionId(request),s(request)),requestId:request.id}));
  app.get('/api/v1/works/:source/:workId/danmaku', async request => {
    const episodeId = contentText(q(request).episodeId, 512);

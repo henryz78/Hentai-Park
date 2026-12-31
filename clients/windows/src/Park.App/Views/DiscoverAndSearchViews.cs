@@ -31,74 +31,96 @@ public static class DiscoverAndSearchViews
         Action<InstalledSourceRecord>? onSearchSource = null)
     {
         var c = ParkTheme.Current;
+        var page = new WorkspacePage();
         var rootScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        var contentStack = new StackPanel { Spacing = 12, Padding = new Thickness(24, 12, 24, 36) };
-
-        // 1. Page Header + Quick Tools (Rankings & Reverse Image Search)
-        var headerGrid = new Grid();
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
-
+        var contentStack = new StackPanel { Spacing = 12, Padding = new Thickness(0, 0, 0, 36) };
         var titleText = activeDomain is null ? L.Tr("发现") : L.DomainDisplayName(activeDomain);
-        headerGrid.Children.Add(new TextBlock
-        {
-            Text = titleText, FontSize = 28, FontWeight = FontWeights.SemiBold,
-            Foreground = c.OnSurface, TextWrapping = TextWrapping.Wrap,
-        });
-
-        var toolsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var toolsRow = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 6 };
         var reloadShelves = new List<Action>();
-        toolsRow.Children.Add(ParkKit.TonalButton(L.Tr("刷新"), "\uE72C", onClick: () =>
+        toolsRow.Children.Add(ParkKit.CompactIconButton("\uE72C", L.Tr("刷新"), onClick: () =>
         {
             foreach (var reload in reloadShelves.ToArray()) reload();
         }));
         var titles = new DiscoveryTitles();
         toolsRow.Children.Add(titles.Controls);
-        toolsRow.Children.Add(ParkKit.TonalButton(L.Tr("排行榜"), "\uE8CB", onClick: onOpenRankings));
-        toolsRow.Children.Add(ParkKit.TonalButton(L.Tr("图片反搜"), "\uE722", onClick: onOpenReverseSearch));
-        var actions = new HorizontalShelfScroller(true) { ShelfContent = toolsRow };
-        headerGrid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        headerGrid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        headerGrid.SizeChanged += (_, size) =>
+        var rankings = ParkKit.CompactIconButton("\uE8CB", L.Tr("排行榜"), onOpenRankings);
+        var reverse = ParkKit.CompactIconButton("\uE722", L.Tr("图片反搜"), onOpenReverseSearch);
+        var more = ParkKit.CompactIconButton("\uE712", L.Tr("更多"));
+        var overflowMenu = new MenuFlyout();
+        void AddCommand(string text, string glyph, Action invoke)
         {
-            toolsRow.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-            var needed = toolsRow.DesiredSize.Width;
-            var stacked = size.NewSize.Width < needed + 160 * CoverLayoutHelper.TextScaleFactor();
-            headerGrid.ColumnDefinitions[1].Width = stacked ? new GridLength(0) : GridLength.Auto;
-            Grid.SetRow(actions, stacked ? 1 : 0);
-            Grid.SetColumn(actions, stacked ? 0 : 1);
-            Grid.SetColumnSpan(actions, stacked ? 2 : 1);
-            headerGrid.RowSpacing = stacked ? 8 : 0;
+            var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+            item.Click += (_, _) => invoke();
+            overflowMenu.Items.Add(item);
+        }
+        AddCommand(L.Tr("排行榜"), "\uE8CB", onOpenRankings);
+        AddCommand(L.Tr("图片反搜"), "\uE722", onOpenReverseSearch);
+        more.Flyout = overflowMenu;
+        toolsRow.Children.Add(rankings);
+        toolsRow.Children.Add(reverse);
+        toolsRow.Children.Add(more);
+        more.Visibility = Visibility.Collapsed;
+        var scopeButtons = new List<RadioButton>();
+        page.SizeChanged += (_, e) =>
+        {
+            var compact = e.NewSize.Width < 300 * CoverLayoutHelper.TextScaleFactor();
+            rankings.Visibility = reverse.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            more.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+            var padding = compact ? 6 : 10;
+            foreach (var option in scopeButtons) option.Padding = new Thickness(padding, 6, padding, 6);
         };
-        headerGrid.Children.Add(actions);
-        contentStack.Children.Add(headerGrid);
+        page.SetScrollingBody(ParkKit.SerifHeader(titleText, 28), toolsRow, rootScroll);
 
-        // Keep both scope groups visible, with horizontal scrolling at large text sizes.
+        // Preserve native single-selection and keyboard behavior without the radio indicator.
+        RadioButton Choice(string label, bool selected, bool domain, Action select)
+        {
+            var option = new RadioButton
+            {
+                Style = (Style)Application.Current.Resources["DefaultToggleButtonStyle"],
+                Content = new TextBlock
+                {
+                    Text = label, FontFamily = ParkTheme.SansFont, FontSize = 14,
+                    FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+                    TextLineBounds = TextLineBounds.Tight, TextWrapping = TextWrapping.Wrap,
+                    TextAlignment = TextAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                MinWidth = 0, MinHeight = 34, Padding = new Thickness(12, 6, 12, 6),
+                CornerRadius = new CornerRadius(17), BorderThickness = new Thickness(0),
+                Background = domain ? c.ContainerHigh : ParkTheme.Brush(Microsoft.UI.Colors.Transparent),
+                Foreground = domain ? c.OnSurfaceVariant : c.OnSurface,
+                IsChecked = selected,
+            };
+            option.Resources["ToggleButtonBackgroundPointerOver"] = c.ContainerHighestPointerOver;
+            option.Resources["ToggleButtonBackgroundPressed"] = c.ContainerHighestPressed;
+            option.Resources["ToggleButtonBackgroundChecked"] = domain ? c.SecondaryContainer : c.Card;
+            option.Resources["ToggleButtonBackgroundCheckedPointerOver"] = domain ? c.SecondaryContainerPointerOver : c.CardPointerOver;
+            option.Resources["ToggleButtonBackgroundCheckedPressed"] = domain ? c.SecondaryContainerPressed : c.CardPressed;
+            foreach (var state in new[] { "Checked", "CheckedPointerOver", "CheckedPressed" })
+                option.Resources["ToggleButtonForeground" + state] = domain ? c.OnSecondaryContainer : c.OnSurface;
+
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(option, label);
+            // Returning to a retained page restores that page's choices.
+            option.Loaded += (_, _) => option.IsChecked = selected;
+            if (!selected) option.Checked += (_, _) => select();
+            return option;
+        }
+
         Border ScopeGroup(string name, (string Key, string Label)[] choices, string current, Action<string> apply)
         {
-            var options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
+            var options = new FlowWrapPanel { HorizontalSpacing = 3, VerticalSpacing = 4 };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(options, name);
             foreach (var (key, label) in choices)
             {
-                var selected = key == current;
-                var option = new Microsoft.UI.Xaml.Controls.Primitives.ToggleButton
+                var option = Choice(label, key == current, domain: false, () =>
                 {
-                    Content = label, IsChecked = selected,
-                    Padding = new Thickness(12, 5, 12, 5), CornerRadius = new CornerRadius(16),
-                    MinHeight = 34, BorderThickness = new Thickness(0),
-                    Background = ParkTheme.Brush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
-                    Foreground = c.OnSurface, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                };
-                option.Resources["ToggleButtonBackgroundChecked"] = c.Card;
-                option.Resources["ToggleButtonForegroundChecked"] = c.OnSurface;
-                option.Click += (_, _) =>
-                {
-                    option.IsChecked = true;
-                    if (selected) return;
                     apply(key);
                     onSelectDomain(null);
-                };
+                });
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(option, $"{name} · {label}");
+                scopeButtons.Add(option);
                 options.Children.Add(option);
             }
             return new Border { Background = c.ContainerHigh, Padding = new Thickness(4), CornerRadius = new CornerRadius(22), Child = options };
@@ -106,7 +128,7 @@ public static class DiscoverAndSearchViews
         // 范围筛选决定首页列出哪些分区，不筛选单个分区内的作品。
         if (activeDomain is null)
         {
-            var filterBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            var filterBar = new FlowWrapPanel { HorizontalSpacing = 12, VerticalSpacing = 8 };
             filterBar.Children.Add(ScopeGroup(L.Tr("内容范围"),
                 [("all", L.Tr("全部")), ("twoD", L.Tr("二次元")), ("threeD", L.Tr("三次元"))],
                 AppSettings.Instance.HomeDimension, key => AppSettings.Instance.HomeDimension = key));
@@ -114,25 +136,36 @@ public static class DiscoverAndSearchViews
                 [("all", L.Tr("全部")), ("image", L.Tr("图片")), ("video", L.Tr("视频")), ("voice", L.Tr("音声")), ("other", L.Tr("其他"))],
                 AppSettings.Instance.HomeMedia, key => AppSettings.Instance.HomeMedia = key));
             if (AppSettings.Instance.HomeDimension != "all" || AppSettings.Instance.HomeMedia != "all")
-                filterBar.Children.Add(ParkKit.TonalButton(L.Tr("重置"), onClick: () =>
+            {
+                var reset = ParkKit.TonalButton(L.Tr("重置"), onClick: () =>
                 {
                     AppSettings.Instance.HomeDimension = AppSettings.Instance.HomeMedia = "all";
                     onSelectDomain(null);
-                }));
-            contentStack.Children.Add(new HorizontalShelfScroller(true) { ShelfContent = filterBar });
+                });
+                reset.Content = new TextBlock { Text = L.Tr("重置"), TextLineBounds = TextLineBounds.Tight };
+                reset.Margin = new Thickness(0, 4, 0, 4);
+                reset.CornerRadius = new CornerRadius(17);
+                filterBar.Children.Add(reset);
+            }
+            contentStack.Children.Add(filterBar);
         }
 
-        // 3. Horizontal Domain Capsule Strip
-        var domainStripScroll = new HorizontalShelfScroller(true);
-        var domainRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        var domainStripScroll = new HorizontalShelfScroller(L.Tr("分类"), compact: true);
+        var domainRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         void AddDomain(string? key, string label)
         {
-            bool selected = key == activeDomain;
-            var tab = ParkKit.TonalButton(label, selected: selected, onClick: () => onSelectDomain(key));
-            if (!selected) tab.Background = ParkTheme.Brush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
-            tab.MinHeight = 38;
-            tab.CornerRadius = new CornerRadius(10);
+            var tab = Choice(label, key == activeDomain, domain: true, () => onSelectDomain(key));
             domainRow.Children.Add(tab);
+            if (key is not null && key == activeDomain)
+            {
+                // Reveal a domain reached from the sidebar, but preserve later manual scrolling.
+                void Reveal(object sender, RoutedEventArgs args)
+                {
+                    tab.Loaded -= Reveal;
+                    tab.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                }
+                tab.Loaded += Reveal;
+            }
         }
         AddDomain(null, L.Tr("全部"));
 
@@ -152,12 +185,12 @@ public static class DiscoverAndSearchViews
         {
             var search = new AutoSuggestBox
             {
-                Header = L.Tr("搜索") + " · " + L.DomainDisplayName(activeDomain),
+                Header = L.Tr("搜索") + " · " + L.DomainDisplayName(activeDomain) + " (Ctrl+F)",
                 QueryIcon = new SymbolIcon(Symbol.Find),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 MaxWidth = 640,
             };
-            rootScroll.Tag = MainWindow.LocalSearchPage;
+            page.Tag = new MainWindow.LocalSearchPage(() => search.Focus(FocusState.Keyboard));
             SearchSuggestions.Attach(search, category: activeDomain);
             search.QuerySubmitted += (_, query) =>
             {
@@ -175,10 +208,11 @@ public static class DiscoverAndSearchViews
         var interests = AppSettings.Instance.HomeCategories;
         var targetDomains = activeDomain is not null ? [activeDomain] :
             visibleDomains.Where(d => interests.Count == 0 || interests.Contains(d)).ToList();
+        var registry = AppHost.Instance.Sources.AllSources;
         var historyScope = PublicContract.Categories.All(targetDomains.Contains) ? null :
-            new HistoryDomainScope(targetDomains, AppHost.Instance.Sources.AllSources.ToDictionary(s => s.Key, s => s.Manifest.Category));
-        _ = PopulateContinueShelfAsync(continueHost, callbacks, historyScope, () => onOpenHistory(historyScope), titles);
-        var allSources = AppHost.Instance.Sources.AllSources
+            new HistoryDomainScope(targetDomains, registry.ToDictionary(s => s.Key, s => s.Manifest.Category));
+        BindContinueShelf(continueHost, callbacks, historyScope, () => onOpenHistory(historyScope), titles);
+        var allSources = registry
             .Where(s => s.Enabled && !s.Manifest.Capabilities.MetadataOnly && !s.Manifest.Capabilities.RankingOnly && !s.Manifest.Capabilities.ReverseSearch)
             .ToList();
 
@@ -186,7 +220,7 @@ public static class DiscoverAndSearchViews
         foreach (var dom in targetDomains)
         {
             var domSources = allSources.Where(s => s.Manifest.Category == dom).ToList();
-            var catalogs = AppHost.Instance.Sources.AllSources.Where(s => s.Enabled && s.Manifest.OffersReference(dom)).ToList();
+            var catalogs = registry.Where(s => s.Enabled && s.Manifest.OffersReference(dom)).ToList();
             if (domSources.Count == 0 && catalogs.Count == 0) continue;
             anyRendered = true;
 
@@ -218,6 +252,7 @@ public static class DiscoverAndSearchViews
             if (domSources.Count != 0)
             {
                 var prefs = AppSettings.Instance;
+                var siteKeys = domSources.Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
                 var sites = new StackPanel { Spacing = 8 };
                 var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
                 sectionBox.Children.Add(error);
@@ -231,11 +266,11 @@ public static class DiscoverAndSearchViews
                     {
                         if (choice.SelectedItem is not InstalledSourceRecord selected) return;
                         var ordered = AppHost.Instance.Sources.AllSources.Select(s => s.Key).ToList();
-                        int first = ordered.FindIndex(k => domSources.Any(s => s.Key == k));
+                        int first = ordered.FindIndex(siteKeys.Contains);
                         if (first < 0 || first == ordered.IndexOf(selected.Key)) return;
                         ordered.Remove(selected.Key);
                         ordered.Insert(first, selected.Key);
-                        try { await AppHost.Instance.Sources.SaveOrderAsync(ordered); error.Visibility = Visibility.Collapsed; DrawSites(); }
+                        try { await AppHost.Instance.Sources.SaveOrderAsync(ordered); error.Visibility = Visibility.Collapsed; DrawSites(refreshOrder: true); }
                         catch { error.Text = L.Tr("保存失败，请重试"); error.Visibility = Visibility.Visible; }
                     };
                     expand.Click += (_, _) => { prefs.ExpandDomain(dom, expand.IsChecked == true); DrawSites(); };
@@ -245,10 +280,12 @@ public static class DiscoverAndSearchViews
                     sectionBox.Children.Add(siteTools);
                 }
                 sectionBox.Children.Add(sites);
-                void DrawSites()
+                void DrawSites(bool refreshOrder = false)
                 {
+                    if (refreshOrder)
+                        domSources = AppHost.Instance.Sources.AllSources.Where(s => siteKeys.Contains(s.Key)).ToList();
                     sites.Children.Clear();
-                    var ordered = AppHost.Instance.Sources.AllSources.Where(s => domSources.Any(d => d.Key == s.Key));
+                    var ordered = domSources;
                     foreach (var src in activeDomain is null && !prefs.IsDomainExpanded(dom) ? ordered.Take(1) : ordered)
                     {
                         var siteLine = new Grid { ColumnSpacing = 8 };
@@ -337,7 +374,7 @@ public static class DiscoverAndSearchViews
         }
 
         rootScroll.Content = contentStack;
-        return rootScroll;
+        return page;
     }
 
     public static FrameworkElement CreateSourceBrowseView(
@@ -354,6 +391,9 @@ public static class DiscoverAndSearchViews
         if (rec is null)
             return ParkKit.EmptyState("\uE783", L.Tr("内容不存在"), sourceKey);
 
+        var canBrowseAuthors = rec.Manifest.Capabilities is { SearchAuthors: true, SearchLink: true, ResolveContentLink: true };
+        var authorView = canBrowseAuthors && link is not null;
+        AuthorDirectoryPage? profile = null;
         var pageGrid = new Grid { Padding = new Thickness(24, 18, 24, 18), RowSpacing = 14 };
         pageGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         pageGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -410,8 +450,10 @@ public static class DiscoverAndSearchViews
         brandStack.Children.Add(nameCol);
         topGrid.Children.Add(brandStack);
 
-        var isListLayout = initialListLayout ?? (rec.Manifest.BrowseLayout == "list" ||
-            rec.Manifest.BrowseLayout != "grid" && rec.Manifest.Type is "novel" or "article");
+        var layoutOverride = initialListLayout;
+        var defaultListLayout = rec.Manifest.BrowseLayout == "list" ||
+            rec.Manifest.BrowseLayout != "grid" && rec.Manifest.Type is "novel" or "article";
+        var isListLayout = layoutOverride ?? defaultListLayout;
         var reference = rec.Manifest.Capabilities.MetadataOnly || rec.Manifest.Capabilities.RankingOnly && rec.Manifest.Capabilities.MetadataDetail;
         var currentKeyword = initialKeyword ?? string.Empty;
         var currentFeed = initialFeed ?? rec.Manifest.OpeningFeed(AppSettings.Instance.HomePreferLatest);
@@ -449,7 +491,8 @@ public static class DiscoverAndSearchViews
             saved["common"] = CommonDimension.Restore(Dimensions(), saved["common"] as JsonObject);
             return saved;
         }
-        var preset = directoryPreset?.DeepClone() as JsonObject ?? (initialPage == null ? LoadPreset() : new JsonObject());
+        // 作者作品仅由插件返回的栏目地址限定，不能带入此前的关键词筛选或日期范围。
+        var preset = directoryPreset?.DeepClone() as JsonObject ?? (initialPage == null && !authorView ? LoadPreset() : new JsonObject());
         if (initialFilters is { Count: > 0 })
         {
             preset = (JsonObject)preset.DeepClone();
@@ -461,6 +504,7 @@ public static class DiscoverAndSearchViews
         bool pageLoading = false;
         CancellationTokenSource? pageRequest = null;
         CancellationTokenSource? randomRequest = null;
+        CancellationTokenSource? linkRequest = null;
         bool completedFirstPage = false;
         Task<bool> Review(SiteVerification uri, CancellationToken ct) => SiteReview.ShowAsync(pageGrid, window, uri, ct);
 
@@ -485,13 +529,29 @@ public static class DiscoverAndSearchViews
             return searchPrompt;
         }
         // A separate navigation entry keeps the directory selection and scroll anchor intact.
-        void SearchWorks()
+        void SearchWorks(bool focusInput)
         {
-            var list = isListLayout;
-            window.NavigatePrimary(() => CreateSourceBrowseView(sourceKey, null, callbacks, window, category: category,
-                focusSearch: true, initialListLayout: list), true, pageGrid);
+            var list = layoutOverride;
+            window.NavigatePrimary(() =>
+            {
+                var destination = CreateSourceBrowseView(sourceKey, null, callbacks, window, category: category,
+                    focusSearch: true, initialListLayout: list);
+                // Only the explicit search command (Ctrl+F or magnifier) requests typing.
+                if (focusInput)
+                {
+                    focusInput = false;
+                    void FocusOnce(object sender, RoutedEventArgs args)
+                    {
+                        destination.Loaded -= FocusOnce;
+                        if (window.OwnsActivePage(destination) && destination.Tag is MainWindow.LocalSearchPage local)
+                            local.Focus();
+                    }
+                    destination.Loaded += FocusOnce;
+                }
+                return destination;
+            }, true, pageGrid);
         }
-        var searchWorks = ParkKit.TonalButton(L.Tr("搜索作品"), "\uE721", onClick: SearchWorks);
+        var searchWorks = ParkKit.TonalButton(L.Tr("搜索作品"), "\uE721", onClick: () => SearchWorks(false));
         searchWorks.HorizontalAlignment = HorizontalAlignment.Right;
         var searchTools=new Grid{ColumnSpacing=4,Visibility=searchBox.Visibility};
         searchTools.Children.Add(searchWorks);
@@ -508,7 +568,7 @@ public static class DiscoverAndSearchViews
         var showCards = ParkKit.TonalButton(L.Tr("网格"), "\uF0E2");
         var showList = ParkKit.TonalButton(L.Tr("列表"), "\uE8FD");
         showCards.CornerRadius = showList.CornerRadius = new CornerRadius(18);
-        var columnsButton = ParkKit.CompactIconButton("\uECA5", L.Tr("每行封面数"));
+        var columnsButton = ParkKit.TonalButton(L.Tr("每行封面数"), "\uECA5");
         var columnsMenu = new MenuFlyout();
         columnsButton.Flyout = columnsMenu;
         layoutTools.Children.Add(showCards);
@@ -544,20 +604,21 @@ public static class DiscoverAndSearchViews
 
         // Feed tabs strip
         var feedStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var feeds = new HorizontalShelfScroller(true) { ShelfContent = feedStrip };
+        var feeds = new HorizontalShelfScroller(shelfName: rec.Manifest.Name) { ShelfContent = feedStrip };
         var feedLine = new Border
         {
             BorderBrush = c.OutlineVariant, BorderThickness = new Thickness(0, 0, 0, 1),
             Padding = new Thickness(0, 0, 0, 10), Child = feeds,
         };
-        if (searchTools.Visibility == Visibility.Visible || rec.Manifest.Feeds.Any(f => f.DirectoryOption is not null))
-            pageGrid.Tag = MainWindow.LocalSearchPage;
         var header = new SourceHeader(pageGrid, rec.Manifest.Name, brandStack, topGrid, feedLine, searchBox, focusSearch);
+        if (searchTools.Visibility == Visibility.Visible || rec.Manifest.Feeds.Any(f => f.DirectoryOption is not null))
+            pageGrid.Tag = new MainWindow.LocalSearchPage(header.FocusSearch, () => header.SearchAvailable);
 
         // Content stage
         var resultsScroll = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
         Grid.SetRow(resultsScroll, 1);
         pageGrid.Children.Add(resultsScroll);
+        HorizontalStrip.ForwardVerticalWheel(feeds, () => InfiniteScrollHelper.FindScrollViewer(resultsScroll));
 
         var cachedItems = new List<WorkItem>();
         var hasNextPage = false;
@@ -654,7 +715,7 @@ public static class DiscoverAndSearchViews
             };
         }
 
-        bool MatchesDate(WorkItem work)
+        static bool MatchesDate(WorkItem work, JsonObject preset)
         {
             var from = preset["start"]?.ToString();
             var to = preset["end"]?.ToString();
@@ -669,7 +730,7 @@ public static class DiscoverAndSearchViews
         {
             if (footerPanel is null) return;
             footerPanel.Children.Clear();
-            if (!hasNextPage && !retryFirst)
+            if (!hasNextPage && !retryFirst && !pageLoading)
             {
                 footerPanel.Visibility = Visibility.Collapsed;
                 return;
@@ -682,23 +743,73 @@ public static class DiscoverAndSearchViews
             }
             if (nextPageError is not null)
                 footerPanel.Children.Add(new TextBlock { Text = nextPageError, TextWrapping = TextWrapping.Wrap });
-            var moreBtn = VerificationView.Action(nextVerification, verified => LoadPageAsync(!retryFirst, verified, target: failedJump))
-                ?? ParkKit.TonalButton(L.Tr(nextPageError is null ? "加载更多" : "重试"), "\uE74B", onClick: () => { emptyPages = 0; _ = LoadPageAsync(append: !retryFirst, target: failedJump); });
-            moreBtn.HorizontalAlignment = HorizontalAlignment.Center;
-            footerPanel.Children.Add(moreBtn);
+            var manual = nextPageError is not null || retryFirst || failedJump.HasValue || LocalActive() || emptyPages >= 4;
+            if (!manual)
+            {
+                footerPanel.Children.Add(new ProgressRing { IsActive = true, Width = 28, Height = 28 });
+            }
+            else
+            {
+                var moreBtn = VerificationView.Action(nextVerification, verified => LoadPageAsync(!retryFirst, verified, target: failedJump))
+                    ?? ParkKit.TonalButton(L.Tr(nextPageError is null ? "继续加载" : "重试"), "\uE74B", onClick: () => { emptyPages = 0; _ = LoadPageAsync(append: !retryFirst, target: failedJump); });
+                moreBtn.HorizontalAlignment = HorizontalAlignment.Center;
+                footerPanel.Children.Add(moreBtn);
+            }
         }
 
         bool showBlocked = false, hidePreviews = false;
         string form = "all", language = "all";
-        bool Visible(WorkItem item)
+        bool Visible(WorkItem item) => Matches(item, preset, showBlocked, hidePreviews, form, language);
+        static bool Matches(WorkItem item, JsonObject preset, bool showBlocked, bool hidePreviews, string form, string language)
         {
             var raw = item.RawJson;
-            if (!MatchesDate(item) || (!showBlocked && AppHost.Instance.CurrentBlockEngine.IsBlocked(item))) return false;
+            if (!MatchesDate(item, preset) || (!showBlocked && AppHost.Instance.CurrentBlockEngine.IsBlocked(item))) return false;
             if (hidePreviews && (raw["previewOnly"]?.ToString() == "true" ||
                 raw["media"] is JsonArray { Count: > 0 } media && media.All(m => m is JsonObject o && o["previewOnly"]?.ToString() == "true"))) return false;
             return VoiceDirectoryView.Matches(form, raw["voiceMediaForm"]?.ToString(), false)
                 && VoiceDirectoryView.Matches(language, raw["voiceLanguageStatus"]?.ToString(), true);
         }
+
+        bool openingClip = false;
+        async void OpenClip(WorkItem item, bool background)
+        {
+            if (background || item.MediaKind != "video") { callbacks.OpenWork(item, background); return; }
+            if (openingClip || !window.OwnsActivePage(pageGrid)) return;
+            var query = (JsonObject)preset.DeepClone();
+            var (feed, term, url, search) = (currentFeed, currentKeyword, link, searching);
+            var (blocked, previews, format, lang) = (showBlocked, hidePreviews, form, language);
+            var sources = AppHost.Instance.Sources;
+            var generation = requestGeneration;
+            bool Include(WorkItem row) => Matches(row, query, blocked, previews, format, lang);
+            Task<WorkPage> Load(int number, string? cursor, CancellationToken ct) => url != null
+                ? sources.SearchLinkAsync(sourceKey, url, number, cursor, ct)
+                : search ? sources.SearchSourceAsync(sourceKey, term, number, cursor, query["filters"] as JsonObject,
+                    ct, category: category, common: query["common"] as JsonObject)
+                : sources.FetchFeedAsync(sourceKey, feed, number, cursor, query["filters"] as JsonObject,
+                    ct, common: query["common"] as JsonObject);
+            var rows = cachedItems.Where(row => row.MediaKind == "video" && Include(row)).ToList();
+            if (!rows.Any(row => row.Uid == item.Uid)) return;
+            var queue = new ShortVideoQueue(rows, currentPage, currentCursor, hasNextPage, cursors, Include,
+                Load, row => callbacks.OpenWork(row, false));
+            var detail = ShortVideoQueue.Detail(item);
+            var episode = detail.EffectiveChapters[0];
+            openingClip = true;
+            try
+            {
+                var progress = await AppHost.Instance.Library.GetChapterProgressAsync(item.Source, item.Id);
+                if (generation != requestGeneration || !window.OwnsActivePage(pageGrid)) return;
+                var position = MediaPlayerView.ResumePosition(progress.GetValueOrDefault(episode.Id));
+                window.NavigatePrimary(() => MediaPlayerView.CreateMediaPlayerView(detail, episode.Id, episode.Title,
+                    position, window, clips: queue), recordHistory: true, returnView: pageGrid);
+            }
+            catch (Exception)
+            {
+                if (window.OwnsActivePage(pageGrid)) window.ShowToast(L.Tr("加载失败"), severity: InfoBarSeverity.Error);
+            }
+            finally { openingClip = false; }
+        }
+        var cardActions = rec.Manifest is { Category: "shortvideo", Capabilities.Videos: true }
+            ? callbacks with { OpenWork = OpenClip } : callbacks;
 
         bool LocalActive() => form != "all" || language != "all" || hidePreviews;
         void ClearLocal()
@@ -708,10 +819,11 @@ public static class DiscoverAndSearchViews
             RebuildFeedTabs();
             RenderItems();
         }
-        void RenderItems()
+        void RenderItems(IReadOnlyList<WorkItem>? preview = null)
         {
             if (directoryOpen) return;
-            var visible = cachedItems.Where(Visible).ToList();
+            var visible = (preview ?? cachedItems).Where(Visible).ToList();
+            if (preview != null && visible.Count == 0) return;
             if (visible.Count == 0 && (!hasNextPage || cachedItems.Count > 0 && LocalActive()))
             {
                 currentGrid = null;
@@ -754,8 +866,8 @@ public static class DiscoverAndSearchViews
                 box.Margin = new Thickness(4);
                 box.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 host.Child = reference ? titles.Reference(work.Title, () => callbacks.OpenWork(work, false))
-                    : view is ListView ? WorkCardBuilder.CreateListRow(work, callbacks, bindTitle: titles.Bind)
-                    : WorkCardBuilder.CreateCard(work, callbacks, width: double.NaN, aspectRatio: lockedAspect, bindTitle: titles.Bind);
+                    : view is ListView ? WorkCardBuilder.CreateListRow(work, cardActions, bindTitle: titles.Bind)
+                    : WorkCardBuilder.CreateCard(work, cardActions, width: double.NaN, aspectRatio: lockedAspect, bindTitle: titles.Bind);
                 args.Handled = true;
             }
             void Reflow()
@@ -779,7 +891,7 @@ public static class DiscoverAndSearchViews
                 () => LoadPageAsync(true));
         }
 
-        void ShowPage(WorkPage page, int number, bool append = false)
+        void ShowPage(WorkPage page, int number, bool append = false, bool previewed = false)
         {
             displayed = Identity();
             currentPage = number;
@@ -794,11 +906,30 @@ public static class DiscoverAndSearchViews
             var added = page.Sections.SelectMany(section => section.Items).Concat(page.Items)
                 .Where(item => seen.Add(item.Uid)).ToList();
             cachedItems.AddRange(added);
+            if (layoutOverride is null && cachedItems.Count == added.Count)
+            {
+                var list = defaultListLayout || added.Count > 0 && added.All(item => item.MediaKind == "novel");
+                if (list != isListLayout)
+                {
+                    isListLayout = list;
+                    header.SetLayout(list);
+                    UpdateLayoutButton();
+                    append = false;
+                }
+            }
             var visible = added.Where(Visible).ToList();
             emptyPages = visible.Count > 0 ? 0 : emptyPages + 1;
             if (visible.Count > 0)
                 lockedAspect ??= CoverLayoutHelper.ComputeBatchAspect(visible, rec.Manifest.Type, rec.Manifest.Category);
-            if (append && currentGrid != null)
+            // Keep the first visible cards and scroll position only if the final result agrees.
+            if (previewed && currentGrid != null && currentGrid.Items.Count <= visible.Count &&
+                currentGrid.Items.Cast<WorkItem>().Zip(visible).All(pair =>
+                    JsonNode.DeepEquals(pair.First.RawJson, pair.Second.RawJson)) &&
+                (currentGrid is ListView) == (reference || isListLayout))
+            {
+                foreach (var item in visible.Skip(currentGrid.Items.Count)) currentGrid.Items.Add(item);
+            }
+            else if (append && currentGrid != null)
             {
                 foreach (var item in visible) currentGrid.Items.Add(item);
                 UpdateFooter();
@@ -808,7 +939,7 @@ public static class DiscoverAndSearchViews
         }
 
         async Task LoadPageAsync(bool append, SiteVerification? resume = null,
-            (int Page, string? Cursor)? retryPage = null, int? target = null)
+            (int Page, string? Cursor)? retryPage = null, int? target = null, bool refresh = false)
         {
             if (append && pageLoading) return;
             pageRequest?.Cancel();
@@ -824,7 +955,7 @@ public static class DiscoverAndSearchViews
                     if (!pageGrid.IsLoaded || feed.Key != currentFeed || !directoryOpen) return;
                     var next = (JsonObject)preset.DeepClone();
                     next["filters"] = values;
-                    var list = isListLayout;
+                    var list = layoutOverride;
                     window.NavigatePrimary(() => CreateSourceBrowseView(sourceKey, null, callbacks, window, category: category,
                         initialFeed: feed.Key, directoryPreset: next, initialListLayout: list, directoryLabel: caption), true, pageGrid);
                 });
@@ -845,6 +976,7 @@ public static class DiscoverAndSearchViews
             nextPageError = null;
             nextVerification = null;
             var keep = !append && displayed == Identity() && cachedItems.Count > 0;
+            bool previewed = false;
             retryFirst = false;
             if (!append && !keep)
             {
@@ -855,6 +987,20 @@ public static class DiscoverAndSearchViews
             else UpdateFooter();
             try
             {
+                if (authorView && profile is null)
+                {
+                    // 先让插件确定默认栏目，再固定当前链接，避免后续翻页落入别的作品类型。
+                    var directory = await AppHost.Instance.Sources.SearchAuthorsAsync(
+                        sourceKey, null, 1, link, request.Token, Review);
+                    if (request.IsCancellationRequested || generation != requestGeneration) return;
+                    profile = directory;
+                    link = directory.Selected;
+                    identity = Identity();
+                    brandStack.Children.Clear();
+                    brandStack.ColumnDefinitions.Clear();
+                    brandStack.Children.Add(AuthorDirectoryView.Identity(rec.Manifest, directory.Items[0]));
+                    RebuildFeedTabs();
+                }
                 if (!searching && !rec.Manifest.Capabilities.Feed)
                 {
                     resultsScroll.Content = rec.Manifest.Capabilities.Subscription
@@ -903,12 +1049,30 @@ public static class DiscoverAndSearchViews
                 var crossed = new HashSet<string>(StringComparer.Ordinal);
                 if (continueJump) crossed.UnionWith(cursors);
                 if (target.HasValue && !string.IsNullOrEmpty(requestedCursor)) crossed.Add(requestedCursor);
+                void Preview(WorkPage batch)
+                {
+                    if (request.IsCancellationRequested || generation != requestGeneration || !pageGrid.IsLoaded ||
+                        identity != Identity() || keep || target.HasValue || append || rec.Manifest.Category == "shortvideo") return;
+                    RenderItems(batch.Items.DistinctBy(item => item.Uid).ToArray());
+                    previewed = currentGrid != null;
+                }
+                Task<WorkPage> ReadFeed()
+                {
+                    var options = preset["filters"] as JsonObject;
+                    var common = preset["common"] as JsonObject;
+                    if (options is { Count: 0 }) options = null;
+                    if (requestedPage == 1 && requestedCursor == null && !target.HasValue && resume == null &&
+                        options == null && common is not { Count: > 0 })
+                        return DiscoveryFeed.FirstPageAsync(sourceKey, currentFeed, refresh || keep, Preview, request.Token);
+                    return AppHost.Instance.Sources.FetchFeedAsync(sourceKey, currentFeed, requestedPage, requestedCursor,
+                        options, request.Token, resume, common, firstBatch: target.HasValue ? null : Preview);
+                }
                 WorkPage page;
                 while (true)
                 {
                     page = link is not null ? await AppHost.Instance.Sources.SearchLinkAsync(sourceKey, link, requestedPage, requestedCursor, request.Token, resume: resume) : searching
                         ? await AppHost.Instance.Sources.SearchSourceAsync(sourceKey, currentKeyword, requestedPage, requestedCursor, preset["filters"] as JsonObject, request.Token, Review, category, resume, manualVerification: true, common: preset["common"] as JsonObject)
-                        : await AppHost.Instance.Sources.FetchFeedAsync(sourceKey, currentFeed, requestedPage, requestedCursor, preset["filters"] as JsonObject, request.Token, resume, preset["common"] as JsonObject);
+                        : await ReadFeed();
                     if (generation != requestGeneration || request.IsCancellationRequested) return;
                     if (!target.HasValue || !page.HasNext) break;
                     if (!string.IsNullOrEmpty(page.Cursor) && crossed.Contains(page.Cursor))
@@ -923,10 +1087,10 @@ public static class DiscoverAndSearchViews
                     resume = null;
                 }
 
-                if (!append) ResetPage();
+                if (!append && !previewed) ResetPage();
                 cursors.UnionWith(crossed);
                 if (retryPage.HasValue && !string.IsNullOrEmpty(requestedCursor)) cursors.Add(requestedCursor);
-                ShowPage(page, requestedPage, append);
+                ShowPage(page, requestedPage, append, previewed);
             }
             catch (Exception) when (request.IsCancellationRequested) { }
             catch (SourceError se)
@@ -968,7 +1132,7 @@ public static class DiscoverAndSearchViews
                     recentFeeds.Clear();
                     ResetPage();
                 }
-                if (!denied && (append || keep))
+                if (!denied && (append || keep || previewed))
                 {
                     retryFirst = !append;
                     nextPageError = message;
@@ -1464,17 +1628,53 @@ public static class DiscoverAndSearchViews
             var canSearch = searchTools.Visibility == Visibility.Visible;
             searchBox.Visibility = canSearch && !directoryOpen ? Visibility.Visible : Visibility.Collapsed;
             searchWorks.Visibility = canSearch && directoryOpen ? Visibility.Visible : Visibility.Collapsed;
-            header.DirectorySearch = canSearch && directoryOpen ? SearchWorks : null;
+            header.DirectorySearch = canSearch && directoryOpen ? () => SearchWorks(true) : null;
             var title = !searching && !directoryOpen && HasDirectory() ? directoryLabel ?? "" : "";
             directoryTitle.Text = title;
             directoryTitle.Visibility = title.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             ToolTipService.SetToolTip(directoryTitle, title);
             var hasList = searching || rec.Manifest.Capabilities.Feed || initialPage != null;
             layoutTools.Visibility = hasList && !directoryOpen ? Visibility.Visible : Visibility.Collapsed;
+            if (profile is { } directory)
+            {
+                var author = directory.Items[0];
+                feedLine.Visibility = Visibility.Visible;
+                header.SetActions(true, true, false, isListLayout, $"{author.Name} · UID {author.Id}");
+                foreach (var tab in directory.Tabs)
+                {
+                    var label = L.TranslatePlugin(rec.Manifest.I18n, tab.Label);
+                    feedStrip.Children.Add(ParkKit.TabButton(label, tab.Url == link, () =>
+                    {
+                        if (tab.Url == link) return;
+                        link = tab.Url;
+                        RebuildFeedTabs();
+                        // 非续页请求会取消旧请求并清掉上一栏的游标与去重集。
+                        _ = LoadPageAsync(false);
+                    }));
+                }
+                var original = ParkKit.TonalButton(L.Tr("打开原站"), "\uE8A7");
+                original.Click += async (_, _) =>
+                {
+                    try
+                    {
+                        if (await Windows.System.Launcher.LaunchUriAsync(new Uri(author.Url))) return;
+                    }
+                    catch (Exception) { /* 系统未能启动浏览器，与返回 false 共用错误提示。 */ }
+                    if (original.IsLoaded)
+                        new Flyout { Content = new TextBlock { Text = L.Tr("无法打开原站") } }.ShowAt(original);
+                };
+                feedStrip.Children.Add(original);
+                return;
+            }
             feedLine.Visibility = hasList && link is null ? Visibility.Visible : Visibility.Collapsed;
             header.SetActions(hasList && !reference && !directoryOpen, feedLine.Visibility == Visibility.Visible,
                 !directoryOpen, isListLayout, searching ? currentKeyword : title);
             if (!hasList || link is not null) return;
+            if (canBrowseAuthors)
+            {
+                feedStrip.Children.Add(ParkKit.TonalButton(L.Tr("作者"), "\uE77B", onClick: () =>
+                    window.NavigatePrimary(() => AuthorDirectoryView.Create(rec, window), true, pageGrid)));
+            }
             if (!directoryOpen)
             {
                 var keys = SourceDirectoryView.Fields(ActiveFeed()).Select(field => field.Key).ToHashSet();
@@ -1494,13 +1694,16 @@ public static class DiscoverAndSearchViews
                     {
                         var id = currentFeed;
                         var saved = (JsonObject)preset.DeepClone();
-                        var list = isListLayout;
+                        var list = layoutOverride;
                         window.NavigatePrimary(() => CreateSourceBrowseView(sourceKey, null, callbacks, window, category: category,
                             initialFeed: id, directoryPreset: saved, initialListLayout: list, forceDirectory: true), true, pageGrid);
                     }));
                 feedStrip.Children.Add(jump);
             }
-            if (rec.Manifest.Capabilities.Album)
+            // 仅显示当前栏目或搜索选项支持的相册。
+            if (rec.Manifest.Capabilities.Album && ActiveFeed()?.AlbumAvailable != false &&
+                FilterDefinitions()?.Any(option => option.Values.Any(choice => !choice.AlbumAvailable &&
+                    JsonNode.DeepEquals(choice.Value, preset["filters"]?[option.Key] ?? option.DefaultChoice))) != true)
             {
                 feedStrip.Children.Add(ParkKit.TonalButton(
                     L.Tr("打开相册"), "\uE91B",
@@ -1580,7 +1783,7 @@ public static class DiscoverAndSearchViews
                         directoryOpen = HasDirectory() && f.DirectoryFirst;
                         preset = LoadPreset();
                         RebuildFeedTabs();
-                        _ = LoadPageAsync(append: false);
+                        _ = LoadPageAsync(append: false, refresh: !switching);
                     }));
             }
         }
@@ -1635,6 +1838,7 @@ public static class DiscoverAndSearchViews
         void SwitchLayout(bool list)
         {
             header.Collapse();
+            layoutOverride = list;
             if (list == isListLayout) return;
             var anchor = Anchor();
             isListLayout = list;
@@ -1673,13 +1877,50 @@ public static class DiscoverAndSearchViews
             RebuildFeedTabs();
             _ = LoadPageAsync(append: false);
         }
-        searchBox.QuerySubmitted += (_, e) =>
-            SubmitSearch((e.ChosenSuggestion as SearchSuggestionItem)?.Keyword ?? e.QueryText?.Trim() ?? string.Empty);
+        searchBox.QuerySubmitted += async (_, e) =>
+        {
+            var term = (e.ChosenSuggestion as SearchSuggestionItem)?.Keyword ?? e.QueryText?.Trim() ?? string.Empty;
+            linkRequest?.Cancel();
+            if (!reference && rec.Manifest.Capabilities.ResolveContentLink &&
+                Uri.TryCreate(term, UriKind.Absolute, out var uri) && uri.Scheme == "https" &&
+                uri.UserInfo.Length == 0 && uri.IsDefaultPort && !term.Any(char.IsWhiteSpace))
+            {
+                using var request = new CancellationTokenSource();
+                linkRequest = request;
+                try
+                {
+                    var target = await AppHost.Instance.Sources.ResolveContentLinkAsync(
+                        sourceKey, term, request.Token, Review, currentSiteOnly: true);
+                    if (request.IsCancellationRequested) return;
+                    if (target.Kind == "work")
+                    {
+                        var item = WorkItem.FromJson(sourceKey, new JsonObject { ["id"] = target.Target });
+                        callbacks.OpenWork(item, false);
+                        return;
+                    }
+                    if (canBrowseAuthors && target.Kind == "search")
+                    {
+                        window.OpenSource(sourceKey, link: target.Target, returnView: pageGrid);
+                        return;
+                    }
+                }
+                catch (Exception) when (request.IsCancellationRequested) { return; }
+                catch (Exception)
+                {
+                    var notice = new Flyout { Content = new TextBlock { Text = L.Tr("站点加载失败，请重试") } };
+                    if (searchBox.IsLoaded) notice.ShowAt(searchBox);
+                    return;
+                }
+                finally { if (linkRequest == request) linkRequest = null; }
+            }
+            SubmitSearch(term);
+        };
         // Clearing the field exits search. Editing a draft never resubmits it.
         var applied = new TextBlock { Foreground = c.OnSurfaceVariant, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         nameCol.Children.Add(applied);
         searchBox.TextChanged += (_, e) =>
         {
+            if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput) linkRequest?.Cancel();
             if (searchPrompt != null && ReferenceEquals(resultsScroll.Content, searchPrompt))
                 searchPrompt.Visibility = string.IsNullOrWhiteSpace(searchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
             if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput && searchBox.Text.Length == 0 && currentKeyword.Length > 0)
@@ -1703,7 +1944,6 @@ public static class DiscoverAndSearchViews
             {
                 focusSearch = false;
                 completedFirstPage = true;
-                header.FocusSearch();
                 resultsScroll.Content = SearchPrompt();
                 return;
             }
@@ -1715,6 +1955,7 @@ public static class DiscoverAndSearchViews
             requestGeneration++;
             pageRequest?.Cancel();
             randomRequest?.Cancel();
+            linkRequest?.Cancel();
             pageLoading = false;
         };
         return pageGrid;
@@ -1724,35 +1965,23 @@ public static class DiscoverAndSearchViews
     {
         var c = ParkTheme.Current;
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        var stack = new StackPanel { Spacing = 18, Padding = new Thickness(24, 18, 24, 36) };
-
-        var headerBar = new Grid { ColumnSpacing = 12 };
-        headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        headerBar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        headerBar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        headerBar.Children.Add(ParkKit.SerifHeader(string.IsNullOrWhiteSpace(initialKeyword) ? L.Tr("最近搜索") : $"{L.Tr("搜索")} · {initialKeyword}", 24));
-        var headerTools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var stack = new StackPanel { Spacing = 18, Padding = new Thickness(0, 0, 0, 36) };
+        var searchPage = new WorkspacePage();
+        var title = ParkKit.SerifHeader(string.IsNullOrWhiteSpace(initialKeyword) ? L.Tr("最近搜索") : $"{L.Tr("搜索")} · {initialKeyword}", 24);
+        title.MaxLines = 2;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(title, title.Text);
+        var headerTools = new FlowWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
         if (!metadataOnly && !string.IsNullOrWhiteSpace(initialKeyword))
             headerTools.Children.Add(new ScopedSearchHistory(window, category, initialKeyword, remember));
-        Grid.SetColumn(headerTools, 1);
-        headerBar.Children.Add(headerTools);
-        headerBar.SizeChanged += (_, e) =>
-        {
-            var stacked = e.NewSize.Width > 0 && e.NewSize.Width < 680;
-            Grid.SetRow(headerTools, stacked ? 1 : 0);
-            Grid.SetColumn(headerTools, stacked ? 0 : 1);
-            Grid.SetColumnSpan(headerTools, stacked ? 2 : 1);
-            headerBar.RowSpacing = stacked ? 8 : 0;
-        };
-        stack.Children.Add(headerBar);
+        searchPage.SetScrollingBody(title, string.IsNullOrWhiteSpace(initialKeyword) ? null : headerTools, scroll);
         if (!metadataOnly && string.IsNullOrWhiteSpace(initialKeyword))
             stack.Children.Add(new ScopedSearchHistory(window, category, initialKeyword, remember));
 
         var resultsHost = new StackPanel { Spacing = 20 };
         stack.Children.Add(resultsHost);
         scroll.Content = stack;
-        if (string.IsNullOrWhiteSpace(initialKeyword)) return scroll;
+        if (string.IsNullOrWhiteSpace(initialKeyword)) return searchPage;
 
         var titles = new DiscoveryTitles();
         headerTools.Children.Add(titles.Controls);
@@ -1763,7 +1992,7 @@ public static class DiscoverAndSearchViews
         var retryScope = ParkKit.PrimaryButton(L.Tr("搜索"), "\uE721", onClick: () =>
         {
             if (SearchSuggestions.Targets(category, metadataOnly).Count > 0)
-                window.SearchAcrossSources(initialKeyword, category, metadataOnly, returnView: scroll);
+                window.SearchAcrossSources(initialKeyword, category, metadataOnly, returnView: searchPage);
         });
         retryScope.IsEnabled = searchable.Count > 0;
         var scopeEditor = SearchSuggestions.ExclusionControl(category, metadataOnly, n => retryScope.IsEnabled = n > 0);
@@ -1796,7 +2025,7 @@ public static class DiscoverAndSearchViews
                 Foreground = c.OnSurface,
             };
             groupBox.Children.Add(statusTitle);
-            var rowScroll = new HorizontalShelfScroller();
+            var rowScroll = new HorizontalShelfScroller(shelfName: src.Manifest.Name);
             groupBox.Children.Add(rowScroll);
             var reviewHost = new Grid();
             groupBox.Children.Add(reviewHost);
@@ -1901,7 +2130,7 @@ public static class DiscoverAndSearchViews
             groupBox.Unloaded += (_, _) => { pending?.Cancel(); pending = null; reviewHost.Children.Clear(); };
         }
 
-        return scroll;
+        return searchPage;
     }
 
     public static FrameworkElement CreateReverseSearchView(MainWindow host) => new ReverseImageSearchView(host);
@@ -1909,11 +2138,61 @@ public static class DiscoverAndSearchViews
     public static FrameworkElement CreateRankingsView(WorkNavigationCallbacks callbacks, MainWindow window, string? domain)
         => new RankingsView(window, domain);
 
-    private static async Task PopulateContinueShelfAsync(StackPanel host, WorkNavigationCallbacks callbacks, HistoryDomainScope? scope, Action openHistory, DiscoveryTitles titles, int? restoreFocus = null)
+    private static void BindContinueShelf(StackPanel host, WorkNavigationCallbacks callbacks, HistoryDomainScope? scope, Action openHistory, DiscoveryTitles titles)
     {
-        var history = await AppHost.Instance.Library.GetHistoryAsync(limit: Math.Clamp((int)Math.Ceiling(host.ActualWidth / 152) + 4, 12, 48), scope: scope);
-        host.DispatcherQueue.TryEnqueue(() =>
+        var library = AppHost.Instance.Library;
+        var queue = host.DispatcherQueue;
+        IReadOnlyList<HistoryEntry>? history = null;
+        int? focusAfterRemoval = null;
+        var revision = 0;
+
+        // 后退会复用原发现页。离开时停止监听，返回时补读期间发生的历史变更。
+        host.Loaded += (_, _) =>
         {
+            library.CollectionChanged += Changed;
+            _ = RefreshAsync();
+        };
+        host.Unloaded += (_, _) =>
+        {
+            library.CollectionChanged -= Changed;
+            revision++;
+            focusAfterRemoval = null;
+            history = null;
+            host.Children.Clear();
+        };
+
+        void Changed(LibraryCollection collection)
+        {
+            if (collection == LibraryCollection.History)
+                queue.TryEnqueue(() => { if (host.IsLoaded) _ = RefreshAsync(); });
+        }
+
+        async Task RefreshAsync()
+        {
+            var current = ++revision;
+            IReadOnlyList<HistoryEntry> fresh;
+            try
+            {
+                fresh = await library.GetHistoryAsync(limit: Math.Clamp((int)Math.Ceiling(host.ActualWidth / 152) + 4, 12, 48), scope: scope);
+            }
+            catch
+            {
+                if (current != revision || !host.IsLoaded) return;
+                history = null;
+                focusAfterRemoval = null;
+                host.Children.Clear();
+                host.Children.Add(ParkKit.TonalButton(L.Tr("历史") + " · " + L.Tr("重试"), onClick: () => _ = RefreshAsync()));
+                return;
+            }
+            if (current != revision || !host.IsLoaded) return;
+            var previous = history;
+            history = fresh;
+            var restoreFocus = focusAfterRemoval;
+            focusAfterRemoval = null;
+            // 播放进度写回时更新删除所需的快照，卡片未变就保留原来的横向滚动和焦点。
+            if (previous != null && restoreFocus == null && previous.Count == history.Count &&
+                previous.Zip(history).All(pair => pair.First.Item.Uid == pair.Second.Item.Uid &&
+                    JsonNode.DeepEquals(pair.First.Item.RawJson, pair.Second.Item.RawJson))) return;
             host.Children.Clear();
             if (history.Count == 0) return;
             var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
@@ -1928,7 +2207,7 @@ public static class DiscoverAndSearchViews
             header.Children.Add(ParkKit.TonalButton(L.Tr("查看全部"), onClick: openHistory));
             host.Children.Add(header);
 
-            var hScroll = new HorizontalShelfScroller();
+            var hScroll = new HorizontalShelfScroller(shelfName: L.Tr("历史"));
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
             foreach (var entry in history)
             {
@@ -1943,22 +2222,29 @@ public static class DiscoverAndSearchViews
                 var remove = new MenuFlyoutItem { Text = L.Tr("移除"), Icon = new FontIcon { Glyph = "\uE74D" } };
                 remove.Click += async (_, _) =>
                 {
-                    if (!remove.IsEnabled || card.XamlRoot is not { } root) return;
+                    if (!remove.IsEnabled || !card.IsLoaded || card.XamlRoot is not { } root ||
+                        history == null || index >= history.Count || history[index].Item.Uid != entry.Item.Uid) return;
+                    var snapshot = history[index];
                     remove.IsEnabled = false;
                     try
                     {
-                        var confirm = new ContentDialog
+                        if (!await HistoryRemovalDialog.ConfirmAsync(root, [snapshot]) || !card.IsLoaded) return;
+                        focusAfterRemoval = index;
+                        try { await library.RemoveHistoryAsync([snapshot]); }
+                        catch (Park.Native.Bindings.StorageException.Conflict)
                         {
-                            XamlRoot = root, Title = L.Tr("删除选中的历史记录？"), Content = entry.Item.Title,
-                            PrimaryButtonText = L.Tr("删除"), CloseButtonText = L.Tr("取消"),
-                            DefaultButton = ContentDialogButton.Close,
-                        };
-                        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
-                        await AppHost.Instance.Library.RemoveHistoryAsync([entry]);
-                        await PopulateContinueShelfAsync(host, callbacks, scope, openHistory, titles, index);
+                            if (!card.IsLoaded) return;
+                            await new ContentDialog
+                            {
+                                XamlRoot = root, Content = L.Tr("历史记录已变化，本次未删除。请核对后重试。"),
+                                CloseButtonText = L.Tr("确定")
+                            }.ShowAsync();
+                            if (host.IsLoaded) await RefreshAsync();
+                        }
                     }
                     catch
                     {
+                        focusAfterRemoval = null;
                         if (card.IsLoaded)
                             await new ContentDialog { XamlRoot = root, Content = L.Tr("保存失败，请重试"), CloseButtonText = L.Tr("确定") }.ShowAsync();
                     }
@@ -1979,7 +2265,7 @@ public static class DiscoverAndSearchViews
             }
             hScroll.ShelfContent = row;
             host.Children.Add(hScroll);
-        });
+        }
     }
 
     private static List<string> FilterDomains(IReadOnlyList<string> domains, string dimension, string media)

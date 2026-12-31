@@ -23,9 +23,9 @@ public sealed class VideoPlayback : IDisposable
     public bool OffersRecording {get{lock(grantGate)return liveGrant!=null;}}
 
     public static Task<VideoPlayback> OpenLiveAsync(string source,string work,string manifest,string entries,
-        string cacheDirectory,SystemProxyResolver proxy, bool siteDnsFallback, CancellationToken cancellation) => Task.Run(()=>{
+        string cacheDirectory,SystemProxyResolver proxy, bool siteDnsFallback, SourceBrowser browser, CancellationToken cancellation) => Task.Run(()=>{
         using var request=new Request();using var registration=cancellation.Register(request.Cancel);cancellation.ThrowIfCancellationRequested();
-        var grant=ParkFfiMethods.HostLiveLines(new(source,work,"_"),manifest,entries,cacheDirectory,proxy,WindowsTrust.Roots(),siteDnsFallback,request);
+        var grant=ParkFfiMethods.HostLiveLines(new(source,work,"_"),manifest,entries,cacheDirectory,proxy,WindowsTrust.Roots(),siteDnsFallback,browser,request);
         try{
             int index=checked((int)grant.PreferredIndex());
             var session=grant.Play(index,request);
@@ -45,14 +45,21 @@ public sealed class VideoPlayback : IDisposable
     },ct);
 
     public static Task<VideoPlayback> OpenAsync(string source, string manifest, string entries,
-        string cacheDirectory, SystemProxyResolver proxy, bool siteDnsFallback, CancellationToken cancellation) => OpenSessionAsync(request =>
-        ParkFfiMethods.OpenHostVideo(source, manifest, entries, cacheDirectory, proxy, WindowsTrust.Roots(), siteDnsFallback, request), cancellation);
+        string cacheDirectory, SystemProxyResolver proxy, bool siteDnsFallback, SourceBrowser browser, CancellationToken cancellation) => OpenSessionAsync(request =>
+        ParkFfiMethods.OpenHostVideo(source, manifest, entries, cacheDirectory, proxy, WindowsTrust.Roots(), siteDnsFallback, browser, request), cancellation);
 
     public static Task<VideoPlayback> OpenOfflineAsync(string databaseFile, ChapterKey key, CancellationToken cancellation) =>
         OpenSessionAsync(request =>
         {
             using var store = ProgressStore.OpenWindowsDatabase(databaseFile);
             return store.OfflineVideo(key, request);
+        }, cancellation);
+
+    public static Task<VideoPlayback> OpenBundleAsync(string databaseFile, ChapterKey parent, string id, CancellationToken cancellation) =>
+        OpenSessionAsync(request =>
+        {
+            using var store = ProgressStore.OpenWindowsDatabase(databaseFile);
+            return store.OfflineBundleMedia(parent, id, request);
         }, cancellation);
 
     public static Task<VideoPlayback> OpenRecordingAsync(string databaseFile,string id,uint volume,CancellationToken cancellation)=>

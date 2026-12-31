@@ -191,8 +191,8 @@ export function LibraryMigration({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 16 }}>
           {currentWork?.coverAuthorization ? (
-            <div style={{ width: 64, aspectRatio: '3 / 4', borderRadius: 8, overflow: 'hidden', flexShrink: 0 }}>
-              <CoverImage authorization={currentWork.coverAuthorization} alt={currentWork.title} />
+            <div className="migration-cover" style={{ width: 64, aspectRatio: '3 / 4', borderRadius: 8, overflow: 'hidden', flexShrink: 0 }}>
+              <CoverImage className="cover-image" authorization={currentWork.coverAuthorization} alt="" allowUnblur sourceBlurred={currentWork.coverBlurred} />
             </div>
           ) : null}
           <div>
@@ -277,8 +277,8 @@ export function LibraryMigration({
           {results.map((result) => (
             <li key={result.source + ':' + result.workId} style={{ gap: 12 }}>
               {result.coverAuthorization ? (
-                <div style={{ width: 52, aspectRatio: '3 / 4', borderRadius: 8, overflow: 'hidden', flexShrink: 0 }}>
-                  <CoverImage authorization={result.coverAuthorization} alt={result.title} />
+                <div className="migration-cover" style={{ width: 52, aspectRatio: '3 / 4', borderRadius: 8, overflow: 'hidden', flexShrink: 0 }}>
+                  <CoverImage className="cover-image" authorization={result.coverAuthorization} alt="" allowUnblur sourceBlurred={result.coverBlurred} />
                 </div>
               ) : null}
               <span style={{ flex: 1 }}>

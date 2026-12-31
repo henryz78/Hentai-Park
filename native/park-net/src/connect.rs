@@ -212,14 +212,32 @@ pub(crate) async fn connect_addr(
     .map_err(|_| Error::Timeout)?
 }
 
-/// 仅原生用户配置的 AI 服务可使用本机地址，插件始终走公共地址检查。
+fn model_lan(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => v6.is_unique_local() && !fake_ip(ip),
+    }
+}
+
+pub(crate) fn model_host_allowed(url: &Url) -> bool {
+    let ip = match url.host() {
+        Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
+        Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip),
+        Some(url::Host::Domain(name)) => return !name.trim_matches('.').is_empty(),
+        None => return false,
+    };
+    matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        || model_lan(ip)
+        || (url.scheme() == "https" && public_address(ip))
+}
+
+/// 只有用户配置的模型连接可访问内网。HTTP 域名须全部解析到私网，直接使用校验后的地址。
 pub(crate) async fn connect_model(
     transport: &Transport,
     url: &Url,
     config: Arc<ClientConfig>,
 ) -> Result<(Socket, bool), Error> {
-    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    if !local && url.scheme() != "https" {
+    if !model_host_allowed(url) {
         return Err(Error::Blocked);
     }
     let pinned = match url.host_str() {
@@ -227,11 +245,30 @@ pub(crate) async fn connect_model(
         Some("[::1]") => Some(std::net::Ipv6Addr::LOCALHOST.into()),
         _ => None,
     };
+    let direct = pinned.is_some()
+        || url.scheme() == "http"
+        || match url.host() {
+            Some(url::Host::Ipv4(ip)) => model_lan(ip.into()),
+            Some(url::Host::Ipv6(ip)) => model_lan(ip.into()),
+            Some(url::Host::Domain(host)) => {
+                let name = host.trim_end_matches('.');
+                !name.contains('.')
+                    || [".local", ".lan", ".internal", ".home.arpa"]
+                        .iter()
+                        .any(|suffix| name.ends_with(suffix))
+            }
+            None => return Err(Error::Blocked),
+        };
+    let proxy = if direct {
+        None
+    } else {
+        transport.proxy_for(url).await?
+    };
     connect(
         transport,
         url,
         pinned,
-        transport.proxy_for(url).await?.as_ref(),
+        proxy.as_ref(),
         config,
         AddressPolicy::Model,
     )
@@ -307,6 +344,15 @@ pub(crate) async fn connect(
         if matches!(policy, AddressPolicy::Model) {
             if answers.is_empty() {
                 return Err(Error::Dns);
+            }
+            let lan = answers.iter().all(|addr| model_lan(addr.ip()));
+            if !lan
+                && !(https
+                    && answers
+                        .iter()
+                        .all(|addr| public_address(addr.ip()) || fake_ip(addr.ip())))
+            {
+                return Err(Error::AddressRejected);
             }
         } else {
             let domain = matches!(url.host(), Some(url::Host::Domain(_)));

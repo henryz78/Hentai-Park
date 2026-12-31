@@ -1,7 +1,6 @@
 package com.hentaipark.hentai_park
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -75,7 +74,7 @@ internal fun BoxScope.BrowserProgressBanner(prefs: ReaderPreferences) {
         modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
             .padding(horizontal = ParkGap.page, vertical = 84.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
-        shape = CircleShape, tonalElevation = 4.dp, shadowElevation = 2.dp,
+        shape = MaterialTheme.shapes.small, tonalElevation = 4.dp, shadowElevation = 2.dp,
     ) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

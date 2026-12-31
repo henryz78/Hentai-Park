@@ -35,11 +35,13 @@ import SwiftUI
   @State private var error: String?
   @State private var attempt = 0
   @State private var operation: Task<Void, Never>?
+  @State private var savingSwitch = false
 
   var body: some View {
     VStack(alignment: .leading) {
       HStack {
         Button(tr("返回")) {
+          guard operation == nil else { return }
           if signingIn { signingIn = false; values = [:] }
           else if editing != nil { editing = nil; draft = "" }
           else { dismiss() }
@@ -55,8 +57,9 @@ import SwiftUI
         else if let editing { editor(editing, settings) }
         else { overview(settings) }
       } else if error == nil { ParkPageLoading() }
-      if operation != nil { ProgressView().padding() }
-    }.padding(.vertical).disabled(operation != nil).interactiveDismissDisabled(operation != nil)
+      if operation != nil && !savingSwitch { ProgressView().padding() }
+    }.padding(.vertical).disabled(operation != nil && !savingSwitch)
+      .allowsHitTesting(!savingSwitch).interactiveDismissDisabled(operation != nil)
     #if os(macOS)
     .frame(minWidth: 420, idealWidth: 520, minHeight: 320, idealHeight: 420)
     #endif
@@ -174,7 +177,7 @@ import SwiftUI
 
   private func save(_ option: PluginOption, _ value: PluginOptionValue) {
     if option.key == "siteCookieImport" { importedCookies = false }
-    perform {
+    perform(inPlace: option.type == "switch") {
       do {
         state = try await session.changeSiteOption(library, source: site.key, key: option.key, value: value, management: management)
       } catch SourceFailure.Configuration where option.key == "siteCookieImport" {
@@ -189,11 +192,12 @@ import SwiftUI
     }
   }
 
-  private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+  private func perform(inPlace: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {
     guard operation == nil else { return }
     error = nil
+    savingSwitch = inPlace
     operation = Task {
-      defer { operation = nil }
+      defer { operation = nil; savingSwitch = false }
       do { try await action() }
       catch { if !Task.isCancelled { self.error = siteMessage(error) } }
     }

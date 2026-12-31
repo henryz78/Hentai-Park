@@ -2,6 +2,9 @@ using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Park.App.Shell;
+using Park.App.Theme;
+using Park.Core.Configuration;
 using Park.Core.Localization;
 using Park.Library;
 using Windows.Storage.Streams;
@@ -10,13 +13,15 @@ namespace Park.App.Views;
 
 internal static class TavernCharacterView
 {
-    public static async Task ShowAsync(ParkDatabase db,string id,string title,XamlRoot root,CancellationToken ct)
+    public static async Task ShowAsync(ParkDatabase db,string id,string title,MainWindow window,XamlRoot root,CancellationToken ct)
     {
         var card=await db.TavernCharacterAsync(id,ct);ct.ThrowIfCancellationRequested();
         using var doc=JsonDocument.Parse(card.Content);
         var data=doc.RootElement;
         if(data.TryGetProperty("data",out var nested)&&nested.ValueKind==JsonValueKind.Object)data=nested;
         var pane=new StackPanel{Spacing=8};
+        if (AppSettings.Instance.Incognito)
+            pane.Children.Add(new TextBlock { Text = L.Tr("无痕模式下此会话不会保存。"), TextWrapping = TextWrapping.Wrap });
         if(card.Portrait is {Length:>0} bytes){
             using var stream=new InMemoryRandomAccessStream();
             using(var writer=new DataWriter(stream)){writer.WriteBytes(bytes);await writer.StoreAsync();writer.DetachStream();}
@@ -26,7 +31,19 @@ internal static class TavernCharacterView
             pane.Children.Add(portrait);
         }
         AddFields(pane, data);
-        ct.ThrowIfCancellationRequested();await new ContentDialog{XamlRoot=root,Title=title,Content=new ScrollViewer{Content=pane,MaxHeight=420},CloseButtonText=L.Tr("完成")}.ShowAsync();
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root, RequestedTheme = ParkTheme.DialogTheme, Title = title,
+            Content = new ScrollViewer { Content = pane, MaxHeight = 420 },
+            PrimaryButtonText = L.Tr("新建会话"), CloseButtonText = L.Tr("完成"),
+        };
+        ct.ThrowIfCancellationRequested();
+        using var registration = ct.Register(() => dialog.DispatcherQueue.TryEnqueue(dialog.Hide));
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        ct.ThrowIfCancellationRequested();
+        using var chat = await db.StartChatAsync(id, ct);
+        ct.ThrowIfCancellationRequested();
+        await TavernSessionView.ShowAsync(db, chat, title, window, root, ct);
     }
 
     internal static void AddFields(StackPanel pane, JsonElement data)

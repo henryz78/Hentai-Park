@@ -1,12 +1,21 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { showToast } from '@hentai-park/design-system';
+import { TabChangesContext } from './tab-changes.js';
 import { api, type ApiWork } from '../api.js';
 import { SourceCatalog } from '../app/app-context.js';
 import { InteractionPanel } from '../content-controls.js';
 import { t } from '../i18n.js';
 import { errorMessage } from '../page-ui.js';
 
-export function HistoryCardActions({ work, onChanged }: { work: ApiWork; onChanged: () => void }) {
+function blockableAuthors(item: ApiWork) {
+  const names = [
+    ...(item.authors ?? []).map(author => typeof author === 'string' ? author : author.name ?? author.label),
+    ...(item.tags ?? []).filter(tag => ['artist', 'author', 'group'].includes(tag.namespace ?? '')).map(tag => tag.label),
+  ];
+  return [...new Set(names.map(name => name?.trim()).filter((name): name is string => Boolean(name)))];
+}
+
+export function HistoryCardActions({ work, onChanged, detail = false }: { work: ApiWork; onChanged: () => void; detail?: boolean }) {
+  const { blocks } = useContext(TabChangesContext);
   const source = useContext(SourceCatalog).data?.find(item => item.source === work.source);
   const capabilities = source?.manifest?.capabilities as Record<string, unknown> | undefined;
   const [interaction, setInteraction] = useState(false);
@@ -15,7 +24,12 @@ export function HistoryCardActions({ work, onChanged }: { work: ApiWork; onChang
   const [error, setError] = useState('');
   const lookup = useRef<AbortController | null>(null);
   const authorButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => () => lookup.current?.abort(), []);
+  useEffect(() => {
+    setAuthors(undefined);
+    setError('');
+    setBusy(false);
+    return () => lookup.current?.abort();
+  }, [blocks]);
 
   async function chooseAuthor() {
     setBusy(true);
@@ -23,13 +37,9 @@ export function HistoryCardActions({ work, onChanged }: { work: ApiWork; onChang
     const controller = new AbortController();
     lookup.current = controller;
     try {
-      const detail = await api.work(work.source, work.workId, controller.signal);
-      if (controller.signal.aborted) return;
-      const names = [
-        ...(detail.authors ?? []).map(author => typeof author === 'string' ? author : author.name ?? author.label),
-        ...(detail.tags ?? []).filter(tag => ['artist', 'author', 'group'].includes(tag.namespace ?? '')).map(tag => tag.label),
-      ];
-      const choices = [...new Set(names.map(name => name?.trim()).filter((name): name is string => Boolean(name)))];
+      const item = detail ? work : await api.work(work.source, work.workId, controller.signal);
+      if (controller.signal.aborted || !blocks.active) return;
+      const choices = blockableAuthors(item);
       if (choices.length) setAuthors(choices);
       else setError(t('本站未提供作者信息'));
     } catch (reason) {
@@ -43,47 +53,19 @@ export function HistoryCardActions({ work, onChanged }: { work: ApiWork; onChang
     setBusy(true);
     setError('');
     try {
-      const { settings, version } = await api.settings();
-      const key = author ? 'blockedAuthors' : 'blockedWorks';
-      const value = work.source + ':' + (author ?? work.workId);
-      const current = settings[key];
-      const values = Array.isArray(current) ? current : [];
-      if (values.includes(value)) {
-        onChanged();
-        showToast(t('已屏蔽'), 'info');
-        return;
-      }
-      const saved = await api.updateSettings({ [key]: [...values, value] }, version);
-      onChanged();
-      window.dispatchEvent(new Event('hp:invalidate'));
-      showToast(t(author ? '已屏蔽作者' : '已屏蔽作品'), 'success', {
-        actionLabel: t('撤销'),
-        onAction: async () => {
-          try {
-            const latest = await api.settings();
-            const list = Array.isArray(latest.settings[key]) ? (latest.settings[key] as unknown[]) : [];
-            if (!list.includes(value)) return;
-            if (latest.version !== saved.version && JSON.stringify(list) !== JSON.stringify(saved.settings[key])) {
-              throw new Error(t('设置已更改，请重新检查屏蔽规则。'));
-            }
-            await api.updateSettings({ [key]: list.filter((item) => item !== value) }, latest.version);
-            window.dispatchEvent(new Event('hp:invalidate'));
-          } catch (reason) {
-            showToast(errorMessage(reason), 'danger');
-          }
-        },
-      });
+      await blocks.block(work, author);
+      if (blocks.active) onChanged();
     } catch (reason) {
-      setError(errorMessage(reason));
+      if (blocks.active) setError(errorMessage(reason));
     } finally {
-      setBusy(false);
+      if (blocks.active) setBusy(false);
     }
   }
 
   return <>
     <div className="action-row">
       <button className="chip" disabled={busy} onClick={() => void block()}>{t('屏蔽作品')}</button>
-      <button ref={authorButton} className="chip" disabled={busy} aria-expanded={Boolean(authors)} onClick={() => void chooseAuthor()}>{t('屏蔽作者')}</button>
+      {(!detail || blockableAuthors(work).length > 0) && <button ref={authorButton} className="chip" disabled={busy} aria-expanded={Boolean(authors)} onClick={() => void chooseAuthor()}>{t('屏蔽作者')}</button>}
     </div>
     {authors && <fieldset><legend>{t('屏蔽作者')}</legend>
       <div className="action-row">
@@ -91,7 +73,7 @@ export function HistoryCardActions({ work, onChanged }: { work: ApiWork; onChang
         <button className="chip" disabled={busy} onClick={() => { setAuthors(undefined); authorButton.current?.focus(); }}>{t('取消')}</button>
       </div>
     </fieldset>}
-    {source?.enabled && capabilities?.interaction === true && <details onToggle={event => setInteraction(event.currentTarget.open)}>
+    {work.interactionAvailable !== false && (detail ? work.capabilities.interaction : source?.enabled && capabilities?.interaction === true) && <details onToggle={event => setInteraction(event.currentTarget.open)}>
       <summary>{t('原站互动')}</summary>
       {interaction && <InteractionPanel source={work.source} workId={work.workId} title={work.title} />}
     </details>}

@@ -123,6 +123,7 @@ public struct InstalledSite: Identifiable, Sendable {
   public let entryFeed: Feed?
   public let search: Bool?
   public let searchSuggestions: Bool
+  public let searchAuthors: Bool
   public let searchEnabled: Bool
   let workIDPattern: String?
   public let detail: Bool
@@ -176,6 +177,7 @@ public struct InstalledSite: Identifiable, Sendable {
     searchEnabled = site["enabled"] as? Bool != false
     workIDPattern = site["idPattern"] as? String
     searchSuggestions = site["searchSuggestions"] as? Bool == true
+    searchAuthors = site["searchAuthors"] as? Bool == true
     detail = site["detail"] as? Bool == true
     comments = site["comments"] as? Bool == true
     related = site["related"] as? Bool == true
@@ -258,11 +260,13 @@ extension ProgressSession {
     }
   }
 
-  public func translateTag(_ name: String, locale: String, library: SourceLibrary) async throws -> String {
+  public func translateTag(_ name: String, locale: String, library: SourceLibrary, novelPassage: Bool = false) async throws -> String {
     let root = directory
     let target = ["zh-Hans":"zh-CN","zh-Hant":"zh-TW"][locale] ?? locale
     return try await run { _, request in
-      try library.service(directory: root, request: request).translateText(text: name, target: target, request: request)
+      let service = try library.service(directory: root, request: request)
+      if novelPassage { return try service.translateNovelPassage(text: name, target: target, request: request) }
+      return try service.translateText(text: name, target: target, request: request)
     }
   }
 
@@ -293,12 +297,12 @@ extension ProgressSession {
     try await run { store, _ in _ = try store.addBlockedTag(tag: value) }
   }
 
-  public func subscribeToTag(_ tag: DetailSearchTag, source: String, library: SourceLibrary) async throws {
+  public func subscribeToTag(_ tag: DetailSearchTag, source: String, library: SourceLibrary) async throws -> Bool {
     struct Filter: Encodable { let keyword: String; let filters: [String: PluginOptionValue] }
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
     let input = try encoder.encode(Filter(keyword: tag.keyword, filters: tag.filters))
-    _ = try await saveSubscription(library, original: nil, source: source, dimension: "filter",
+    return try await saveSubscription(library, original: nil, source: source, dimension: "filter",
       input: String(decoding: input, as: UTF8.self), label: tag.name)
   }
 }
@@ -356,6 +360,26 @@ public struct AuthorSearch: Decodable, Sendable {
   public let filters: [String: PluginOptionValue]?
   public let url: String?
 }
+
+#if os(macOS)
+/// 候选与主页共用作者卡片，作者 ID 与作品 ID 各自独立。
+public struct SiteAuthorPage: Decodable, Sendable {
+  public struct Author: Decodable, Identifiable, Sendable {
+    public let id, name: String
+    public let url: URL
+    public let avatar: String?
+  }
+  public struct Tab: Decodable, Sendable {
+    public let label: String
+    public let url: URL
+  }
+  public let items: [Author]
+  public let hasNext: Bool
+  public let total: Int?
+  public let tabs: [Tab]?
+  public let selected: URL?
+}
+#endif
 
 public enum SiteLinkTarget: Sendable {
   case work(InstalledSite, String)
@@ -451,7 +475,12 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
   public let badgeColor: String?
   public let language: String?
   public let mediaKind: String?
+  public let interactionAvailable, relatedAvailable: Bool?
+  private let rawCharacterCount: FlexibleIntValue?
+  public var characterCount: Int? { rawCharacterCount?.value.flatMap { $0 >= 0 ? $0 : nil } }
   public let coverBlurred: Bool?
+  public let previewOnly: Bool?
+  public let locked: Bool?
   public fileprivate(set) var allowsComments = true
   public fileprivate(set) var series: [SiteWork] = []
   public fileprivate(set) var relatedSections: [SiteWorkPage.Section] = []
@@ -516,9 +545,11 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
     case rawCoverAspect = "coverAspect"
     case rawDuration = "duration"
     case rawPageCount = "pages"
+    case rawCharacterCount = "characterCount"
+    case interactionAvailable, relatedAvailable
     case rawRating = "rating"
     case rawViews = "views"
-    case badge, badgeColor, language, mediaKind, coverBlurred
+    case badge, badgeColor, language, mediaKind, coverBlurred, previewOnly, locked
     case tagGroups = "tags", tagSearchMaxTerms, tagSearchMaxLength
     case workCode, editions, authors, authorSearch
     case thumbnails, thumbnailsTotal
@@ -654,7 +685,9 @@ extension ProgressSession {
         let siteMedia = manifest["type"] as? String, let domain = manifest["category"] as? String,
         let capabilities = manifest["capabilities"] as? [String: Any]
       else { throw SiteReadError.malformed }
-      let media = item.subscriptionPost ? "article" : siteMedia
+      // 混合站点的单篇小说使用正文阅读器，订阅帖子仍按文章打开。
+      let workMedia = item.mediaKind == "novel" ? "novel" : siteMedia
+      let media = item.subscriptionPost ? "article" : workMedia
       let readable =
         (media == "novel" && capabilities["textChapter"] as? Bool == true)
         || (media == "comic" && capabilities["chapter"] as? Bool == true)
@@ -681,6 +714,7 @@ extension ProgressSession {
           ?? [:]
         summary["id"] = item.id
         summary["title"] = item.title
+        if let allowed = item.interactionAvailable { summary["interactionAvailable"] = allowed }
         if summary["mediaKind"] == nil { summary["mediaKind"] = media }
         if summary["contentDomain"] == nil { summary["contentDomain"] = domain }
         let json = String(
@@ -742,28 +776,72 @@ extension ProgressSession {
     public let name: String
     public let enabled: Bool
     public let thirdParty: Bool
+    public let availability: String
+    public let repositoryURL, pluginURL: String?
+    public let scriptDigest, installGeneration: String?
     public let category, summary: String
+    fileprivate let categoryOverride: String?
+    fileprivate let hasDetails: Bool
     fileprivate let record: String
   }
 
-  public func managedSites(_ library: SourceLibrary) async throws -> [ManagedSite] {
+  public func managedSites(_ library: SourceLibrary, reusing previous: [ManagedSite] = []) async throws -> [ManagedSite] {
     let root = directory
     return try await run { _, request in
       let service = try library.service(directory: root, request: request)
       let json = try service.pluginRegistry(request: request)
       guard let registry = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
             let rows = registry["sources"] as? [[String: Any]] else { throw SiteReadError.malformed }
-      let names = Dictionary(uniqueKeysWithValues: try library.bundledSites())
-      struct Details: Decodable { let name, category, description: String? }
+      let existing = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
+      var fallbackNames: [String: String]?
+      struct Details: Decodable {
+        let name, category, description, sha256, installGeneration, categoryOverride: String?
+        func matches(_ row: [String: Any]) -> Bool {
+          (sha256 ?? "").lowercased() == (row["sha256"] as? String ?? "").lowercased()
+            && installGeneration == row["installGeneration"] as? String
+            && categoryOverride == row["categoryOverride"] as? String
+        }
+      }
+      var descriptions: [String: Details] = [:]
+      var missing: [String] = []
+      for row in rows {
+        guard let key = row["key"] as? String else { throw SiteReadError.malformed }
+        if let old = existing[key], old.hasDetails, let digest = old.scriptDigest, !digest.isEmpty {
+          let cached = Details(name: old.name, category: old.category, description: old.summary,
+                               sha256: digest, installGeneration: old.installGeneration, categoryOverride: old.categoryOverride)
+          if cached.matches(row) { descriptions[key] = cached; continue }
+        }
+        missing.append(key)
+      }
+      for start in stride(from: 0, to: missing.count, by: 16) {
+        try Task.checkCancellation()
+        let keys = Array(missing[start...].prefix(16))
+        let data = try service.pluginDescriptions(keys: keys, request: request)
+        let fresh = try JSONDecoder().decode([String: Details].self, from: Data(data.utf8))
+        descriptions.merge(fresh) { _, new in new }
+      }
       return try rows.sorted { ($0["order"] as? Int ?? 0) < ($1["order"] as? Int ?? 0) }.map { row in
+        try Task.checkCancellation()
         guard let key = row["key"] as? String else { throw SiteReadError.malformed }
         let origin = row["origin"] as? String ?? "builtin"
         let data = try JSONSerialization.data(withJSONObject: row)
-        let details = try? JSONDecoder().decode(Details.self, from: Data(service.pluginDescription(key: key, request: request).utf8))
-        return ManagedSite(id: key, name: details?.name ?? names[key] ?? key, enabled: row["enabled"] as? Bool ?? true,
+        let digest = (row["sha256"] as? String)?.lowercased()
+        let generation = row["installGeneration"] as? String
+        let category = row["categoryOverride"] as? String
+        // A concurrent replacement between the registry read and the lookup must not relabel this row.
+        let details = descriptions[key].flatMap { $0.matches(row) ? $0 : nil }
+        if details?.name == nil && fallbackNames == nil {
+          fallbackNames = Dictionary(uniqueKeysWithValues: try library.bundledSites())
+        }
+        return ManagedSite(id: key, name: details?.name ?? fallbackNames?[key] ?? key, enabled: row["enabled"] as? Bool ?? true,
                            thirdParty: origin != "official" && origin != "builtin",
-                           category: details?.category ?? row["categoryOverride"] as? String ?? "other",
+                           availability: row["availability"] as? String ?? "unchecked",
+                           repositoryURL: row["repositoryUrl"] as? String,
+                           pluginURL: row["url"] as? String,
+                           scriptDigest: digest, installGeneration: generation,
+                           category: details?.category ?? category ?? "other",
                            summary: details?.description ?? "",
+                           categoryOverride: category, hasDetails: details?.name != nil,
                            record: String(decoding: data, as: UTF8.self))
       }
     }
@@ -790,11 +868,20 @@ extension ProgressSession {
     fileprivate let change: PluginChange
   }
 
-  public struct RepositorySite: Identifiable, Decodable, Sendable {
+  public struct RepositorySite: Identifiable, Codable, Sendable {
     public var id: String { url }
     public let name, url, repositoryUrl: String
     public let key, version, sha256, linkVersion: String?
     public let category, type, description: String?
+
+    // The repository parser may use a script address in place of a missing name.
+    public static func displayName(_ name: String, key: String?, index: Int) -> String {
+      let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !title.isEmpty, !title.contains("?"), !title.contains("#"),
+         !title.contains("/"), !title.lowercased().hasSuffix(".js") { return title }
+      if let key, key.range(of: #"^[a-zA-Z0-9_.-]{1,128}$"#, options: .regularExpression) != nil { return key }
+      return "#\(index + 1)"
+    }
   }
 
   private var pluginClientVersion: String {
@@ -805,11 +892,28 @@ extension ProgressSession {
     }
   }
 
-  public func siteUpdates(_ library: SourceLibrary) async throws -> ([SiteUpdate], Bool) {
+  public func applicationUpdate(_ library: SourceLibrary, manual: Bool) async throws -> AppRelease? {
+    let root = directory, current = try pluginClientVersion
+    return try await run { _, request in
+      let service = try library.service(directory: root, request: request)
+      return try service.checkAppRelease(current: current, manual: manual, call: request)
+    }
+  }
+
+  public func downloadUpdate(_ release: AppRelease, platform: String, progress: UpdateProgress) async throws -> URL {
+    try await run { _, request in
+      let path = try release.preparePackage(platform: platform, progress: progress, call: request)
+      return URL(fileURLWithPath: path)
+    }
+  }
+
+  public func siteUpdates(_ library: SourceLibrary, officialOnly: Bool = false) async throws -> ([SiteUpdate], Bool) {
     let root = directory, app = try pluginClientVersion
     return try await run { _, request in
       let service = try library.service(directory: root, request: request)
-      let changes = try service.checkAllPluginUpdates(app: app, request: request)
+      let changes = try officialOnly
+        ? service.checkPluginUpdates(request: request)
+        : service.checkAllPluginUpdates(app: app, request: request)
       let items = try changes.items().compactMap { change -> SiteUpdate? in
         struct Entry: Decodable { let key, version, url: String; let name: String? }
         struct Existing: Decodable { let origin: String? }
@@ -849,42 +953,65 @@ extension ProgressSession {
     }
   }
 
-  public struct SiteReview: Identifiable, @unchecked Sendable {
-    public let id, name, version, host: String
-    public let category, type, summary: String?
+  public struct ReviewedSite: Decodable, Identifiable, Sendable {
+    public var id: String { key }
+    public let index: Int
+    public let key, name, version, host, sha256: String
+    public let previous: String?
     public let domains: [String]
-    fileprivate let offer: PluginOffer
-    fileprivate let root: URL
   }
 
-  public func previewSite(_ library: SourceLibrary, site: RepositorySite) async throws -> SiteReview {
+  public struct SiteBatch: Identifiable, @unchecked Sendable {
+    public let id = UUID()
+    public let sites: [ReviewedSite]
+    public let indices: [Int]
+    public let skippedNames: [String]
+    fileprivate let review: RepositoryReview
+  }
+
+  public func previewSites(_ library: SourceLibrary, entries: [RepositorySite],
+                           indices: [Int], replacing: [String], request: Request = Request()) async throws -> SiteBatch {
     let root = directory, app = try pluginClientVersion
-    return try await run { _, request in
+    guard let address = entries.first?.repositoryUrl, !indices.isEmpty,
+          indices.allSatisfy({ entries.indices.contains($0) && entries[$0].repositoryUrl == address })
+    else { throw SiteReadError.malformed }
+    return try await run(request: request) { _, request in
       let service = try library.service(directory: root, request: request)
-      let offer = try service.previewRepositoryPlugin(url: site.url, expectedSha256: site.sha256,
-        repositoryUrl: site.repositoryUrl, expectedKey: site.key, app: app, request: request)
-      struct Manifest: Decodable {
-        let key, name, version: String
-        let category, type, description: String?
-        let domains: [String]?
+      let data = try JSONEncoder().encode(indices.map { entries[$0] })
+      let review = try service.previewRepositoryBatch(address: address, entries: String(decoding: data, as: UTF8.self),
+        replacing: replacing, app: app, request: request)
+      let sites = try JSONDecoder().decode([ReviewedSite].self, from: Data(review.description().utf8))
+      guard sites.allSatisfy({ indices.indices.contains($0.index) })
+      else { throw SiteReadError.malformed }
+      let reviewed = Set(sites.map(\.index))
+      let keys = Set(sites.map(\.key))
+      let digests = Set(sites.map { $0.sha256.lowercased() })
+      // Multiple mirrors can describe the same site. Report only sites without a valid candidate.
+      let skipped = indices.indices.compactMap { offset -> String? in
+        guard !reviewed.contains(offset) else { return nil }
+        let index = indices[offset]
+        let entry = entries[index]
+        if let key = entry.key, keys.contains(key) { return nil }
+        if entry.key == nil, let digest = entry.sha256, digests.contains(digest.lowercased()) { return nil }
+        return RepositorySite.displayName(entry.name, key: entry.key, index: index)
       }
-      struct Detail: Decodable { let manifest: Manifest }
-      let manifest = try JSONDecoder().decode(Detail.self, from: Data(offer.description().utf8)).manifest
-      guard site.version == nil || site.version == manifest.version else { throw SiteReadError.malformed }
-      return SiteReview(id: manifest.key, name: manifest.name, version: manifest.version,
-                        host: URL(string: site.url)?.host ?? "",
-                        category: manifest.category ?? site.category, type: manifest.type ?? site.type,
-                        summary: manifest.description ?? site.description,
-                        domains: manifest.domains ?? [], offer: offer, root: root)
+      return SiteBatch(sites: sites, indices: indices, skippedNames: skipped, review: review)
     }
   }
 
-  public func installSite(_ library: SourceLibrary, review: SiteReview) async throws {
+  public func installSites(_ library: SourceLibrary, batch: SiteBatch, request: Request = Request()) async throws -> [String] {
     let root = directory
-    guard review.root == root else { throw SiteReadError.malformed }
-    try await run { _, request in
+    return try await run(request: request) { _, request in
+      try library.service(directory: root, request: request)
+        .confirmRepositoryBatch(review: batch.review, browser: SiteCookieRecovery(), request: request)
+    }
+  }
+
+  public func checkSites(_ library: SourceLibrary, keys: [String], request: Request = Request()) async throws -> Set<String> {
+    let root = directory
+    return try await run(request: request) { _, request in
       let service = try library.service(directory: root, request: request)
-      try service.confirmPlugin(offer: review.offer, browser: SiteCookieRecovery(), request: request)
+      return Set(try service.checkSiteAvailability(keys: keys, request: request))
     }
   }
 
@@ -977,15 +1104,45 @@ extension ProgressSession {
     }
   }
 
+  #if os(macOS)
+  /// 关键词查询候选，已识别的主页地址查询分类。继续由站点服务处理会话与确认。
+  public func siteAuthors(_ library: SourceLibrary, site: InstalledSite, keyword: String,
+    profile: URL?, page: Int, confirmation: ManualRead?) async throws -> SiteAuthorPage {
+    guard site.searchAuthors else { throw SourceFailure.Unsupported }
+    let input: [String: Any]
+    if let profile { input = ["url": profile.absoluteString] }
+    else { input = ["keyword": keyword, "page": page] }
+    let data = try JSONSerialization.data(withJSONObject: [input])
+    let raw = try await siteRead(library, site: site.key, method: .searchAuthors,
+      arguments: String(decoding: data, as: UTF8.self), confirmation: confirmation)
+    let result = try JSONDecoder().decode(SiteAuthorPage.self, from: Data(raw.utf8))
+    func validAddress(_ url: URL) -> Bool {
+      url.scheme == "https" && url.host != nil && (url.port ?? 443) == 443 &&
+        url.user == nil && url.password == nil
+    }
+    guard result.items.count <= 100, result.items.allSatisfy({
+      !$0.id.isEmpty && !$0.name.isEmpty && validAddress($0.url)
+    }) else { throw SiteReadError.malformed }
+    if let profile {
+      guard result.items.count == 1, let tabs = result.tabs, (1...32).contains(tabs.count),
+            let selected = result.selected, tabs.contains(where: { $0.url == selected }),
+            Set(tabs.map(\.url)).count == tabs.count,
+            tabs.allSatisfy({ validAddress($0.url) && $0.url.host == profile.host && !$0.label.isEmpty })
+      else { throw SiteReadError.malformed }
+    }
+    return result
+  }
+  #endif
+
   public func contentLink(_ library: SourceLibrary, source: InstalledSite, address: String,
-    confirmation: ManualRead? = nil) async throws -> SiteLinkTarget {
+    confirmation: ManualRead? = nil, currentSiteOnly: Bool = false) async throws -> SiteLinkTarget {
     func webURL(_ value: String) -> URL? {
       guard let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
             url.host != nil, url.user == nil, url.password == nil else { return nil }
       return url
     }
     guard let url = webURL(address) else { throw SiteReadError.malformed }
-    let sites = try await installedSites(library)
+    let sites = currentSiteOnly ? [] : try await installedSites(library)
     let root = directory
     for site in [source] + sites.filter({ $0.key != source.key }) {
       let data = try await run { _, request in
@@ -1005,21 +1162,27 @@ extension ProgressSession {
       if capabilities?["resolveContentLink"] as? Bool == true {
         let args = String(decoding: try JSONEncoder().encode([address]), as: UTF8.self)
         let data = try await siteRead(library, site: site.key, method: .resolveContentLink, arguments: args, confirmation: confirmation)
-        guard let row = try JSONSerialization.jsonObject(with: Data(data.utf8), options: .fragmentsAllowed) as? [String: Any] else { continue }
-        switch row["type"] as? String {
-        case "work":
-          if let id = row["id"] as? String, !id.isEmpty, id.utf8.count <= 8192 { return .work(site, id) }
-        case "search", "external":
-          if let value = row["url"] as? String, let result = webURL(value), owns(result) {
-            if row["type"] as? String == "external" { return .external(result) }
-            if capabilities?["searchLink"] as? Bool == true {
-              if row["authorPlaylist"] as? Bool == true, site.nativeVideo { return .authorPlaylist(site, result) }
-              return .search(site, result)
+        let result = try JSONSerialization.jsonObject(with: Data(data.utf8), options: .fragmentsAllowed)
+        if let row = result as? [String: Any] {
+          switch row["type"] as? String {
+          case "work":
+            if let id = row["id"] as? String, !id.isEmpty, id.utf8.count <= 8192 { return .work(site, id) }
+          case "search", "external":
+            if let value = row["url"] as? String, let result = webURL(value), owns(result) {
+              if row["type"] as? String == "external" { return .external(result) }
+              if capabilities?["searchLink"] as? Bool == true {
+                if row["authorPlaylist"] as? Bool == true, site.nativeVideo { return .authorPlaylist(site, result) }
+                return .search(site, result)
+              }
             }
+          default: break
           }
-        default: break
+          continue
         }
-      } else if site.detail {
+        // 插件返回 null 时仍可用同站静态规则识别画作。
+        guard result is NSNull else { throw SiteReadError.malformed }
+      }
+      if site.detail {
         for pattern in manifest["linkPatterns"] as? [String] ?? [] {
           guard let regex = try? NSRegularExpression(pattern: pattern),
                 let hit = regex.firstMatch(in: address, range: NSRange(address.startIndex..., in: address)),

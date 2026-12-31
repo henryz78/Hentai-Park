@@ -1,13 +1,7 @@
 package com.hentaipark.hentai_park
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -262,22 +256,10 @@ internal fun choiceLabels(source: String, option: JSONObject, choices: List<JSON
 @Composable
 private fun FilterChoiceChip(name: String, checked: Boolean, multi: Boolean, enabled: Boolean,
                              translations: ChoiceLabels? = null, select: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val interaction = if (multi) Modifier.toggleable(checked, enabled, Role.Checkbox) { select() }
-        else Modifier.selectable(checked, enabled, Role.RadioButton, onClick = select)
-    Box(Modifier.heightIn(min = 48.dp).clip(CircleShape).then(interaction),
-        contentAlignment = Alignment.Center) {
-        Surface(shape = CircleShape, color = if (checked) colors.secondaryContainer else colors.surfaceContainerHighest,
-            contentColor = if (checked) colors.onSecondaryContainer else colors.onSurface) {
-            val render: @Composable (String) -> Unit = { text ->
-                Text(text, Modifier.padding(horizontal = ParkGap.m, vertical = ParkGap.s),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            if (translations == null) render(name) else translations.Label(name, render)
-        }
-    }
+    ParkFilterChip(checked, select, enabled = enabled, multi = multi, label = {
+        val render: @Composable (String) -> Unit = { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        if (translations == null) render(name) else translations.Label(name, render)
+    })
 }
 
 internal class FilterChoices(
@@ -576,7 +558,7 @@ internal fun DiscoveryFilters(source:String,feed:String,keyword:String,options:L
                 }}
             }
             if (presetKey != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(ParkGap.s), verticalArrangement = Arrangement.Center) {
-                OutlinedButton(onClick = { dates = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                ParkSecondaryButton(onClick = { dates = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
                     Icon(androidx.compose.ui.res.painterResource(R.drawable.calendar_action), null, Modifier.size(18.dp))
                     Spacer(Modifier.width(ParkGap.xs))
                     Text(prefs.tr("日期范围"))
@@ -599,8 +581,8 @@ internal fun DiscoveryFilters(source:String,feed:String,keyword:String,options:L
         val ordered = limits.keys().asSequence().all { limits.getJSONObject(it).orderedBounds() }
         Row(Modifier.fillMaxWidth().padding(horizontal = ParkGap.page, vertical = ParkGap.s),
             horizontalArrangement = Arrangement.spacedBy(ParkGap.m)) {
-            OutlinedButton(modifier = Modifier.weight(1f), enabled = !saving, onClick = close) { Text(prefs.tr("取消")) }
-            Button(modifier = Modifier.weight(1f), enabled = !saving && invalid.isEmpty() && ordered && groups.values.all { it.valid }, onClick = {
+            ParkSecondaryButton(modifier = Modifier.weight(1f), enabled = !saving, onClick = close) { Text(prefs.tr("取消")) }
+            ParkButton(modifier = Modifier.weight(1f), enabled = !saving && invalid.isEmpty() && ordered && groups.values.all { it.valid }, onClick = {
                 val next = JSONObject().put("options", values).put("common", limits)
                 start?.let { next.put("start", filterDate(it) + "T00:00:00.000") }
                 end?.let { next.put("end", filterDate(it) + "T00:00:00.000") }

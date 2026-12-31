@@ -2,12 +2,12 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Park.App.Shell;
+using Park.App.Services;
 using Park.App.Theme;
 using Park.Core.Configuration;
 using Park.Core.Localization;
 using Park.Core.Models;
 using Park.Native.Bindings;
-using Windows.Media.Core;
 
 namespace Park.App.Views;
 
@@ -26,30 +26,12 @@ internal static class BundleView
         var image = new Image();
         body.Children.Add(image);
         var key = new ChapterKey(work.Source, work.Id, chapter.Id);
-        var player = new MediaPlayerElement { AreTransportControlsEnabled = true, Height = 260, Visibility = Visibility.Collapsed };
-        var caption = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
-        VoiceCue[] cues = [];
-        timer.Tick += (_, _) =>
-        {
-            var ms = player.MediaPlayer?.PlaybackSession.Position.TotalMilliseconds ?? 0;
-            var cue = cues.LastOrDefault(c => c.StartMs <= ms);
-            caption.Text = cue != null && (cue.EndMs == null || cue.EndMs > ms) ? cue.Text : "";
-        };
-        body.Children.Add(player);
-        body.Children.Add(caption);
-        PlaybackSession? playback = null;
+        BundleEntry[] entries = [];
         CancellationTokenSource? active = null;
         void Close()
         {
             active?.Cancel();
-            timer.Stop();
-            player.MediaPlayer?.Pause();
             image.Source = null;
-            player.Source = null;
-            playback?.Revoke();
-            playback?.Dispose();
-            playback = null;
         }
         result.Unloaded += (_, _) => Close();
         ProgressStore Store() => ProgressStore.OpenWindowsDatabase(AppPaths.DatabaseFile);
@@ -60,29 +42,22 @@ internal static class BundleView
             var token = current.Token;
             var error = L.Tr("离线文件不可用，请检查存储位置后重试");
             status.Text = "";
-            caption.Text = "";
-            player.Visibility = Visibility.Collapsed;
             try
             {
                 if (item.Kind is "audio" or "video")
                 {
-                    var media = await Task.Run(() =>
-                    {
-                        using var store = Store();
-                        using var request = new Request();
-                        using var stop = token.Register(request.Cancel);
-                        return store.OfflineBundleMedia(key, item.Id, request);
-                    }, token);
-                    if (token.IsCancellationRequested || window.IsGated) { media.Revoke(); media.Dispose(); return; }
-                    playback = media;
-                    player.Visibility = Visibility.Visible;
-                    player.Source = MediaSource.CreateFromUri(new Uri(media.LocalUrl()));
-                    player.MediaPlayer.Play();
-                    if (item.Subtitles.Length > 0)
-                    {
-                        var subtitles = await Task.Run(() => { using var store = Store(); return store.OfflineSubtitles(key, item.Subtitles[0]); }, token);
-                        if (!token.IsCancellationRequested) { cues = subtitles; timer.Start(); }
-                    }
+                    var names = entries.ToDictionary(row => row.Id, row => row.Name);
+                    var tracks = entries.Where(row => row.Parent == item.Parent && row.Kind is "audio" or "video")
+                        .Select(row => new ChapterInfo(row.Id, row.Name)
+                        {
+                            Kind = row.Kind,
+                            Subtitles = row.Subtitles.Select(id => (id, names.GetValueOrDefault(id, id))).ToArray()
+                        }).ToList();
+                    var detail = new WorkDetail(work, "", "", [], tracks, item.Id, [], [], [], []);
+                    var progress = await AppHost.Instance.Library.GetChapterProgressAsync(work.Source, work.Id, token);
+                    if (token.IsCancellationRequested || !result.IsLoaded || window.IsGated) return;
+                    MediaPlayerView.Open(window, detail, tracks.First(track => track.Id == item.Id),
+                        MediaPlayerView.ResumePosition(progress.GetValueOrDefault(item.Id)), offline: true, bundle: key);
                 }
                 else
                 {
@@ -109,6 +84,7 @@ internal static class BundleView
             {
                 var bundle = await Task.Run(() => { using var store = Store(); return store.OfflineBundle(key); });
                 if (!result.IsLoaded) return;
+                entries = bundle.Entries;
                 rendered = true;
                 status.Text = "";
                 if (bundle.PreviewOnly)

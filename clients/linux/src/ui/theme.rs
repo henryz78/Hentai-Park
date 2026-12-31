@@ -322,22 +322,24 @@ button.park-action-tag, button.park-service {{
     box-shadow: none;
     background: {high};
     color: {on_surface};
-    border-radius: 999px;
+    border-radius: 14px;
     padding: 4px 8px;
     min-height: 20px;
     font-size: 0.92em;
     font-weight: 500;
 }}
 
+button.park-action-tag {{
+    background: transparent;
+    color: {accent};
+    border-radius: 5px;
+    text-decoration-line: underline;
+}}
+
 button.park-service {{
     border-radius: 10px;
     min-height: 24px;
     padding: 5px 12px;
-}}
-
-button.park-service:checked, button.park-action-tag:checked {{
-    background: {accent_soft};
-    color: {accent_soft_fg};
 }}
 
 button.park-reverse-picker {{
@@ -352,6 +354,17 @@ button.park-action-tag:hover, button.park-service:hover, button.park-reverse-pic
     background: {highest};
 }}
 
+button.park-service:checked {{
+    background: {accent};
+    color: {accent_fg};
+}}
+
+button.park-action-tag:focus-visible, button.park-service:focus-visible,
+button.park-chip:focus-visible {{
+    outline: 2px solid currentColor;
+    outline-offset: -3px;
+}}
+
 button.park-chip {{
     border-radius: 999px;
     padding: 3px 11px;
@@ -359,7 +372,7 @@ button.park-chip {{
     background-color: {high};
     color: {on_surface};
     border: 1px solid {outline};
-    font-size: 12px;
+    font-size: 0.92em;
 }}
 
 button.park-chip:hover {{
@@ -714,6 +727,10 @@ gridview.park-library {{
 
 .park-ranking-actions {{
     margin-top: 2px;
+}}
+
+label.error {{
+    color: {danger};
 }}
 
 .dim-label {{

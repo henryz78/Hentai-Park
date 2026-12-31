@@ -260,6 +260,26 @@ public sealed class ImagePipeline
         return decoded;
     }
 
+    private static IEnumerable<FileInfo> CacheFiles()
+    {
+        var root = new DirectoryInfo(Path.Combine(AppPaths.CacheDir, "images"));
+        if (!root.Exists) yield break;
+        if (root.Attributes.HasFlag(FileAttributes.ReparsePoint) || root.Parent!.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException();
+        foreach (var partition in root.EnumerateDirectories())
+        {
+            if (partition.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+            foreach (var file in partition.EnumerateFiles("*.img"))
+            {
+                var key = Path.GetFileNameWithoutExtension(file.Name);
+                if (key.Length == 64 && key.All(char.IsAsciiHexDigit) && !file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    yield return file;
+            }
+        }
+    }
+
+    public Task<long> CacheBytesAsync() => Task.Run(() => CacheFiles().Sum(file => file.Length));
+
     public async Task ClearCacheAsync()
     {
         await _disk.WaitAsync().ConfigureAwait(false);
@@ -268,20 +288,7 @@ public sealed class ImagePipeline
             _generation++;
             await Task.Run(() =>
             {
-                var root = new DirectoryInfo(Path.Combine(AppPaths.CacheDir, "images"));
-                if (!root.Exists) return;
-                if (root.Attributes.HasFlag(FileAttributes.ReparsePoint) || root.Parent!.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                    throw new IOException();
-                foreach (var partition in root.EnumerateDirectories())
-                {
-                    if (partition.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                    foreach (var file in partition.EnumerateFiles("*.img"))
-                    {
-                        var key = Path.GetFileNameWithoutExtension(file.Name);
-                        if (key.Length == 64 && key.All(char.IsAsciiHexDigit) && !file.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                            file.Delete();
-                    }
-                }
+                foreach (var file in CacheFiles()) file.Delete();
             }).ConfigureAwait(false);
         }
         finally { _disk.Release(); }

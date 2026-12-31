@@ -8,10 +8,13 @@ import { HomeSourcePicker, useHomePreferences } from '../home-preferences.js';
 import { siteResponseTimes } from '../site-speed.js';
 import { HomeSource } from '../home-source.js';
 import { t } from '../i18n.js';
+import { readingPageLabel } from '../reading-progress.js';
 import { searchable as searchCandidates } from '../search-scope.js';
 import { PageHeader, PageLoading, errorMessage, useAsync, useServerVersion } from '../page-ui.js';
 import { usePreferences } from '../preferences.js';
 import { SearchBox } from '../shared/search-combobox.js';
+import { historyConflictMessage } from '../shared/history-removal.js';
+import { HistoryRemovalDetails } from '../shared/history-removal-details.js';
 import { WorkCard } from '../shared/work-card.js';
 import { isWorkBlocked } from '@hentai-park/domain-model';
 import { DiscoveryTranslation, useDiscoveryTranslation } from '../discovery-translation.js';
@@ -138,12 +141,14 @@ export function DiscoverPage({
               source: entry.source,
               workId: entry.workId,
               title: entry.workTitle,
+              interactionAvailable: entry.interactionAvailable,
               sourceUrl: '',
               mediaKind: entry.mediaKind ?? 'comic',
               version: 1,
               updatedAt: entry.updatedAt ?? '',
               category: entry.category ?? 'comic',
               coverAuthorization: entry.coverAuthorization,
+              coverBlurred: entry.coverBlurred,
               capabilities: {} as ApiWork['capabilities'],
             }
           : undefined;
@@ -160,14 +165,14 @@ export function DiscoverPage({
     !hiddenHistory.includes(historyScopeKey(entry)) && !(work && isWorkBlocked(work, prefs.settings)),
   );
 
-  const removeHistory = async (entry: HistoryEntry, title: string) => {
+  const removeHistory = async (entry: HistoryEntry, title: string, trigger: HTMLButtonElement | null) => {
     if (removingHistory) return;
     const key = historyScopeKey(entry);
     setRemovingHistory(key);
     try {
       if (!await confirmAction({
-        title: t('删除所选访问记录？收藏、已读状态和下载文件都会保留。'),
-        description: title,
+        title: t('删除选中的历史记录？'),
+        description: <HistoryRemovalDetails entries={[{ ...entry, workTitle: title }]} />,
         confirmLabel: t('删除'),
         danger: true,
       })) return;
@@ -175,9 +180,12 @@ export function DiscoverPage({
       setHiddenHistory((value) => [...value, key]);
       window.dispatchEvent(new Event('hp:invalidate'));
     } catch (error) {
-      showToast(errorMessage(error), 'danger');
+      showToast(historyConflictMessage(error) ?? errorMessage(error), 'danger');
     } finally {
       setRemovingHistory(undefined);
+      if (document.activeElement === document.body) {
+        (trigger?.isConnected ? trigger : continueTrack.current)?.focus();
+      }
     }
   };
 
@@ -367,11 +375,12 @@ export function DiscoverPage({
   );
 
   useEffect(() => {
-    if (!category) return;
-    domainStrip.current
-      ?.querySelector<HTMLElement>('[aria-current="page"]')
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [category, dimension, media]);
+    if (!category || !prefs.ready) return;
+    const selected = Array.from(
+      domainStrip.current?.querySelectorAll<HTMLElement>('[aria-current="page"]') ?? [],
+    ).find((element) => element.getClientRects().length > 0);
+    selected?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, [category, dimension, media, prefs.ready]);
 
   const status = (loading: boolean, error: unknown) =>
     loading ? (
@@ -500,12 +509,10 @@ export function DiscoverPage({
       </div>
 
       {!sources.loading && !sources.error && !selectedSources.length ? (
-        <>
-          <EmptyState title={t('当前范围没有启用的站点')} detail={t('前往站点管理，安装或启用内容来源')} />
-          <a className="primary-link" href="/sources" onClick={(event) => navigateClick(event, navigate, '/sources')}>
+        <EmptyState title={t('当前范围没有启用的站点')} detail={t('前往站点管理，安装或启用内容来源')}
+          action={<a className="primary-link" href="/sources" onClick={event => navigateClick(event, navigate, '/sources')}>
             {t('管理站点')}
-          </a>
-        </>
+          </a>} />
       ) : null}
       {noRecommendations && !sources.loading && !sources.error && (
         <EmptyState title={t('暂无可刷新的推荐')} detail={t('可搜索内容，或在站点管理中启用支持推荐的站点。')}
@@ -615,7 +622,7 @@ export function DiscoverPage({
                 const historyKey = historyScopeKey(entry);
                 const progressLabel =
                   entry.page != null
-                    ? `${entry.page + 1}${entry.pageCount ? '/' + entry.pageCount : ''}P`
+                    ? readingPageLabel(entry.page, entry.pageCount)
                     : entry.position
                       ? `${Math.floor(entry.position)}s`
                       : entry.chapterTitle ?? undefined;
@@ -628,7 +635,7 @@ export function DiscoverPage({
                     openHref={href}
                     compact
                     progressLabel={progressLabel}
-                    onRemove={() => void removeHistory(entry, work.title)}
+                    onRemove={trigger => void removeHistory(entry, work.title, trigger)}
                   />
                 ) : (
                   <article className="continue-card" key={historyKey}>
@@ -639,9 +646,9 @@ export function DiscoverPage({
                       <button
                         className="chip continue-card-remove"
                         type="button"
-                        onClick={() => void removeHistory(entry, entry.workTitle ?? entry.workId)}
+                        onClick={event => void removeHistory(entry, entry.workTitle ?? entry.workId, event.currentTarget)}
                       >
-                        {t('移除')}
+                        {t('从历史记录移除')}
                       </button>
                     </div>
                     <p>{entry.chapterTitle ?? entry.chapterId ?? t('作品')}</p>
@@ -742,7 +749,7 @@ export function DiscoverPage({
                         className="domain-expand"
                         aria-expanded={expanded.includes(value)}
                         aria-controls={'domain-sources-' + value}
-                        disabled={!prefs.ready || prefs.busy}
+                        disabled={!prefs.ready}
                         onClick={() => {
                           const next = expanded.includes(value)
                             ? expanded.filter((item) => item !== value)

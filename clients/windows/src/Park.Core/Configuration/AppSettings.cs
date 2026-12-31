@@ -130,6 +130,7 @@ public sealed class AppSettings
     {
         if (PrivateMode(values) != PrivateMode(_values)) _privacyGeneration++;
         _values = values;
+        _ruleRevisions.Clear();
     }
     private Task _pendingWrite = Task.CompletedTask;
 
@@ -211,6 +212,15 @@ public sealed class AppSettings
             return (_values["rememberedFilters"] as JsonObject)?[scope]?.DeepClone() as JsonObject;
     }
 
+    public JsonObject IgnoredSourceUpdates
+    {
+        get { lock (_lock) return _values["ignoredSourceUpdates"]?.DeepClone() as JsonObject ?? new(); }
+        set => SetNode("ignoredSourceUpdates", value);
+    }
+
+    public bool AutoAppUpdates { get => GetBool("autoAppUpdates", true); set => Set("autoAppUpdates", value); }
+    public bool AutoSourceUpdates { get => GetBool("autoSourceUpdates", true); set => Set("autoSourceUpdates", value); }
+    public string IgnoredAppUpdate { get => GetString("ignoredAppUpdate", ""); set => Set("ignoredAppUpdate", value); }
     public bool AutoTranslateSearch { get => GetBool("autoTranslateSearch", false); set => Set("autoTranslateSearch", value); }
     public bool AutoTranslateContent { get => GetBool("autoTranslateContent", false); set => Set("autoTranslateContent", value); }
     public bool TagDownloadReminders
@@ -310,6 +320,18 @@ public sealed class AppSettings
     {
         get => GetString("libraryDisplay", "grid") != "list";
         set => Set("libraryDisplay", value ? "grid" : "list");
+    }
+
+    public int VideoDoubleTapSeekSeconds
+    {
+        get => GetInt32("videoDoubleTapSeekSeconds", 5) switch { 10 => 10, 15 => 15, 30 => 30, _ => 5 };
+        set => Set("videoDoubleTapSeekSeconds", value is 5 or 10 or 15 or 30 ? value : 5);
+    }
+
+    public int VideoLongPressSpeed
+    {
+        get => Math.Clamp(GetInt32("videoLongPressSpeed", 2), 2, 4);
+        set => Set("videoLongPressSpeed", Math.Clamp(value, 2, 4));
     }
 
     public bool VoiceBackgroundPlayback
@@ -493,6 +515,9 @@ public sealed class AppSettings
         set => Set("siteDnsFallback", value);
     }
 
+    public int ShortVideoAhead => DataSavingMode ? 0 : Math.Clamp(GetInt32("shortVideoPreloadCount", 2), 0, 2);
+    public int ShortVideoBehind => ShortVideoAhead == 0 ? 0 : Math.Clamp(GetInt32("shortVideoRetainedCount", 2), 0, 1);
+
     public bool DataSavingMode
     {
         get => DataSavingLevel != "off";
@@ -672,58 +697,89 @@ public sealed class AppSettings
             return _values[authors ? "blockedAuthors" : "blockedWorks"]?.DeepClone() as JsonObject ?? [];
     }
 
-    public sealed record BlockChange(bool Authors, string Identity, JsonNode? Before, JsonNode After);
+    public sealed record BlockChange(bool Authors, string Identity, JsonNode? Before, JsonNode After)
+    {
+        internal long Revision { get; init; }
+    }
+
+    // An identical rule removed and re-added later must not accept an old undo.
+    private readonly Dictionary<(bool Authors, string Identity), long> _ruleRevisions = [];
+    private long _ruleRevision;
 
     public async Task<BlockChange?> BlockIdentityAsync(Park.Core.Models.WorkItem work, string? author = null)
     {
-        BlockChange change;
-        lock (_lock)
+        var identity = author == null ? work.Uid : work.Source + ":" + author.ToLowerInvariant();
+        BlockChange? change = null;
+        await EditRuleAsync(author is not null, identity, (before, _) =>
         {
-            var rules = BlockedIdentities(author is not null);
-            var identity = author == null ? work.Uid : work.Source + ":" + author.ToLowerInvariant();
-            var before = rules[identity]?.DeepClone();
-            if (author is null) rules[identity] = work.Title;
+            JsonNode after;
+            if (author is null) after = JsonValue.Create(work.Title)!;
             else
             {
-                var rule = rules[identity] as JsonObject;
-                var works = rule?["works"] as JsonArray;
+                var rule = before?.DeepClone() as JsonObject ?? new JsonObject();
+                var works = rule["works"] as JsonArray;
                 var known = works?.Select(node => node?.GetValue<string>()).OfType<string>().ToHashSet(StringComparer.Ordinal) ?? [];
-                if (!known.Add(work.Uid)) return null;
-                rule ??= new JsonObject();
+                if (!known.Add(work.Uid)) return before;
                 rule["name"] = author;
                 rule["works"] = new JsonArray(known.Select(id => JsonValue.Create(id)).ToArray());
-                if (rules[identity] is not JsonObject) rules[identity] = rule;
+                after = rule;
             }
-            if (JsonNode.DeepEquals(before, rules[identity])) return null;
-            change = new BlockChange(author is not null, identity, before, rules[identity]!.DeepClone());
-            SetNode(author is null ? "blockedWorks" : "blockedAuthors", rules);
-        }
-        await FlushAsync().ConfigureAwait(false);
+            if (JsonNode.DeepEquals(before, after)) return before;
+            change = new BlockChange(author is not null, identity, before, after.DeepClone()) { Revision = _ruleRevision + 1 };
+            return after;
+        });
         return change;
     }
 
-    public async Task<bool> UndoBlockAsync(BlockChange change)
-    {
-        lock (_lock)
-        {
-            var rules = BlockedIdentities(change.Authors);
-            if (!JsonNode.DeepEquals(rules[change.Identity], change.After)) return false;
-            if (change.Before == null) rules.Remove(change.Identity);
-            else rules[change.Identity] = change.Before.DeepClone();
-            SetNode(change.Authors ? "blockedAuthors" : "blockedWorks", rules);
-        }
-        await FlushAsync().ConfigureAwait(false);
-        return true;
-    }
+    public Task<bool> UndoBlockAsync(BlockChange change) =>
+        EditRuleAsync(change.Authors, change.Identity, (current, revision) =>
+            revision == change.Revision && revision != 0 && JsonNode.DeepEquals(current, change.After)
+                ? change.Before : current);
 
-    public Task UnblockIdentityAsync(bool authors, string identity)
+    public Task<bool> UnblockIdentityAsync(bool authors, string identity, JsonNode? expected) =>
+        EditRuleAsync(authors, identity, (current, _) => JsonNode.DeepEquals(current, expected) ? null : current);
+
+    // Read, compare and persist inside the existing write queue. Publish only
+    // the affected rules after success, leaving other settings edited in flight alone.
+    private async Task<bool> EditRuleAsync(bool authors, string identity, Func<JsonNode?, long, JsonNode?> edit)
     {
+        var key = authors ? "blockedAuthors" : "blockedWorks";
+        var target = (authors, identity);
+        var applied = false;
+        Task write;
         lock (_lock)
         {
-            var rules = BlockedIdentities(authors);
-            if (rules.Remove(identity)) SetNode(authors ? "blockedAuthors" : "blockedWorks", rules);
-            return FlushAsync();
+            write = QueueLocked(async () =>
+            {
+                JsonObject rules;
+                string json;
+                lock (_lock)
+                {
+                    rules = BlockedIdentities(authors);
+                    var before = rules[identity]?.DeepClone();
+                    var after = edit(before, _ruleRevisions.GetValueOrDefault(target));
+                    if (JsonNode.DeepEquals(before, after)) return;
+                    if (after is null) rules.Remove(identity);
+                    else rules[identity] = after.DeepClone();
+                    var snapshot = (JsonObject)_values.DeepClone();
+                    snapshot[key] = rules.DeepClone();
+                    json = snapshot.ToJsonString();
+                }
+                await WriteSnapshotAsync(json, CancellationToken.None).ConfigureAwait(false);
+                lock (_lock)
+                {
+                    _values[key] = rules;
+                    edited[key] = ++editRevision;
+                    ++_ruleRevision;
+                    if (rules.ContainsKey(identity)) _ruleRevisions[target] = _ruleRevision;
+                    else _ruleRevisions.Remove(target);
+                    applied = true;
+                }
+            });
         }
+        await write;
+        if (applied) Changed?.Invoke(DomainOf(key) ?? SettingsDomain.Maintenance, key);
+        return applied;
     }
 
     public IReadOnlyList<string> BlockedTags
@@ -792,10 +848,15 @@ public sealed class AppSettings
         return result;
     }
 
-    private async Task WriteCurrentAsync(CancellationToken ct)
+    private Task WriteCurrentAsync(CancellationToken ct)
     {
         string json;
-        lock (_lock) json=_values.ToJsonString();
+        lock (_lock) json = _values.ToJsonString();
+        return WriteSnapshotAsync(json, ct);
+    }
+
+    private static async Task WriteSnapshotAsync(string json, CancellationToken ct)
+    {
         var path = AppPaths.SettingsFile;
         File.Delete(path + ".recovery");
         await AppPaths.WriteTextAtomicAsync(path,json,ct).ConfigureAwait(false);

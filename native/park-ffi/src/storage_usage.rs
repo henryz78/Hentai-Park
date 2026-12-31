@@ -116,6 +116,16 @@ impl ProgressStore {
         Ok(result)
     }
 
+    // A cache preview must not recount downloads or scan the backup directory.
+    pub fn storage_cache_bytes(
+        &self,
+        cache_directory: String,
+        home: bool,
+    ) -> Result<u64, StorageError> {
+        park_media::image_disk::cache_bytes(Path::new(&cache_directory), home, false)
+            .map_err(|_| StorageError::IoFailure)
+    }
+
     pub fn clear_storage_cache(
         &self,
         cache_directory: String,

@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
-import java.net.URI
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -29,9 +28,7 @@ internal object TranslationService {
     }
 
     private fun validate(base: String, model: String) {
-        val uri = URI(base)
-        require(base.length <= 2048 && !uri.host.isNullOrBlank() && uri.userInfo == null && uri.query == null && uri.fragment == null)
-        require(uri.scheme == "https" || (uri.scheme == "http" && uri.host in listOf("localhost", "127.0.0.1", "[::1]")))
+        require(uniffi.park_ffi.validModelEndpoint(base))
         require(model.isNotBlank() && model.length <= 200)
     }
 
@@ -71,7 +68,7 @@ internal object TranslationService {
     ) = withContext(Dispatchers.IO) {
         val base = endpoint.trim().trimEnd('/')
         val trimmedModel = model.trim()
-        if (enabled || base.isNotEmpty() || trimmedModel.isNotEmpty()) {
+        if (enabled || base.isNotEmpty() || trimmedModel.isNotEmpty() || typedKey.isNotBlank()) {
             validate(base, trimmedModel)
         }
         require(typedKey.length <= 4096 && typedKey.none { it.code < 32 || it.code == 127 })
@@ -84,6 +81,13 @@ internal object TranslationService {
             if (typedKey.isNotBlank()) {
                 ref = "translate_api_" + UUID.randomUUID()
                 backend!!.write(backend.addPrefixToKey(ref), typedKey.trim())
+            }
+            // Older installations used "custom" for the currently configured endpoint.
+            // Keep that archive readable until the endpoint or model actually changes.
+            if (next.optString("baseUrl") != base || next.optString("model") != trimmedModel) {
+                val identity = (base + "\n" + trimmedModel).toByteArray()
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(identity)
+                next.put("chapterEngine", "custom:" + digest.joinToString("") { "%02x".format(it) })
             }
             next.put("enabled", enabled)
                 .put("baseUrl", base)

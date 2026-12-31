@@ -4,6 +4,7 @@ mod doh;
 pub use doh::{configure_doh, current as current_doh, valid_doh};
 mod jar;
 mod model;
+pub use model::valid_model_endpoint;
 mod policy;
 mod read_scope;
 mod session;

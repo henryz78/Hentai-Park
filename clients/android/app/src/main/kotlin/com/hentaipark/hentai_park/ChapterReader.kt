@@ -181,6 +181,7 @@ private fun ComicChapterContent(
     var choosingMode by remember { mutableStateOf(false) }
     var selectedPage by remember { mutableStateOf<Int?>(null) }
     var strip by remember { mutableStateOf<LazyListState?>(null) }
+    val zoomActions = remember { ComicZoomActions() }
     var zoomed by remember { mutableStateOf(false) }
     var known by remember { mutableStateOf(emptyList<Double>()) }
 
@@ -197,8 +198,11 @@ private fun ComicChapterContent(
     val currentPageCount = if (mode == 0) 0 else spreads.size + if (hasNextChapter) 1 else 0
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { currentPageCount.coerceAtLeast(1) })
 
-    fun scheduleSave(target: Int) {
-        if (opened && count > 0) writes.note(target.coerceIn(0, count - 1), count.toLong(), 800)
+    val rendered = remember(pages, prefs.crop, attempt, mode) { mutableStateMapOf<Pair<Int, Int>, Double>() }
+    var stripPage by remember(mode, pages) { mutableIntStateOf(-1) }
+
+    fun scheduleSave(target: Int, finished: Boolean = false) {
+        if (opened && count > 0) writes.note(target.coerceIn(0, count - 1), count.toLong(), if (finished) 0 else 800, finished)
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -265,7 +269,7 @@ private fun ComicChapterContent(
             val first = !opened && (initialPage != null || resumeChapter != chapter.id || (!work.downloaded && committed == 0L))
             page = index
             writes.start(if (first) -1 else index, committed)
-            if (first) writes.note(index, total.toLong(), 0)
+            if (first) writes.note(index, total.toLong(), 0, finished = false)
             opened = true
             if (initialPage != null) initialPageConsumed()
         } catch (cancel: CancellationException) {
@@ -282,21 +286,15 @@ private fun ComicChapterContent(
         }
     }
 
-    // Sync pager initial position when chapter opens or mode/spreads initialize
-    var syncedSpreadKey by remember { mutableStateOf<Triple<Int, Int, Boolean>?>(null) }
-    LaunchedEffect(mode, opened, spreads.size, dual) {
-        if (!opened || mode == 0 || spreads.isEmpty()) return@LaunchedEffect
-        val token = Triple(mode, spreads.size, dual)
-        if (syncedSpreadKey == null || syncedSpreadKey!!.first != mode || syncedSpreadKey!!.third != dual) {
-            val targetSpread = spreads.indexOfFirst { page in it.first..it.last }.coerceAtLeast(0)
-            pagerState.scrollToPage(targetSpread)
-            syncedSpreadKey = token
-        }
-    }
-
-    // Track HorizontalPager page changes -> update page, direction, and debounced save
+    // A decoded wide page can shift every following spread. Keep the visible
+    // page (and its half, when possible) before observing the new pager indices.
     LaunchedEffect(pagerState, mode, spreads, opened) {
         if (!opened || mode == 0 || spreads.isEmpty()) return@LaunchedEffect
+        val current = spreads.getOrNull(pagerState.currentPage)
+        if (current == null || page !in current.first..current.last) {
+            val target = spreads.indexOfFirst { page in it.first..it.last }.coerceAtLeast(0)
+            pagerState.scrollToPage(target)
+        }
         snapshotFlow { pagerState.currentPage }.collect { idx ->
             val sp = spreads.getOrNull(idx) ?: return@collect
             val nextPage = sp.first
@@ -304,7 +302,31 @@ private fun ComicChapterContent(
                 lastDirection = if (nextPage >= page) 1 else -1
                 page = nextPage
             }
-            scheduleSave(sp.last)
+            scheduleSave(sp.first)
+        }
+    }
+
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
+    val readerActive = lifecycleState == Lifecycle.State.RESUMED && !appLocked
+
+    // A neighbouring pager item may decode before it is ever displayed.
+    LaunchedEffect(rendered, mode, spreads, opened, count, readerActive) {
+        if (!opened || !readerActive || count <= 0) return@LaunchedEffect
+        snapshotFlow {
+            if (mode == 0) {
+                page == count - 1 && stripPage == page && rendered.containsKey(page to 0)
+            } else {
+                val sp = spreads.lastOrNull()
+                sp != null && sp.last == count - 1 && page == sp.first &&
+                    !pagerState.isScrollInProgress && pagerState.settledPage == spreads.lastIndex &&
+                    (sp.first..sp.last).all { idx ->
+                        val aspect = rendered[idx to sp.half]
+                        aspect != null && known.getOrNull(idx) == aspect &&
+                            (!prefs.readerSplitWide || dual || aspect <= 1.0 || sp.half == (if (mode == 2) -1 else 1))
+                    }
+            }
+        }.collect { finished ->
+            if (finished) scheduleSave(page, finished = true)
         }
     }
 
@@ -422,9 +444,6 @@ private fun ComicChapterContent(
         } else false
     }
 
-    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
-    val readerActive = lifecycleState == Lifecycle.State.RESUMED && !appLocked
-
     // Keep hardware keys only when no overlay sheet is blocking input
     if (readerActive && !options && !choosingMode && selectedPage == null) {
         DisposableEffect(activity) {
@@ -498,7 +517,6 @@ private fun ComicChapterContent(
         }
         overridden = value != null
         mode = value ?: prefs.readerMode
-        syncedSpreadKey = null
     }
 
     val backgroundChoice = settings.choice("readerBackground")
@@ -511,7 +529,7 @@ private fun ComicChapterContent(
 
     val tap by rememberUpdatedState<(Float, Float) -> Unit> { x, y ->
         val delta = if (overlay) 0 else settings.tapDirection(x, y, mode)
-        if (delta == 0) overlay = !overlay else move(delta)
+        if (zoomed || delta == 0) overlay = !overlay else move(delta)
     }
 
     fun export(index: Int, share: Boolean) {
@@ -639,28 +657,36 @@ private fun ComicChapterContent(
             onBottomMeasured = { panelHeight = it },
             bottom = if (count > 0) {
                 {
-                    ReaderProgress(
-                        value = page.toFloat(),
-                        max = (count - 1).coerceAtLeast(0).toFloat(),
-                        onSeek = { targetFloat ->
-                            val at = targetFloat.roundToInt().coerceIn(0, count - 1)
-                            lastDirection = if (at >= page) 1 else -1
-                            page = at
-                            scheduleSave(at)
-                            if (mode == 0) {
-                                scope.launch { strip?.scrollToItem(at) }
-                            } else {
-                                val targetSpread = spreads.indexOfFirst { at in it.first..it.last }.coerceAtLeast(0)
-                                scope.launch { pagerState.scrollToPage(targetSpread) }
-                            }
-                        },
-                        label = { "${it.roundToInt() + 1}" },
-                        trailingLabel = count.toString(),
-                        onPrevious = if (hasPrevChapter) ({ changeChapter(-1) }) else null,
-                        onNext = if (hasNextChapter) ({ changeChapter(1) }) else null,
-                        prefs = prefs,
-                        enabled = count > 1,
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        ComicZoomButtons(zoomActions, if (mode == 0) 4f else 5f, prefs)
+                        ReaderProgress(
+                            value = page.toFloat(),
+                            max = (count - 1).coerceAtLeast(0).toFloat(),
+                            onSeek = { targetFloat ->
+                                val at = targetFloat.roundToInt().coerceIn(0, count - 1)
+                                lastDirection = if (at >= page) 1 else -1
+                                if (mode == 0) {
+                                    page = at
+                                    if (stripPage != at) scheduleSave(at)
+                                    scope.launch { strip?.scrollToItem(at) }
+                                } else {
+                                    val targetSpread = spreads.indexOfFirst { at in it.first..it.last }.coerceAtLeast(0)
+                                    val first = spreads.getOrNull(targetSpread)?.first ?: at
+                                    if (page != first) {
+                                        page = first
+                                        scheduleSave(first)
+                                    }
+                                    scope.launch { pagerState.scrollToPage(targetSpread) }
+                                }
+                            },
+                            label = { "${it.roundToInt() + 1}" },
+                            trailingLabel = count.toString(),
+                            onPrevious = if (hasPrevChapter) ({ changeChapter(-1) }) else null,
+                            onNext = if (hasNextChapter) ({ changeChapter(1) }) else null,
+                            prefs = prefs,
+                            enabled = count > 1,
+                        )
+                    }
                 }
             } else null,
         ) {
@@ -702,6 +728,7 @@ private fun ComicChapterContent(
                         }
                         ComicZoomContainer(
                             maxScale = 4f,
+                            actions = zoomActions,
                             enableDoubleTap = false,
                             resetKey = mode,
                             onZoomedChanged = { zoomed = it },
@@ -726,12 +753,14 @@ private fun ComicChapterContent(
                                 scroll = scroll,
                                 canScroll = !zoomed,
                                 retry = attempt,
+                                rendered = rendered,
                                 onAspect = { idx, aspect ->
                                     if (idx in known.indices && known[idx] != aspect) {
                                         known = known.toMutableList().also { it[idx] = aspect }
                                     }
                                 },
                                 onVisiblePage = { visible ->
+                                    stripPage = visible
                                     if (visible != page) {
                                         lastDirection = if (visible >= page) 1 else -1
                                         page = visible
@@ -789,6 +818,7 @@ private fun ComicChapterContent(
                                     val sp = spreads[pagerIndex]
                                     ComicZoomContainer(
                                         maxScale = 5f,
+                                        actions = zoomActions.takeIf { pagerState.currentPage == pagerIndex },
                                         enableDoubleTap = true,
                                         resetKey = Triple(mode, pagerIndex, pagerState.currentPage == pagerIndex),
                                         onZoomedChanged = { if (pagerState.currentPage == pagerIndex) zoomed = it },
@@ -813,6 +843,7 @@ private fun ComicChapterContent(
                                             filter = filter,
                                             foreground = readingForeground,
                                             retry = attempt,
+                                            rendered = rendered,
                                             onAspect = { idx, aspect ->
                                                 if (idx in known.indices && known[idx] != aspect) {
                                                     known = known.toMutableList().also { it[idx] = aspect }
@@ -836,7 +867,7 @@ private fun ComicChapterContent(
                     Box(Modifier.fillMaxSize().background(ReaderPalette.Warm.copy(alpha = warm)))
                 }
 
-                // Floating page pill badge (exact v0.15.6 placement & StadiumBorder)
+                // 悬浮页码
                 if (!overlay && settings.flag("readerShowPageNumber") && count > 0) {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         ReaderBadge(

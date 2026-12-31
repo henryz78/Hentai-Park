@@ -139,7 +139,7 @@ internal fun FavoriteMigration(store: ProgressStore, prefs: ReaderPreferences, w
             },dismissButton={ TextButton(enabled=!busy,onClick={choice=null}){Text(prefs.tr("取消"))} },
                 confirmButton={ Row {
                     TextButton(enabled=!busy,onClick={perform(false)}){Text(prefs.tr("复制"))}
-                    Button(enabled=!busy,onClick={perform(true)}){Text(prefs.tr("迁移"))}
+                    ParkButton(enabled=!busy,onClick={perform(true)}){Text(prefs.tr("迁移"))}
                 } })
         }
     }

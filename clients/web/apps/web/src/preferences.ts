@@ -23,7 +23,7 @@ function usePreferenceState(){
    if(saving.current||pending.current.length)return;
    if(running){again=true;return;}
    running=true;
-   try{const value=await api.settings();if(live&&(!snapshot.current||value.version>=snapshot.current.version)){snapshot.current=value;setSettings({...preferenceDefaults,...value.settings});setReady(true);setError('');}}
+   try{const value=await api.settings();if(live&&!pending.current.length&&(!snapshot.current||value.version>=snapshot.current.version)){snapshot.current=value;setSettings({...preferenceDefaults,...value.settings});setReady(true);setError('');}}
    catch(reason){if(live)setError(errorMessage(reason));}
    finally{running=false;if(live&&again){again=false;void reload();}}
   };

@@ -72,14 +72,40 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
     fun detach() = handler.post {
         compat?.visible(false)
         if (backgroundSince == 0L) visibility = visibility.copy(since = SystemClock.elapsedRealtime())
-        entries.values.forEach { (it.view.parent as? android.view.ViewGroup)?.removeView(it.view) }
+        entries.values.forEach { unmount(it.view) }
         activity = null
     }
+    // Chromium exposes a virtual node tree, even when the WebView itself
+    // is marked unimportant. Isolate only background pages, not manual verification.
+    private class BackgroundLayer(context: Context) : android.widget.FrameLayout(context) {
+        init {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+            isFocusable = false
+        }
+
+        override fun addChildrenForAccessibility(outChildren: ArrayList<View>) = Unit
+        override fun onRequestSendAccessibilityEvent(
+            child: View, event: android.view.accessibility.AccessibilityEvent,
+        ) = false
+    }
+
+    private fun unmount(view: WebView) {
+        val layer = view.parent as? BackgroundLayer ?: return
+        layer.removeView(view)
+        (layer.parent as? android.view.ViewGroup)?.removeView(layer)
+    }
+
     private fun mount(view: WebView) {
         val root = singleRoot ?: activity?.get()?.findViewById<android.view.ViewGroup>(android.R.id.content) ?: return
-        if (view.parent === root) return
-        (view.parent as? android.view.ViewGroup)?.removeView(view)
-        root.addView(view, 0, android.view.ViewGroup.LayoutParams(-1, -1))
+        if (view.parent?.parent === root) return
+        unmount(view)
+        val layer = BackgroundLayer(root.context)
+        layer.addView(view, android.widget.FrameLayout.LayoutParams(-1, -1))
+        root.addView(layer, 0, android.view.ViewGroup.LayoutParams(-1, -1))
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        view.isFocusable = false
+        view.isFocusableInTouchMode = false
     }
 
     private fun observeEntryChallenge(entry: Entry, url: String) {
@@ -566,7 +592,7 @@ internal class AndroidSourceBrowser(private val context: Context, private val si
         entry.loading = false
         entry.ready = false
         entry.view.stopLoading()
-        (entry.view.parent as? android.view.ViewGroup)?.removeView(entry.view)
+        unmount(entry.view)
         entry.view.destroy()
         entry.profile?.let { PlayerProfiles.release(it, context) }
     }

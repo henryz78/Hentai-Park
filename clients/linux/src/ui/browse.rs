@@ -2,6 +2,8 @@ use super::*;
 use park_ffi::{BrowseMethod, DownloadBook, OfflineChapter};
 use std::{cell::Cell, collections::VecDeque};
 
+// 作者候选和主页交给独立面板，作者的作品仍使用当前目录和分页器。
+mod authors;
 mod comments;
 mod community;
 pub(super) mod covers;
@@ -20,9 +22,16 @@ pub(super) fn site(shell: Rc<Shell>, source: String, name: String) {
             .or_else(|| m["feeds"][0]["key"].as_str())
             .unwrap_or("")
             .to_string();
-        let list = Catalog::new(s.clone(), p.clone(), Rc::new(m), feed, false);
+        // 作者和作品的输入互斥显示。单独容纳作品区，切换时不销毁已加载的目录。
+        let author_mode = authors::enabled(&m);
+        let mut works = p.clone();
+        if author_mode {
+            works.body = column(14);
+        }
+        let list = Catalog::new(s.clone(), works, Rc::new(m), feed, false);
         let search = gtk::SearchEntry::new();
         let toolbar = row(8);
+        let work_tools = if author_mode { row(8) } else { toolbar.clone() };
         let can_search = list.manifest["capabilities"]["search"] == true;
         let target = Rc::downgrade(&list);
         let search_works = button(&s.tr("搜索作品"), move || {
@@ -32,7 +41,7 @@ pub(super) fn site(shell: Rc<Shell>, source: String, name: String) {
         });
         let feeds = rows(&list.manifest["feeds"]);
         if feeds.len() > 1 {
-            let labels: Vec<_> = feeds.iter().map(|f| s.tr(&string(f, "label"))).collect();
+            let labels: Vec<_> = feeds.iter().map(|f| list.option_label(&string(f, "label"))).collect();
             let choices =
                 gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
             choices.set_enable_search(feeds.len() > 8);
@@ -55,7 +64,7 @@ pub(super) fn site(shell: Rc<Shell>, source: String, name: String) {
                     c.enter_feed();
                 }
             });
-            toolbar.append(&choices);
+            work_tools.append(&choices);
         }
         p.body.append(&toolbar);
         if can_search {
@@ -63,8 +72,8 @@ pub(super) fn site(shell: Rc<Shell>, source: String, name: String) {
             search.set_visible(!directory);
             search_works.set_visible(directory);
             bind_site_search(&list, &search);
-            toolbar.append(&search);
-            toolbar.append(&search_works);
+            work_tools.append(&search);
+            work_tools.append(&search_works);
         } else {
             bind_directory_focus(&list, &p);
         }
@@ -97,6 +106,9 @@ pub(super) fn site(shell: Rc<Shell>, source: String, name: String) {
         more.set_halign(gtk::Align::End);
         toolbar.append(&more);
         list.mount();
+        if author_mode {
+            authors::bind_search(&list, &p, &toolbar, &work_tools);
+        }
         if !list.feed.borrow().is_empty() {
             list.enter_feed();
         }
@@ -107,19 +119,51 @@ fn bind_site_search(list: &Rc<Catalog>, search: &gtk::SearchEntry) {
     search.set_hexpand(true);
     search.set_placeholder_text(Some(&list.shell.tr("在此站点搜索")));
     let c = list.clone();
+    let pending = Scope::default();
+    let request = pending.clone();
     search.connect_activate(move |v| {
         let next = v.text().trim().to_string();
-        if next == *c.query.borrow() {
-            if !next.is_empty() {
-                c.reload();
-            }
+        request.cancel();
+        // 仅在提交时交给当前站点解析所属域名的链接，不把地址转发至其他源。
+        if !c.can_resolve_link(&next) {
+            c.submit_keyword(next);
             return;
         }
-        *c.query.borrow_mut() = next;
-        c.enter_feed();
+        let catalog = c.clone();
+        let field = v.downgrade();
+        read_scoped(
+            c.shell.clone(),
+            request.clone(),
+            string(&c.manifest, "key"),
+            BrowseMethod::ResolveContentLink,
+            json!([next]),
+            true,
+            move |result| {
+                if !field.upgrade().is_some_and(|entry| entry.is_mapped()) {
+                    return;
+                }
+                match result {
+                    Ok(target) if target["type"] == "work" => {
+                        let id = string(&target, "id");
+                        if id.is_empty() || id.len() > 8192 {
+                            catalog.shell.toast(&catalog.shell.tr("站点返回了无效结果"));
+                            return;
+                        }
+                        let item = json!({"id":id,"title":catalog.shell.tr("作品详情")});
+                        detail(catalog.shell.clone(), catalog.manifest.clone(), item);
+                    }
+                    Ok(target) if target["type"] == "search" && authors::enabled(&catalog.manifest) => {
+                        authors::open(catalog.shell.clone(), catalog.manifest.clone(), string(&target, "url"));
+                    }
+                    Ok(_) => catalog.submit_keyword(next),
+                    Err(message) => catalog.shell.toast(&catalog.shell.tr(message)),
+                }
+            },
+        );
     });
     let c = list.clone();
     search.connect_changed(move |v| {
+        pending.cancel();
         if v.text().trim().is_empty() && !c.query.borrow().is_empty() {
             c.query.borrow_mut().clear();
             c.enter_feed();
@@ -173,7 +217,12 @@ fn open_site_search(c: &Rc<Catalog>) {
         String::new(),
         false,
     );
-    list.list_layout.set(c.list_layout.get());
+    list.layout_override.set(c.layout_override.get());
+    list.set_layout(
+        c.layout_override
+            .get()
+            .unwrap_or_else(|| list_layout(&c.manifest)),
+    );
     page.body.append(&search);
     bind_site_search(&list, &search);
     list.mount();
@@ -356,10 +405,14 @@ struct LocalFilters {
 
 struct Catalog {
     list_layout: Cell<bool>,
+    layout_override: Cell<Option<bool>>,
+    layout_button: gtk::Button,
     filters: RefCell<LocalFilters>,
     controls: gtk::Box,
     filter_button: gtk::Button,
     directory_button: gtk::Button,
+    album_button: glib::WeakRef<gtk::Button>,
+    option_copy: park_domain::LocalizedCopy,
     lookup: glib::WeakRef<gtk::SearchEntry>,
     context: gtk::Label,
     empty_hint: gtk::Box,
@@ -373,9 +426,12 @@ struct Catalog {
     footer: gtk::Box,
     size: Cell<Option<(i32, i32)>>,
     grid: RefCell<Option<gtk::FlowBox>>,
+    clips: ShortList,
     shell: Rc<Shell>,
     page: Page,
     manifest: Rc<Value>,
+    // 有值时由插件的作者栏目地址决定请求，不叠加站内搜索或推荐筛选。
+    author_link: RefCell<Option<String>>,
     feed: RefCell<String>,
     query: RefCell<String>,
     options: RefCell<Value>,
@@ -396,15 +452,20 @@ impl Catalog {
         explicit_search: bool,
     ) -> Rc<Self> {
         Rc::new(Self {
+            option_copy: park_domain::LocalizedCopy::new(&shell.app.locale(), m["i18n"].clone()),
             shell,
             page,
             list_layout: Cell::new(list_layout(&m)),
+            layout_override: Cell::new(None),
+            layout_button: gtk::Button::new(),
             manifest: m,
+            author_link: RefCell::default(),
             feed: RefCell::new(feed),
             filters: Default::default(),
             controls: row(6),
             filter_button: gtk::Button::new(),
             directory_button: gtk::Button::new(),
+            album_button: glib::WeakRef::new(),
             lookup: glib::WeakRef::new(),
             context: dim_label(""),
             empty_hint: column(6),
@@ -418,6 +479,7 @@ impl Catalog {
             seen: RefCell::new(HashSet::new()),
             size: Cell::new(None),
             grid: RefCell::new(None),
+            clips: Default::default(),
             preset: RefCell::new(Value::Null),
             common: RefCell::new(json!({})),
             query: RefCell::new(String::new()),
@@ -431,6 +493,25 @@ impl Catalog {
 
     fn searching(&self) -> bool {
         self.explicit_search || !self.query.borrow().is_empty()
+    }
+
+    // 静态筛选词优先采用插件翻译，动态内容保留原文。
+    fn option_label(&self, key: &str) -> String {
+        self.option_copy.text(key, &Default::default())
+    }
+
+    fn submit_keyword(self: &Rc<Self>, next: String) {
+        if next != *self.query.borrow() {
+            *self.query.borrow_mut() = next;
+            self.enter_feed();
+        } else if !next.is_empty() {
+            self.reload();
+        }
+    }
+
+    fn can_resolve_link(&self, input: &str) -> bool {
+        self.manifest["capabilities"]["resolveContentLink"] == true
+            && authors::data::site_url(&self.manifest, input)
     }
 
     fn channel(&self) -> &Value {
@@ -460,6 +541,15 @@ impl Catalog {
         }
         let f = self.filters.borrow();
         let remote = self.options.borrow();
+        if let Some(album) = self.album_button.upgrade() {
+            let disabled = self.fields().iter().any(|field| {
+                let value = remote.get(string(field, "key")).unwrap_or(&field["default"]);
+                rows(&field["values"]).iter().any(|choice| {
+                    choice["albumAvailable"] == false && choice["value"] == *value
+                })
+            });
+            album.set_visible(self.channel()["albumAvailable"] != false && !disabled);
+        }
         let count = usize::from(f.show_blocked)
             + usize::from(f.hide_previews)
             + usize::from(!f.form.is_empty())
@@ -536,6 +626,21 @@ impl Catalog {
         }
     }
 
+    fn set_layout(&self, list: bool) {
+        self.list_layout.set(list);
+        self.layout_button.set_icon_name(if list {
+            "view-grid-symbolic"
+        } else {
+            "view-list-symbolic"
+        });
+        self.layout_button
+            .set_tooltip_text(Some(&self.shell.tr(if list {
+                "切换为网格"
+            } else {
+                "切换为列表"
+            })));
+    }
+
     fn append_matches(self: &Rc<Self>, mut items: Vec<Value>, continuation: Option<Value>) -> bool {
         let c = self;
         let source = string(&c.manifest, "key");
@@ -569,17 +674,29 @@ impl Catalog {
         if items.is_empty() {
             return false;
         }
+        if c.layout_override.get().is_none() && c.grid.borrow().is_none() {
+            c.set_layout(
+                list_layout(&c.manifest) || items.iter().all(|item| item["mediaKind"] == "novel"),
+            );
+        }
         let list = c.list_layout.get();
         let (w, h) = c
             .size
             .get()
             .unwrap_or_else(|| card_dimensions(&c.manifest, &items));
         c.size.set(Some((w, h)));
+        let clips = is_short_list(&c.manifest).then(|| {
+            let mut feed = c.clips.borrow_mut();
+            if c.grid.borrow().is_none() { feed.0.clear(); }
+            feed.0.extend_from_slice(&items);
+            feed.1 = continuation.clone();
+            &c.clips
+        });
         let grid = c
             .grid
             .borrow_mut()
             .get_or_insert_with(|| {
-                short_video_button(&c.shell, &c.out, &c.manifest, &items, continuation);
+                short_video_button(&c.shell, &c.out, &c.manifest, &items, continuation, clips);
                 let grid = card_grid(&c.shell.app, list);
                 c.out.append(&grid);
                 grid
@@ -588,7 +705,7 @@ impl Catalog {
         let covers = Covers::default();
         for item in items {
             grid.insert(
-                &build_work_card(&c.shell, &c.manifest, &item, w, h, list, &covers),
+                &browse_card(&c.shell, &c.manifest, &item, w, h, list, &covers, clips),
                 -1,
             );
         }
@@ -640,22 +757,10 @@ impl Catalog {
             }
         });
         bar.append(&self.directory_button);
-        let toggle = gtk::Button::new();
-        let update = |button: &gtk::Button, shell: &Shell, list: bool| {
-            button.set_icon_name(if list {
-                "view-grid-symbolic"
-            } else {
-                "view-list-symbolic"
-            });
-            button.set_tooltip_text(Some(&shell.tr(if list {
-                "切换为网格"
-            } else {
-                "切换为列表"
-            })));
-        };
-        update(&toggle, &self.shell, self.list_layout.get());
+        let toggle = &self.layout_button;
+        self.set_layout(self.list_layout.get());
         let owner = Rc::downgrade(self);
-        toggle.connect_clicked(move |b| {
+        toggle.connect_clicked(move |_| {
             let Some(c) = owner.upgrade() else { return };
             let anchor = c.grid.borrow().as_ref().and_then(|grid| {
                 let mut child = grid.first_child();
@@ -671,8 +776,9 @@ impl Catalog {
                 }
                 None
             });
-            c.list_layout.set(!c.list_layout.get());
-            update(b, &c.shell, c.list_layout.get());
+            let list = !c.list_layout.get();
+            c.layout_override.set(Some(list));
+            c.set_layout(list);
             if c.loaded.borrow().is_empty() {
                 return;
             }
@@ -697,7 +803,7 @@ impl Catalog {
                 }
             }
         });
-        bar.append(&toggle);
+        bar.append(toggle);
         let popup = gtk::Popover::new();
         let jump = gtk::MenuButton::builder()
             .label(self.shell.tr("跳转指定页"))
@@ -810,6 +916,7 @@ impl Catalog {
         if self.shell.app.data_saving()
             || !self.shell.window.is_active()
             || !self.page.scroll.is_mapped()
+            || !self.page.body.is_mapped()
             || self.jump.get().is_some()
             || self.loading_page.get().is_some()
             || *self.filters.borrow() != LocalFilters::default()
@@ -829,7 +936,7 @@ impl Catalog {
     fn reload(self: &Rc<Self>) {
         self.jump.set(None);
         *self.cursors.borrow_mut() = vec![Value::Null];
-        if self.displayed.borrow().is_null() {
+        if self.author_link.borrow().is_none() && self.displayed.borrow().is_null() {
             filters::load_restored(self.clone());
         } else {
             self.load(0);
@@ -854,6 +961,11 @@ impl Catalog {
         }));
     }
     fn add_next(self: &Rc<Self>, index: usize) {
+        // 普通站点浏览使用滚动触发器。省流量、局部筛选等禁用自动分页时保留手动入口。
+        if !self.shell.app.data_saving() && *self.filters.borrow() == LocalFilters::default() {
+            inline_loading(&self.footer, &self.shell.app);
+            return;
+        }
         let next = self.clone();
         self.footer
             .append(&button(&self.shell.tr("加载更多"), move || {
@@ -883,7 +995,12 @@ impl Catalog {
         } else {
             self.cursors.borrow()[index].clone()
         };
-        let (method, args) = if query.is_empty() && !self.explicit_search {
+        let (method, args) = if let Some(url) = self.author_link.borrow().as_deref() {
+            (
+                BrowseMethod::SearchLink,
+                json!([url, {"page":index+1,"cursor":cursor}]),
+            )
+        } else if query.is_empty() && !self.explicit_search {
             (
                 BrowseMethod::Feed,
                 json!([*self.feed.borrow(),{"page":index+1,"cursor":cursor,"options":*self.options.borrow(),"common":*self.common.borrow()}]),
@@ -902,10 +1019,10 @@ impl Catalog {
             clear(&self.out);
         }
         let next_args = args.clone();
-        let short_method = if matches!(method, BrowseMethod::Feed) {
-            "feed"
-        } else {
-            "search"
+        let short_method = match method {
+            BrowseMethod::Feed => "feed",
+            BrowseMethod::SearchLink => "searchLink",
+            _ => "search",
         };
         read(
             self.shell.clone(),
@@ -1041,22 +1158,18 @@ fn short_video_button(
     manifest: &Value,
     entries: &[Value],
     next: Option<Value>,
+    queue: Option<&ShortList>,
 ) {
     if !entries.is_empty()
         && (manifest["category"] == "shortvideo" || manifest["postShortVideos"] == true)
     {
-        let (s, site, videos) = (
-            shell.clone(),
-            string(manifest, "key"),
-            Rc::new(entries.to_vec()),
-        );
-        let shorts = button(&s.clone().tr("短视频模式"), move || {
+        let s = shell.clone();
+        let site = string(manifest, "key");
+        let videos = queue.cloned().unwrap_or_else(|| Rc::new(RefCell::new((entries.to_vec(), next))));
+        let shorts = button(&shell.tr("短视频模式"), move || {
+            let (items, next) = &*videos.borrow();
             crate::media::paged_short_videos(
-                &s.window,
-                s.app.clone(),
-                site.clone(),
-                videos.clone(),
-                next.clone(),
+                &s.window, s.app.clone(), site.clone(), Rc::new(items.clone()), next.clone(), None,
             )
         });
         shorts.set_halign(gtk::Align::Start);
@@ -1190,7 +1303,21 @@ pub(super) fn build_work_card(
     list: bool,
     covers: &Covers,
 ) -> gtk::Button {
-    let (button, title, _) = work_card_with_title(shell, manifest, item, w, h, list, covers);
+    browse_card(shell, manifest, item, w, h, list, covers, None)
+}
+
+type ShortList = Rc<RefCell<(Vec<Value>, Option<Value>)>>;
+
+fn is_short_list(manifest: &Value) -> bool {
+    manifest["category"] == "shortvideo" && manifest["capabilities"]["videos"] == true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn browse_card(
+    shell: &Rc<Shell>, manifest: &Rc<Value>, item: &Value, w: i32, h: i32, list: bool,
+    covers: &Covers, clips: Option<&ShortList>,
+) -> gtk::Button {
+    let (button, title, _) = card_with_action(shell, manifest, item, w, h, list, covers, clips);
     translate_visible(shell, &title);
     button
 }
@@ -1217,6 +1344,14 @@ pub(super) fn work_card_with_title(
     h: i32,
     list: bool,
     covers: &Covers,
+) -> (gtk::Button, gtk::Label, Option<CardFrame>) {
+    card_with_action(shell, manifest, item, w, h, list, covers, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn card_with_action(
+    shell: &Rc<Shell>, manifest: &Rc<Value>, item: &Value, w: i32, h: i32, list: bool,
+    covers: &Covers, clips: Option<&ShortList>,
 ) -> (gtk::Button, gtk::Label, Option<CardFrame>) {
     let cover = string(item, "cover");
     let kind = item["mediaKind"]
@@ -1337,8 +1472,17 @@ pub(super) fn work_card_with_title(
     b.set_tooltip_text(item["title"].as_str());
     let (s, m, work) = (shell.clone(), manifest.clone(), item.clone());
     let open = Rc::new(move || detail(s.clone(), m.clone(), work.clone()));
-    let action = open.clone();
-    b.connect_clicked(move |_| action());
+    if let Some(clips) = clips {
+        let (shell, feed, site, id) = (shell.clone(), clips.clone(), string(manifest, "key"), string(item, "id"));
+        b.connect_clicked(move |_| {
+            let (items, next) = &*feed.borrow();
+            crate::media::paged_short_videos(&shell.window, shell.app.clone(), site.clone(),
+                Rc::new(items.clone()), next.clone(), Some(&id));
+        });
+    } else {
+        let action = open.clone();
+        b.connect_clicked(move |_| action());
+    }
     let weak = b.downgrade();
     attach_work_menu(
         &b,
@@ -1374,14 +1518,15 @@ pub(super) fn cards(
         out.append(&label(&shell.tr("暂无内容")));
         return;
     }
-    short_video_button(&shell, out, &manifest, &entries, next);
+    let clips = is_short_list(&manifest).then(|| Rc::new(RefCell::new((entries.clone(), next.clone()))));
+    short_video_button(&shell, out, &manifest, &entries, next, clips.as_ref());
     let list = list_layout(&manifest);
     let grid = card_grid(&shell.app, list);
     let (w, h) = card_dimensions(&manifest, &entries);
     let covers = Covers::default();
     for item in entries {
         grid.insert(
-            &build_work_card(&shell, &manifest, &item, w, h, list, &covers),
+            &browse_card(&shell, &manifest, &item, w, h, list, &covers, clips.as_ref()),
             -1,
         );
     }
@@ -1684,7 +1829,13 @@ fn render_detail(
         text.set_selectable(true);
         info.append(&text);
     }
+    if let Some(count) = item["characterCount"].as_u64() {
+        info.append(&dim_label(&format!("{} · {count}", shell.tr("字数"))));
+    }
     info.append(&dim_label(&string(&m, "name")));
+    if item["previewOnly"] == true || item["locked"] == true {
+        info.append(&dim_label(&shell.tr("公开预览，完整内容请到原站查看")));
+    }
     header.append(&info);
     page.body.append(&header);
     let actions = gtk::FlowBox::builder()
@@ -1747,6 +1898,25 @@ fn render_detail(
             management.append(&button(&shell.tr("迁移到其他站点"), move || {
                 migrate(s.clone(), target.clone(), work.clone())
             }));
+            // Re-evaluate the open detail on both a rule edit and its undo.
+            let host = Rc::downgrade(&shell);
+            let body = page.body.downgrade();
+            let (manifest, detail) = (m.clone(), item.clone());
+            let refresh: Rc<dyn Fn(bool)> = Rc::new(move |_| {
+                let (Some(host), Some(body)) = (host.upgrade(), body.upgrade()) else {
+                    return;
+                };
+                if let Some(current) = host.current_page().filter(|p| p.body == body) {
+                    current.scope.cancel();
+                    prepare_detail(host, current, manifest.clone(), (*detail).clone(), false);
+                }
+            });
+            if shell.app.pref("blockedWorks").get(format!("{site}:{}", string(&item, "id"))).is_none() {
+                let (s, src, work, update) = (shell.clone(), site.clone(), item.clone(), refresh.clone());
+                management.append(&button(&shell.tr("屏蔽作品"), move || {
+                    s.block_work(src.clone(), &string(&work, "id"), string(&work, "title"), Some(update.clone()));
+                }));
+            }
             for author in rows(&item["authors"])
                 .iter()
                 .filter_map(Value::as_str)
@@ -1760,59 +1930,19 @@ fn render_detail(
                     string(&item, "id"),
                 );
                 let key = format!("{src}:{}", name.to_lowercase());
-                let uid = format!("{src}:{id}");
-                let toggle = gtk::Button::new();
-                let author_name = name.clone();
-                let update = s.clone();
-                let caption = move |blocked| {
-                    format!(
-                        "{} · {}",
-                        update.tr(if blocked {
-                            "取消屏蔽"
-                        } else {
-                            "屏蔽作者"
-                        }),
-                        author_name
-                    )
-                };
-                toggle.set_label(&caption(!s.app.pref("blockedAuthors")[&key].is_null()));
-                let scope = page.scope.clone();
+                let blocked = !s.app.pref("blockedAuthors")[&key].is_null();
+                let label = s.tr(if blocked { "取消屏蔽" } else { "屏蔽作者" });
+                let toggle = gtk::Button::with_label(&format!("{label} · {name}"));
+                let update = refresh.clone();
                 toggle.connect_clicked(move |b| {
-                    let mut map = s.app.pref("blockedAuthors");
-                    if !map.is_object() {
-                        map = json!({})
-                    }
-                    let add = map[&key].is_null();
-                    if add {
-                        map[&key] = json!({"name":name,"works":[uid]})
-                    } else {
-                        map.as_object_mut().unwrap().remove(&key);
-                    }
-                    let (store, s, b, text) =
-                        (s.app.store.clone(), s.clone(), b.clone(), caption(add));
-                    let update = json!({"blockedAuthors":map}).to_string();
-                    b.set_sensitive(false);
-                    scope.run(
-                        move |_| {
-                            store
-                                .save_block_rules(update)
-                                .map_err(|_| "操作失败，请重试")
-                        },
-                        move |res| {
-                            b.set_sensitive(true);
-                            if res.is_ok() {
-                                s.app
-                                    .apply_preferences(vec![("blockedAuthors".into(), map)]);
-                                b.set_label(&text)
-                            } else {
-                                s.toast(&s.tr("操作失败，请重试"))
-                            }
-                        },
-                    );
+                    s.toggle_author_block(src.clone(), name.clone(), &id, b, update.clone());
                 });
                 management.append(&toggle);
             }
-            actions.append(&more_menu(&management, &shell.tr("更多")));
+            let more_label = shell.tr("更多");
+            let more = more_menu(&management, &more_label);
+            more.set_label(&more_label);
+            actions.append(&more);
         }
     }
     if m["capabilities"]["comments"] == true && item["commentsAvailable"] != false {
@@ -1853,23 +1983,30 @@ fn render_detail(
                     author_lists::collect(s.clone(), source.clone(), url.clone(), name.clone())
                 }));
             }
+            let manifest = m.clone();
             let chip = button(author, move || {
-                open_site(s.clone(), p.clone(), source.clone(), url.clone())
+                if authors::enabled(&manifest) {
+                    authors::open(s.clone(), manifest.clone(), url.clone());
+                } else {
+                    open_site(s.clone(), p.clone(), source.clone(), url.clone());
+                }
             });
             chip.add_css_class("park-action-tag");
-            authors.insert(&chip, -1);
+            wrap_chip(&chip);
+            append_chip(&authors, &chip);
         } else {
             let action = if rows(&item["authors"]).len() == 1 {
                 link.clone()
             } else {
                 Value::Null
             };
-            let chip = column(0);
+            let chip = row(0);
             term(&chip, shell.clone(), m.clone(), author, action);
             if let Some(button) = chip.first_child() {
                 button.add_css_class("park-action-tag");
+                wrap_chip(&button);
             }
-            authors.insert(&chip, -1);
+            append_chip(&authors, &chip);
         }
     }
     if authors.first_child().is_some() {
@@ -1922,7 +2059,7 @@ fn render_detail(
             if let Some(count) = tag["count"].as_u64() {
                 text.push_str(&format!("  {count}"));
             }
-            let chip = column(0);
+            let chip = row(0);
             term(&chip, shell.clone(), m.clone(), name, tag.clone());
             if let Some(button) = chip
                 .first_child()
@@ -1930,6 +2067,7 @@ fn render_detail(
             {
                 button.set_label(&text);
                 button.add_css_class("park-action-tag");
+                wrap_chip(&button);
                 button.set_tooltip_text(Some(name));
                 let subscription = (m["capabilities"]["subscriptionUpdates"] == true
                     && rows(&m["updateSubscriptions"]["dimensions"])
@@ -1950,8 +2088,12 @@ fn render_detail(
                         translate_visible(&shell, &label);
                     }
                 }
+                let more = gtk::Button::from_icon_name("view-more-symbolic");
+                more.set_tooltip_text(Some(&format!("{} · {name}", shell.tr("更多"))));
+                more.add_css_class("flat");
+                chip.append(&more);
                 tag_menu(
-                    &button,
+                    &button, &more,
                     shell.clone(),
                     &page.scope,
                     name,
@@ -1967,12 +2109,11 @@ fn render_detail(
                 }
             }
             if let Some(term) = tag["searchTerm"].as_str().filter(|v| !v.is_empty()) {
-                let choice = gtk::ToggleButton::with_label(&text);
-                choice.add_css_class("park-action-tag");
+                let choice = choice_button(&text);
                 candidates.push((term.to_owned(), tag["filters"].clone(), choice.clone()));
                 chip.append(&choice);
             }
-            flow.insert(&chip, -1);
+            append_chip(&flow, &chip);
         }
         if nested && flow.first_child().is_some() {
             let title = group["label"]
@@ -2058,6 +2199,9 @@ fn render_detail(
         if chapters.is_empty() && (item["chapters"].is_null() || kind == "video") {
             chapters.push(json!({"id":item["singleChapterId"].as_str().filter(|s|!s.is_empty()).unwrap_or("_"),"title":item["title"]}));
         }
+        let directory = Rc::new(chapters.iter().map(|ch| (string(ch,"id"), string(ch,"title"))).collect::<Vec<_>>());
+        let drama = (native && kind == "video" && m["category"] != "live" && chapters.len() > 1)
+            .then(|| crate::media::episodes(&site, &string(&item, "id"), &chapters, m["category"] == "aiDrama", shell.app.clone()));
         if let Some(target_ch) = last
             .as_ref()
             .and_then(|lid| chapters.iter().find(|c| string(c, "id") == *lid))
@@ -2080,14 +2224,18 @@ fn render_detail(
                     chapter_id: target_id,
                 };
                 let (s, k, t, media) = (shell.clone(), key, target_title, kind.clone());
+                let series = drama.clone();
+                let siblings = directory.clone();
                 let cta = button(&cta_label, move || match media.as_str() {
-                    "comic" => {
-                        reader::open_reader(&s.window, s.app.clone(), k.clone(), t.clone(), false)
+                        "comic" => {
+                        reader::open_book(&s.window, s.app.clone(), k.clone(), t.clone(), false, false, siblings.clone())
                     }
-                    "novel" => reader::novel(&s.window, s.app.clone(), k.clone(), t.clone(), false),
-                    "video" => {
-                        crate::media::open_video(&s.window, s.app.clone(), k.clone(), t.clone())
-                    }
+                    "novel" => reader::open_book(&s.window, s.app.clone(), k.clone(), t.clone(), false, true, siblings.clone()),
+                    "video" => if let Some(sequence) = &series {
+                        sequence.show_episode(&s.window, &k.chapter_id);
+                    } else {
+                        crate::media::open_video(&s.window, s.app.clone(), k.clone(), t.clone());
+                    },
                     _ => {}
                 });
                 cta.add_css_class("suggested-action");
@@ -2131,12 +2279,18 @@ fn render_detail(
                 title.clone()
             };
             let (s, k, t, media) = (shell.clone(), key.clone(), title.clone(), kind.clone());
+            let series = drama.clone();
+                let siblings = directory.clone();
             let start = button(&caption, move || match media.as_str() {
                 "comic" => {
-                    reader::open_reader(&s.window, s.app.clone(), k.clone(), t.clone(), false)
+                    reader::open_book(&s.window, s.app.clone(), k.clone(), t.clone(), false, false, siblings.clone())
                 }
-                "novel" => reader::novel(&s.window, s.app.clone(), k.clone(), t.clone(), false),
-                "video" => crate::media::open_video(&s.window, s.app.clone(), k.clone(), t.clone()),
+                "novel" => reader::open_book(&s.window, s.app.clone(), k.clone(), t.clone(), false, true, siblings.clone()),
+                "video" => if let Some(sequence) = &series {
+                    sequence.show_episode(&s.window, &k.chapter_id);
+                } else {
+                    crate::media::open_video(&s.window, s.app.clone(), k.clone(), t.clone());
+                },
                 _ => {}
             });
             start.set_hexpand(true);
@@ -2233,6 +2387,7 @@ fn detail_flow() -> gtk::FlowBox {
 
 fn tag_menu(
     target: &gtk::Button,
+    more: &gtk::Button,
     shell: Rc<Shell>,
     scope: &Scope,
     name: &str,
@@ -2243,11 +2398,16 @@ fn tag_menu(
     let (name, ns, scope) = (name.to_owned(), ns.to_owned(), scope.clone());
     let gesture = gtk::GestureClick::new();
     gesture.set_button(3);
-    gesture.connect_pressed(move |g, _, _, _| {
-        let Some(widget) = g.widget() else { return };
+    let show = Rc::new(move |widget: gtk::Widget| {
         let pop = gtk::Popover::new();
         pop.set_parent(&widget);
-        pop.connect_closed(|p| p.unparent());
+        let trigger = widget.downgrade();
+        pop.connect_closed(move |p| {
+            p.unparent();
+            if let Some(trigger) = trigger.upgrade().filter(|w| w.is_mapped()) {
+                trigger.grab_focus();
+            }
+        });
         let menu = column(4);
         let (value, weak) = (name.clone(), pop.downgrade());
         menu.append(&button(&shell.tr("复制"), move || {
@@ -2304,7 +2464,11 @@ fn tag_menu(
                             )
                             .map_err(source_error)
                     },
-                    move |result| s.toast(&s.tr(result.err().unwrap_or("已添加更新订阅"))),
+                    move |result| s.toast(&s.tr(match result {
+                        Ok(true) => "已添加更新订阅",
+                        Ok(false) => "该订阅目标已存在",
+                        Err(key) => key,
+                    })),
                 );
             }));
         }
@@ -2340,7 +2504,35 @@ fn tag_menu(
         pop.set_child(Some(&menu));
         pop.popup();
     });
+    let popup = show.clone();
+    gesture.connect_pressed(move |g, _, _, _| {
+        if let Some(widget) = g.widget() { popup(widget); }
+    });
     target.add_controller(gesture);
+    for trigger in [target, more] {
+        let keys = gtk::EventControllerKey::new();
+        let popup = show.clone();
+        keys.connect_key_pressed(move |controller, key, _, modifiers| {
+            use gtk::gdk::{Key, ModifierType};
+            if key == Key::Menu || (key == Key::F10 && modifiers.contains(ModifierType::SHIFT_MASK)) {
+                if let Some(widget) = controller.widget() { popup(widget); }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        trigger.add_controller(keys);
+    }
+    let hold = gtk::GestureLongPress::new();
+    hold.set_touch_only(true);
+    let popup = show.clone();
+    hold.connect_pressed(move |gesture, _, _| {
+        if let Some(widget) = gesture.widget() {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            popup(widget);
+        }
+    });
+    target.add_controller(hold);
+    more.connect_clicked(move |b| show(b.clone().upcast()));
 }
 
 fn tag_selection(
@@ -2578,36 +2770,34 @@ fn thumbnails(shell: Rc<Shell>, page: Page, manifest: Rc<Value>, work: Rc<Value>
             controls.append(&label(&text));
             controls.append(&picker);
             page.body.append(&controls);
-            let (tiles, owner) = (grid.clone(), Rc::downgrade(&shell));
+            let root = shell.app.data.join("park");
+            let (owner, selector) = (Rc::downgrade(&shell), picker.downgrade());
+            let save = Scope::default().choice(
+                columns,
+                move |count, _| {
+                    park_storage::backup::set_preferences(
+                        &root,
+                        [("previewColumns".into(), json!(count))].into_iter(),
+                    )
+                    .map_err(|_| "保存失败，请重试")
+                },
+                move |count, result| {
+                    let Some(s) = owner.upgrade() else { return };
+                    s.app.set_pref_in_memory("previewColumns", json!(count));
+                    if let Err(e) = result {
+                        if let Some(picker) = selector.upgrade() {
+                            picker.set_selected(count - 2);
+                        }
+                        s.toast(&s.tr(e));
+                    }
+                },
+            );
+            let tiles = grid.clone();
             picker.connect_selected_notify(move |picker| {
-                let Some(owner) = owner.upgrade() else {
-                    return;
-                };
                 let count = picker.selected() + 2;
                 tiles.set_min_children_per_line(count);
                 tiles.set_max_children_per_line(count);
-                let root = owner.app.data.join("park");
-                let (s, selector) = (owner.clone(), picker.downgrade());
-                picker.set_sensitive(false);
-                Scope::default().run(
-                    move |_| {
-                        park_storage::backup::set_preferences(
-                            &root,
-                            [("previewColumns".into(), json!(count))].into_iter(),
-                        )
-                        .map_err(|_| "保存失败，请重试")
-                    },
-                    move |result| {
-                        if let Some(picker) = selector.upgrade() {
-                            picker.set_sensitive(true);
-                        }
-                        if result.is_ok() {
-                            s.app.set_pref_in_memory("previewColumns", json!(count));
-                        } else {
-                            s.toast(&s.tr("保存失败，请重试"));
-                        }
-                    },
-                );
+                save(count);
             });
             let requests = Covers::default();
             for item in items {

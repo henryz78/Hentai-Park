@@ -1,3 +1,5 @@
+import { NumberField } from '../shared/number-field.js';
+import { timelineStyle } from '../seek-preview.js';
 import { openingFeed } from '../opening-feed.js';
 // 按站点、分区与筛选条件加载列表，验证后的重试保留已读页及滚动位置。
 import { useSearchSuggestions } from '../shared/search-suggestions.js';
@@ -23,6 +25,12 @@ import {
   useSearchInputPrivacy,
 } from '../search-tools.js';
 import ShortVideoPage from '../short-video.js';
+import {
+  // 在支持作者目录的站点显示分栏和原站入口。
+  AuthorProfile,
+  // 独立提交作者查询，避免向作品联想发送昵称。
+  AuthorSearch,
+} from '../author-directory.js';
 import {CollectAuthorQueue} from '../author-playlists.js';
 import { canUninstall, SourceManagement, sourceMoves, SourceSelectionBar } from '../source-management.js';
 // 仅为当前目录请求失败的分页提供原地验证与恢复。
@@ -235,7 +243,7 @@ function SourceFilterFields({
   browse = false,
   results = false,
   onApplied, onReapply,
-  feedKey, view = defaultLayout(manifest),
+  feedKey, view,
 }: SourceFormProps & { feedKey: string }) {
   const params = new URLSearchParams(window.location.search);
   const prefs = usePreferences();
@@ -298,6 +306,10 @@ function SourceFilterFields({
   );
   const [dimension, setDimension] = useState(initialDimension);
   const effectiveValues = Object.fromEntries(declarations.map((item) => [item.key, filters[item.key] ?? item.default]));
+  // 混合站点的纯文本栏目和搜索选项可以单独关闭相册，不影响其他作品。
+  const albumAvailable = (!browse || selectedFeed?.albumAvailable !== false) &&
+    !declarations.some(item => item.values?.some(option =>
+      option.value === effectiveValues[item.key] && option.albumAvailable === false));
   const updateValue = (key: string, value: unknown) =>
     setFilters((current) => {
       const next = { ...current };
@@ -329,6 +341,8 @@ function SourceFilterFields({
     declarations.filter(item => isChoice(item) && !directory?.keys.has(item.key)), effectiveValues, allowedKeyword,
   );
   const [keywordFocused, setKeywordFocused] = useState(false);
+  const resolving = useRef<AbortController | null>(null);
+  useEffect(() => () => resolving.current?.abort(), [source, query]);
   const caps = (manifest.capabilities ?? {}) as Record<string, unknown>;
   const { suggestions } = useSearchSuggestions({
     term: keywordFocused && caps.searchSuggestions === true ? eligibleKeyword : '',
@@ -419,26 +433,53 @@ function SourceFilterFields({
       const destination = new URLSearchParams(params);
       for (const key of ['cursor', 'filters', 'from', 'to', 'directory']) destination.delete(key);
       destination.set('feed', feedKey);
-      destination.set('view', view);
+      if (view) destination.set('view', view);
       destination.set('filters', '');
       applied.forEach((value, key) => destination.set(key, value));
       navigate('/source/' + encodeURIComponent(source) + '?' + destination);
     } else {
       navigate('/search?' + new URLSearchParams({
-        q: term.trim(), scope: caps.search === true ? 'all' : 'metadata', source, view,
+        q: term.trim(), scope: caps.search === true ? 'all' : 'metadata', source, ...(view ? {view} : {}),
         ...Object.fromEntries(applied),
         ...(keywords ? { keywords: JSON.stringify(keywords) } : {}),
       }));
     }
   };
 
+  // 显式提交的站内单作品链接可直达，普通关键词、相册和筛选提交仍使用原搜索流程。
+  const submitForm = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (composing || !canSubmit) return;
+    resolving.current?.abort();
+    const album = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'album';
+    const input = query.trim();
+    if (!browse && !results && !album && caps.resolveContentLink && /^https:\/\/\S+$/.test(input)) {
+      const controller = new AbortController();
+      resolving.current = controller;
+      try {
+        const { items } = await api.resolveSearch(input, source, controller.signal);
+        if (controller.signal.aborted) return;
+        const target = items.length === 1 ? items[0] : undefined;
+        if (target?.type === 'search' && caps.searchAuthors && target.href?.startsWith('/source/')) {
+          navigate(target.href);
+          return;
+        }
+        if (target?.type === 'work' && target.href?.startsWith('/work/')) {
+          navigate(target.href);
+          return;
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) showToast(errorMessage(error), 'warning');
+        return;
+      }
+    }
+    submit(query, undefined, album);
+  };
+
   return (
     <form className="source-search-form"
       aria-label={browse ? t('目录筛选与排序') : t('站内搜索与筛选')}
-      onSubmit={event => {
-        event.preventDefault();
-        submit(query, undefined, (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'album');
-      }}
+      onSubmit={submitForm}
     >
       {browse || results ? null : (
         <div className="site-keyword"
@@ -497,11 +538,18 @@ function SourceFilterFields({
           const step = item.step ?? 1;
           const digits = String(step).split('.')[1]?.length ?? 0;
           const current = Math.max(item.min, Math.min(item.max, Number(value ?? item.min)));
-          return <label key={item.key}>
-            <span className="filter-slider-label">{pluginText(manifest,item.label)}<output>{current.toFixed(digits)}</output></span>
-            <input type="range" aria-label={prefix + item.label} min={item.min} max={item.max} step={step} value={current}
+          const label = prefix + pluginText(manifest, item.label);
+          const reset = Number(item.default ?? item.min);
+          return <div key={item.key} className="source-value" role="group" aria-label={label}>
+            <span>{pluginText(manifest, item.label)}</span>
+            <NumberField label={label} min={item.min} max={item.max} step={step} value={Number(current.toFixed(digits))}
+              onCommit={next => updateValue(item.key, next)} />
+            <button type="button" className="plain-tool" disabled={current === reset}
+              onClick={() => updateValue(item.key, reset)}>{t('重置')}</button>
+            <input type="range" aria-label={label} min={item.min} max={item.max} step={step} value={current}
+              style={timelineStyle(current - item.min, item.max - item.min)}
               onChange={event => updateValue(item.key, event.currentTarget.valueAsNumber)} />
-          </label>;
+          </div>;
         }
         return (
           <label key={item.key}>
@@ -617,7 +665,7 @@ function SourceFilterFields({
             {t('重置筛选')}
           </button>
         ) : null}
-        {caps.album === true ? (
+        {caps.album === true && albumAvailable ? (
           <button className="chip" value="album" disabled={!canSubmit}>
             {t('浏览相册')}
           </button>
@@ -638,6 +686,7 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<ReviewSource>();
 
+  const installPanel = useRef<HTMLDetailsElement>(null);
   const [updates, setUpdates] = useState<ReviewSource[]>([]);
   const pending = (state.data as ReviewSource[] | undefined)?.filter(item =>
     item.bundledUpdate && item.candidate && item.installedSha256 && item.version) ?? [];
@@ -848,7 +897,15 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
 
   return (
     <>
-      <PageHeader title={t('站点')} description={t('安装包、权限与版本由服务端索引校验。')} />
+      <PageHeader title={t('站点')} description={t('安装包、权限与版本由服务端索引校验。')}>
+        {!selecting && installed.length > 0 && <button type="button" className="chip" onClick={() => {
+          const panel = installPanel.current;
+          if (!panel) return;
+          panel.open = true;
+          panel.querySelector('summary')?.focus({ preventScroll: true });
+          panel.scrollIntoView({ block: 'start' });
+        }}>{t('安装站点')}</button>}
+      </PageHeader>
       <MaintenanceStatus />
       {review ? (
         <SourcePackageReview
@@ -943,7 +1000,7 @@ export function SourcesPage({ navigate }: { navigate: (to: string) => void }) {
           })}
         </ul>
       </StateView>
-      <details className="browse-tools" open={!state.loading && installed.length === 0}>
+      <details ref={installPanel} className="browse-tools" open={!state.loading && installed.length === 0}>
         <summary>{t('安装站点')}</summary>
         <SourcePackageControls installed={state.data ? installed : undefined} onInstalled={() => window.dispatchEvent(new Event('hp:invalidate'))} />
       </details>
@@ -1003,6 +1060,8 @@ export function SourcePage({
   const layoutOverride = savedView === 'list' || savedView === 'grid' ? savedView : undefined;
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [searchOpened, setSearchOpened] = useState(false);
+  const [authorMode, setAuthorMode] = useState(false);
+  useEffect(() => { if (!searchOpened) setAuthorMode(false); }, [searchOpened]);
   useBackDismissable(searchOpened, () => setSearchOpened(false));
   const [managementOpened, setManagementOpened] = useState('');
   useBackDismissable(filterDrawerOpen, () => setFilterDrawerOpen(false));
@@ -1011,6 +1070,8 @@ export function SourcePage({
   const sourceInfo = state.data;
   const feedManifest = sourceInfo?.manifest ?? {};
   const feeds: DirectoryFeed[] = Array.isArray(feedManifest.feeds) ? feedManifest.feeds : [];
+  const feedCapabilities = feedManifest.capabilities as Record<string, unknown> | undefined;
+  const authorView = Boolean(browseLink && feedCapabilities?.searchAuthors === true);
   const activeFeed = browseFeed ?? openingFeed(feedManifest, prefs.settings.homePreferLatest);
   const selectedFeed = feeds.find(item => item.key === activeFeed);
   const directory = !browseLink && sourceInfo?.enabled && sourceInfo.installed !== false ? directoryFields(selectedFeed) : undefined;
@@ -1023,8 +1084,7 @@ export function SourcePage({
   const directoryOpen = Boolean(directory && (browseParams.get('directory') === '1'
     || (selectedFeed?.directory?.mode === 'page' && !Object.hasOwn(parseFilters(browseParams.get('filters') ?? ''), directory.item.key))));
   const canLoadFeed = !directoryOpen && !suppressFeed && sourceInfo?.enabled === true && sourceInfo.installed !== false &&
-    (sourceInfo.manifest?.capabilities as Record<string, unknown> | undefined)?.feed === true &&
-    (sourceInfo.manifest?.category !== 'shortvideo' || isShortVideoList);
+    feedCapabilities?.feed === true;
 
   const from = applied.get('from') ?? '';
   const to = applied.get('to') ?? '';
@@ -1032,16 +1092,26 @@ export function SourcePage({
     enabled: canLoadFeed && !browseLink, source, feed: activeFeed, version: [version, feedManifest.version],
     values: activeValues, options: declarations,
   });
+  // 作者首页由插件按实际投稿选栏。读取成功后再加载作品，防止先请求推荐列表。
+  const authorLink = authorView && canLoadFeed ? browseLink : undefined;
+  const profile = useAsync(async signal => authorLink ? api.searchAuthors(source, {url: authorLink}, signal) : null,
+    [source, authorLink, version]);
+  // Switching to the player keeps all previously fetched pages. The URL still identifies
+  // the current page so opening the clip in a new tab can start at its own cursor.
+  const clipScope = JSON.stringify([source, browseLink, browseFeed, browseFilters, from, to]);
+  const start = useRef({scope: clipScope, cursor: browseCursor});
+  const playingClips = feedManifest.category === 'shortvideo' && !isShortVideoList;
+  if (!playingClips || start.current.scope !== clipScope) start.current = {scope: clipScope, cursor: browseCursor};
   const feed = useSourceFeed(
-    // 未指定频道时由服务端用默认频道，只有“优先最新”需要写明。
-    { source, link: browseLink, feed: browseFeed ?? (prefs.settings.homePreferLatest === true ? activeFeed || undefined : undefined),
-      filters: browseFilters, cursor: browseCursor, limit: 24 },
-    canLoadFeed && check.ready, prefs.settings.dataSavingMode !== 'super', prefs.settings.incognito === true, version,
+    // 未指定频道时由服务端用默认频道，只有“优先最新”需要写明；作者主页由插件选栏。
+    { source, link: authorView ? profile.data?.selected : browseLink, feed: browseFeed ?? (!authorView && prefs.settings.homePreferLatest === true ? activeFeed || undefined : undefined),
+      filters: browseFilters, cursor: start.current.cursor, limit: 24 },
+    canLoadFeed && check.ready && (!authorView || Boolean(profile.data?.selected)), prefs.settings.dataSavingMode !== 'super', prefs.settings.incognito === true, version,
     JSON.stringify([from, to]), work => withinWorkDates(work, from, to),
   );
   const { cursor, sentinelRef, moreError, loadingMore, loadMore } = feed;
 
-  useCardReturn(Boolean(feed.data));
+  useCardReturn(Boolean(feed.data) && !playingClips);
 
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1070,7 +1140,7 @@ export function SourcePage({
   const hasAccount = Boolean(details?.installed !== false && details?.enabled && manifest.account);
   // 读账号状态要访问一次站点，等列表有结果后再读，免得排在列表前面；用户打开账号或设置面板时立即读取。
   const accountDue = accountSite === source || managementOpened === source || (sourceInfo && prefs.ready &&
-    (canLoadFeed ? Boolean(feed.data || feed.error || check.issue) : manifest.category !== 'shortvideo'));
+    (canLoadFeed ? Boolean(feed.data || feed.error || profile.error || check.issue) : manifest.category !== 'shortvideo'));
   const [accountReady, setAccountReady] = useState('');
   useEffect(() => { if (accountDue) setAccountReady(source); }, [accountDue, source]);
   const account = useSiteAccount(source, hasAccount && accountReady === source, accountVersion);
@@ -1145,14 +1215,16 @@ export function SourcePage({
   })).filter(section => section.items.length);
   const ungrouped = resultFilter.apply(feed.data?.items ?? []);
   const sourceTitle = pluginText(manifest, String(manifest.name ?? source));
-  const currentTab = feeds.find((item) => item.key === activeFeed);
-  const effectiveLayout = layoutOverride ?? defaultLayout(manifest);
+  const currentTab = authorView ? undefined : feeds.find((item) => item.key === activeFeed);
+  const effectiveLayout = layoutOverride ?? defaultLayout(manifest, feed.data?.items);
+  const viewQuery = layoutOverride ? '&view=' + layoutOverride : '';
   const filterCount = activeFilterCount(activeValues, declarations, directory?.keys)
     + Number(!!from) + Number(!!to) + resultFilter.count;
   const locallyEmpty = resultFilter.count > 0 && !sections.length && !ungrouped.length
     && Boolean(feed.data?.items.length || feed.data?.sections.some(section => section.items.length));
   const feedHref = (values: Record<string, unknown>, options: { directory?: boolean; clear?: boolean } = {}) => {
-    const params = new URLSearchParams({ feed: activeFeed, view: effectiveLayout, filters: JSON.stringify(values) });
+    const params = new URLSearchParams({ feed: activeFeed, filters: JSON.stringify(values) });
+    if (layoutOverride) params.set('view', layoutOverride);
     if (options.directory) params.set('directory', '1');
     if (from && !options.clear) params.set('from', from);
     if (to && !options.clear) params.set('to', to);
@@ -1165,11 +1237,25 @@ export function SourcePage({
     setFilterDrawerOpen(false);
   };
 
+  const clipHref = isShortVideoList ? (work: ApiWork) => {
+    const query = new URLSearchParams(browseParams);
+    query.delete('view');
+    query.set('work', work.workId);
+    const page = feed.data?.cardPages.get(JSON.stringify([work.source, work.workId]));
+    const cursor = page && feed.data?.pageCursors.get(page);
+    if (cursor) query.set('cursor', cursor);
+    else query.delete('cursor');
+    return '/source/' + encodeURIComponent(source) + '?' + query;
+  } : undefined;
+
   if (!suppressFeed && details?.enabled && manifest.category === 'shortvideo' && !isShortVideoList) {
     return (
       <ShortVideoPage
+        key={clipScope}
         source={source}
         manifest={manifest}
+        collection={feed}
+        items={[...sections.flatMap(section => section.items), ...ungrouped].filter(item => !item.blocked)}
         navigate={navigate}
         renderReader={renderEmbeddedReader}
       />
@@ -1211,7 +1297,7 @@ export function SourcePage({
                 choices={check.verified?.get(directory.item.key)} value={activeValues[directory.item.key]} />
             </a>
           )}
-          {!directoryOpen && (hasBrowseFilters || resultFilter.controls || filterCount > 0) ? (
+          {!authorView && !directoryOpen && (hasBrowseFilters || resultFilter.controls || filterCount > 0) ? (
             <button type="button" className="chip" onClick={() => setFilterDrawerOpen(true)}>
               <span className="mobile-browse-only"><NavigationIcon name="scope" /></span><span className="browse-action-label">{t('目录筛选与排序')}</span>{filterCount > 0 && ' · ' + filterCount}
             </button>
@@ -1219,7 +1305,7 @@ export function SourcePage({
           {capabilities.search === true || capabilities.metadataSearch === true ? (
             <a
               className="chip"
-              href={'/search?source=' + encodeURIComponent(source) + '&view=' + effectiveLayout + (capabilities.search === true ? '' : '&scope=metadata')}
+              href={'/search?source=' + encodeURIComponent(source) + viewQuery + (capabilities.search === true ? '' : '&scope=metadata')}
               aria-haspopup="dialog"
               onClick={(event) => {
                 if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
@@ -1272,10 +1358,14 @@ export function SourcePage({
       {sourceInfo?.enabled && browseLink && browseParams.get('authorQueue')==='1' && browseParams.get('author') ? <CollectAuthorQueue source={source} url={browseLink} author={browseParams.get('author')!}/> : null}
       {result ? (
         <>
-          {feeds.length ? (
+          {authorView && !suppressFeed ? (
+            <StateView loading={profile.loading} error={profile.error} read={{source, onRetry: () => refreshSource(v => v+1)}}>
+              {profile.data && <AuthorProfile profile={profile.data} source={source} navigate={navigate} manifest={manifest} />}
+            </StateView>
+          ) : !authorView && feeds.length ? (
             <nav className="feed-tabs" aria-label={t('站点分区')}>
               {feeds.map((item) => {
-                const href = '/source/' + encodeURIComponent(source) + '?feed=' + encodeURIComponent(item.key) + '&view=' + effectiveLayout;
+                const href = '/source/' + encodeURIComponent(source) + '?feed=' + encodeURIComponent(item.key) + viewQuery;
                 return (
                   <a
                     key={item.key}
@@ -1292,7 +1382,15 @@ export function SourcePage({
           ) : null}
           {searchOpened && (
             <AdaptiveSheet open side="right" title={t('站内搜索与筛选')} closeLabel={t('关闭')} onClose={() => setSearchOpened(false)}>
-              <SourceSearchForm key={source} source={source} manifest={manifest} navigate={navigate} view={effectiveLayout} />
+              {capabilities.searchAuthors === true && <div className="action-row" role="group" aria-label={t('站内搜索')}>
+                <button type="button" className="chip" aria-pressed={!authorMode} onClick={() => setAuthorMode(false)}>{t('作品')}</button>
+                <button type="button" className="chip" aria-pressed={authorMode} onClick={() => setAuthorMode(true)}>{t('作者')}</button>
+              </div>}
+              {authorMode && capabilities.searchAuthors === true
+                ? <AuthorSearch source={source} navigate={to => {setSearchOpened(false); navigate(to);}}
+                    login={() => {setSearchOpened(false); openAccount();}} />
+                : <SourceSearchForm key={source} source={source} manifest={manifest}
+                    navigate={to => {setSearchOpened(false); navigate(to);}} view={layoutOverride} />}
             </AdaptiveSheet>
           )}
         </>
@@ -1309,7 +1407,7 @@ export function SourcePage({
           {resultFilter.controls}
           <h3>{t('站点条件')}</h3>
           <SourceSearchForm
-            view={effectiveLayout}
+            view={layoutOverride}
             key={'browse:' + source + (browseFeed ?? '') + (browseFilters ?? '')}
             source={source}
             manifest={manifest}
@@ -1327,7 +1425,7 @@ export function SourcePage({
       <StateView loading={state.loading && !details} error={state.error} empty={false}>
         {result ? (
           <>
-            <div className="action-row source-actions">
+            {!authorView && <div className="action-row source-actions">
               {capabilities.reverseSearch === true ? (
                 <a
                   className="primary-link"
@@ -1346,7 +1444,7 @@ export function SourcePage({
                   {t('打开频道')}
                 </a>
               ) : null}
-              {capabilities.album === true ? (
+              {capabilities.album === true && currentTab?.albumAvailable !== false ? (
                 <a
                   className="secondary-link"
                   href={'/album/' + encodeURIComponent(source)}
@@ -1379,7 +1477,7 @@ export function SourcePage({
                   ))}
                 </nav>
               ) : null}
-            </div>
+            </div>}
 
             {canLoadFeed && capabilities.feed === true && feed.data && (cursor || browseCursor || feed.jumping || feed.data.lastPage > 1) && (
               <details className="detail-secondary" key={source + ':' + browseFeed}>
@@ -1401,7 +1499,7 @@ export function SourcePage({
               {t('已加载的作品中没有符合条件的结果。')}{' '}
               <button type="button" className="chip" onClick={resultFilter.reset}>{t('清除本组')} · {t('当前结果')}</button>
             </p>}
-            {directoryOpen && selectedFeed ? !suppressFeed && (
+            {authorView && !profile.data ? null : directoryOpen && selectedFeed ? !suppressFeed && (
               <SourceDirectory key={JSON.stringify([source, activeFeed, browseFilters])} source={source}
                 manifest={manifest} feed={selectedFeed} initial={activeValues} open={values => navigate(feedHref(values))} />
             ) : !check.ready ? (
@@ -1432,7 +1530,7 @@ export function SourcePage({
                       tabIndex={-1}
                     >
                       <h2>{section.title}</h2>
-                      <WorkGrid firstAspect={feed.data?.aspect} items={section.items} view="list" navigate={navigate} cacheScope="cards" />
+                      <WorkGrid openHref={clipHref} firstAspect={feed.data?.aspect} items={section.items} view="list" navigate={navigate} cacheScope="cards" />
                     </section>
                   ) : (
                     <ContentShelf
@@ -1440,7 +1538,7 @@ export function SourcePage({
                       local
                       shelf={{ ...section, source, sectionIndex }}
                       navigate={navigate}
-                      renderItem={(work) => <WorkCard coverAspect={feed.data?.aspect} work={work} navigate={navigate} cacheScope="cards" />}
+                      renderItem={(work) => <WorkCard openHref={clipHref?.(work)} coverAspect={feed.data?.aspect} work={work} navigate={navigate} cacheScope="cards" />}
                     />
                   );
                 })}
@@ -1449,7 +1547,7 @@ export function SourcePage({
                     <h2 className={currentTab && !sections.length ? 'sr-only' : undefined}>
                       {pluginText(manifest, currentTab?.label ?? t('内容列表'))}
                     </h2>
-                    <WorkGrid firstAspect={feed.data?.aspect} items={ungrouped} view={effectiveLayout} navigate={navigate} cacheScope="cards" />
+                    <WorkGrid openHref={clipHref} firstAspect={feed.data?.aspect} items={ungrouped} view={effectiveLayout} navigate={navigate} cacheScope="cards" />
                   </>
                 ) : null}
 

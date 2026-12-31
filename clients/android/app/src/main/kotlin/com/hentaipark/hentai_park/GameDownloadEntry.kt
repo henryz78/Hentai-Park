@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -96,7 +98,21 @@ internal fun GameDownloadEntry(row: JSONObject, store: ProgressStore, prefs: Rea
         else -> "已取消"
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        RemoteText(row.getJSONObject("item").optString("title"), prefs.autoTranslate, prefs, MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                RemoteText(row.getJSONObject("item").optString("title"), prefs.autoTranslate, prefs, MaterialTheme.typography.titleSmall)
+            }
+            if (!active) Box {
+                var menu by remember(key) { mutableStateOf(false) }
+                IconButton(enabled = !busy, onClick = { menu = true }) {
+                    Icon(painterResource(R.drawable.more_action), prefs.tr("更多"))
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text(prefs.tr("移除任务（保留文件）"), color = MaterialTheme.colorScheme.error) },
+                        onClick = { menu = false; change("remove") })
+                }
+            }
+        }
         SelectionContainer { Column {
             Text(row.getString("filename"))
             val bytes = android.text.format.Formatter.formatShortFileSize(context, row.optLong("bytes"))
@@ -118,25 +134,24 @@ internal fun GameDownloadEntry(row: JSONObject, store: ProgressStore, prefs: Rea
             else LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (active) OutlinedButton(enabled = !busy, onClick = { change("pause") }) { Text(prefs.tr("取消下载")) }
-            else if (status != "done") OutlinedButton(enabled = !busy, onClick = { change("resume") }) { Text(prefs.tr("重新下载")) }
+            if (active) TextButton(enabled = !busy, onClick = { change("pause") }) { Text(prefs.tr("取消下载")) }
+            else if (status != "done") ParkButton(enabled = !busy, onClick = { change("resume") }) { Text(prefs.tr("重新下载")) }
             if (status == "done") {
-                OutlinedButton(enabled = !busy, onClick = { perform {
+                ParkButton(enabled = !busy, onClick = { perform {
                     val uri = withContext(Dispatchers.IO) { ExportFileProvider.grantGame(context,store,key) }
                     saver(uri,row.getString("filename"),"application/octet-stream")
                 } }) { Text(prefs.tr("导出游戏文件")) }
-                OutlinedButton(enabled = !busy, onClick = { perform {
+                TextButton(enabled = !busy, onClick = { perform {
                     val uri = withContext(Dispatchers.IO) { ExportFileProvider.grantGame(context,store,key) }
                     val send = Intent(Intent.ACTION_SEND).setType(context.contentResolver.getType(uri)).putExtra(Intent.EXTRA_STREAM,uri)
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     context.startActivity(Intent.createChooser(send,null))
                 } }) { Text(prefs.tr("分享")) }
-                OutlinedButton(enabled = !busy, onClick = { perform {
+                TextButton(enabled = !busy, onClick = { perform {
                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null,row.getString("file")))
                     android.widget.Toast.makeText(context,prefs.tr("已复制"),android.widget.Toast.LENGTH_SHORT).show()
                 } }) { Text(prefs.tr("复制文件路径")) }
             }
-            if (!active) OutlinedButton(enabled = !busy, onClick = { change("remove") }) { Text(prefs.tr("移除任务（保留文件）")) }
         }
         error?.let { Text(prefs.tr(it),color=MaterialTheme.colorScheme.error) }
     }

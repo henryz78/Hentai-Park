@@ -721,6 +721,7 @@ impl RankingsState {
                     box_wrap.append(&dim_label(&opt_label));
                 }
                 let pills = gtk::FlowBox::builder()
+                    .min_children_per_line(1)
                     .selection_mode(gtk::SelectionMode::None)
                     .row_spacing(6)
                     .column_spacing(6)
@@ -728,8 +729,7 @@ impl RankingsState {
                 pills.add_css_class("park-tags");
                 for choice in &values {
                     let lbl = choice_label(choice);
-                    let btn = gtk::ToggleButton::with_label(&lbl);
-                    btn.add_css_class("park-action-tag");
+                    let btn = choice_button(&lbl);
                     let value = choice["value"].clone();
                     btn.set_active(defaults.contains(&value));
                     let (st, key) = (self.clone(), key.clone());
@@ -743,7 +743,7 @@ impl RankingsState {
                         st.persist_options();
                         st.load_page(true);
                     });
-                    pills.insert(&btn, -1);
+                    append_chip(&pills, &btn);
                 }
                 box_wrap.append(&pills);
                 self.option_box.append(&box_wrap);

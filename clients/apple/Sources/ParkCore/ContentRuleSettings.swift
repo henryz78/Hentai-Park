@@ -41,14 +41,23 @@ public struct AppleRuleProblem: Error, Sendable {
     public let key: String
 }
 
-private enum AppleContentRules {
+public extension Notification.Name {
+    static let parkBlockRulesChanged = Notification.Name("ParkBlockRulesChanged")
+}
+
+enum AppleContentRules {
     struct Vocabulary: Decodable {
         struct Preset: Decodable { let id, name: String; let entries, strongEntries: [String] }
         let aliases: [[String]]
         let presets: [Preset]
     }
     static let keys = ["blockedTags","blockedTagAliases","blockPresets","blockedWorks","blockedAuthors"]
-    static let transaction = NSLock()
+    private static let transaction = NSLock()
+    static func write<T>(_ operation: () throws -> T) rethrows -> T {
+        transaction.lock()
+        defer { transaction.unlock() }
+        return try operation()
+    }
     static func read(_ file: URL) throws -> [String:Any] {
         let data: Data
         do { data = try Data(contentsOf: file) }
@@ -134,7 +143,7 @@ private enum AppleContentRules {
     static func apply(_ change:AppleRuleChange, expected:Data, file:URL, store:ProgressStore)throws -> AppleRuleList {
         transaction.lock();defer{transaction.unlock()}
         let raw=try read(file), current=try list(raw)
-        guard current.stamp == expected else {throw AppleRuleProblem(key:"保存失败，请重试")}
+        guard current.stamp == expected else {throw AppleRuleProblem(key:"屏蔽规则已更改，请核对后再保存。")}
         let mutation=try patch(change,raw:raw,list:current)
         let data=try JSONSerialization.data(withJSONObject:mutation)
         try store.saveBlockRules(patch:String(decoding:data,as:UTF8.self))
@@ -150,10 +159,37 @@ extension ProgressSession {
     public func changeContentRule(_ change:AppleRuleChange,from previous:AppleRuleList) async throws -> AppleRuleList {
         let file=directory.appendingPathComponent("park/settings.json")
         let saved=try await run {store,_ in try AppleContentRules.apply(change,expected:previous.stamp,file:file,store:store)}
-        await MainActor.run {
-            NotificationCenter.default.post(name:.parkHistoryChanged,object:nil)
-            NotificationCenter.default.post(name:.parkHomeSiteVisibilityChanged,object:nil)
+        if case let .unblock(id, author) = change {
+            await Self.blockRulesChanged(id: id, author: author)
+        } else {
+            await Self.blockRulesChanged()
         }
         return saved
+    }
+
+    @MainActor static func blockRulesChanged(id: String? = nil, author: Bool = false) {
+        let center = NotificationCenter.default
+        center.post(name: .parkBlockRulesChanged, object: id, userInfo: ["author": author])
+        center.post(name: .parkHistoryChanged, object: nil)
+        center.post(name: .parkHomeSiteVisibilityChanged, object: nil)
+    }
+
+    // Re-evaluate loaded cards locally, without replaying a search or moving its cursor.
+    public func hiddenSiteIDs(source: String, works: [SiteWork]) async throws -> Set<String> {
+        let file = directory.appendingPathComponent("park/settings.json")
+        return try await run { _, _ in
+            let raw = try AppleContentRules.read(file)
+            let data = try JSONSerialization.data(withJSONObject: raw)
+            let filter = try ContentFilter(settingsJson: String(decoding: data, as: UTF8.self))
+            var hidden = Set<String>()
+            for work in works {
+                try Task.checkCancellation()
+                if filter.workMatch(source: source, id: work.id, title: work.title,
+                                    tags: work.tags ?? [], authors: work.authors ?? []) != nil {
+                    hidden.insert(work.id)
+                }
+            }
+            return hidden
+        }
     }
 }

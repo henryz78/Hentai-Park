@@ -23,7 +23,7 @@ internal static class AlbumViews
         if (record is null || !record.Manifest.Capabilities.Album)
             return ParkKit.EmptyState("\uE721", L.Tr("此站点暂无可浏览的相册。"), sourceKey);
 
-        var root = new Grid { Padding = new Thickness(24, 18, 24, 32), RowSpacing = 14 };
+        var root = new WorkspacePage { Padding = new Thickness(24, 18, 24, 32), RowSpacing = 14 };
         var items = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         var settings = AppSettings.Instance;
         var expanded = new HashSet<string>(StringComparer.Ordinal);
@@ -41,13 +41,10 @@ internal static class AlbumViews
         var header = new Grid { ColumnSpacing = 12 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(ParkKit.SerifHeader(L.Tr("相册"), 24));
-        var back = ParkKit.TonalButton(L.Tr("返回"), "\uE72B", onClick: window.NavigateBackFromView);
-        Grid.SetColumn(back, 1); header.Children.Add(back);
         var refresh = ParkKit.TonalButton(L.Tr("刷新"), "\uE72C");
-        Grid.SetColumn(refresh, 2); header.Children.Add(refresh);
-        root.Children.Add(header);
+        Grid.SetColumn(refresh, 1); header.Children.Add(refresh);
+        root.Children.Add(root.WithHistory(header));
 
         var filters = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var kind = new ComboBox { Width = 150, Header = L.Tr("媒体"), PlaceholderText = L.Tr("全部") };
@@ -62,12 +59,13 @@ internal static class AlbumViews
         var columns = new ComboBox { Header = L.Tr("相册列数"), ItemsSource = Enumerable.Range(1,6).ToArray(), SelectedItem = settings.AlbumColumns };
         var collapse = new CheckBox { Content = L.Tr("收起同一作品的媒体"), IsChecked = settings.AlbumCollapsed };
         filters.Children.Add(columns); filters.Children.Add(collapse);
-        var filterScroll = new ScrollViewer { Content = filters, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var filterScroll = HorizontalStrip.Create(filters);
         Grid.SetRow(filterScroll, 1); root.Children.Add(filterScroll);
 
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Grid.SetRow(scroll, 2); root.Children.Add(scroll);
         scroll.Content = state;
+        HorizontalStrip.ForwardVerticalWheel(filterScroll, () => scroll);
         Grid.SetRow(initialLoad, 2);
         root.Children.Add(initialLoad);
 

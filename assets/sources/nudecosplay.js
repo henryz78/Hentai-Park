@@ -213,14 +213,16 @@
     if (cached && Date.now() - cached.time < 60 * 1000) ordered = cached.items;
     else {
       const html = await source.http.text(SITE.home + path), slugs = popularSlugs(html), data = [];
+      const cards = names => names.map(slug => data.find(p => {
+        try { return decodeURIComponent(p.slug) === slug; } catch (_) { return false; }
+      })).filter(p => allowed(source, p, filters)).map(item).filter(Boolean);
       // Bounded REST batches avoid fetching dozens of full gallery bodies in one response.
       for (let offset = 0; offset < slugs.length; offset += PAGE_SIZE) {
         const batch = await posts(source, {per_page: PAGE_SIZE, slug: slugs.slice(offset, offset + PAGE_SIZE).join(','), ...params});
         data.push(...batch.data);
+        if (offset === 0 && slugs.length > PAGE_SIZE) req.onFirstBatch?.(cards(slugs.slice(0, PAGE_SIZE)));
       }
-      ordered = slugs.map(slug => data.find(p => {
-        try { return decodeURIComponent(p.slug) === slug; } catch (_) { return false; }
-      })).filter(p => allowed(source, p, filters)).map(item).filter(Boolean);
+      ordered = cards(slugs);
       popularCache.delete(cacheKey); popularCache.set(cacheKey, {time: Date.now(), items: ordered});
       while (popularCache.size > 12) popularCache.delete(popularCache.keys().next().value);
     }
@@ -278,7 +280,7 @@
     "NudeCosplay": "NudeCosplay"
   }
 },
-    key: SITE.key, name: SITE.name, version: '0.0.9', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
+    key: SITE.key, name: SITE.name, version: '0.0.10', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
     color: SITE.color, description: SITE.description, homepage: SITE.home, domains: [SITE.domain], language: SITE.language,
     network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: SITE.home + '/'},
     linkPatterns: [SITE.domain.replace(/\./g, '\\.') + '/([^/?#]+)(?:/|[?#]|$)'], idPattern: '^[1-9]\\d{0,14}$',

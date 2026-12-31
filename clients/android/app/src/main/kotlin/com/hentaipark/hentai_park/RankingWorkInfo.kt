@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -117,8 +116,6 @@ internal fun RankingWorkInfo(
     }
     TranslationPage(source) {
         val translated = translation.enabled(prefs)
-        val tonal = rankingTonalFill()
-        val colors = MaterialTheme.colorScheme
         DetailBarActions(title = prefs.tr("作品资料")) {
             PageTranslationAction(prefs, translation, icon = true) { translation = it }
         }
@@ -170,15 +167,9 @@ internal fun RankingWorkInfo(
             }
             if (pinned == null && (failure != null || results != null)) {
                 items(sites.filter { it.getString("key") != source }) { site ->
-                    Button(
+                    ParkSecondaryButton(
                         onClick = { choice = site.getString("key") },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        shape = CircleShape,
-                        elevation = null,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = tonal,
-                            contentColor = colors.onSurface,
-                        ),
                     ) {
                         Text(site.optString("name", site.getString("key")))
                     }

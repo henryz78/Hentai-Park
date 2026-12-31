@@ -44,7 +44,7 @@ internal suspend fun prepareClip(
     prefs: ReaderPreferences,
     slot: ClipSlot,
     preparing: Semaphore?,
-    loop: Boolean,
+    offline: ProgressStore?,
     pool: Int,
     initialSpeed: Float = 1f,
 ) = coroutineScope {
@@ -61,10 +61,9 @@ internal suspend fun prepareClip(
     val writer = PositionWriter(context, ChapterKey(source, clip.work, clip.episode), clip.title, prefs.incognito)
     var player: ExoPlayer? = null
 
-    suspend fun attachAndPrepare(address: String, resume: Long): Boolean {
+    suspend fun attachAndPrepare(address: String?, resume: Long, file: BundleFile? = null): Boolean {
         val p = createParkPlayer(context, pool)
         player = p
-        if (loop) p.repeatMode = Player.REPEAT_MODE_ONE
         if (initialSpeed != 1f) p.setPlaybackSpeed(initialSpeed)
         slot.writer = writer
         // 下面的 snapshotFlow 只能感知快照状态，普通变量改了它不会醒。
@@ -101,7 +100,8 @@ internal suspend fun prepareClip(
         slot.player = p
         // 先绑定真实画面再启动解码。预加载的页面由 VerticalPager 提前组合，同样有 PlayerView。
         p.awaitVideoSurface()
-        p.setMediaItem(MediaItem.fromUri(address), resume)
+        if (file != null) p.setMediaSource(offlineMediaSource(context, file), resume)
+        else p.setMediaItem(MediaItem.fromUri(requireNotNull(address)), resume)
         p.prepare()
         snapshotFlow { lineReady || lineFailed }.first { it }
         if (!lineReady) {
@@ -117,6 +117,13 @@ internal suspend fun prepareClip(
     try {
         suspend fun open() {
             val resume = writer.resume()
+            if (offline != null) {
+                val file = withContext(Dispatchers.IO) {
+                    offline.videoFile(ChapterKey(source, clip.work, clip.episode))
+                }
+                if (!attachAndPrepare(null, resume, file)) slot.failed = true
+                return
+            }
             val service = withContext(Dispatchers.IO) { AndroidSources.get(context) }
             if (clip.attachment != null) {
                 val address = withContext(Dispatchers.IO) {

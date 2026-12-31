@@ -47,6 +47,8 @@ iPadOS 15 以上可試用，與 iPhone 共用 IPA。簽署方式、背景工作�
 
 macOS 12 及以上可試用通用 ZIP，支援 Apple 晶片與 Intel。體驗套件採用臨時簽署，尚未通過 Apple 公證。
 
+應用程式使用鑰匙圈中的 `com.hentaipark.hentaiPark.site-storage` 金鑰保護站台登入狀態。更新臨時簽署的應用程式後，macOS 可能再次要求授權。確認應用程式來源可信後，可在系統提示中選擇「永遠允許」。請勿刪除此項目，否則可能無法讀取原有的加密資料。
+
 ## Windows
 
 Windows 提供 x64 與 ARM64 安裝程式及可攜式 ZIP。 可攜版 ZIP 解壓縮後即可執行。標示 `unsigned` 的檔案未經簽署。Windows 備份包含閱讀標註、酒館資源及對話。站點登入狀態可選，還原後請核對原文位置與對話，保留原始檔案。用戶端需要系統裝有 Microsoft Edge WebView2，缺少時所有站點都無法載入，視窗下方會提示原因並提供下載按鈕。
@@ -58,3 +60,9 @@ GTK 預覽版可瀏覽、閱讀與下載，使用 GStreamer 播放及 WebKitGTK 
 ## Web
 
 可[自行架設](../../../clients/web/DEPLOYMENT.md)，每個執行個體供一人使用，遠端存取需要執行個體的登入憑證，建議使用 HTTPS，可信任的私人網路也可透過 HTTP 直連。各平台不會自動同步。 Web 支援 JSON 和 `.parkbak`。與 Android 交換 .parkbak 時可移轉收藏、進度、歷史、標註、訂閱目標、酒館資源和會話、共用設定及選取的站點憑證。請核對報告中的平台專用項目。匯入後請核對收藏與進度，並另外保存已下載的媒體。
+
+<a id="updates"></a>
+
+## 應用程式與外掛更新
+
+可在「設定 → 關於」檢查軟體更新，在站點管理審閱外掛更新。啟動檢查可關閉。Android 和 Linux 將驗證後的安裝包交給系統。Windows 會開啟安裝程式，或更新可寫入的可攜版並重新啟動，保留 `data`。iPhone 和 iPad 可分享或匯出 IPA 後重新簽署安裝。macOS 安裝於 `/Applications/HentaiPark.app` 時可開啟未簽署的 PKG，其他位置或系統阻擋安裝時可用 ZIP。Web 設定[主機升級工作](../../../clients/web/DEPLOYMENT.md#从-web-请求-docker-升级)後可要求升級，否則由管理員更新。

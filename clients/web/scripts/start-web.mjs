@@ -34,8 +34,8 @@ async function start() {
   }
   if (runtime.mode === 'server') {
     const target = runtime.external ? 'WEB_ALLOWED_ORIGIN' : 'the private IP and published port';
-    console.log(`HentaiPark Web is ready. Open ${target} and sign in with AUTH_TOKEN.`);
-    if (runtime.external?.protocol !== 'https:') {
+    console.log(`HentaiPark Web is ready. Open ${target} and sign in with your account or initial credential.`);
+    if (!runtime.origins.length || runtime.origins.some((url) => url.protocol === 'http:')) {
       console.warn('HTTP sends credentials and sessions in cleartext. Use only on a trusted private network.');
     }
   } else {

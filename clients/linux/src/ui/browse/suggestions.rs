@@ -26,14 +26,60 @@ pub(in crate::ui) fn attach(
         viewport,
         seen: RefCell::default(),
         focus: gtk::EventControllerFocus::new(),
+        panel_focus: gtk::EventControllerFocus::new(),
     });
-    let s = state.clone();
-    let weak = Rc::downgrade(&s);
-    state.focus.connect_leave(move |_| {
-        if let Some(s) = weak.upgrade() {
-            s.reset();
-        }
-    });
+    for controller in [&state.focus, &state.panel_focus] {
+        let weak = Rc::downgrade(&state);
+        controller.connect_leave(move |_| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(s) = weak.upgrade() {
+                    if !s.focus.contains_focus() && !s.panel_focus.contains_focus() { s.reset(); }
+                }
+            });
+        });
+    }
+    for widget in [input.upcast_ref::<gtk::Widget>(), state.viewport.upcast_ref::<gtk::Widget>()] {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&state);
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            use gtk::gdk::Key;
+            let Some(s) = weak.upgrade() else { return glib::Propagation::Proceed; };
+            if !s.viewport.is_visible() || s.composing.get()
+                || modifiers.intersects(gtk::gdk::ModifierType::CONTROL_MASK
+                    | gtk::gdk::ModifierType::ALT_MASK | gtk::gdk::ModifierType::SHIFT_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            let Some(field) = s.input.upgrade() else { return glib::Propagation::Proceed; };
+            let current = s.panel.focus_child();
+            match key {
+                Key::Escape => {
+                    field.grab_focus();
+                    s.reset();
+                }
+                Key::Down | Key::Up => {
+                    let next = match (key, current) {
+                        (Key::Down, Some(button)) => button.next_sibling(),
+                        (Key::Down, None) => s.panel.first_child(),
+                        (_, Some(button)) => button.prev_sibling(),
+                        (_, None) => s.panel.last_child(),
+                    };
+                    if let Some(button) = next { button.grab_focus(); } else { field.grab_focus(); }
+                }
+                Key::Return | Key::KP_Enter if s.panel_focus.contains_focus() => {
+                    let Some(button) = current.and_downcast::<gtk::Button>() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    button.emit_clicked();
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        widget.add_controller(keys);
+    }
+    state.viewport.add_controller(state.panel_focus.clone());
     input.add_controller(state.focus.clone());
     if let Some(text) = input.delegate().and_downcast::<gtk::Text>() {
         let s = state.clone();
@@ -70,6 +116,7 @@ struct Suggestions {
     site: Option<String>,
     composing: Cell<bool>,
     focus: gtk::EventControllerFocus,
+    panel_focus: gtk::EventControllerFocus,
     viewport: gtk::ScrolledWindow,
     panel: gtk::Box,
     seen: RefCell<HashSet<(String, String)>>,
@@ -85,7 +132,7 @@ impl Suggestions {
         self.app.pref_bool("onlineSearchSuggestions")
             && !self.app.incognito()
             && !self.composing.get()
-            && self.focus.contains_focus()
+            && (self.focus.contains_focus() || self.panel_focus.contains_focus())
             && self.input.upgrade().is_some_and(|entry| entry.is_mapped())
     }
     fn lookup(self: &Rc<Self>, word: String) {
@@ -187,6 +234,7 @@ impl Suggestions {
                         let field = s.input.clone();
                         let candidate = button(&parts.join(" · "), move || {
                             if let Some(field) = field.upgrade() {
+                                field.grab_focus();
                                 field.set_text(&keyword);
                                 field.set_position(-1);
                                 field.emit_activate();

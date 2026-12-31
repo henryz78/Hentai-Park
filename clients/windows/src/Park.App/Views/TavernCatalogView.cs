@@ -17,13 +17,15 @@ internal static class TavernCatalogView
     public static FrameworkElement Create(MainWindow window, string? sessionId = null)
     {
         var db=AppHost.Instance.Library.Database;
-        var layout=new Grid{RowSpacing=8,Padding=new Thickness(24)};
+        var layout=new Park.App.Controls.WorkspacePage{RowSpacing=8,Padding=new Thickness(24)};
         layout.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         layout.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
         var top=new StackPanel{Spacing=8};
-        top.Children.Add(ParkKit.SerifHeader(L.Tr("角色卡与世界书"),24));
+        top.Children.Add(layout.WithHistory(ParkKit.SerifHeader(L.Tr("角色卡与世界书"),24)));
         var search=new TextBox{PlaceholderText=L.Tr("搜索")};top.Children.Add(search);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search,L.Tr("搜索"));
+        ToolTipService.SetToolTip(search, L.Tr("搜索") + " (Ctrl+F)");
+        layout.Tag = new MainWindow.LocalSearchPage(() => search.Focus(FocusState.Keyboard));
         var grouping=new StackPanel{Spacing=8,Orientation=Orientation.Horizontal};
         var sort=new ComboBox{Header=L.Tr("排序"),ItemsSource=new[]{L.Tr("最近更新"),L.Tr("名称")},SelectedIndex=0};
         var branches=new CheckBox{Content=L.Tr("分支会话")};
@@ -140,7 +142,7 @@ internal static class TavernCatalogView
         };
         view.Click+=async(_,_)=>{
             if(list.SelectedItem is TavernCatalogRow {Kind:"character"} ch){
-                await Act(async ct=>{await TavernCharacterView.ShowAsync(db,ch.Id,ch.Title,layout.XamlRoot,ct);return ch.Id;});return;
+                await Act(async ct=>{await TavernCharacterView.ShowAsync(db,ch.Id,ch.Title,window,layout.XamlRoot,ct);return ch.Id;});return;
             }
             if(list.SelectedItem is TavernCatalogRow {Kind:"session"} s){
                 await Act(async ct=>{await TavernSessionView.ShowAsync(db,s.Id,s.Title,window,layout.XamlRoot,ct);return s.Id;});return;

@@ -10,6 +10,15 @@ extension ProgressSession {
         await Self.favoritesChanged([work.libraryID])
     }
 
+    /// 历史菜单复用书目快照，避免为判断原站互动额外请求详情。
+    public func storedInteractionAvailable(_ work: LibraryWork) async throws -> Bool {
+        try await run { store, _ in
+            guard let raw = try store.storedWork(source: work.source, work: work.workId) else { return false }
+            let item = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
+            return item?["interactionAvailable"] as? Bool != false
+        }
+    }
+
     public func storedAuthors(_ work: LibraryWork) async throws -> [String] {
         try await run { store, _ in
             guard let raw = try store.storedWork(source: work.source, work: work.workId) else { return [] }
@@ -18,17 +27,26 @@ extension ProgressSession {
         }
     }
 
-    public func blockHistoryWork(_ work: LibraryWork, author: String? = nil) async throws {
-        try await run { store, _ in try store.blockLibraryItem(source: work.source, work: work.workId, title: work.title, author: author) }
-        await MainActor.run { NotificationCenter.default.post(name: .parkHistoryChanged, object: nil) }
+    public func blockHistoryWork(_ work: LibraryWork, author: String? = nil) async throws -> LibraryBlockUndo? {
+        try await blockSiteWork(source: work.source, workId: work.workId, title: work.title, author: author)
     }
 
-    public func blockSiteWork(source: String, workId: String, title: String, author: String? = nil) async throws {
-        try await run { store, _ in try store.blockLibraryItem(source: source, work: workId, title: title, author: author) }
-        await MainActor.run {
-            NotificationCenter.default.post(name: .parkHistoryChanged, object: nil)
-            NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: nil)
+    public func blockSiteWork(source: String, workId: String, title: String, author: String? = nil) async throws -> LibraryBlockUndo? {
+        let undo = try await run { store, _ in
+            try AppleContentRules.write {
+                try store.blockLibraryItemWithUndo(source: source, work: workId, title: title, author: author)
+            }
         }
+        if let undo { await Self.blockRulesChanged(id: undo.ruleId(), author: undo.isAuthor()) }
+        return undo
+    }
+
+    public func undoLibraryBlock(_ undo: LibraryBlockUndo) async throws -> Bool {
+        let restored = try await run { store, _ in
+            try AppleContentRules.write { try store.undoLibraryBlock(undo: undo) }
+        }
+        if restored { await Self.blockRulesChanged(id: undo.ruleId(), author: undo.isAuthor()) }
+        return restored
     }
 
     public func workCardHistoryByWork() async throws -> [LibraryWorkID: WorkCardHistory] {
@@ -101,6 +119,7 @@ extension ProgressSession {
                 "mediaKind": item.mediaKind ?? siteMedia,
                 "contentDomain": domain,
             ]
+            if let allowed = item.interactionAvailable { summary["interactionAvailable"] = allowed }
             if let cover = item.cover, !cover.isEmpty { summary["cover"] = cover }
             if let aspect = item.coverAspect { summary["coverAspect"] = aspect }
             if let blurred = item.coverBlurred { summary["coverBlurred"] = blurred }

@@ -75,7 +75,7 @@ jobs:
     needs: prepare
     uses: ./.github/workflows/build.yml
     with:
-      matrix: '{"include":[{"platform":"android","os":"ubuntu-24.04","arch":"arm64-armv7-x64"},{"platform":"apple","os":"xcode-27","arch":"universal"}]}'
+      matrix: '{"include":[{"platform":"android","os":"ubuntu-24.04","arch":"arm64-armv7-x64"},{"platform":"ios","os":"xcode-27","arch":"arm64"},{"platform":"macos","os":"xcode-27","arch":"universal"}]}'
       release: true
     secrets: inherit
   windows:
@@ -154,7 +154,8 @@ jobs:
           fi
           echo "run=$RUN" >> "$GITHUB_OUTPUT"
           gh run download "$RUN" --name distribution-android --dir test/release
-          gh run download "$RUN" --name distribution-apple --dir test/apple
+          gh run download "$RUN" --name distribution-ios --dir test/apple
+          gh run download "$RUN" --name distribution-macos --dir test/apple
           gh run download "$RUN" --name distribution-windows-x64 --dir test/windows
           gh run download "$RUN" --name distribution-windows-arm64 --dir test/windows
           gh run download "$RUN" --name distribution-linux-amd64 --dir test/linux
@@ -213,10 +214,11 @@ jobs:
           }
           apple=(test/apple/*)
           windows=(test/windows/*)
-          test "${#apple[@]}" -eq 4
+          test "${#apple[@]}" -eq 6
           test "${#windows[@]}" -eq 8
           check_pair "test/apple/$prefix-ios-arm64-unsigned.ipa"
           check_pair "test/apple/$prefix-macos-universal-adhoc.zip"
+          check_pair "test/apple/$prefix-macos-universal-unsigned.pkg"
           for arch in x64 arm64; do
             base="test/windows/$prefix-windows-$arch"
             suffix=''

@@ -137,7 +137,7 @@ enum InstalledSources {
           sites = try await session.sites(library)
           hidden = Set(try await session.privacySettings().homeHiddenSources ?? [])
         } catch { if !Task.isCancelled { failed = true } }
-      }.sheet(item: $options) { site in
+      }.parkSheet(item: $options) { site in
         if let library = InstalledSources.library {
           SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr,
                            changed: { retry += 1 }, signedIn: { options = nil })
@@ -248,7 +248,7 @@ enum InstalledSources {
         copied=true
       }.accessibilityIdentifier("reference-copy-code")
       Button(tr("跨站查找版本")){searching=true}.accessibilityIdentifier("reference-find-code")
-        .sheet(isPresented:$searching){
+        .parkSheet(isPresented:$searching){
           AggregateSearchPage(session:session,locale:locale,incognito:incognito,tr:tr,back:{searching=false},initialKeyword:code,category:domain,metadataOnly:false)
         }
     }
@@ -300,7 +300,7 @@ enum InstalledSources {
           ForEach(item.imageURLs.indices,id:\.self){idx in
             Button(tr("预览图 {index}").replacingOccurrences(of:"{index}",with:String(idx+1))) {image=Selection(id:idx)}
           }
-        }.sheet(item:$image){selection in
+        }.parkSheet(item:$image){selection in
           ReferencePhoto(session:session,library:library,site:site.key,urls:item.imageURLs,start:selection.id,tr:tr,close:{image=nil})
         }
       }
@@ -366,6 +366,7 @@ enum InstalledSources {
         Spacer(minLength: 0)
         ParkGalleryNavigation(index: index, count: urls.count, tr: tr, move: move)
       }
+      .parkGlassGroup(spacing: 10)
       .padding(.horizontal, 16)
       .padding(.vertical, 8)
       if let image {
@@ -396,6 +397,7 @@ private struct SiteListFilter: Equatable {
 
   func matches(_ id: String, _ name: String, _ summary: String, _ domain: String, tr: (String) -> String) -> Bool {
     guard category.isEmpty || category == domain else { return false }
+    guard !query.isEmpty else { return true }
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let title = tr(appleCategoryOptions.first { $0.id == domain }?.label ?? domain)
     return term.isEmpty || [id, name, summary, domain, title].contains { $0.localizedCaseInsensitiveContains(term) }
@@ -408,7 +410,7 @@ private struct SiteFilterBar: View {
   let tr: (String) -> String
   var body: some View {
     HStack {
-      TextField(tr("搜索站点"), text: $filter.query).textFieldStyle(.roundedBorder)
+      ParkSearchCapsule(text: $filter.query, placeholder: tr("搜索站点"), clearLabel: tr("清空"), onSubmit: {})
       Menu {
         Button(tr("全部分类")) { filter.category = "" }
         ForEach(Set(categories).sorted(), id: \.self) { id in
@@ -418,15 +420,86 @@ private struct SiteFilterBar: View {
         Text(filter.category.isEmpty ? tr("全部分类") :
           tr(appleCategoryOptions.first { $0.id == filter.category }?.label ?? filter.category))
       }
-      if filter.active {
-        Button { filter = SiteListFilter() } label: { Image(systemName: "xmark.circle.fill") }
-          .accessibilityLabel(Text(tr("清除筛选")))
+      .buttonStyle(ParkGlassPillButtonStyle())
+    }.parkGlassGroup()
+  }
+}
+
+private struct RepositoryReviewSheet: View {
+  let batch: ProgressSession.SiteBatch
+  let tr: (String) -> String
+  let confirm: () -> Void
+  @Environment(\.dismiss) private var dismiss
+
+  private var skipped: some View {
+    ForEach(batch.skippedNames.indices, id: \.self) { index in
+      Text(verbatim: batch.skippedNames[index]).font(.callout)
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(tr("安装并检测") + " (\(batch.sites.count) / \(batch.indices.count))").font(.headline)
+      List {
+        Text(tr("只安装你信任的站点：站点脚本可以访问网络，并读取它所属站点的登录信息。")).font(.callout)
+        Text(tr("仅检测已启用站点的默认列表。检测不会更改站点的启用状态。"))
+          .font(.caption).foregroundStyle(.secondary)
+        if batch.sites.isEmpty {
+          Section(header: Text(tr("未完成") + " (\(batch.skippedNames.count))")) { skipped }
+        } else if !batch.skippedNames.isEmpty {
+          DisclosureGroup { skipped } label: {
+            Text(tr("部分站点未通过检查") + " (\(batch.skippedNames.count))")
+          }
+        }
+        ForEach(batch.sites) { item in
+          VStack(alignment: .leading, spacing: 4) {
+            Text(ProgressSession.RepositorySite.displayName(item.name, key: item.key, index: batch.indices[item.index]))
+              .font(.headline)
+            Text(item.key + " · " + (item.previous.map { $0 + " → " } ?? "") + item.version)
+            Text(item.host).foregroundStyle(.secondary)
+            Text(item.domains.joined(separator: ", ")).font(.caption)
+            Text("SHA-256 " + item.sha256).font(.caption2.monospaced()).textSelection(.enabled)
+          }
+        }
       }
-    }.buttonStyle(.borderless)
+      HStack {
+        Button(tr(batch.sites.isEmpty ? "返回" : "取消")) { dismiss() }.buttonStyle(ParkGlassPillButtonStyle())
+        Spacer()
+        if !batch.sites.isEmpty {
+          Button(tr("信任并安装")) { dismiss(); confirm() }.buttonStyle(ParkPrimaryPillButtonStyle())
+        }
+      }.parkGlassGroup()
+    }.padding()
+    .parkSheetDetents(false)
+    #if os(macOS)
+    .frame(minWidth: 420, minHeight: 400)
+    #endif
+  }
+}
+
+private let siteStatuses = [
+  ("", "全部状态"), ("available", "可用"), ("unavailable", "不可用"), ("attention", "需处理"),
+  ("uncertain", "网络异常"), ("unsupported", "不支持检测"), ("unchecked", "未检测"),
+  ("disabled", "已停用"), ("enabled", "已启用")
+]
+
+private extension ProgressSession.ManagedSite {
+  var statusTitle: String { siteStatuses.first { $0.0 == availability }?.1 ?? "未检测" }
+  func matchesStatus(_ status: String) -> Bool {
+    switch status {
+    case "": return true
+    case "disabled": return !enabled
+    case "enabled": return enabled
+    default: return availability == status
+    }
   }
 }
 
 @MainActor struct SiteOrderView: View {
+  private enum Retry {
+    case repository(String), preview, check([String])
+  }
+  @Environment(\.dynamicTypeSize) private var textSize
   @EnvironmentObject private var displayOrder: SiteDisplayOrder
   let session: ProgressSession
   let library: SourceLibrary
@@ -436,6 +509,7 @@ private struct SiteFilterBar: View {
   @State private var rows: [ProgressSession.ManagedSite] = []
   @State private var editingSite: ProgressSession.ManagedSite?
   @State private var busy = false
+  @State private var editingInPlace = false
   @State private var failed = false
   @State private var confirm = false
   @State private var categories = false
@@ -448,7 +522,7 @@ private struct SiteFilterBar: View {
   @State private var adding = false
   @State private var address = ""
   @State private var repository: [ProgressSession.RepositorySite] = []
-  @State private var review: ProgressSession.SiteReview?
+  @State private var review: ProgressSession.SiteBatch?
   @State private var applyingUpdates = false
   @State private var autoCheck = false
   @State private var pendingUpdate: ProgressSession.SiteUpdate?
@@ -456,14 +530,27 @@ private struct SiteFilterBar: View {
   @State private var filter = SiteListFilter()
   @State private var importFilter = SiteListFilter()
   @State private var selection = Set<Int>()
-  @State private var queue: [Int] = []
+  @State private var replacements = Set<String>()
+  @State private var status = ""
+  @State private var operation: Task<Void, Never>?
+  @State private var operationTitle = ""
+  @State private var batchRequest: Request?
+  @State private var unfinished = Set<Int>()
+  @State private var retry: Retry?
+  @State private var checkedKeys = Set<String>()
+  @State private var installedKeys = Set<String>()
+  private var repositories: [String] { Set(rows.compactMap(\.repositoryURL)).sorted() }
 
-  private var visible: [ProgressSession.ManagedSite] {
+  private var matching: [ProgressSession.ManagedSite] {
     rows.filter { filter.matches($0.id, $0.name, $0.summary, $0.category, tr: tr) }
   }
+  private var visible: [ProgressSession.ManagedSite] { matching.filter { $0.matchesStatus(status) } }
   private var chosen: [ProgressSession.ManagedSite] { visible.filter { selected.contains($0.id) } }
   private var removable: [ProgressSession.ManagedSite] { chosen.filter(\.thirdParty) }
-  private var linkKeys: [String] { repository.filter { $0.linkVersion != nil }.compactMap(\.key) }
+  private var linkKeys: [String] {
+    let unlinked = Set(rows.filter { $0.thirdParty && $0.repositoryURL == nil }.map(\.id))
+    return repository.filter { $0.linkVersion != nil }.compactMap(\.key).filter { unlinked.contains($0) }
+  }
 
   private func repositoryMetadata(category: String?, type: String?, version: String? = nil) -> String {
     let types = ["video": "视频", "comic": "漫画", "novel": "小说", "voice": "音频",
@@ -477,10 +564,191 @@ private struct SiteFilterBar: View {
     return parts.joined(separator: " · ")
   }
 
-  private func reviewMessage(_ item: ProgressSession.SiteReview) -> String {
-    let meta = repositoryMetadata(category: item.category, type: item.type)
-    let lines = [item.name + " " + item.version, meta, item.summary ?? "", item.id, item.host]
-    return (lines.filter { !$0.isEmpty } + item.domains).joined(separator: "\n")
+  private func start(_ title: String, refresh: Bool = true, retry next: Retry,
+                     installing batch: ProgressSession.SiteBatch? = nil,
+                     action: @escaping @MainActor () async throws -> Void) {
+    guard operation == nil, !busy else { return }
+    operationTitle = title
+    operation = Task {
+      await update(refresh: refresh) {
+        retry = next
+        try await action()
+        retry = nil
+      }
+      if Task.isCancelled && refresh {
+        await Task { await reloadAfterStop(batch) }.value
+      }
+      if Task.isCancelled { retry = nil }
+      batchRequest = nil
+      operation = nil
+    }
+  }
+
+  private func retryFailed() {
+    switch retry {
+    case .repository(let url): openRepository(url)
+    case .preview: previewSelection()
+    case .check(let keys): startCheck(keys, afterInstall: !installedKeys.isDisjoint(with: keys))
+    case nil: Task { await update {} }
+    }
+  }
+
+  private func reloadAfterStop(_ batch: ProgressSession.SiteBatch?) async {
+    let before = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+    await update {}
+    guard let batch, !failed, !repository.isEmpty else { return }
+    // A cancelled install may already have committed some scripts. Only count the exact
+    // reviewed digest and a new installation generation, never a pre-existing copy.
+    let reviewed = Dictionary(uniqueKeysWithValues: batch.sites.map { ($0.id, $0.sha256.lowercased()) })
+    var committed = Set<String>()
+    for row in rows {
+      if let digest = row.scriptDigest, reviewed[row.id] == digest,
+         let generation = row.installGeneration, before[row.id]?.installGeneration != generation {
+        committed.insert(row.id)
+      }
+    }
+    if !committed.isEmpty { changed(clearSummary: false) }
+    installedKeys.formUnion(committed)
+    retainPending(batch, installed: committed)
+  }
+
+  private func beginBatchRequest() -> Request {
+    let request = Request()
+    batchRequest = request
+    return request
+  }
+
+  private var operationOverlay: some View {
+    VStack(spacing: 12) {
+      Text(tr(operationTitle)).multilineTextAlignment(.center).accessibilityHidden(true)
+      TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+        if let counts = batchRequest?.siteBatchProgress(), counts.total > 0 {
+          ProgressView(value: Double(counts.completed), total: Double(counts.total))
+            .progressViewStyle(.linear)
+            .accessibilityLabel(Text(tr(operationTitle)))
+            .accessibilityValue(Text(tr("已完成 {done}/{total} 个站点")
+              .replacingOccurrences(of: "{done}", with: String(counts.completed))
+              .replacingOccurrences(of: "{total}", with: String(counts.total))))
+          Text("\(counts.completed) / \(counts.total)").font(.caption.monospacedDigit()).accessibilityHidden(true)
+        } else {
+          ProgressView().accessibilityLabel(Text(tr(operationTitle)))
+        }
+      }
+      Button { operation?.cancel() } label: {
+        Text(tr("取消")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+      }
+    }
+    .frame(maxWidth: 240).padding()
+    .parkGlassCard(cornerRadius: 20)
+    .padding()
+  }
+
+  private func startCheck(_ keys: [String], afterInstall: Bool = false) {
+    start("检测可用性", retry: .check(keys)) { try await check(keys, afterInstall: afterInstall) }
+  }
+
+  private func check(_ keys: [String], afterInstall: Bool = false) async throws {
+    if !afterInstall { checkedKeys.removeAll(); installedKeys.removeAll() }
+    operationTitle = "检测可用性"
+    let applied = try await session.checkSites(library, keys: keys, request: beginBatchRequest())
+    // 仅更新检测结果，保留待审阅的插件更新和用户的站点排序。
+    checkedKeys.formUnion(applied)
+  }
+
+  @ViewBuilder private var checkSummary: some View {
+    if !installedKeys.isEmpty || !checkedKeys.isEmpty {
+      let counts = Dictionary(grouping: rows.filter { checkedKeys.contains($0.id) }, by: \.availability)
+      let report = siteStatuses.compactMap { code, title in
+        counts[code].map { tr(title) + " (\($0.count))" }
+      }
+      let installed = installedKeys.isEmpty ? [] : [tr("已安装") + " (\(installedKeys.count))"]
+      Text((installed + report).joined(separator: " · ")).font(.callout)
+      let pending = rows.filter { installedKeys.contains($0.id) && $0.availability == "unchecked"
+        && $0.enabled }.map(\.id)
+      if !failed && !pending.isEmpty {
+        Button(tr("检测可用性") + " · " + tr("未检测") + " (\(pending.count))") {
+          startCheck(pending, afterInstall: true)
+        }
+      }
+    }
+  }
+
+  private func previewSelection() {
+    guard !selection.isEmpty else { return }
+    start("正在下载并检查站点脚本…", refresh: false, retry: .preview) {
+      let batch = try await session.previewSites(library, entries: repository,
+        indices: selection.sorted(), replacing: Array(replacements), request: beginBatchRequest())
+      if batch.sites.isEmpty { unfinished = Set(batch.indices) }
+      review = batch
+    }
+  }
+
+  // 取消与部分成功共用同一套镜像去重规则，保留尚未提交的手动替换项。
+  private func retainPending(_ batch: ProgressSession.SiteBatch, installed: Set<String>) {
+    guard batch.indices.allSatisfy({ repository.indices.contains($0) }) else { return }
+    let completed = batch.sites.filter { installed.contains($0.id) }
+    let urls = Set(completed.map { repository[batch.indices[$0.index]].url })
+    let hashes = Set(completed.map { $0.sha256.lowercased() })
+    // Mirrors may omit the key, or list an already installed script under another address.
+    selection = selection.filter { index in
+      let site = repository[index]
+      return !installed.contains(site.key ?? "") && !urls.contains(site.url)
+        && !hashes.contains(site.sha256?.lowercased() ?? "")
+    }
+    unfinished = selection
+    replacements.formIntersection(selection.compactMap { repository[$0].key })
+    if selection.isEmpty { repository = [] }
+  }
+
+  private func installBatch(_ batch: ProgressSession.SiteBatch) {
+    guard !batch.sites.isEmpty, batch.indices.allSatisfy({ repository.indices.contains($0) }) else { return }
+    start("正在安装…", retry: .preview, installing: batch) {
+      let keys = try await session.installSites(library, batch: batch, request: beginBatchRequest())
+      let installed = Set(keys)
+      retainPending(batch, installed: installed)
+      guard !keys.isEmpty else { throw SiteReadError.malformed }
+      installedKeys.formUnion(installed)
+      changed(clearSummary: false)
+      status = ""
+      filter = SiteListFilter()
+      retry = .check(keys)
+      try await check(keys, afterInstall: true)
+    }
+  }
+
+  private var statusControls: some View {
+    let candidates = matching
+    let counts = candidates.reduce(into: [String: Int]()) { counts, row in
+      counts[row.availability, default: 0] += 1
+      counts[row.enabled ? "enabled" : "disabled", default: 0] += 1
+    }
+    return ParkAdaptiveToolbar { _ in
+      Menu {
+        ForEach(siteStatuses, id: \.0) { item in
+          let count = item.0.isEmpty ? candidates.count : counts[item.0, default: 0]
+          Button {
+            status = item.0
+            selected.removeAll()
+          } label: {
+            let title = tr(item.1) + " (\(count))"
+            if status == item.0 { Label(title, systemImage: "checkmark") } else { Text(title) }
+          }
+          .accessibilityAddTraits(status == item.0 ? .isSelected : [])
+        }
+      } label: {
+        HStack(spacing: 5) {
+          Text(tr(siteStatuses.first { $0.0 == status }?.1 ?? "全部状态"))
+          Image(systemName: "chevron.down").font(.caption).accessibilityHidden(true)
+        }
+      }
+      .buttonStyle(ParkGlassPillButtonStyle())
+      if !selecting {
+        let keys = candidates.filter { $0.matchesStatus(status) && $0.enabled }.map(\.id)
+        Button(tr("检测可用性") + " (\(keys.count))") {
+          startCheck(keys)
+        }.buttonStyle(ParkPrimaryPillButtonStyle()).disabled(measuring || keys.isEmpty)
+      }
+    }
   }
 
   @ViewBuilder private var actions: some View {
@@ -494,6 +762,12 @@ private struct SiteFilterBar: View {
           }
             .buttonStyle(ParkGlassPillButtonStyle())
           Menu {
+            let keys = chosen.filter { $0.enabled }.map(\.id)
+            Button(tr("检测可用性") + " (\(keys.count))") {
+              selecting = false
+              selected.removeAll()
+              startCheck(keys)
+            }.disabled(keys.isEmpty)
             Button(tr("启用")) { edit("enable") }
             Button(tr("停用")) { edit("disable") }
             Button(tr("置顶")) { edit("first") }
@@ -510,6 +784,11 @@ private struct SiteFilterBar: View {
           }
           .buttonStyle(ParkPrimaryPillButtonStyle())
           .disabled(selected.isEmpty)
+        } else if measuring {
+          Button { measuring = false } label: {
+            HStack(spacing: 6) { ProgressView().controlSize(.small); Text(tr("取消探测")) }
+          }
+          .buttonStyle(ParkGlassPillButtonStyle())
         } else {
           Button { selecting = true } label: {
             Label(tr("批量操作"), systemImage: "checklist")
@@ -522,18 +801,11 @@ private struct SiteFilterBar: View {
           }
           .buttonStyle(ParkGlassPillButtonStyle())
 
-          if measuring {
-            Button { measuring = false } label: {
-              HStack(spacing: 6) { ProgressView().controlSize(.small); Text(tr("取消探测")) }
-            }
-            .buttonStyle(ParkGlassPillButtonStyle())
-          } else {
-            Button { measuring = true } label: {
-              Label(tr("测速并自动排序"), systemImage: "speedometer")
-            }
-            .buttonStyle(ParkGlassPillButtonStyle())
-            .disabled(rows.isEmpty)
+          Button { measuring = true } label: {
+            Label(tr("测速并自动排序"), systemImage: "speedometer")
           }
+          .buttonStyle(ParkGlassPillButtonStyle())
+          .disabled(rows.isEmpty)
 
           Button { categories = true } label: {
             Label(tr("分类顺序"), systemImage: "line.3.horizontal.decrease")
@@ -552,6 +824,7 @@ private struct SiteFilterBar: View {
           .disabled(measuring)
         }
       }
+      .parkGlassGroup(spacing: 8)
       .padding(.horizontal)
       .padding(.vertical, 4)
     }
@@ -565,22 +838,44 @@ private struct SiteFilterBar: View {
 
   private func newSites(_ sites: [ProgressSession.RepositorySite]) -> Set<Int> {
     let installed = Set(rows.map(\.id))
-    return Set(sites.indices.filter { !installed.contains(sites[$0].key ?? "") })
+    let urls = Set(rows.compactMap(\.pluginURL))
+    let digests = Set(rows.compactMap(\.scriptDigest))
+    return Set(sites.indices.filter { index in
+      let site = sites[index]
+      if let key = site.key, installed.contains(key) { return false }
+      if let digest = site.sha256, digests.contains(digest.lowercased()) { return false }
+      return !urls.contains(site.url)
+    })
   }
 
-  private func previewNext() async {
-    guard let index = queue.first, repository.indices.contains(index) else { return }
-    busy = true
-    defer { busy = false }
-    do {
-      review = try await session.previewSite(library, site: repository[index])
-      failed = false
-    } catch { failed = true }
+  private func repositoryLabel(_ url: String) -> String {
+    guard let value = URL(string: url), let host = value.host else { return "index.json" }
+    return host + value.path
+  }
+
+  private func openRepository(_ url: String) {
+    adding = false
+    address = url
+    start("加载中…", refresh: false, retry: .repository(url)) {
+      let entries = try await session.repositorySites(library, address: url)
+      guard !entries.isEmpty else { throw SiteReadError.malformed }
+      address = ""
+      repository = entries
+      importFilter = SiteListFilter()
+      selection = newSites(entries)
+      replacements.removeAll()
+      unfinished.removeAll()
+      checkedKeys.removeAll()
+      installedKeys.removeAll()
+    }
   }
 
   private func choice(_ title: String, checked: Bool, change: @escaping () -> Void) -> some View {
     Button(action: change) {
       Label(title, systemImage: checked ? "checkmark.square.fill" : "square")
+        #if os(iOS)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        #endif
     }
     .buttonStyle(.borderless)
     .accessibilityAddTraits(checked ? .isSelected : [])
@@ -595,35 +890,56 @@ private struct SiteFilterBar: View {
     let only = available.intersection(shown)
     let all = available.isEmpty ? !selection.isEmpty : available.isSubset(of: selection)
     let installed = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.thirdParty) })
+    if let url = repository.first?.repositoryUrl { Text(repositoryLabel(url)).font(.caption).lineLimit(2) }
     Text(tr("新站点默认全选，安装后启用。")).font(.caption)
     SiteFilterBar(filter: $importFilter, categories: repository.map { $0.category ?? "other" }, tr: tr)
     HStack {
       choice(tr("全选"), checked: all) {
-        if all { selection.removeAll() } else { selection.formUnion(available) }
+        if all { selection.removeAll(); replacements.removeAll() } else { selection.formUnion(available) }
       }.disabled(available.isEmpty && selection.isEmpty)
       Spacer()
       Text(tr("已选 {count}").replacingOccurrences(of: "{count}", with: String(selection.count)))
     }
     if importFilter.active {
-      Button(tr("仅选当前结果") + " (\(only.count))") { selection = only }.disabled(only.isEmpty)
+      Button(tr("仅选当前结果") + " (\(only.count))") {
+        selection = only
+        replacements.removeAll()
+      }.disabled(only.isEmpty)
     }
     HStack {
-      Button(tr("取消")) { repository = []; queue = [] }
+      Button(tr("取消")) {
+        repository = []
+        selection.removeAll()
+        replacements.removeAll()
+        unfinished.removeAll()
+        if case .preview? = retry { retry = nil; failed = false }
+      }.buttonStyle(ParkGlassPillButtonStyle())
       Spacer()
-      Button(tr("安装")) {
-        queue = selection.sorted()
-        Task { await previewNext() }
-      }.disabled(selection.isEmpty)
-    }.buttonStyle(.borderless)
+      Button(tr(!unfinished.isEmpty && selection == unfinished ? "重试失败的站点" : "安装并检测"),
+             action: previewSelection)
+        .buttonStyle(ParkPrimaryPillButtonStyle()).disabled(selection.isEmpty)
+    }.parkGlassGroup()
+    if !unfinished.isEmpty { Text(tr("未完成") + " (\(unfinished.count))").foregroundStyle(.secondary) }
+    checkSummary
     if shown.isEmpty { Text(tr("没有找到")).foregroundStyle(.secondary) }
     ForEach(shown, id: \.self) { index in
       let site = repository[index]
       let existing = installed[site.key ?? ""]
       VStack(alignment: .leading, spacing: 2) {
-        choice(site.name.isEmpty ? site.key ?? site.url : site.name, checked: selection.contains(index)) {
-          if !selection.insert(index).inserted { selection.remove(index) }
-        }.disabled(existing == false)
-        if existing != nil { Text(tr("已安装")).font(.caption) }
+        choice(ProgressSession.RepositorySite.displayName(site.name, key: site.key, index: index),
+               checked: selection.contains(index)) {
+          if selection.remove(index) != nil {
+            if let key = site.key { replacements.remove(key) }
+          } else {
+            if existing == true, let key = site.key {
+              selection = selection.filter { repository[$0].key != key }
+              replacements.insert(key)
+            }
+            selection.insert(index)
+          }
+        }.disabled(!available.contains(index) && existing != true)
+        if !available.contains(index) { Text(tr("已安装")).font(.caption) }
+        if unfinished.contains(index) { Text(tr("未完成")).font(.caption).foregroundStyle(.secondary) }
         let meta = repositoryMetadata(category: site.category, type: site.type, version: site.version)
         if !meta.isEmpty { Text(meta).font(.caption).foregroundStyle(.secondary) }
         if let summary = site.description, !summary.isEmpty {
@@ -644,37 +960,107 @@ private struct SiteFilterBar: View {
     }
   }
 
+  private func siteControls(_ row: ProgressSession.ManagedSite, index: Int, count: Int, expanded: Bool) -> some View {
+    func icon(_ name: String) -> some View {
+      Image(systemName: name)
+        .frame(minWidth: expanded ? 44 : nil, minHeight: expanded ? 44 : nil)
+        .contentShape(Rectangle())
+    }
+    return HStack(spacing: 10) {
+      Button { editingSite = row } label: { icon("gearshape") }
+        .accessibilityLabel(Text(tr("站点设置") + " " + row.name))
+        .accessibilityIdentifier("managed-options:" + row.id)
+      Toggle(tr("启用"), isOn: Binding(get: { row.enabled }, set: { enabled in
+        Task { await update(inPlace: true) {
+          try await session.setSiteEnabled(library, key: row.id, enabled: enabled)
+          displayOrder.clear()
+          NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
+        } }
+      })).labelsHidden().accessibilityLabel(tr("启用") + " " + row.name)
+        .accessibilityIdentifier("site-enabled:" + row.id)
+      Button { move(index, -1) } label: { icon("arrow.up") }
+        .accessibilityLabel(Text(tr("上移") + " " + row.name)).disabled(index == 0)
+      Button { move(index, 1) } label: { icon("arrow.down") }
+        .accessibilityLabel(Text(tr("下移") + " " + row.name)).disabled(index + 1 == count)
+        .accessibilityIdentifier("site-down:" + row.id)
+    }
+  }
+
+  @ViewBuilder private func siteRow(_ row: ProgressSession.ManagedSite, index: Int, count: Int) -> some View {
+    let latency = displayOrder.elapsed[row.id].map { "\(Int(($0 * 1000).rounded())) ms" }
+    let disabled = row.enabled ? nil : tr("已停用")
+    let status = [latency, tr(row.statusTitle), disabled].compactMap { $0 }.joined(separator: " · ")
+    let title = HStack(spacing: 10) {
+      ParkSiteBadge(name: row.name, size: 28)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(row.name).font(.body.weight(.medium))
+          .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+        Text(status).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+      }.fixedSize(horizontal: false, vertical: true)
+    }
+    let stacked = VStack(alignment: .leading, spacing: 4) {
+      title
+      siteControls(row, index: index, count: count, expanded: true)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+    let inline = HStack(spacing: 10) {
+      title
+      Spacer(minLength: 0)
+      siteControls(row, index: index, count: count, expanded: false)
+    }
+    if textSize >= .xLarge {
+      stacked
+    } else if #available(iOS 16.0, macOS 13.0, *) {
+      ViewThatFits(in: .horizontal) {
+        inline
+        stacked
+      }
+    } else {
+      inline
+    }
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       ParkSubpageHeader(title: tr("站点管理"), backLabel: tr("返回"), back: back) {
-        Button { adding = true } label: {
-          Label(tr("添加站点"), systemImage: "plus")
+        if repository.isEmpty {
+          Button { adding = true } label: {
+            Label(tr("添加站点"), systemImage: "plus")
+          }
+          .buttonStyle(ParkPrimaryPillButtonStyle())
+          .disabled(measuring || selecting)
         }
-        .buttonStyle(ParkPrimaryPillButtonStyle())
-        .disabled(measuring || selecting || !repository.isEmpty)
       }
-      if repository.isEmpty { actions.disabled(measuring) }
-      if failed { Button(tr("重试")) { Task { await update {} } }.buttonStyle(ParkGlassPillButtonStyle()).padding(.horizontal) }
-      if busy { ProgressView().padding(.horizontal) }
+      if repository.isEmpty { actions }
+      if failed {
+        Button(tr("操作失败，请重试"), action: retryFailed)
+          .buttonStyle(ParkGlassPillButtonStyle()).padding(.horizontal)
+      }
+      if busy && !editingInPlace && operation == nil { ProgressView().padding(.horizontal) }
       List {
         if !selecting {
-          Toggle(tr("自动检查"), isOn: Binding(get: { autoCheck }, set: { value in
-            Task { await update {
-              try await session.setPrivacyPreference("autoSourceUpdates", enabled: value)
-              autoCheck = value
-            } }
-          }))
-          .disabled(measuring)
-          if repository.isEmpty && !updates.isEmpty { Section(header: Text(tr("确认前请核对插件来源和版本。"))) { updateList } }
-          if !repository.isEmpty {
+          if repository.isEmpty {
+            Toggle(tr("启动时检查插件更新"), isOn: Binding(get: { autoCheck }, set: { value in
+              Task { await update(inPlace: true) {
+                try await session.setPrivacyPreference("autoSourceUpdates", enabled: value)
+                autoCheck = value
+              } }
+            }))
+            .disabled(measuring)
+            if !updates.isEmpty { Section(header: Text(tr("确认前请核对插件来源和版本。"))) { updateList } }
+          } else {
             Section(header: Text(tr("选择要安装的站点"))) {
-              if !importFilter.active, !linkKeys.isEmpty, let url = repository.first?.repositoryUrl {
-                Text(linkKeys.joined(separator: " · ")).font(.caption).lineLimit(2)
+              let linked = linkKeys
+              if !importFilter.active, !linked.isEmpty, let url = repository.first?.repositoryUrl {
+                Text(linked.joined(separator: " · ")).font(.caption).lineLimit(2)
                 Button(tr("关联已安装站点并检查更新")) {
                   Task {
                     await update {
-                      try await session.linkSites(library, address: url, keys: linkKeys)
+                      try await session.linkSites(library, address: url, keys: linked)
                       repository = []
+                      selection.removeAll()
+                      replacements.removeAll()
+                      unfinished.removeAll()
                     }
                     if !failed { await checkUpdates() }
                   }
@@ -687,103 +1073,87 @@ private struct SiteFilterBar: View {
         if repository.isEmpty {
           SiteFilterBar(filter: $filter, categories: rows.map(\.category), tr: tr)
             .onChange(of: filter) { _ in selected.removeAll() }
+          statusControls
+          checkSummary
+          if !selecting {
+            Text(tr("仅检测已启用站点的默认列表。检测不会更改站点的启用状态。"))
+              .font(.caption).foregroundStyle(.secondary)
+          }
           let results = visible
-          if filter.active {
+          if filter.active || !status.isEmpty {
             Text(results.isEmpty ? tr("没有找到") : "\(results.count) / \(rows.count)").font(.caption)
           }
           ForEach(Array(results.enumerated()), id: \.element.id) { index, row in
             if selecting {
-              Toggle(row.name, isOn: Binding(get: { selected.contains(row.id) }, set: { value in
+              Toggle(isOn: Binding(get: { selected.contains(row.id) }, set: { value in
                 if value { selected.insert(row.id) } else { selected.remove(row.id) }
-              }))
-            } else {
-            HStack(spacing: 10) {
-              ParkSiteBadge(name: row.name, size: 28)
-              VStack(alignment: .leading, spacing: 2) {
-                Text(row.name).font(.body.weight(.medium)).lineLimit(1)
-                HStack(spacing: 6) {
-                  if let elapsed = displayOrder.elapsed[row.id] {
-                    Text("\(Int((elapsed * 1000).rounded())) ms").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                  }
-                  if !row.enabled { Text(tr("未启用")).font(.caption).foregroundStyle(.secondary) }
+              })) {
+                VStack(alignment: .leading) {
+                  Text(row.name)
+                  Text(tr(row.statusTitle) + (row.enabled ? "" : " · " + tr("已停用")))
+                    .font(.caption).foregroundStyle(.secondary)
                 }
               }
-              Spacer()
-              Button { editingSite = row } label: { Image(systemName: "gearshape") }
-                .accessibilityLabel(Text(tr("站点设置") + " " + row.name))
-                .accessibilityIdentifier("managed-options:" + row.id)
-              Toggle(tr("启用"), isOn: Binding(get: { row.enabled }, set: { enabled in
-                Task { await update {
-                  try await session.setSiteEnabled(library, key: row.id, enabled: enabled)
-                  displayOrder.clear()
-                  NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
-                } }
-              })).labelsHidden().accessibilityLabel(tr("启用") + " " + row.name)
-                .accessibilityIdentifier("site-enabled:" + row.id)
-              Button { move(index, -1) } label: { Image(systemName: "arrow.up") }
-                .accessibilityLabel(Text(tr("上移") + " " + row.name)).disabled(index == 0)
-              Button { move(index, 1) } label: { Image(systemName: "arrow.down") }
-                .accessibilityLabel(Text(tr("下移") + " " + row.name)).disabled(index + 1 == results.count)
-                .accessibilityIdentifier("site-down:" + row.id)
-            }.buttonStyle(.borderless).disabled(measuring)
+            } else {
+              siteRow(row, index: index, count: results.count)
+                .buttonStyle(.borderless).disabled(measuring)
             }
-            }
+          }
         }
       }
       .parkPageSurface()
     }
     .parkPageSurface()
-    .disabled(busy)
-    .sheet(item: $editingSite) { site in
+    .disabled((busy && !editingInPlace) || operation != nil)
+    .allowsHitTesting(!editingInPlace)
+    .accessibilityHidden(operation != nil)
+    .overlay {
+      if operation != nil { operationOverlay }
+    }
+    .onDisappear { operation?.cancel() }
+    .parkSheet(item: $editingSite) { site in
       SiteSettingsPage(session: session, library: library, managed: site, locale: locale, tr: tr)
         .id(site.id)
     }
-    .sheet(isPresented: $categories) {
+    .parkSheet(isPresented: $categories) {
       CategoryOrderView(session: session, tr: tr) { categories = false }
     }
     .task {
       await update {}
       if let settings = try? await session.privacySettings() {
-        autoCheck = settings.autoSourceUpdates == true
-        if autoCheck { await checkUpdates() }
+        autoCheck = settings.autoSourceUpdates != false
+        if autoCheck && settings.incognito != true { await checkUpdates() }
       }
     }
-    .alert(tr("添加站点"), isPresented: $adding) {
-      TextField("HTTPS URL", text: $address)
-      Button(tr("取消"), role: .cancel) {}
-      Button(tr("预览")) {
-        let url = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task { await update {
-          repository = try await session.repositorySites(library, address: url)
-          if repository.isEmpty { throw CocoaError(.fileReadCorruptFile) }
-        }
-          if failed { repository = []; return }
-          importFilter = SiteListFilter()
-          selection = newSites(repository)
-          queue = []
-        }
-      }
-    }
-    .alert(tr("安装"), isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }),
-           presenting: review) { item in
-      Button(tr("取消"), role: .cancel) { queue = [] }
-      Button(tr("安装")) {
-        Task {
-          await update {
-            try await session.installSite(library, review: item)
-            if let index = queue.first {
-              selection.remove(index)
-              selection = selection.filter { repository[$0].key != item.id }
-              queue.removeAll { !selection.contains($0) }
-            }
-            if selection.isEmpty { repository = [] }
-            changed()
+    .parkSheet(isPresented: $adding) {
+      VStack(alignment: .leading, spacing: 14) {
+        Text(tr("外置插件源")).font(.headline)
+        TextField("https://…/index.json", text: $address).textFieldStyle(.roundedBorder)
+          #if os(iOS)
+          .keyboardType(.URL).textInputAutocapitalization(.never).disableAutocorrection(true)
+          #endif
+        HStack {
+          Button(tr("取消")) { adding = false; address = "" }.buttonStyle(ParkGlassPillButtonStyle())
+          Spacer()
+          Button(tr("预览")) { openRepository(address.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .buttonStyle(ParkPrimaryPillButtonStyle())
+            .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }.parkGlassGroup()
+        if !repositories.isEmpty {
+          List(repositories, id: \.self) { url in
+            Button { openRepository(url) } label: {
+              Label(repositoryLabel(url), systemImage: "shippingbox").lineLimit(2)
+            }.buttonStyle(.borderless)
           }
-          if !failed { await previewNext() }
         }
-      }
-    } message: { item in
-      Text(reviewMessage(item))
+      }.padding()
+      .parkSheetDetents()
+      #if os(macOS)
+      .frame(minWidth: 400, minHeight: repositories.isEmpty ? 140 : 320)
+      #endif
+    }
+    .parkSheet(item: $review) { batch in
+      RepositoryReviewSheet(batch: batch, tr: tr) { installBatch(batch) }
     }
     .alert(tr("卸载所选第三方站点？"), isPresented: $removing) {
       Button(tr("取消"), role: .cancel) {}
@@ -814,7 +1184,8 @@ private struct SiteFilterBar: View {
     } message: { Text(tr("将替换当前手动排列的站点顺序，是否继续？")) }
   }
 
-  private func changed() {
+  private func changed(clearSummary: Bool = true) {
+    if clearSummary { checkedKeys.removeAll(); installedKeys.removeAll() }
     displayOrder.clear()
     NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
     updates.removeAll()
@@ -834,6 +1205,7 @@ private struct SiteFilterBar: View {
   private func checkUpdates() async {
     await update {
       let result = try await session.siteUpdates(library)
+      try Task.checkCancellation()
       updates = result.0
       notice = result.1 ? "部分站点更新失败" : (updates.isEmpty ? "站点已是最新版本" : nil)
     }
@@ -858,28 +1230,43 @@ private struct SiteFilterBar: View {
     let rows = visible
     guard rows.indices.contains(index + offset) else { return }
     let key = rows[index].id, anchor = rows[index + offset].id
-    Task { await update {
+    Task { await update(inPlace: true) {
       try await session.moveSite(library, key: key, anchor: anchor, after: offset > 0)
       displayOrder.clear()
       NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
     } }
   }
 
-  private func update(_ change: () async throws -> Void) async {
+  private func refreshRows() async throws {
+    let current = try await session.managedSites(library, reusing: rows)
+    rows = current
+    if !selected.isEmpty { selected.formIntersection(visible.map(\.id)) }
+    installedKeys.formIntersection(current.map(\.id))
+    checkedKeys.formIntersection(current.filter { $0.availability != "unchecked" }.map(\.id))
+    guard !repository.isEmpty else { return }
+    let available = newSites(repository)
+    let existing = Set(current.filter(\.thirdParty).map(\.id))
+    replacements.formIntersection(existing)
+    selection = selection.filter { index in
+      available.contains(index) || replacements.contains(repository[index].key ?? "")
+    }
+    unfinished.formIntersection(selection)
+  }
+
+  private func update(refresh: Bool = true, inPlace: Bool = false, _ change: () async throws -> Void) async {
     guard !busy else { return }
     busy = true
-    defer { busy = false }
+    failed = false
+    retry = nil
+    editingInPlace = inPlace
+    defer { busy = false; editingInPlace = false }
     do {
       try await change()
-      rows = try await session.managedSites(library)
-      failed = false
+      if refresh { try await refreshRows() }
     } catch {
       if !Task.isCancelled {
         failed = true
-        if let current = try? await session.managedSites(library) {
-          rows = current
-          selected.formIntersection(current.map(\.id))
-        }
+        if refresh { try? await refreshRows() }
       }
     }
   }
@@ -898,7 +1285,7 @@ private struct SiteFilterBar: View {
   var body: some View {
     VStack(alignment: .leading) {
       HStack {
-        Button(tr("返回"), action: close)
+        Button(tr("返回")) { if !saving { close() } }
         Text(tr("分类顺序")).font(.headline)
         Spacer()
         Button(tr("恢复默认顺序")) { confirm = true }
@@ -916,7 +1303,7 @@ private struct SiteFilterBar: View {
         }.buttonStyle(.borderless)
       }
     }
-    .disabled(saving).interactiveDismissDisabled(saving)
+    .allowsHitTesting(!saving).interactiveDismissDisabled(saving)
     .task(id: retry) {
       do {
         let prefs = try await session.privacySettings()
@@ -973,6 +1360,394 @@ private struct FirstSiteWork: PreferenceKey {
   }
 }
 
+#if os(macOS)
+/// 按站点用户 ID 展示身份。头像沿用站点图片加载器和封面隐私设置。
+@MainActor private struct SiteAuthorRow: View {
+  let session: ProgressSession
+  let site: InstalledSite
+  let author: SiteAuthorPage.Author
+
+  var body: some View {
+    HStack {
+      ParkCoverImage(session: session, source: site.key, address: author.avatar ?? "",
+                     aspect: 1, placeholder: "person.fill")
+        .frame(width: 42, height: 42).clipShape(Circle())
+      VStack(alignment: .leading) {
+        Text(author.name).font(.headline).lineLimit(1)
+        Text("UID " + author.id).font(.caption).foregroundStyle(.secondary)
+      }
+      Spacer()
+    }.contentShape(Rectangle())
+  }
+}
+
+/// 作者查询独立于作品筛选。主页只维护栏目，作品和详情由原结果页负责。
+@MainActor private struct SiteAuthors: View {
+  let session: ProgressSession
+  let library: SourceLibrary
+  let site: InstalledSite
+  let locale: String
+  let incognito: Bool
+  let tr: (String) -> String
+  let initial: URL?
+  let close: () -> Void
+  @StateObject private var prompt = SitePrompt()
+  @State private var input = ""
+  @State private var keyword = ""
+  @State private var authors: [SiteAuthorPage.Author] = []
+  @State private var stalledPages = 0
+  @State private var page = 1
+  @State private var more = false
+  @State private var profile: URL?
+  @State private var owner: SiteAuthorPage.Author?
+  @State private var labels: SiteBrowseOptions?
+  @State private var tabs: [SiteAuthorPage.Tab] = []
+  @State private var selected: URL?
+  @State private var problem: String?
+  @State private var login = false
+  @State private var loading = false
+  @State private var request: UUID? = UUID()
+  @FocusState private var focused: Bool
+
+  private func submit() {
+    keyword = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    authors = []
+    more = false
+    page = 1
+    problem = nil
+    request = UUID()
+  }
+
+  private func back() {
+    if initial != nil || profile == nil { close(); return }
+    request = nil
+    if keyword.contains("://") { keyword = "" }
+    profile = nil
+    owner = nil
+    selected = nil
+    problem = nil
+    loading = false
+  }
+
+  var body: some View {
+    VStack(spacing: ParkGap.s) {
+      if let owner, let selected {
+        HStack {
+          SiteAuthorRow(session: session, site: site, author: owner)
+          Picker(tr("作品"), selection: Binding(get: { selected }, set: { self.selected = $0 })) {
+            ForEach(tabs, id: \.url) { tab in Text(labels?.localized(tab.label) ?? tab.label).tag(tab.url) }
+          }.pickerStyle(.segmented).labelsHidden().fixedSize()
+        }.padding(.horizontal)
+        AnyView(SourceResults(session: session, library: library, site: site, locale: locale,
+          incognito: incognito, tr: tr, startingLink: selected, close: back)).id(selected)
+      } else {
+        HStack {
+          Button(action: back) { Image(systemName: "arrow.left") }
+            .buttonStyle(ParkCircleGlassButtonStyle()).accessibilityLabel(Text(tr("返回")))
+          if initial == nil && profile == nil {
+            ParkSearchCapsule(text: $input, placeholder: tr("作者昵称、UID 或主页链接"),
+              clearLabel: tr("清空"), accessibilityID: "author-keyword", focus: $focused, onSubmit: submit)
+              .onAppear { focused = true }
+              .onChange(of: input) { value in
+                if value.trimmingCharacters(in: .whitespacesAndNewlines) != keyword {
+                  request = nil
+                  loading = false
+                  keyword = ""
+                  problem = nil
+                  authors = []
+                  more = false
+                }
+              }
+            Button(tr("搜索"), action: submit)
+          } else { Text(tr("浏览作者主页")).font(.headline); Spacer() }
+        }.padding(.horizontal)
+        if let problem {
+          Text(tr(problem)).foregroundStyle(.secondary)
+          if problem == "昵称搜索需要登录，仍可输入 UID 或主页链接。" {
+            Button(tr("去登录")) { login = true }
+          } else if problem != "无法识别作者主页链接" {
+            Button(tr("重试")) { request = UUID() }
+          }
+        }
+        if loading { ProgressView() }
+        if initial == nil && profile == nil {
+          if !loading && problem == nil && !keyword.isEmpty && authors.isEmpty && !more {
+            Text(tr("没有找到匹配的作者"))
+          }
+          List {
+            ForEach(authors) { author in
+              Button {
+                profile = author.url
+                request = UUID()
+              } label: {
+                SiteAuthorRow(session: session, site: site, author: author)
+              }.buttonStyle(.plain).disabled(loading)
+            }
+            if more && !loading && problem == nil {
+              Button(tr("加载更多")) { page += 1; request = UUID() }
+            }
+          }
+        } else { Spacer() }
+      }
+    }
+    .padding(.vertical).frame(minWidth: 440, idealWidth: 700, minHeight: 340, idealHeight: 580)
+    .siteConfirmation(prompt, tr: tr)
+    .task(id: request) { if request != nil { await load() } }
+    .sheet(isPresented: $login) {
+      SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr,
+                       changed: {}, signedIn: { login = false; request = UUID() })
+    }
+  }
+
+  /// 粘贴的链接先走同站解析。每次提交取消上一次读取，翻页仅追加新的 UID。
+  private func load() async {
+    loading = true
+    defer { if !Task.isCancelled { loading = false } }
+    problem = nil
+    do {
+      var address = initial ?? profile
+      guard address != nil || !keyword.isEmpty else { return }
+      if initial == nil && (profile != nil || keyword.contains("://")) {
+        let link = profile?.absoluteString ?? keyword
+        guard link.hasPrefix("https://"), !link.contains(where: \.isWhitespace) else {
+          problem = "无法识别作者主页链接"
+          return
+        }
+        let target = try await prompt.perform { ticket in
+          try await session.contentLink(library, source: site, address: link,
+                                        confirmation: ticket, currentSiteOnly: true)
+        }
+        try Task.checkCancellation()
+        guard case .search(_, let url) = target else { problem = "无法识别作者主页链接"; return }
+        address = url
+        profile = url
+      }
+      let result = try await prompt.perform { ticket in
+        try await session.siteAuthors(library, site: site, keyword: keyword, profile: address,
+                                      page: page, confirmation: ticket)
+      }
+      try Task.checkCancellation()
+      if address != nil {
+        let options = try await session.browseOptions(library, site: site.key, locale: locale)
+        try Task.checkCancellation()
+        tabs = result.tabs ?? []
+        owner = result.items.first
+        selected = result.selected
+        labels = options
+      } else {
+        let previous = page == 1 ? 0 : authors.count
+        authors = SourceResultsMerge.page(authors, result.items, replace: page == 1, id: \.id)
+        stalledPages = authors.count > previous ? 0 : (page == 1 ? 1 : stalledPages + 1)
+        more = result.hasNext && stalledPages < 3 && (result.total.map { authors.count < $0 } ?? true)
+      }
+    } catch {
+      guard !Task.isCancelled else { return }
+      problem = (error as? SourceFailure) == .LoginRequired && initial == nil && profile == nil
+        ? "昵称搜索需要登录，仍可输入 UID 或主页链接。" : siteMessage(error)
+    }
+  }
+}
+#endif
+
+// Only the current route in this window can reuse a bookmark. No response
+// bodies, pagination tokens, credentials or reader instances survive a switch.
+struct SiteBrowseBookmark {
+  let feed: String?
+  let keyword: String
+  let filterSearch: Bool
+  let listMode: Bool?
+  let local: SiteResultFilters
+  let preset: SiteFilterPreset?
+  let remembered: Bool
+  let anchor: String?
+  let page: Int
+  var directory = false
+
+  static func safeFilters(_ values: [String: PluginOptionValue], definitions: [PluginOption],
+                          excluding: Set<String>) -> [String: PluginOptionValue] {
+    var excluded = excluding
+    for field in definitions where field.secret == true || field.type == "password" {
+      excluded.insert(field.key)
+    }
+    // A dependent choice can also identify a private or directory value.
+    for _ in definitions {
+      let before = excluded.count
+      for field in definitions where !excluded.isDisjoint(with: field.dependsOn ?? []) {
+        excluded.insert(field.key)
+      }
+      if excluded.count == before { break }
+    }
+    let allowed = Set(definitions.map(\.key)).subtracting(excluded)
+    return values.filter { allowed.contains($0.key) }
+  }
+
+  func canResume(feeds: Set<String>, supportsSearch: Bool, searchOnly: Bool) -> Bool {
+    if !keyword.isEmpty || filterSearch { return supportsSearch }
+    if searchOnly { return false }
+    return feed.map(feeds.contains) ?? false
+  }
+}
+
+// This value lives only in a window. A choice from a live list is never put
+// into a form, or used as a request parameter, until that list offers it again.
+struct DirectoryVisit {
+  private struct Field: Equatable {
+    let key: String
+    let many, dynamic: Bool
+    let parents: Set<String>
+
+    func accepts(_ value: PluginOptionValue, in rows: [PluginOption.Choice]) -> Bool {
+      let offered = Set(rows.map(\.value))
+      guard !offered.isEmpty else { return false }
+      if many {
+        guard case .list(let items) = value else { return false }
+        return items.allSatisfy(offered.contains)
+      }
+      return offered.contains(value)
+    }
+  }
+
+  let feed: String
+  let option: String
+  private let fields: [Field]
+  let choices: [String: PluginOptionValue]
+  private(set) var anchor: String?
+  private(set) var page = 1
+  private var context: [String: PluginOptionValue]?
+
+  // Reject missing, private or cyclic dependencies, including indirect ones.
+  private static func schema(_ definitions: [PluginOption], keys: Set<String>) -> [Field]? {
+    var pending = definitions.filter { keys.contains($0.key) }
+    guard pending.count == keys.count, Set(pending.map(\.key)) == keys else { return nil }
+    var ordered: [Field] = []
+    var resolved = Set<String>()
+    while !pending.isEmpty {
+      guard let index = pending.firstIndex(where: { resolved.isSuperset(of: $0.dependsOn ?? []) }) else { return nil }
+      let field = pending.remove(at: index)
+      guard field.secret != true, field.keywordDependent != true,
+            ["select", "multi"].contains(field.type ?? "select") else { return nil }
+      ordered.append(Field(key: field.key, many: field.type == "multi", dynamic: field.dynamic == true,
+                           parents: Set(field.dependsOn ?? [])))
+      resolved.insert(field.key)
+    }
+    return ordered
+  }
+
+  // A partial draft can keep a verified parent while its children are loading.
+  init?(feed: String, option: String, keys: Set<String>, definitions: [PluginOption],
+        values: [String: PluginOptionValue], unbounded: Bool, anchor: String?, page: Int,
+        offered: ((PluginOption) -> [PluginOption.Choice]?)? = nil) {
+    guard keys.contains(option), let fields = Self.schema(definitions, keys: keys) else { return nil }
+    var choices = [String: PluginOptionValue]()
+    for field in fields {
+      guard let definition = definitions.first(where: { $0.key == field.key }),
+            field.parents.isSubset(of: choices.keys), let value = values[field.key],
+            let rows = field.dynamic ? offered?(definition) : definition.values,
+            field.accepts(value, in: rows) else {
+        if offered == nil { return nil }
+        continue
+      }
+      choices[field.key] = value
+    }
+    guard !choices.isEmpty else { return nil }
+    self.feed = feed
+    self.option = option
+    self.fields = fields
+    self.choices = choices
+    setPosition(values: values, definitions: definitions, unbounded: unbounded, anchor: anchor, page: page)
+  }
+
+  func valid(feed: String, option: String, keys: Set<String>, definitions: [PluginOption]) -> Bool {
+    guard self.feed == feed, self.option == option, fields == Self.schema(definitions, keys: keys) else { return false }
+    for field in fields where !field.dynamic {
+      guard let value = choices[field.key] else { continue }
+      guard let rows = definitions.first(where: { $0.key == field.key })?.values,
+            field.accepts(value, in: rows) else { return false }
+    }
+    return true
+  }
+
+  // Process parents before children, using only the current form's choice cache.
+  // A nil list is still loading. A missing value must be explicitly reselected.
+  func restore(into values: inout [String: PluginOptionValue], definitions: [PluginOption],
+               loaded: (PluginOption, [String: PluginOptionValue]) -> [PluginOption.Choice]?) -> Bool {
+    guard valid(feed: feed, option: option, keys: Set(fields.map(\.key)), definitions: definitions) else { return false }
+    var verified = Set<String>()
+    var unavailable = false
+    for field in fields {
+      guard field.parents.isSubset(of: verified), let value = choices[field.key],
+            let definition = definitions.first(where: { $0.key == field.key }),
+            let rows = field.dynamic ? loaded(definition, values) : definition.values else { continue }
+      guard field.accepts(value, in: rows) else { unavailable = true; continue }
+      values[field.key] = value
+      verified.insert(field.key)
+    }
+    return unavailable
+  }
+
+  private func positionSafe(_ values: [String: PluginOptionValue], definitions: [PluginOption]) -> Bool {
+    let keys = Set(fields.map(\.key))
+    let all = Set(definitions.map(\.key))
+    guard keys == Set(choices.keys), valid(feed: feed, option: option, keys: keys, definitions: definitions),
+          choices.allSatisfy({ values[$0.key] == $0.value }), Set(values.keys) == all,
+          let schema = Self.schema(definitions, keys: all) else { return false }
+    for field in schema where !keys.contains(field.key) {
+      guard !field.dynamic, let value = values[field.key],
+            let rows = definitions.first(where: { $0.key == field.key })?.values,
+            field.accepts(value, in: rows) else { return false }
+    }
+    return true
+  }
+
+  mutating func setPosition(values: [String: PluginOptionValue], definitions: [PluginOption],
+                            unbounded: Bool, anchor: String?, page: Int) {
+    context = unbounded && positionSafe(values, definitions: definitions) ? values : nil
+    self.anchor = context == nil ? nil : anchor
+    self.page = context == nil ? 1 : max(1, page)
+  }
+
+  func matches(_ values: [String: PluginOptionValue], definitions: [PluginOption], unbounded: Bool) -> Bool {
+    unbounded && context == values && positionSafe(values, definitions: definitions)
+  }
+}
+
+@MainActor final class LibraryDetailPath {
+  var draft = ""
+  var bookmark: SiteBrowseBookmark?
+  private(set) var directoryParent: SiteBrowseBookmark?
+  var directoryVisit: DirectoryVisit?
+  var firstWorkID: String?
+  var selectedID: String? {
+    didSet { if selectedID != oldValue { chapter = nil } }
+  }
+  var chapter: ChapterKey?
+
+  // Reopen the chooser. The user must confirm before any directory results are requested.
+  func rememberDirectory(feed: String, listMode: Bool?, local: SiteResultFilters, hasOrigin: Bool) {
+    if bookmark?.directory != true { directoryParent = hasOrigin ? bookmark : nil }
+    firstWorkID = nil
+    bookmark = SiteBrowseBookmark(feed: feed, keyword: "", filterSearch: false, listMode: listMode,
+                                  local: local, preset: nil, remembered: false, anchor: nil, page: 1,
+                                  directory: true)
+  }
+
+  func leaveDirectory() {
+    directoryVisit = nil
+    directoryParent = nil
+    if bookmark?.directory == true { bookmark = nil }
+  }
+
+  func clear() {
+    draft = ""
+    directoryVisit = nil
+    directoryParent = nil
+    bookmark = nil
+    firstWorkID = nil
+    selectedID = nil
+    chapter = nil
+  }
+}
+
 @MainActor struct SourceResults: View {
   @Environment(\.dataSavingMode) private var savingMode
   @Environment(\.onlineSearchSuggestions) private var suggestionsEnabled
@@ -990,11 +1765,19 @@ private struct FirstSiteWork: PreferenceKey {
   var startingLink: URL? = nil
   var referenceDomain: String? = nil
   var startInSearch = false
+  var libraryPath: LibraryDetailPath? = nil
   let close: () -> Void
+  @State private var restoredLibraryPath = false
+  @State private var accountRevision = 0
+  @State private var pendingBookmark: SiteBrowseBookmark?
+  @State private var resultPages: [String: Int] = [:]
+  @State private var previousPage: Int?
+  @State private var previousAnchor: String?
   @State private var filterSearch = false
   @State private var input = ""
   @State private var keyword = ""
   @State private var works: [SiteWork] = []
+  @State private var blockedIDs = Set<String>()
   @State private var statuses: [String: WorkCardStatus] = [:]
   @State private var replacingResults = false
   @State private var voiceForm = "all"
@@ -1018,6 +1801,9 @@ private struct FirstSiteWork: PreferenceKey {
     let paused: Bool
     let emptyPages: Int
     let anchor: String?
+    let resultPages: [String: Int]
+    let previousPage: Int?
+    let previousAnchor: String?
     let revealBlocked: Bool
   }
   @State private var directoryOrigin: DirectoryOrigin?
@@ -1027,6 +1813,11 @@ private struct FirstSiteWork: PreferenceKey {
   @StateObject private var directoryPrompt = SitePrompt()
   @State private var returnWorkID: String?
   @State private var selected: SiteWork?
+  @State private var linkRequest: String?
+  #if os(macOS)
+  @State private var showAuthors = false
+  @State private var authorProfile: URL?
+  #endif
   @State private var randomTarget: String?
   @State private var randomRequest: UUID?
   @State private var randomError: String?
@@ -1051,10 +1842,17 @@ private struct FirstSiteWork: PreferenceKey {
   @State private var albumScope: Data?
   @State private var showShorts = false
   @State private var shortStart: String?
+  @State private var shortDetail: SiteWork?
   @StateObject private var filterLabels = TagLabels()
   @Environment(\.autoTranslateContent) private var automaticTranslation
   @StateObject private var translationPage = TranslationPage()
-  @State private var listMode = false
+  @State private var layoutOverride: Bool?
+  private var listMode: Bool {
+    if let layoutOverride { return layoutOverride }
+    if !works.isEmpty && works.allSatisfy({ $0.mediaKind == "novel" }) { return true }
+    let layout = catalog?.browseLayout ?? site.browseLayout
+    return layout == "list" || (layout != "grid" && site.mediaType == "novel")
+  }
   @Environment(\.sizeCategory) private var textSize
   @State private var confirmReveal = false
   private var allowsGrid: Bool {
@@ -1079,6 +1877,10 @@ private struct FirstSiteWork: PreferenceKey {
       enabled: suggestionsEnabled, incognito: incognito, focused: inputFocused, composing: composing)
   }
 
+  private var showsSearchField: Bool {
+    directoryStage != .choosing && (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil
+  }
+
   private var searchField: some View {
     VStack(spacing: ParkGap.xs) {
       ParkSearchCapsule(text: $input,
@@ -1086,6 +1888,7 @@ private struct FirstSiteWork: PreferenceKey {
         clearLabel: tr("清空"), accessibilityID: "site-keyword", focus: $inputFocused, onSubmit: submit)
         .modifier(SearchComposition(focused: inputFocused, marked: $composing))
         .onChange(of: input) { value in
+          if linkRequest != value.trimmingCharacters(in: .whitespacesAndNewlines) { linkRequest = nil }
           if !composing && value.isEmpty && !keyword.isEmpty { submit() }
         }
         .submitLabel(.search)
@@ -1150,6 +1953,15 @@ private struct FirstSiteWork: PreferenceKey {
     return catalog?.feeds.first { $0.key == feed }
   }
 
+  // 相册按当前栏目或搜索条件判断，不影响站点的其他栏目。
+  private var offersAlbum: Bool {
+    guard site.album, channel?.albumAvailable != false else { return false }
+    return !definitions.contains { option in
+      let value = filters[scope]?[option.key] ?? option.defaultValue
+      return option.values?.contains { $0.value == value && $0.albumAvailable == false } == true
+    }
+  }
+
   private var localFilters: SiteResultFilters {
     SiteResultFilters(voice: site.mediaType == "voice" && referenceDomain == nil,
                       previews: site.previewContent, form: voiceForm, language: voiceLanguage,
@@ -1164,14 +1976,85 @@ private struct FirstSiteWork: PreferenceKey {
     return localFilters.count + fields.count + boundaries + (dateRanges[scope] == nil ? 0 : 1)
   }
 
+  private func saveBookmark() {
+    guard !incognito, let libraryPath, restoredLibraryPath else { return }
+    if !composing { libraryPath.draft = input }
+    if settingsChanged { libraryPath.clear(); return }
+    guard catalog != nil else { return }
+    if directoryStage != .closed, let feed {
+      if directoryStage == .results, let channel, let option = channel.directoryOption {
+        let anchor = selected?.id ?? previousAnchor ?? returnWorkID ?? firstWorkID
+        let values = filters[scope] ?? [:]
+        let position = anchor.flatMap { resultPages[$0] } ?? previousPage ?? 1
+        if var visit = libraryPath.directoryVisit,
+           visit.valid(feed: feed, option: option.key, keys: channel.directoryKeys, definitions: definitions),
+           visit.choices.allSatisfy({ values[$0.key] == $0.value }) {
+          visit.setPosition(values: values, definitions: definitions, unbounded: unboundedDirectory,
+                            anchor: anchor, page: position)
+          libraryPath.directoryVisit = visit
+        } else {
+          libraryPath.directoryVisit = DirectoryVisit(feed: feed, option: option.key, keys: channel.directoryKeys,
+            definitions: definitions, values: values, unbounded: unboundedDirectory,
+            anchor: anchor, page: position)
+        }
+      }
+      libraryPath.rememberDirectory(feed: feed, listMode: layoutOverride, local: localFilters,
+                                    hasOrigin: directoryOrigin != nil)
+      return
+    }
+    // A cancelled or failed dynamic lookup must not replace a pending preset with defaults.
+    if let pendingBookmark {
+      libraryPath.bookmark = pendingBookmark
+      return
+    }
+    let anchor = selected?.id ?? previousAnchor ?? returnWorkID ?? firstWorkID
+    var preset: SiteFilterPreset?
+    if let values = filters[scope], let common = try? SiteCommonRule.validated(limits[scope] ?? [:], rules: commonRules) {
+      let safe = SiteBrowseBookmark.safeFilters(values, definitions: definitions, excluding: channel?.directoryKeys ?? [])
+      preset = SiteFilterPreset(filters: safe, common: common, dates: dateRanges[scope])
+    }
+    libraryPath.bookmark = SiteBrowseBookmark(feed: feed, keyword: keyword, filterSearch: filterSearch,
+      listMode: layoutOverride, local: localFilters, preset: preset, remembered: remembered.contains(scope),
+      anchor: anchor, page: anchor.flatMap { resultPages[$0] } ?? previousPage ?? 1)
+  }
+
+  private func resumeBookmark(_ options: SiteBrowseOptions) -> SiteBrowseBookmark? {
+    guard !incognito, let saved = libraryPath?.bookmark else { return nil }
+    guard saved.canResume(feeds: Set(options.feeds.map(\.key)), supportsSearch: site.search == true,
+                          searchOnly: searchOnly),
+          !saved.directory || options.feeds.contains(where: { $0.key == saved.feed && $0.directoryOption != nil }) else {
+      libraryPath?.leaveDirectory()
+      returnWorkID = nil
+      return nil
+    }
+    let originalScope = scope
+    if let key = saved.feed, options.feeds.contains(where: { $0.key == key }) { chosenFeed = key }
+    returnWorkID = libraryPath?.selectedID ?? saved.anchor ?? returnWorkID
+    keyword = saved.keyword
+    filterSearch = saved.filterSearch
+    if scope != originalScope { restoredScope = scope }
+    layoutOverride = saved.listMode
+    voiceForm = saved.local.form
+    voiceLanguage = saved.local.language
+    hidePreviewItems = saved.local.hidePreviews
+    if saved.page > 1 {
+      previousPage = saved.page
+      previousAnchor = saved.anchor
+    }
+    return saved
+  }
+
   private func captureDirectoryOrigin() {
     guard directoryStage == .closed, !loading, problem == nil, let feed, let values = filters[scope] else { return }
+    saveBookmark()
     directoryOrigin = DirectoryOrigin(feed: feed, works: works, statuses: statuses, values: values,
       limits: limits[scope] ?? [:], dates: dateRanges[scope], local: localFilters, page: page, cursor: cursor, visited: visitedCursors,
-      next: next, paused: paused, emptyPages: emptyPages, anchor: firstWorkID, revealBlocked: revealBlocked)
+      next: next, paused: paused, emptyPages: emptyPages, anchor: firstWorkID, resultPages: resultPages,
+      previousPage: previousPage, previousAnchor: previousAnchor, revealBlocked: revealBlocked)
   }
 
   private func leaveDirectory(restore: Bool = false) {
+    libraryPath?.leaveDirectory()
     directoryStage = .closed
     directoryTitle = ""
     guard let previous = directoryOrigin else { return }
@@ -1192,6 +2075,10 @@ private struct FirstSiteWork: PreferenceKey {
     paused = previous.paused
     emptyPages = previous.emptyPages
     returnWorkID = previous.anchor
+    resultPages = previous.resultPages
+    previousPage = previous.previousPage
+    previousAnchor = previous.previousAnchor
+    firstWorkID = previous.anchor
     voiceForm = previous.local.form
     voiceLanguage = previous.local.language
     hidePreviewItems = previous.local.hidePreviews
@@ -1202,13 +2089,38 @@ private struct FirstSiteWork: PreferenceKey {
 
   private func goBack() {
     if directoryStage == .results {
+      saveBookmark()
       cancelJump()
       directoryStage = .choosing
       return
     }
-    if directoryStage == .choosing && (directoryOrigin != nil || channel?.directory?.mode == "shortcut") {
-      leaveDirectory(restore: true)
-      return
+    if directoryStage == .choosing {
+      if directoryOrigin != nil {
+        leaveDirectory(restore: true)
+        return
+      }
+      // After a sidebar switch the original page and cursors are gone. Revalidate its
+      // saved filters and load page one, leaving any lengthy jump to the user.
+      if let catalog, let parent = libraryPath?.directoryParent,
+         parent.canResume(feeds: Set(catalog.feeds.map(\.key)), supportsSearch: site.search == true,
+                          searchOnly: searchOnly) {
+        leaveDirectory()
+        libraryPath?.bookmark = parent
+        revealBlocked = false
+        restartResults()
+        pendingBookmark = resumeBookmark(catalog)
+        filters[scope] = nil
+        limits[scope] = nil
+        dateRanges[scope] = nil
+        remembered.remove(scope)
+        return
+      }
+      if channel?.directory?.mode == "shortcut" {
+        leaveDirectory()
+        filters[scope] = nil
+        restartResults()
+        return
+      }
     }
     if !keyword.isEmpty && !searchOnly && startingTag == nil && feed != nil {
       input = ""
@@ -1243,7 +2155,7 @@ private struct FirstSiteWork: PreferenceKey {
         .buttonStyle(ParkCircleGlassButtonStyle())
         .accessibilityLabel(Text(tr("在此站点搜索")))
         .accessibilityIdentifier("directory-search-works")
-        .sheet(isPresented: $showDirectorySearch) {
+        .parkSheet(isPresented: $showDirectorySearch) {
           // 独立站内搜索保留背后的目录、勾选和滚动位置。
           AnyView(SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
             tr: tr, startInSearch: true, close: { showDirectorySearch = false }))
@@ -1265,7 +2177,7 @@ private struct FirstSiteWork: PreferenceKey {
           Button {
             ParkHaptics.selection()
             returnWorkID = firstWorkID
-            listMode.toggle()
+            layoutOverride = !listMode
           } label: {
             Image(systemName: listMode ? "square.grid.2x2" : "list.bullet")
           }
@@ -1306,7 +2218,7 @@ private struct FirstSiteWork: PreferenceKey {
             Label(tr("站点设置"), systemImage: "gearshape")
           }
         }
-        if directoryStage != .choosing, rejectedPreset[scope] == nil, site.album, catalog != nil, startingLink == nil, !awaitingSearch, searching || feed != nil {
+        if directoryStage != .choosing, rejectedPreset[scope] == nil, offersAlbum, catalog != nil, startingLink == nil, !awaitingSearch, searching || feed != nil {
           Button { openAlbum() } label: {
             Label(tr("相册"), systemImage: "photo.on.rectangle")
           }
@@ -1331,6 +2243,7 @@ private struct FirstSiteWork: PreferenceKey {
       .buttonStyle(ParkCircleGlassButtonStyle())
       .accessibilityLabel(Text(tr("更多")))
     }
+    .parkGlassGroup(spacing: 10)
     .padding(.horizontal)
     .padding(.top, 6)
     .alert(tr("内容已屏蔽"), isPresented: $confirmReveal) {
@@ -1340,20 +2253,48 @@ private struct FirstSiteWork: PreferenceKey {
         refreshResults()
       }
     }
-    .task(id: randomRequest) {
-      guard randomRequest != nil else { return }
+    .task(id: linkRequest) {
+      guard let address = linkRequest else { return }
+      do {
+        let target = try await randomPrompt.perform { ticket in
+          try await session.contentLink(library, source: site, address: address,
+                                        confirmation: ticket, currentSiteOnly: true)
+        }
+        try Task.checkCancellation()
+        linkRequest = nil
+        if case .work(_, let id) = target { randomTarget = id; return }
+        #if os(macOS)
+        if site.searchAuthors, case .search(_, let url) = target {
+          authorProfile = url
+          showAuthors = true
+          return
+        }
+        #endif
+        searchKeyword(address)
+      } catch {
+        if !Task.isCancelled { randomError = siteMessage(error); linkRequest = nil }
+      }
+    }
+    .task(id: randomRequest) { [randomRequest] in
+      guard let randomRequest else { return }
       do {
         let reference = try await randomPrompt.perform { ticket in
           try await session.randomReference(library, site: site, confirmation: ticket)
         }
+        try Task.checkCancellation()
+        guard self.randomRequest == randomRequest else { return }
         let target = try await randomPrompt.perform { ticket in
           try await session.resolveWorkReference(library, site: site, reference: reference, confirmation: ticket)
         }
         try Task.checkCancellation()
-        randomRequest = nil
+        guard self.randomRequest == randomRequest else { return }
+        self.randomRequest = nil
         randomTarget = target
       } catch {
-        if !Task.isCancelled { randomError = siteMessage(error); randomRequest = nil }
+        if !Task.isCancelled && self.randomRequest == randomRequest {
+          randomError = siteMessage(error)
+          self.randomRequest = nil
+        }
       }
     }
     .siteConfirmation(randomPrompt, tr: tr)
@@ -1439,14 +2380,20 @@ private struct FirstSiteWork: PreferenceKey {
     }
   }
 
-  private func removeBlocked(_ id: String) {
-    works.removeAll { $0.id == id }
-    directoryOrigin?.works.removeAll { $0.id == id }
+  private func openResult(_ item: SiteWork) {
+    returnWorkID = item.id
+    if site.category == "shortvideo", site.nativeVideo, item.mediaKind == nil || item.mediaKind == "video" {
+      shortStart = item.id
+      showShorts = true
+    } else {
+      selected = item
+    }
   }
 
   @ViewBuilder private func resultsList(width: CGFloat) -> some View {
     let filterVoice = site.mediaType == "voice" && referenceDomain == nil && !awaitingSearch && (searching || feed != nil)
-    let visible = works.filter { item in
+    let allowed = revealBlocked ? works : works.filter { !blockedIDs.contains($0.id) }
+    let visible = allowed.filter { item in
       (!site.previewContent || !hidePreviewItems || !item.onlyPreviews) &&
         (!filterVoice || item.matchesVoiceFilters(form: voiceForm, language: voiceLanguage))
     }
@@ -1454,7 +2401,16 @@ private struct FirstSiteWork: PreferenceKey {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12) {
           Color.clear.frame(height: 0).id("results-top")
-          if visible.isEmpty && !works.isEmpty && localFilters.count > 0 && !loading {
+          // Cursor-based sites may require many requests. Never replay a long chain automatically.
+          if let previousPage, previousPage > page, next, problem == nil {
+            Button(tr("返回第 {page} 页").replacingOccurrences(of: "{page}", with: String(previousPage))) {
+              returnWorkID = previousAnchor
+              jumpTarget = previousPage
+              loading = true
+              attempt += 1
+            }.buttonStyle(ParkGlassPillButtonStyle()).disabled(loading)
+          }
+          if visible.isEmpty && !allowed.isEmpty && localFilters.count > 0 && !loading {
             Text(tr("已加载的作品中没有符合条件的结果。")).foregroundStyle(.secondary)
             Button(tr("清除筛选") + " · " + tr("当前结果")) {
               voiceForm = "all"; voiceLanguage = "all"; hidePreviewItems = false
@@ -1466,8 +2422,8 @@ private struct FirstSiteWork: PreferenceKey {
                 ParkWorkRow(session: session, library: library, site: site, work: item, locale: locale, tr: tr,
                   translationPage: translationPage,
                   status: statuses[item.id],
-                  onOpen: { returnWorkID = item.id; selected = item },
-                  onBlocked: { removeBlocked(item.id) })
+                  onOpen: { openResult(item) },
+                  onBlocked: { blockedIDs.insert(item.id) })
                   .background(positionMarker(item.id))
               }
             } else {
@@ -1479,8 +2435,8 @@ private struct FirstSiteWork: PreferenceKey {
                     locale: locale, tr: tr, translationPage: translationPage,
                     status: statuses[item.id],
                     isLive: site.category == "live",
-                    onOpen: { returnWorkID = item.id; selected = item },
-                    onBlocked: { removeBlocked(item.id) })
+                    onOpen: { openResult(item) },
+                    onBlocked: { blockedIDs.insert(item.id) })
                     .background(positionMarker(item.id))
                 }
               }
@@ -1515,7 +2471,7 @@ private struct FirstSiteWork: PreferenceKey {
               page += 1
               attempt += 1
             }
-          } else if works.isEmpty {
+          } else if allowed.isEmpty {
             ParkEmptyStateView(icon: "tray", title: tr("暂无内容"))
           } else if !visible.isEmpty {
             Text(tr("共 {count} 部").replacingOccurrences(of: "{count}", with: String(visible.count)))
@@ -1532,9 +2488,17 @@ private struct FirstSiteWork: PreferenceKey {
       .onPreferenceChange(FirstSiteWork.self) { anchor in
         if let anchor, firstWorkID != anchor.id { firstWorkID = anchor.id }
       }
+      .onChange(of: firstWorkID) { id in
+        if !incognito && directoryStage == .closed && returnWorkID == nil { libraryPath?.firstWorkID = id }
+      }
       .parkPageLoading(loading && visible.isEmpty && problem == nil)
       .onChange(of: listMode) { _ in
-        guard let id = returnWorkID else { return }
+        guard let id = returnWorkID, visible.contains(where: { $0.id == id }) else { return }
+        returnWorkID = nil
+        proxy.scrollTo(id, anchor: .top)
+      }
+      .onChange(of: loading) { busy in
+        guard !busy, problem == nil, let id = returnWorkID else { return }
         returnWorkID = nil
         if visible.contains(where: { $0.id == id }) { proxy.scrollTo(id, anchor: .top) }
       }
@@ -1559,14 +2523,29 @@ private struct FirstSiteWork: PreferenceKey {
           }.id(target)
         } else { SiteDetails(
           session: session, library: library, site: site, workId: target,
-          preview: selected, locale: locale, incognito: incognito, tr: tr
+          preview: selected, locale: locale, incognito: incognito, tr: tr, libraryPath: libraryPath
         ) { selected = nil; randomTarget = nil }.id(target) }
       } else {
         VStack(alignment: .leading, spacing: ParkGap.s) {
           headerBar
-          if directoryStage != .choosing && (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
-            searchField.onAppear {
-              if startInSearch && input.isEmpty && !filterSearch { inputFocused = true }
+          if showsSearchField {
+            HStack(spacing: 0) {
+              searchField.onAppear {
+                if startInSearch && input.isEmpty && !filterSearch { inputFocused = true }
+              }
+              #if os(macOS)
+              if site.searchAuthors && referenceDomain == nil {
+                Button {
+                  authorProfile = nil
+                  showAuthors = true
+                } label: { Label(tr("作者"), systemImage: "person.crop.circle") }
+                .padding(.trailing)
+                .sheet(isPresented: $showAuthors) {
+                  SiteAuthors(session: session, library: library, site: site, locale: locale,
+                    incognito: incognito, tr: tr, initial: authorProfile, close: { showAuthors = false })
+                }
+              }
+              #endif
             }
           }
           controlsBar
@@ -1585,9 +2564,28 @@ private struct FirstSiteWork: PreferenceKey {
           }
         }
         .parkPageSurface()
+        #if os(macOS)
+        .libraryPageCommands(search: showsSearchField ? { inputFocused = true } : nil, back: goBack)
+        #endif
       }
     }
-    .sheet(isPresented: $showPageJump) {
+    .modifier(LoadedCardRules(session: session, source: site.key,
+                              works: works, parent: directoryOrigin?.works ?? [], hidden: $blockedIDs))
+    .onAppear {
+      guard !restoredLibraryPath, !incognito, let libraryPath else { return }
+      restoredLibraryPath = true
+      if !libraryPath.draft.isEmpty { input = libraryPath.draft }
+      returnWorkID = libraryPath.selectedID ?? libraryPath.firstWorkID
+      randomTarget = libraryPath.selectedID
+    }
+    .onDisappear { saveBookmark() }
+    .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
+      if event.object as? String == site.key { accountChanged() }
+    }
+    .onChange(of: selected?.id ?? randomTarget) { target in
+      if !incognito { libraryPath?.selectedID = target }
+    }
+    .parkSheet(isPresented: $showPageJump) {
       VStack(spacing: ParkGap.page) {
         Text(tr("跳转指定页")).font(.headline)
         TextField(tr("页码"), text: $pageInput).textFieldStyle(.roundedBorder)
@@ -1621,10 +2619,13 @@ private struct FirstSiteWork: PreferenceKey {
         if catalog == nil {
           let options = try await session.browseOptions(library, site: site.key, locale: locale)
           try Task.checkCancellation()
+          guard self.attempt == attempt else { return }
           catalog = options
-          let layout = options.browseLayout ?? site.browseLayout
-          listMode = layout == "list" || (layout != "grid" && site.mediaType == "novel")
-          if let startingTag {
+          if keyword.isEmpty, !filterSearch, let saved = resumeBookmark(options) {
+            pendingBookmark = saved
+            requestKeyword = saved.keyword
+            requestFilterSearch = saved.filterSearch
+          } else if let startingTag {
             requestKeyword = startingTag.keyword
             requestFilterSearch = !startingTag.filters.isEmpty
             requestValues = SiteBrowseOptions.defaults(options.searchFilters).merging(startingTag.filters) { _, value in value }
@@ -1644,14 +2645,16 @@ private struct FirstSiteWork: PreferenceKey {
         let requestedScope = scope
         if startingLink == nil, filters[requestedScope] == nil, searching || feed != nil {
           let savedFeed = searching ? nil : feed
-          let preset = incognito ? nil : try await session.filterPreset(source: site.key, feed: savedFeed)
+          let preset: SiteFilterPreset?
+          if let local = pendingBookmark?.preset { preset = local }
+          else { preset = incognito ? nil : try await session.filterPreset(source: site.key, feed: savedFeed) }
           try Task.checkCancellation()
           guard self.attempt == attempt, scope == requestedScope else { return }
           if let preset {
             let excluded = channel?.directoryKeys ?? []
             limits[requestedScope] = preset.boundaries(commonRules)
             dateRanges[requestedScope] = preset.dates
-            remembered.insert(requestedScope)
+            if pendingBookmark?.preset == nil || pendingBookmark?.remembered == true { remembered.insert(requestedScope) }
             do {
               requestValues = try await preset.restored(source: site.key, feed: savedFeed, keyword: requestKeyword,
                                                         definitions: definitions, excluding: excluded) { query in
@@ -1678,7 +2681,14 @@ private struct FirstSiteWork: PreferenceKey {
           rejectedPreset[requestedScope] = nil
           filters[requestedScope] = requestValues
         }
-        if channel?.directoryOption != nil && channel?.directory?.mode == "page" && directoryStage != .results {
+        let restoreDirectory = pendingBookmark?.directory == true
+        pendingBookmark = nil
+        if channel?.directoryOption != nil && (restoreDirectory || channel?.directory?.mode == "page") && directoryStage != .results {
+          if restoreDirectory, let visit = libraryPath?.directoryVisit, let channel,
+             let option = channel.directoryOption,
+             !visit.valid(feed: channel.key, option: option.key, keys: channel.directoryKeys, definitions: definitions) {
+            libraryPath?.directoryVisit = nil
+          }
           directoryStage = .choosing
           preparingFilters = false
           loading = false
@@ -1738,11 +2748,19 @@ private struct FirstSiteWork: PreferenceKey {
           emptyPages = 0
           paused = false
         }
+        if !incognito && libraryPath != nil && !(replace && matching.isEmpty && target == nil) {
+          if replace { resultPages.removeAll() }
+          for item in matching where resultPages[item.id] == nil { resultPages[item.id] = requestedPage }
+          if let previousPage, requestedPage >= previousPage || !result.hasNext {
+            self.previousPage = nil
+            previousAnchor = nil
+          }
+        }
         works = updated
         if target != nil {
           page = requestedPage
           jumpTarget = nil
-          scrollToTopToken += 1
+          if !updated.contains(where: { $0.id == returnWorkID }) { scrollToTopToken += 1 }
         }
         replacingResults = false
         cursor = result.cursor
@@ -1753,9 +2771,20 @@ private struct FirstSiteWork: PreferenceKey {
       } catch { if !Task.isCancelled && self.attempt == attempt { problem = siteMessage(error) } }
       if !Task.isCancelled && self.attempt == attempt { loading = false }
     }.siteConfirmation(prompt, tr: tr)
-    .sheet(isPresented: $showShorts) {
+    .parkVideoCover(isPresented: $showShorts, onDismiss: {
+      if let item = shortDetail { selected = item; shortDetail = nil }
+    }) {
       ShortVideoSequence(session: session, library: library, site: site, initialID: shortStart,
-        incognito: incognito, tr: tr, close: { showShorts = false }) { page, cursor, reveal, ticket in
+        seed: works.filter { revealBlocked || !blockedIDs.contains($0.id) },
+        seedPage: loading || problem != nil ? max(0, page - 1) : page, seedCursor: cursor,
+        seedCursors: visitedCursors, seedNext: next, seedReveal: revealBlocked,
+        filter: { items in
+          SiteWork.withinDays(items, dateRanges[scope]).filter {
+            ($0.mediaKind == nil || $0.mediaKind == "video") && (!site.previewContent || !hidePreviewItems || !$0.onlyPreviews)
+          }
+        }, incognito: incognito, tr: tr, close: { showShorts = false },
+        showDetails: { shortDetail = $0; showShorts = false },
+        remember: { returnWorkID = $0 }) { page, cursor, reveal, ticket in
           try await session.sitePage(library, site: site, keyword: keyword, page: page, cursor: cursor, feedKey: feed,
             values: filters[scope] ?? SiteBrowseOptions.defaults(definitions), filterSearch: filterSearch,
             link: startingLink, referenceDomain: referenceDomain,
@@ -1764,8 +2793,9 @@ private struct FirstSiteWork: PreferenceKey {
         }
     }
     .loadTagLabels(filterLabels, session: session, source: site.key, locale: locale)
-    .sheet(isPresented: $showFilters) {
+    .parkSheet(isPresented: $showFilters) {
       if let catalog {
+        let revision = accountRevision
         let target = scope
         let targetFeed = searching ? nil : feed
         PluginFilterForm(localize: catalog.localized, definitions: definitions,
@@ -1784,21 +2814,21 @@ private struct FirstSiteWork: PreferenceKey {
                          limits: limits[target] ?? [:], allowsDates: startingLink == nil, dates: dateRanges[target],
                          remember: incognito || startingLink != nil ? nil : remembered.contains(target),
                          directoryKeys: channel?.directoryKeys ?? [], resultFilters: localFilters) { values, boundaries, dates, remember, local in
-          guard target == scope else { throw CancellationError() }
+          guard revision == accountRevision, target == scope else { throw CancellationError() }
           if let remember, !incognito {
             let excluded = channel?.directoryKeys ?? []
-            let safe = Set(definitions.filter { $0.secret != true && $0.type != "password" && !excluded.contains($0.key) }.map(\.key))
-            let selected = values.filter { safe.contains($0.key) }
+            let selected = SiteBrowseBookmark.safeFilters(values, definitions: definitions, excluding: excluded)
+            let defaults = SiteBrowseBookmark.safeFilters(SiteBrowseOptions.defaults(definitions), definitions: definitions, excluding: excluded)
             let common = try SiteCommonRule.validated(boundaries, rules: commonRules)
-            let usePreset = remember && (selected != SiteBrowseOptions.defaults(definitions).filter { safe.contains($0.key) }
-                                         || !common.isEmpty || dates != nil)
+            let usePreset = remember && (selected != defaults || !common.isEmpty || dates != nil)
             if usePreset || remembered.contains(target) {
               let preset = SiteFilterPreset(filters: selected, common: common, dates: dates)
               try await session.saveFilterPreset(source: site.key, feed: targetFeed, value: usePreset ? preset : nil)
             }
+            guard revision == accountRevision else { throw CancellationError() }
             if usePreset { remembered.insert(target) } else { remembered.remove(target) }
           }
-          guard target == scope else { throw CancellationError() }
+          guard revision == accountRevision, target == scope else { throw CancellationError() }
           let remoteChanged = rejectedPreset[target] != nil || values != (filters[target] ?? SiteBrowseOptions.defaults(definitions))
             || boundaries != (limits[target] ?? [:]) || dates != dateRanges[target]
           if let local {
@@ -1817,7 +2847,7 @@ private struct FirstSiteWork: PreferenceKey {
         }.siteConfirmation(filterPrompt, tr: tr)
       }
     }
-    .sheet(isPresented: $showLogin, onDismiss: {
+    .parkSheet(isPresented: $showLogin, onDismiss: {
       if settingsChanged {
         revealBlocked = false
         settingsChanged = false
@@ -1826,6 +2856,7 @@ private struct FirstSiteWork: PreferenceKey {
         dateRanges = [:]
         remembered = []
         rejectedPreset = [:]
+        libraryPath?.leaveDirectory()
         directoryOrigin = nil
         directoryStage = .closed
         directoryTitle = ""
@@ -1835,7 +2866,7 @@ private struct FirstSiteWork: PreferenceKey {
       SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr,
                        changed: { settingsChanged = true }, signedIn: { showLogin = false })
     }
-    .sheet(isPresented: Binding(get: { albumScope != nil }, set: { if !$0 { albumScope = nil } })) {
+    .parkSheet(isPresented: Binding(get: { albumScope != nil }, set: { if !$0 { albumScope = nil } })) {
       if let albumScope {
         SiteAlbumPage(session: session, library: library, site: site, scope: albumScope, locale: locale,
                       incognito: incognito, tr: tr, close: { self.albumScope = nil })
@@ -1843,12 +2874,20 @@ private struct FirstSiteWork: PreferenceKey {
     }
   }
 
+  private var unboundedDirectory: Bool {
+    (limits[scope]?.isEmpty ?? true) && dateRanges[scope] == nil && !revealBlocked
+  }
+
   private func categoryDirectory(_ catalog: SiteBrowseOptions, feed: SiteBrowseOptions.Feed, option: PluginOption) -> some View {
     let target = scope
+    let revision = accountRevision
     let fields = feed.options ?? []
     let keys = feed.directoryKeys
+    let visit = incognito ? nil : libraryPath?.directoryVisit
+    let valid = visit?.valid(feed: feed.key, option: option.key, keys: keys, definitions: fields) == true
+    let initial = filters[target] ?? SiteBrowseOptions.defaults(fields)
     return PluginFilterForm(localize: catalog.localized, definitions: fields,
-      values: filters[target] ?? SiteBrowseOptions.defaults(fields), tr: tr,
+      values: initial, tr: tr,
       choiceLabel: { key, name in
         guard translationPage.override != false, filterLabels.key == TagPackKey(source: site.key, locale: locale) else { return nil }
         return filterLabels.choice(name, key: key)
@@ -1858,8 +2897,12 @@ private struct FirstSiteWork: PreferenceKey {
         try await directoryPrompt.perform { ticket in
           try await session.filterChoices(library, query: query, confirmation: ticket)
         }
-      }, directory: option, directoryKeys: keys, presented: directoryStage == .choosing, directoryLabel: { directoryTitle = $0 }) { next, _, _, _, _ in
-        guard scope == target && directoryStage == .choosing else { throw CancellationError() }
+      }, directory: option, directoryKeys: keys, directoryFeed: feed.key,
+      directoryVisit: valid ? visit : nil, directoryEdited: { draft in
+        guard !incognito, !settingsChanged, revision == accountRevision, scope == target, directoryStage == .choosing else { return }
+        libraryPath?.directoryVisit = draft
+      }, presented: directoryStage == .choosing, directoryLabel: { directoryTitle = $0 }) { next, _, _, _, _ in
+        guard revision == accountRevision, scope == target && directoryStage == .choosing else { throw CancellationError() }
         var values = filters[target] ?? SiteBrowseOptions.defaults(fields)
         let changed = keys.filter { next[$0] != values[$0] }
         SiteBrowseOptions.reset(Set(changed), in: fields, values: &values)
@@ -1867,6 +2910,12 @@ private struct FirstSiteWork: PreferenceKey {
         filters[target] = values
         directoryStage = .results
         restartResults()
+        if valid, let visit, visit.matches(values, definitions: fields, unbounded: unboundedDirectory) {
+          if visit.page > 1 {
+            previousPage = visit.page
+            previousAnchor = visit.anchor
+          } else { returnWorkID = visit.anchor }
+        }
       }
       .siteConfirmation(directoryPrompt, tr: tr)
   }
@@ -1889,6 +2938,15 @@ private struct FirstSiteWork: PreferenceKey {
     leaveDirectory()
     inputFocused = false
     suggestions = []
+    randomError = nil
+    if referenceDomain == nil, next.hasPrefix("https://"), !next.contains(where: \.isWhitespace) {
+      linkRequest = next
+      return
+    }
+    searchKeyword(next)
+  }
+
+  private func searchKeyword(_ next: String) {
     if next != keyword, let catalog, var values = filters["search"] {
       let dependent = Set(catalog.searchFilters.filter { $0.keywordDependent == true }.map(\.key))
       SiteBrowseOptions.reset(dependent, in: catalog.searchFilters, values: &values)
@@ -1899,7 +2957,40 @@ private struct FirstSiteWork: PreferenceKey {
     restartResults()
   }
 
+  private func accountChanged() {
+    accountRevision += 1
+    libraryPath?.clear()
+    if showLogin { settingsChanged = true }
+    // A dynamic lookup can still be pending while the chooser is closed.
+    // Cancel it before it can restore a previous account's filters or cursor.
+    showFilters = false
+    showPageJump = false
+    showDirectorySearch = false
+    randomRequest = nil
+    randomError = nil
+    directoryOrigin = nil
+    directoryStage = .closed
+    directoryTitle = ""
+    filters.removeAll()
+    rejectedPreset.removeAll()
+    limits.removeAll()
+    dateRanges.removeAll()
+    remembered.removeAll()
+    revealBlocked = false
+    restartResults()
+    delivered = attempt
+    loading = false
+    statuses = [:]
+    blockedIDs.removeAll()
+    confirmReveal = false
+    problem = "账号或站点设置已改变，请重新检查"
+  }
+
   private func restartResults() {
+    pendingBookmark = nil
+    previousPage = nil
+    previousAnchor = nil
+    resultPages.removeAll()
     returnWorkID = nil
     firstWorkID = nil
     works = []
@@ -1943,6 +3034,7 @@ private struct FirstSiteWork: PreferenceKey {
   let locale: String
   let incognito: Bool
   let tr: (String) -> String
+  var libraryPath: LibraryDetailPath? = nil
   let back: () -> Void
   @State private var site: InstalledSite?
   @State private var failed = false
@@ -1953,7 +3045,7 @@ private struct FirstSiteWork: PreferenceKey {
       if let site, let library = InstalledSources.library {
         SiteDetails(
           session: session, library: library, site: site, workId: workId, preview: nil,
-          locale: locale, incognito: incognito, tr: tr, close: back)
+          locale: locale, incognito: incognito, tr: tr, libraryPath: libraryPath, close: back)
       } else {
         VStack {
           Button(tr("返回"), action: back)
@@ -2062,8 +3154,11 @@ private enum DetailDestination: Hashable, Identifiable {
   var startChapter: String? = nil
   var openedDetail: SiteWork? = nil
   var openedEvent: String? = nil
+  var libraryPath: LibraryDetailPath? = nil
   let close: () -> Void
   @State private var detail: SiteWork?
+  @State private var blockedDetail: SiteWork?
+  @State private var revealDetail = false
   @State private var work: LibraryWork?
   @State private var chapter: ChapterKey?
   @State private var novelAnchor: NovelReaderAnchor?
@@ -2071,6 +3166,7 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var previewsExpanded = false
   @AppStorage("previewColumns") private var previewColumns = 0
   @State private var showFullTitle = false
+  @State private var fullTitleNeeded = false
   @State private var previewPager = PreviewPager()
   @State private var previewAttempt = 0
   @State private var lastPreviewAttempt = 0
@@ -2114,6 +3210,26 @@ private enum DetailDestination: Hashable, Identifiable {
       guard let ids = event.object as? Set<LibraryWorkID>, !ids.isEmpty else { return }
       if work.map({ ids.contains($0.libraryID) }) ?? true { favoriteRevision += 1 }
     }
+    .onReceive(NotificationCenter.default.publisher(for: .parkBlockRulesChanged)) { _ in
+      revealDetail = false
+      attempt += 1
+    }
+    .onChange(of: chapter) { key in
+      guard !incognito, let work, work.media == "comic" || work.media == "novel" else { return }
+      libraryPath?.chapter = key
+    }
+    #if os(macOS)
+    .libraryPageCommands(back: leaveDetail)
+    #endif
+  }
+
+  private func leaveDetail() {
+    if selectedBlock != nil { selectedBlock = nil }
+    else if browsingVoice { browsingVoice = false }
+    else if browsingGameResources { browsingGameResources = false }
+    else if playingGame { playingGame = false }
+    else if chapter != nil { chapter = nil; previewPage = nil }
+    else { close() }
   }
 
   @ViewBuilder private var content: some View {
@@ -2142,8 +3258,11 @@ private enum DetailDestination: Hashable, Identifiable {
           title: work.chapters.first { $0.id == chapter.chapterId }?.title ?? work.title,
           incognito: incognito,
           showBack: true, tr: tr, back: { self.chapter = nil }, library: library,
-          isLive: work.contentDomain == "live"
-        ).id(chapter)
+          isLive: work.contentDomain == "live",
+          episodes: work.contentDomain == "live" ? [] : work.chapters,
+          verticalEpisodes: work.contentDomain == "aiDrama",
+          selectEpisode: { self.chapter = $0 }
+        ).id(MovieReader.identity(chapter, sequence: work.contentDomain != "live"))
       } else {
         PageReader(
           incognito: incognito, tr: tr, session: session, key: chapter, work: work, showBack: true,
@@ -2207,8 +3326,10 @@ private enum DetailDestination: Hashable, Identifiable {
   private func groups(_ detail: SiteWork) -> [TagGroup] {
     var result: [TagGroup] = []
     let entries = detail.searchTags
+    // 精确主页和同名标签指向不同目标，不能因标签已存在就隐藏作者。
+    let hasProfile = site.searchAuthors && detail.authorSearch?.url != nil
     if !selectingTags, let authors = detail.authors, !authors.isEmpty,
-       !entries.contains(where: { authors.contains($0.name) }) {
+       hasProfile || !entries.contains(where: { authors.contains($0.name) }) {
       result.append(TagGroup(name: tr("作者"), author: true, tags: authors.map {
         DetailSearchTag(name: $0, keyword: detail.authorSearch?.keyword, filters: detail.authorSearch?.filters ?? [:])
       }))
@@ -2296,10 +3417,10 @@ private enum DetailDestination: Hashable, Identifiable {
 
   private func detailHeading(_ detail: SiteWork, besideCover: Bool = false) -> some View {
     let subtitle = detail.subtitle.flatMap { $0.isEmpty || $0 == detail.title ? nil : $0 }
-    let full = [detail.title, subtitle].compactMap { $0 }.joined(separator: "\n")
     return VStack(alignment: .leading, spacing: ParkGap.s) {
       VStack(alignment: .leading, spacing: ParkGap.s) {
-        remote(detail.title)
+        RemoteText(original: detail.title, dictionary: nil, session: session, library: library, locale: locale,
+                   page: translationPage, fullTitleNeeded: $fullTitleNeeded)
           .font(besideCover ? .title3.weight(.semibold) : .title2.weight(.semibold))
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityAddTraits(.isHeader)
@@ -2308,22 +3429,24 @@ private enum DetailDestination: Hashable, Identifiable {
             .fixedSize(horizontal: false, vertical: true)
         }
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(Rectangle())
       #if os(macOS)
-      .help(Text(verbatim: full))
+      .help(Text(verbatim: [detail.title, subtitle].compactMap { $0 }.joined(separator: "\n")))
+      .textSelection(.enabled)
       #else
       .onLongPressGesture { showFullTitle = true }
-      .accessibilityAction { showFullTitle = true }
-      .sheet(isPresented: $showFullTitle) {
-        VStack(alignment: .trailing) {
-          Button(tr("关闭")) { showFullTitle = false }
-          ScrollView {
-            Text(verbatim: full).textSelection(.enabled)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          }
-        }.padding()
-      }
       #endif
+      .accessibilityAction(named: Text(tr("完整标题"))) { showFullTitle = true }
+      .parkSheet(isPresented: $showFullTitle) {
+        ParkFullTitleSheet(title: detail.title, subtitle: subtitle, tr: tr)
+      }
+      if fullTitleNeeded {
+        Button { showFullTitle = true } label: {
+          Label(tr("完整标题"), systemImage: "text.magnifyingglass")
+            .font(.subheadline).frame(minHeight: 44)
+        }
+      }
       HStack(spacing: 6) {
         ParkSiteBadge(name: site.name ?? site.key, size: 20)
         Text(site.name ?? site.key).font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -2471,7 +3594,7 @@ private enum DetailDestination: Hashable, Identifiable {
           favoriteReadFailed = false
         } catch { if !Task.isCancelled { favoriteReadFailed = true } }
       }
-      if site.favorites && site.interaction {
+      if site.favorites && site.interaction && detail.interactionAvailable != false {
         SiteFavoriteButton(work: work, site: site, session: session, library: library, tr: tr, login: { showLogin = true })
           .id(work.libraryID)
           .buttonStyle(ParkGlassPillButtonStyle())
@@ -2481,19 +3604,25 @@ private enum DetailDestination: Hashable, Identifiable {
           Label(tr("下载"), systemImage: "arrow.down.circle")
         }
         .buttonStyle(ParkGlassPillButtonStyle())
-        .sheet(isPresented: $downloadSheet) {
+        .parkSheet(isPresented: $downloadSheet) {
           SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr)
         }
       }
-      if site.interaction {
+      if site.interaction && detail.interactionAvailable != false {
         Button { showInteractions = true } label: {
           Label(tr("原站互动"), systemImage: "bubble.left.and.bubble.right")
         }
         .buttonStyle(ParkGlassPillButtonStyle())
-        .sheet(isPresented: $showInteractions) {
+        .parkSheet(isPresented: $showInteractions) {
           HistorySiteInteractions(work: work, session: session, library: library, tr: tr)
         }
       }
+      Menu {
+        ParkWorkBlockCommands(session: session, site: site, work: detail, tr: tr)
+      } label: {
+        Label(tr("更多"), systemImage: "ellipsis.circle")
+      }
+      .buttonStyle(ParkGlassPillButtonStyle())
       if site.gameResources {
         Button { browsingGameResources = true } label: {
           Label(tr("查看游戏资源"), systemImage: "folder")
@@ -2501,6 +3630,7 @@ private enum DetailDestination: Hashable, Identifiable {
         .buttonStyle(ParkGlassPillButtonStyle())
       }
     }
+    .parkGlassGroup(spacing: ParkGap.s)
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
@@ -2513,18 +3643,39 @@ private enum DetailDestination: Hashable, Identifiable {
         .buttonStyle(ParkCircleGlassButtonStyle())
         .accessibilityLabel(Text(tr("返回")))
         Spacer()
-        TranslationControls(page: translationPage, tr: tr)
-      }.padding(.horizontal, 16).padding(.vertical, 8)
-      if let detail {
+        if blockedDetail != nil, revealDetail {
+          Button { revealDetail = false } label: { Image(systemName: "eye.slash") }
+            .buttonStyle(ParkCircleGlassButtonStyle())
+            .accessibilityLabel(Text(tr("隐藏已屏蔽内容")))
+        }
+        if blockedDetail == nil || revealDetail {
+          TranslationControls(page: translationPage, tr: tr)
+        }
+      }.parkGlassGroup().padding(.horizontal, 16).padding(.vertical, 8)
+      if blockedDetail != nil, !revealDetail {
+        VStack(spacing: ParkGap.m) {
+          Text(tr("内容已屏蔽")).font(.headline)
+          Button(tr("显示已屏蔽内容")) {
+            revealDetail = true
+            if detail == nil { attempt += 1 }
+          }.buttonStyle(ParkGlassPillButtonStyle())
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if let detail {
         ScrollView {
           VStack(alignment: .leading, spacing: ParkGap.l) {
             detailHeader(detail, width: width)
+            if detail.previewOnly == true || detail.locked == true {
+              Text(tr("公开预览，完整内容请到原站查看")).font(.subheadline).foregroundStyle(.secondary)
+            }
             if let work {
               detailActions(work, detail: detail)
               if work.media == "tavern" {
                 TavernResourceActions(session: session, library: library, site: site.key, item: detail, tr: tr)
                   .id(work.libraryID)
               }
+            }
+            if let count = detail.characterCount {
+              Text("\(tr("字数")) · \(count)").foregroundStyle(.secondary)
             }
             if let description = detail.description, !description.isEmpty {
               remote(description).font(.body).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
@@ -2561,7 +3712,7 @@ private enum DetailDestination: Hashable, Identifiable {
               if favoriteReadFailed { Button(tr("重试")) { favoriteRevision += 1 }.buttonStyle(ParkGlassPillButtonStyle()) }
               if saveFailed { Text(tr("保存失败，请重试")).font(.caption).foregroundStyle(.secondary) }
               if work.contentDomain != "live" {
-                SiteChapterDirectory(session: session, library: library, detail: detail, work: work, tr: tr,
+                SiteChapterDirectory(session: session, library: library, detail: detail, work: work, tr: tr, incognito: incognito,
                                      canDownload: work.media == "comic" || work.media == "novel" || work.media == "video" && site.nativeVideo) { row in
                     chapter = ChapterKey(source: site.key, workId: work.workId, chapterId: row.id)
                 }
@@ -2632,11 +3783,11 @@ private enum DetailDestination: Hashable, Identifiable {
             }
             ForEach(detail.relatedSections) { section in
               VStack(alignment: .leading, spacing: 10) {
-                Text(section.title.isEmpty ? tr("相关作品") : section.title).font(.headline)
+                Text(tr(section.title.isEmpty ? "相关作品" : section.title)).font(.headline)
                 recommendationCards(section.items, width: width)
               }
             }
-            if site.related || !detail.recommendations.isEmpty {
+            if (site.related && detail.relatedAvailable != false) || !detail.recommendations.isEmpty {
               DetailEntriesPanel(session: session, library: library, site: site, work: detail, kind: .related,
                 locale: locale, incognito: incognito, tr: tr, select: { relatedWork = $0 },
                 width: width, translationPage: translationPage)
@@ -2673,7 +3824,7 @@ private enum DetailDestination: Hashable, Identifiable {
       }
     }
     .parkPageSurface()
-    .sheet(item: $destination) { target in
+    .parkSheet(item: $destination) { target in
       switch target {
       case .similar(let source, let id, let title):
         VStack(alignment: .leading, spacing: 12) {
@@ -2703,20 +3854,24 @@ private enum DetailDestination: Hashable, Identifiable {
         .frame(minWidth: 420, idealWidth: 560, minHeight: 320, idealHeight: 440)
         #endif
       }
-    }.sheet(item: $relatedWork) { selected in
+    }.parkSheet(item: $relatedWork) { selected in
       AnyView(SiteDetails(session: session, library: library, site: site, workId: selected.id, preview: selected,
         locale: locale, incognito: incognito, tr: tr, close: { relatedWork = nil }).id(selected.id))
     }.task(id: attempt) {
-      guard detail == nil else { return }
       problem = nil
       do {
         let found: SiteWork
-        if let openedDetail { found = openedDetail }
+        if let existing = detail ?? blockedDetail ?? openedDetail { found = existing }
         else {
           found = try await prompt.perform {
             try await session.siteDetail(library, site: site.key, id: workId, preview: preview, confirmation: $0)
           }
         }
+        // Check full metadata before recording a visit or opening a requested chapter.
+        let hidden = try await session.hiddenSiteIDs(source: site.key, works: [found])
+        try Task.checkCancellation()
+        blockedDetail = hidden.contains(found.id) ? found : nil
+        guard detail == nil, blockedDetail == nil || revealDetail else { return }
         let opened = try await session.openSiteWork(
           library, site: site, item: found, incognito: incognito)
         if opened.media == "article" { article = try found.articleBlocks() }
@@ -2730,10 +3885,16 @@ private enum DetailDestination: Hashable, Identifiable {
         detail = found
         if let startChapter, work?.chapters.contains(where: { $0.id == startChapter }) == true {
           chapter = ChapterKey(source: site.key, workId: workId, chapterId: startChapter)
+        } else if !incognito, let saved = libraryPath?.chapter,
+                  saved.source == site.key, saved.workId == workId,
+                  opened.media == "comic" || opened.media == "novel",
+                  opened.chapters.contains(where: { $0.id == saved.chapterId }) {
+          // Readers resolve their saved position after the previous write drains.
+          chapter = saved
         }
       } catch { if !Task.isCancelled { problem = siteMessage(error) } }
     }.siteConfirmation(prompt, tr: tr)
-    .sheet(isPresented: $showLogin) {
+    .parkSheet(isPresented: $showLogin) {
       SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr, signedIn: {
         showLogin = false; attempt += 1
       })
@@ -2811,7 +3972,7 @@ private enum DetailDestination: Hashable, Identifiable {
         Text(tr("部分订阅检查失败，请查看订阅状态")).font(.caption)
         Button(tr("重试")) { checkSubscription(automatic: false) }
       }
-    }.sheet(isPresented: $translating) {
+    }.parkSheet(isPresented: $translating) {
       VStack(alignment: .leading, spacing: 12) {
         Text(tr("划词翻译")).font(.headline)
         Text(tag.name).textSelection(.enabled)
@@ -2845,9 +4006,9 @@ private enum DetailDestination: Hashable, Identifiable {
     if site.subscriptionUpdates {
       Button(tr("订阅此标签更新")) {
         save {
-          try await session.subscribeToTag(tag, source: site.key, library: library)
-          status = tr("已添加更新订阅")
-          checkSubscription(automatic: true)
+          let added = try await session.subscribeToTag(tag, source: site.key, library: library)
+          status = tr(added ? "已添加更新订阅" : "该订阅目标已存在")
+          if added { checkSubscription(automatic: true) }
         }
       }
     }
@@ -2954,6 +4115,11 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var attempt = 0
   @StateObject private var prompt = SitePrompt()
 
+  private func linkedResults(_ source: InstalledSite, _ url: URL) -> some View {
+    SourceResults(session: session, library: library, site: source, locale: locale,
+      incognito: incognito, tr: tr, startingLink: url, close: close)
+  }
+
   var body: some View {
     Group {
       switch target {
@@ -2961,8 +4127,16 @@ private enum DetailDestination: Hashable, Identifiable {
         SiteDetails(session: session, library: library, site: source, workId: id, preview: nil,
           locale: locale, incognito: incognito, tr: tr, close: close)
       case .search(let source, let url):
-        SourceResults(session: session, library: library, site: source, locale: locale,
-          incognito: incognito, tr: tr, startingLink: url, close: close)
+        #if os(macOS)
+        if source.searchAuthors {
+          SiteAuthors(session: session, library: library, site: source, locale: locale,
+            incognito: incognito, tr: tr, initial: url, close: close)
+        } else {
+          linkedResults(source, url)
+        }
+        #else
+        linkedResults(source, url)
+        #endif
       case .authorPlaylist(let source, let url):
         AuthorVideoDestination(session: session, library: library, site: source, url: url,
           author: authorLabel ?? url.lastPathComponent, locale: locale, incognito: incognito, tr: tr, close: close)
@@ -3267,11 +4441,32 @@ private struct AuthorPlayRequest: Identifiable {
         }
         if long { Button(tr(expanded ? "收起" : "展开全文")) { expanded.toggle() } }
       }
-    }.sheet(isPresented: Binding(get: { link != nil },set: { if !$0 { link = nil } })) {
+    }.parkSheet(isPresented: Binding(get: { link != nil },set: { if !$0 { link = nil } })) {
       if let address = link {
         ContentLinkDestination(session: session, library: library, site: site, address: address, locale: locale,
           incognito: incognito, tr: tr, close: { link = nil })
       }
+    }
+  }
+}
+
+// Keep positions in the loaded page so undo can reveal a card in place.
+@MainActor private struct LoadedCardRules: ViewModifier {
+  let session: ProgressSession
+  let source: String
+  let works: [SiteWork]
+  var parent: [SiteWork] = []
+  @Binding var hidden: Set<String>
+  @State private var revision = 0
+
+  func body(content: Content) -> some View {
+    content.onReceive(NotificationCenter.default.publisher(for: .parkBlockRulesChanged)) { _ in
+      revision += 1
+    }.task(id: revision) {
+      guard revision > 0,
+            let next = try? await session.hiddenSiteIDs(source: source, works: works + parent),
+            !Task.isCancelled else { return }
+      hidden = next
     }
   }
 }
@@ -3302,14 +4497,16 @@ private struct AuthorPlayRequest: Identifiable {
         onBlocked: { hidden.insert(row.id) })
         .frame(width: grid ? nil : cardWidth, alignment: .leading)
     }
-    if grid {
-      LazyVGrid(columns: ParkAspect.gridColumns(for: viewport, aspect: aspect,
-        accessibility: textSize.isAccessibilityCategory), spacing: ParkGap.l) { cards }
-    } else {
-      ScrollView(.horizontal, showsIndicators: false) {
-        LazyHStack(alignment: .top, spacing: ParkGap.m) { cards }.padding(.vertical, 2)
+    Group {
+      if grid {
+        LazyVGrid(columns: ParkAspect.gridColumns(for: viewport, aspect: aspect,
+          accessibility: textSize.isAccessibilityCategory), spacing: ParkGap.l) { cards }
+      } else {
+        ScrollView(.horizontal, showsIndicators: false) {
+          LazyHStack(alignment: .top, spacing: ParkGap.m) { cards }.padding(.vertical, 2)
+        }
       }
-    }
+    }.modifier(LoadedCardRules(session: session, source: site.key, works: works, hidden: $hidden))
   }
 }
 
@@ -3425,7 +4622,7 @@ private struct AuthorPlayRequest: Identifiable {
         }
       }.task(id: attempt) { await load() }
     }.siteConfirmation(prompt, tr: tr)
-    .sheet(item: $selectedReply) { row in
+    .parkSheet(item: $selectedReply) { row in
       VStack(alignment: .leading) {
         Button(tr("返回")) { selectedReply = nil }
         ScrollView {
@@ -3445,7 +4642,7 @@ private struct AuthorPlayRequest: Identifiable {
     if kind == .related && delivered == nil {
       var seen = Set<String>()
       entries = work.recommendations.filter { seen.insert($0.id).inserted }.map(DetailEntry.work)
-      if !site.related { nextPage = nil; delivered = attempt; return }
+      if !site.related || work.relatedAvailable == false { nextPage = nil; delivered = attempt; return }
     }
     loading = true
     problem = nil

@@ -7,7 +7,15 @@ namespace Park.Library;
 
 public sealed partial class DownloadCoordinator
 {
-    public sealed record ComicExport(Guid Id, string Source, string Work, string Title, bool Pdf, int? FileCount);
+    public sealed record ComicExport(Guid Id, string Source, string Work, string Title, bool Pdf, int? FileCount, string? ErrorKey = null);
+
+    public static string ComicExportError(Exception error) => error switch
+    {
+        StorageException.UnavailableDownload => "离线文件不可用，请检查存储位置后重试",
+        StorageException.IoFailure or IOException or UnauthorizedAccessException => "导出失败，请检查存储空间和写入权限",
+        StorageException.InvalidDownload => "下载内容无效或图片无法处理，请检查后重新下载",
+        _ => "导出失败，请重试"
+    };
 
     private readonly List<ComicExport> _exports = [];
     private readonly SemaphoreSlim _exportDirectoryGate = new(1, 1);
@@ -98,12 +106,17 @@ public sealed partial class DownloadCoordinator
                 pdfPages ?? 0, downloads, L.CurrentLocale).ConfigureAwait(false);
             count = files.Length;
         }
+        catch (Exception error)
+        {
+            job = job with { ErrorKey = ComicExportError(error) };
+            throw;
+        }
         finally
         {
             lock (_lock)
             {
                 var index = _exports.FindIndex(existing => existing.Id == job.Id);
-                _exports[index] = job with { FileCount = count };
+                if (index >= 0) _exports[index] = job with { FileCount = count };
             }
             ExportsChanged?.Invoke();
         }

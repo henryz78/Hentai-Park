@@ -8,6 +8,7 @@ export type CapabilityName =
   | 'feed'
   | 'search'
   | 'searchSuggestions'
+  | 'searchAuthors'
   | 'searchLink'
   | 'detail'
   | 'chapter'
@@ -309,6 +310,7 @@ export const CAPABILITY_NAMES: readonly CapabilityName[] = [
   'feed',
   'search',
   'searchSuggestions',
+  'searchAuthors',
   'searchLink',
   'detail',
   'chapter',

@@ -51,7 +51,8 @@ internal fun RuntimeLogPage(prefs: ReaderPreferences, dismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var options by remember { mutableStateOf<RuntimeJournal.Options?>(null) }
-    var report by remember { mutableStateOf<String?>(null) }
+    // Never retain an unredacted snapshot when switching to redacted output.
+    var report by remember(prefs.redactedLogs) { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var choice by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -67,20 +68,19 @@ internal fun RuntimeLogPage(prefs: ReaderPreferences, dismiss: () -> Unit) {
         }
     }
     LaunchedEffect(revision, prefs.redactedLogs) {
-        report = null
         try {
             options = RuntimeJournal.options()
             report = diagnosticReport(context, prefs.redactedLogs)
             error = null
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { error = "日志读取失败" }
+        catch (_: Exception) { report = null; error = "日志读取失败" }
     }
     BackHandler(onBack = dismiss)
     SettingsScrollPage(prefs, prefs.tr("运行日志"), dismiss) {
         FlowRow {
-            ParkTool(prefs.tr("刷新"), R.drawable.refresh_action, enabled = !busy) { revision++ }
+            ParkTool(prefs.tr("刷新"), R.drawable.refresh_action, onClick = { if (!busy) revision++ })
             val displayed = report
-            ParkTool(prefs.tr("导出诊断日志"), R.drawable.settings_backup, enabled = !busy && displayed != null) {
+            ParkTool(prefs.tr("导出诊断日志"), R.drawable.settings_backup, enabled = displayed != null) {
                 if (displayed != null) action {
                     val uri = withContext(Dispatchers.IO) { ExportFileProvider.shareDiagnostic(context, displayed) }
                     val intent = Intent(Intent.ACTION_SEND).apply {
@@ -100,17 +100,18 @@ internal fun RuntimeLogPage(prefs: ReaderPreferences, dismiss: () -> Unit) {
                     value.scheduled -> "将在下次启动时开启"
                     else -> "记录请求耗时、重试、缓存与播放器状态，不记录私人内容"
                 }
-                SettingsSwitch(prefs.tr("debug 日志"), value.active || value.scheduled, !busy, prefs.tr(description)) { enabled ->
+                SettingsSwitch(prefs.tr("debug 日志"), value.active || value.scheduled, detail = prefs.tr(description)) { enabled ->
+                    if (busy) return@SettingsSwitch
                     if (enabled) choice = true else action { RuntimeJournal.setDebug(false, false); revision++ }
                 }
                 SettingsDivider()
-                SettingsSwitch(prefs.tr("长效日志"), value.persistent, !busy,
-                    prefs.tr("追加保存运行日志，达到 100 MiB 后淘汰最早记录；关闭后立即覆盖历史，仅保留本次运行的最近日志。")) { enabled ->
+                SettingsSwitch(prefs.tr("长效日志"), value.persistent,
+                    detail = prefs.tr("追加保存运行日志，达到 100 MiB 后淘汰最早记录；关闭后立即覆盖历史，仅保留本次运行的最近日志。")) { enabled ->
                     action { RuntimeJournal.retain(enabled); revision++ }
                 }
                 SettingsDivider()
             }
-            SettingsSwitch(prefs.tr("脱敏模式"), prefs.redactedLogs, !busy) { value -> action { prefs.setRedactedLogs(value) } }
+            SettingsSwitch(prefs.tr("脱敏模式"), prefs.redactedLogs) { value -> action { prefs.setRedactedLogs(value) } }
         }
         error?.let { Text(prefs.tr(it), color = MaterialTheme.colorScheme.error) }
         report?.let { text ->

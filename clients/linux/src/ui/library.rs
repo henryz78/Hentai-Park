@@ -35,6 +35,29 @@ impl LibraryEntry {
     fn identity(&self) -> Identity {
         (self.work.source.clone(), self.work.work_id.clone())
     }
+
+    fn history_label(&self) -> String {
+        // GTK alert details have no scroll area. Bound each preview, including
+        // long identifiers, and preserve both ends so similar names can differ.
+        fn preview(text: &str) -> String {
+            let line = text.replace(['\n', '\r'], " ");
+            if line.chars().count() <= 48 {
+                return line;
+            }
+            let tail = line.char_indices().rev().nth(11).unwrap().0;
+            format!(
+                "{}…{}",
+                line.chars().take(32).collect::<String>(),
+                &line[tail..]
+            )
+        }
+        format!(
+            "{} · {} · {}",
+            preview(&self.work.title),
+            preview(&self.work.source),
+            preview(&self.work.work_id)
+        )
+    }
 }
 
 pub(super) struct Shelf {
@@ -109,18 +132,23 @@ pub(super) fn open(shell: Rc<Shell>) {
     search.set_hexpand(true);
     search.set_placeholder_text(Some(&shell.tr("搜索作品名、标签或作者")));
     top.append(&search);
+    top.append(&shell.recent_changes_menu());
     page.body.append(&top);
 
-    let fav_btn = gtk::Button::with_label(&shell.tr("收藏"));
-    fav_btn.add_css_class("park-pill");
-    let hist_btn = gtk::Button::with_label(&shell.tr("最近阅读"));
-    hist_btn.add_css_class("park-pill");
-    bar.append(&fav_btn);
-    bar.append(&hist_btn);
+    let fav_btn = gtk::ToggleButton::with_label(&shell.tr("收藏"));
+    let hist_btn = gtk::ToggleButton::with_label(&shell.tr("最近阅读"));
+    hist_btn.set_group(Some(&fav_btn));
+    fav_btn.set_active(true);
+    let views = row(0);
+    views.add_css_class("linked");
+    views.append(&fav_btn);
+    views.append(&hist_btn);
+    bar.append(&views);
+    bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     let s = shell.clone();
-    bar.append(&pill_button(&shell.tr("分类"), move || {
-        categories::open(s.clone(), None)
-    }));
+    let categories = button(&shell.tr("分类"), move || categories::open(s.clone(), None));
+    categories.add_css_class("flat");
+    bar.append(&categories);
     let origins = row(6);
     bar.append(&origins);
     let more = gtk::Popover::new();
@@ -287,18 +315,21 @@ pub(super) fn open(shell: Rc<Shell>) {
     page.set_search_focus(move || {
         search.grab_focus();
     });
-    fav_btn.add_css_class("park-tab-active");
     for (selected, current, other) in [(true, &fav_btn, &hist_btn), (false, &hist_btn, &fav_btn)] {
         let weak = Rc::downgrade(&shelf);
         let inactive = other.downgrade();
-        current.connect_clicked(move |b| {
-            let Some(shelf) = weak.upgrade() else { return };
-            if shelf.committing.get() {
+        current.connect_toggled(move |b| {
+            if !b.is_active() {
                 return;
             }
-            b.add_css_class("park-tab-active");
-            if let Some(other) = inactive.upgrade() {
-                other.remove_css_class("park-tab-active");
+            let Some(shelf) = weak.upgrade() else { return };
+            if shelf.committing.get() {
+                if selected != shelf.favorites.get() {
+                    if let Some(other) = inactive.upgrade() {
+                        other.set_active(true);
+                    }
+                }
+                return;
             }
             if shelf.favorites.replace(selected) != selected {
                 shelf.selecting.set(false);
@@ -608,8 +639,12 @@ impl Shelf {
                 if !ids.contains(&(source.clone(), work.clone())) {
                     return None;
                 }
-                if remove && favorites && preview.len() < 3 {
-                    preview.push(entry.work.title.clone());
+                if remove && preview.len() < 3 {
+                    preview.push(if favorites {
+                        entry.work.title.clone()
+                    } else {
+                        entry.history_label()
+                    });
                 }
                 Some((source, work, entry.work.history_ms))
             })
@@ -627,16 +662,17 @@ impl Shelf {
                 } else {
                     s.tr("删除选中的历史记录？")
                 };
+                if entries.len() > preview.len() {
+                    preview.push("…".into());
+                }
                 let detail = if favorites {
-                    if entries.len() > preview.len() {
-                        preview.push("…".into());
-                    }
                     preview.join("\n")
                 } else {
                     format!(
-                        "{}\n{}",
-                        s.tr("{value0} 部作品").replace("{value0}", &n),
-                        s.tr("从继续阅读与历史中移除，章节的已读状态会保留。")
+                        "{}\n{}\n\n{}",
+                        s.tr("已选 {count}").replace("{count}", &n),
+                        s.tr("从继续阅读与历史中移除，章节的已读状态会保留。"),
+                        preview.join("\n")
                     )
                 };
                 let dlg = gtk::AlertDialog::builder()
@@ -687,7 +723,7 @@ impl Shelf {
                                 Ok(park_ffi::HistoryPosition {
                                     source,
                                     work,
-                                    time_ms: stamp.ok_or("选择已变化，请重新确认。")?,
+                                    time_ms: stamp.ok_or("历史记录已变化，本次未删除。请核对后重试。")?,
                                     chapter_title: None,
                                     page_count: 0,
                                     position: None,
@@ -696,8 +732,10 @@ impl Shelf {
                             .collect::<UiResult<_>>()?;
                         store
                             .remove_history_positions(rows)
-                            .map(|_| ())
-                            .map_err(|_| "批量操作失败，请重试")
+                            .map_err(|error| match error {
+                                park_ffi::StorageError::Conflict => "历史记录已变化，本次未删除。请核对后重试。",
+                                _ => "批量操作失败，请重试",
+                            })
                     }
                 },
                 move |result| {
@@ -713,6 +751,10 @@ impl Shelf {
                             shelf.reload();
                         }
                         Err(key) => {
+                            if key == "历史记录已变化，本次未删除。请核对后重试。" {
+                                shelf.selected.borrow_mut().clear();
+                                shelf.reload();
+                            }
                             shelf.update_selection();
                             s.toast(&s.tr(key));
                         }
@@ -969,6 +1011,21 @@ impl Shelf {
                         detail
                     );
                 }
+                if !all {
+                    let [(source, work, time)] = rows_to_remove.as_slice() else {
+                        return;
+                    };
+                    let entries = shelf.entries.borrow();
+                    let Some(entry) = entries.iter().find(|entry| {
+                        entry.work.source == *source
+                            && entry.work.work_id == *work
+                            && entry.work.history_ms == Some(*time)
+                    }) else {
+                        s.toast(&s.tr("历史记录已变化，本次未删除。请核对后重试。"));
+                        return;
+                    };
+                    detail = format!("{detail}\n\n{}", entry.history_label());
+                }
                 let dlg = gtk::AlertDialog::builder()
                     .message(s.tr(if all {
                         "清空历史记录？"
@@ -1000,10 +1057,18 @@ impl Shelf {
                             .collect();
                         store
                             .remove_history_positions(entries)
-                            .map_err(|_| "操作失败，请重试")
+                            .map_err(|error| match error {
+                                park_ffi::StorageError::Conflict => "历史记录已变化，本次未删除。请核对后重试。",
+                                _ => "操作失败，请重试",
+                            })
                     },
                     move |result| match result {
-                        Err(key) => s.toast(&s.tr(key)),
+                        Err(key) => {
+                            if key == "历史记录已变化，本次未删除。请核对后重试。" {
+                                shelf.reload();
+                            }
+                            s.toast(&s.tr(key));
+                        }
                         Ok(_) => {
                             s.toast(&s.tr("完成"));
                             shelf.reload();
